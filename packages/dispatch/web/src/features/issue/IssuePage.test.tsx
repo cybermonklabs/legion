@@ -899,18 +899,17 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend", "backend"], open_asks: 0 },
-    { ...issue, key: "CORE-3", labels: ["docs"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["BUG", " frontend ", "backend", "docs"],
+  });
   const view = renderIssuePage();
 
   try {
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: "CORE" }));
+    await waitFor(() => expect(getProjectLabels).toHaveBeenCalledWith("CORE"));
     expect(screen.getByRole("option", { name: "bug" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("option", { name: /^BUG$/ })).not.toBeInTheDocument();
     expect(await screen.findByRole("option", { name: "frontend" })).toHaveAttribute(
       "aria-selected",
       "false"
@@ -923,7 +922,7 @@ test("IssuePage lists project labels with issue labels selected and filters them
     expect(screen.queryByRole("option", { name: "backend" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -932,10 +931,9 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "frontend"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...labeledIssue,
     labels: ["bug", "urgent"],
@@ -959,7 +957,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   } finally {
     view.unmount();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -968,9 +966,7 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["s"] });
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
@@ -1002,8 +998,8 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
     expect(within(row).queryByText("\u017f")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1012,9 +1008,9 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug", "api"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "api"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1035,8 +1031,8 @@ test("IssuePage does not save after a label is toggled off and back on", async (
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1045,9 +1041,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1062,8 +1056,8 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1072,9 +1066,7 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
   const view = renderIssuePage();
@@ -1106,7 +1098,7 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
   } finally {
     view.unmount();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -1272,7 +1264,11 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
   }
 });
 
-const prTitleOnPullRequest = { check_suite_id: 10, event: "pull_request", name: "PR Title" };
+const prTitleOnPullRequest = {
+  check_suite_id: 10,
+  event: "pull_request",
+  path: ".github/workflows/pr-title.yml",
+};
 
 for (const fixture of [
   {
@@ -1304,7 +1300,7 @@ for (const fixture of [
     workflowRuns: [
       prTitleOnPullRequest,
       { ...prTitleOnPullRequest, check_suite_id: 11 },
-      { check_suite_id: 12, event: "pull_request", name: "CI" },
+      { check_suite_id: 12, event: "pull_request", path: ".github/workflows/ci.yml" },
     ],
   },
   {
@@ -1604,7 +1600,9 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
     if (path === "repos/owner/repository/actions/runs?head_sha=abcdef&per_page=100&page=1") {
       return new Response(
         JSON.stringify({
-          workflow_runs: [{ check_suite_id: 11, event: "pull_request", id: 31, name: "CI" }],
+          workflow_runs: [
+            { check_suite_id: 11, event: "pull_request", id: 31, path: ".github/workflows/ci.yml" },
+          ],
         }),
         { headers: { "Content-Type": "application/json" } }
       );
@@ -4048,7 +4046,9 @@ test("IssuePage resolves an address that writes an id short and replaces it with
         `/issues/CORE-1/comments/${WHOLE_ID}`
       )
     );
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`, {
+      view: "node",
+    });
     await waitFor(() => expect(getComment.mock.calls).toEqual([[WHOLE_ID]]));
     await user.click(screen.getByRole("button", { name: "Go back" }));
     await waitFor(() =>

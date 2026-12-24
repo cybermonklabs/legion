@@ -178,7 +178,9 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	if err := ctx.Err(); err != nil {
 		return Entry{}, 0, err
 	}
-	found, err := s.bucket().Get(sessionKey(sessionID))
+	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+	defer cancel()
+	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
@@ -337,7 +339,11 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 }
 
 func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
-	for _, key := range []string{rolePrefix(entry.RoleToken) + entry.SessionID, issuePrefix(entry.Issue) + entry.SessionID} {
+	keys := []string{rolePrefix(entry.RoleToken) + entry.SessionID}
+	if entry.Issue != "" {
+		keys = append(keys, issuePrefix(entry.Issue)+entry.SessionID)
+	}
+	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("write legion agent %s: %w", entry.SessionID, err)
 		}

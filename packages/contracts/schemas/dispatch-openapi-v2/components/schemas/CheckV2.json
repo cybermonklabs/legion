@@ -57,6 +57,9 @@
     "ref": {
       "type": "string"
     },
+    "repo": {
+      "type": "string"
+    },
     "result_count": {
       "type": "integer"
     },
