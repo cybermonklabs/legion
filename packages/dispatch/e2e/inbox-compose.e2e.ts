@@ -946,6 +946,71 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   }
 });
 
+test("New Message opens offline for the first time after the Inbox has warmed it", async ({
+  page,
+  context,
+}) => {
+  const warmed = page.waitForResponse(
+    (response) =>
+      /\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(new URL(response.url()).pathname) &&
+      response.ok()
+  );
+  await page.goto("/");
+  await expect(newMessage(page)).toBeVisible();
+  await warmed;
+  await context.setOffline(true);
+  try {
+    await newMessage(page).click();
+    await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
+test("New Message reports a failed chunk and retries when the connection returns", async ({
+  page,
+}) => {
+  const asset = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
+  await page.route(asset, (route) => route.abort());
+  await page.goto("/");
+  await newMessage(page).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Could not load New Message" })
+  ).toBeVisible();
+  await page.unroute(asset);
+  await page.getByRole("button", { name: "Reload to retry", exact: true }).click();
+  await newMessage(page).click();
+  await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+});
+
+test("a cold drawer stays closed after navigating while its chunk loads", async ({ page }) => {
+  const asset = /\/assets\/inbox-surface-[\w-]+\.js$/;
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(asset, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await openAgents(page);
+  await blurFocus(page);
+  const loaded = page.waitForResponse((response) => asset.test(response.url()));
+  try {
+    await page.keyboard.press("i");
+    await requested.promise;
+    await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+    await expect(page).toHaveURL(/\/settings/);
+  } finally {
+    release.resolve();
+  }
+  expect((await loaded).ok()).toBe(true);
+  const drawer = page.getByTestId("inbox-drawer");
+  await expect(drawer).toHaveCount(0);
+  await blurFocus(page);
+  await page.keyboard.press("i");
+  await expect(newMessage(drawer)).toBeVisible();
+});
+
 test("Compose keeps a stopped issue comment through recipient changes until Discard", async ({
   page,
 }) => {

@@ -113,6 +113,7 @@ import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
+  useCloseOnNavigation,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -553,6 +554,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
+  const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
+  useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -1094,10 +1097,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {inboxDrawer !== "unopened" ? (
           <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
             <Suspense fallback={null}>
-              <LazyInboxDrawer
-                onClose={() => setInboxDrawer("closed")}
-                open={inboxDrawer === "open"}
-              />
+              <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
             </Suspense>
           </ErrorBoundary>
         ) : null}

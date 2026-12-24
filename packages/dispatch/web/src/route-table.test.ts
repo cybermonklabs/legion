@@ -13,7 +13,7 @@ import {
 
 import { INBOX_PATH } from "./app-route-paths";
 import { buildInboxPath } from "./features/inbox/inbox-route";
-import { InboxPage } from "./inbox-page";
+import { InboxPage } from "./features/inbox/inbox-surface";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 import { preloadRoute, ROUTE_COMPONENTS, routeAt } from "./route-table";

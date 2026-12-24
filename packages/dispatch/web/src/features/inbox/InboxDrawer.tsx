@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
 import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
 
@@ -11,7 +11,6 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<InboxRoute>({});
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
-  useCloseOnNavigation(open, onClose);
   const column = useOwnColumnEdges();
   useColumnEdges(dialog.containerRef, open, column);
 
