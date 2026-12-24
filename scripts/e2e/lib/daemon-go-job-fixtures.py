@@ -13,8 +13,8 @@ from typing import NamedTuple
 TOOLS = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
 from bazel_patterns import QueryFailed, RuleGraph, values  # noqa: E402
-from daemon_go_job_test_selection import matching_tests, select, selectors  # noqa: E402
-from go_name_lists import absolute, env_of, go_tests  # noqa: E402
+from daemon_go_job_test_selection import select, selectors  # noqa: E402
+from go_name_lists import absolute, env_of  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
 CLI_PREFIX = "LEGION_TEST_FIXTURE_"
@@ -23,8 +23,9 @@ STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
+EXECUTABLE = {"LEGION_TEST_BUILT_LEGION"} | set(STANDALONE_NAMES)
 PATH_EXPRESSION = re.compile(r"\$\((?:rlocationpaths?|rootpaths?|execpaths?|locations?)\b")
-RUNFILE = re.compile(r"\$\((?:rlocationpath|rootpath|execpath|location)\s+([^\s)]+)\)")
+RUNFILE = re.compile(r"\$\(rlocationpath\s+([^\s)]+)\)")
 
 
 def step_packages(steps):
@@ -51,30 +52,44 @@ def step_packages(steps):
     return groups
 
 
-def fixture_labels(graph, binaries):
-    choices = defaultdict(set)
-    errors = []
-    for binary in sorted(binaries):
-        rule = graph.rules[binary]
-        package = binary[2:].split(":", 1)[0]
-        data = {absolute(label, package) for label in values(rule.attrs.get("data"))}
+def fixture_labels(graph, packages):
+    catalogs = defaultdict(lambda: defaultdict(set))
+    errors = defaultdict(list)
+    unbound = defaultdict(list)
+    cli_declared = False
+    for target, rule in sorted(graph.rules.items()):
+        package = target.split(":", 1)[0]
+        if package not in packages:
+            continue
+        binary = rule.kind in {"go_test", "go_test_binary"}
+        if not binary and rule.kind not in {"sh_test", "service_test", "service_test_binary", "timed_service_test"}:
+            continue
+        data = {absolute(label, package[2:]) for label in values(rule.attrs.get("data"))} if binary else set()
         for key, expression in env_of(rule.attrs).items():
-            if not PATH_EXPRESSION.search(expression):
+            if key in {"LEGION_WRAPPED_TEST", "SERVICE_TEST_INNER"}:
                 continue
+            bind = key.startswith(CLI_PREFIX) or key in RELATIVE or key in NON_EXECUTABLE or key in EXECUTABLE
+            if not bind:
+                if PATH_EXPRESSION.search(expression):
+                    unbound[package].append((target, key))
+                continue
+            if not binary:
+                continue
+            cli_declared |= package == CLI and key.startswith(CLI_PREFIX)
             name = STANDALONE_NAMES.get(key, key)
             if os.environ.get(key) or os.environ.get(name):
                 continue
             matches = list(RUNFILE.finditer(expression))
             if not matches or ":".join(match[0] for match in matches) != expression:
-                errors.append(f"{binary}: the Job cannot bind {key} from {expression!r}.")
+                errors[package].append(f"{target}: the Job cannot bind {key} from {expression!r}.")
                 continue
-            labels = tuple(absolute(match[1], package) for match in matches)
+            labels = tuple(absolute(match[1], package[2:]) for match in matches)
             missing = [label for label in labels if label not in data]
             if missing:
-                errors.append(f"{binary} names {', '.join(missing)} for {key} but does not include it in data.")
+                errors[package].append(f"{target} names {', '.join(missing)} for {key} but does not include it in data.")
                 continue
-            choices[name].add(labels)
-    return choices, errors
+            catalogs[package][name].add(labels)
+    return catalogs, errors, unbound, cli_declared
 
 
 def build_outputs(bazel, config, targets):
@@ -120,8 +135,13 @@ class FixtureBinding(NamedTuple):
     errors: list[str]
 
 
-def step_binding(graph, binaries):
-    choices, errors = fixture_labels(graph, binaries)
+def step_binding(packages, catalogs, errors_by_package):
+    choices = defaultdict(set)
+    errors = []
+    for package in packages:
+        errors.extend(errors_by_package.get(package, ()))
+        for key, labels in catalogs.get(package, {}).items():
+            choices[key].update(labels)
     variables = {}
     targets = set()
     for key, choices_for_key in choices.items():
@@ -149,14 +169,14 @@ def fixture_batches(bindings):
 def step_env(step, paths, root, errors, daemon_helper):
     env = {}
     for key, labels in step.items():
-        outputs = [paths.get(label) for label in labels]
-        executable = (
-            key.startswith(CLI_PREFIX) or key in RELATIVE or key in STANDALONE_NAMES.values()
-        ) and key not in NON_EXECUTABLE
-        if any(path is None or not path.is_file() or not os.access(path, os.X_OK if executable else os.R_OK)
-               for path in outputs):
-            errors.append(f"Bazel did not produce the required files for {key} ({', '.join(labels)}).")
+        mode = os.R_OK if key in NON_EXECUTABLE else os.X_OK
+        unusable = [(label, path) for label in labels
+                    if (path := paths.get(label)) is None or not path.is_file() or not os.access(path, mode)]
+        if unusable:
+            locations = ", ".join(f"{label}: {path}" if path is not None else label for label, path in unusable)
+            errors.append(f"Bazel did not produce the required files for {key} ({locations}).")
             continue
+        outputs = [paths[label] for label in labels]
         if key in RELATIVE:
             if len(outputs) != 1 or not outputs[0].is_relative_to(root):
                 errors.append(f"{key} does not name one file inside the Bazel output base ({', '.join(labels)}).")
@@ -229,33 +249,20 @@ def prepare(directory, config, daemon_helper):
                 if any((Path(package[2:]) / file).is_file() for file in ("BUILD.bazel", "BUILD"))]
     graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
                             startup_flags=("--batch",)) if patterns else RuleGraph(()))
-    tests = go_tests(graph=graph)
-    fixture_packages = {
-        test.package for test in tests.values()
-        if any(PATH_EXPRESSION.search(expr) for expr in env_of(graph.rules[test.binary].attrs).values())
-    }
-    by_package, restricted = selectors(graph, tests, fixture_packages, nats=config.get("nats", False))
-    bindings, route_digests = [], []
-    for n, (group, step) in enumerate(zip(groups, config["steps"], strict=True), start=1):
-        routes = {name: by_package.get(label) if label in restricted else None for name, label in group.items()}
-        data = json.dumps(routes).encode()
+    by_package = selectors(graph, nats=config.get("nats", False))
+    catalogs, errors_by_package, unbound, cli_declared = fixture_labels(graph, packages)
+    bindings, route_digests, notices = [], [], []
+    if CLI in packages and not cli_declared:
+        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
+    for n, group in enumerate(groups, start=1):
+        data = json.dumps({name: by_package.get(label) for name, label in group.items()}).encode()
         (directory / f"{n}.routes").write_bytes(data)
         route_digests.append(hashlib.sha256(data).hexdigest())
-        candidates = None if step.get("whole_package") else set(step["tests"])
-        binaries = {
-            tests[rule["label"]].binary
-            for package in set(group.values())
-            for rule in by_package.get(package, ())
-            if not any(rule["requires"].values()) and matching_tests(rule, candidates)
-        }
-        bindings.append(step_binding(graph, binaries))
-
-    notices = []
-    if CLI in packages and not any(
-        key.startswith(CLI_PREFIX) for test in tests.values() if test.package == CLI[2:]
-        for key in env_of(graph.rules[test.binary].attrs)
-    ):
-        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
+        selected = sorted({label for label in group.values() if label is not None})
+        bindings.append(step_binding(selected, catalogs, errors_by_package))
+        for package in selected:
+            for target, key in unbound.get(package, ()):
+                notices.append(f"Step {n}: {target} declares {key}. The Job does not bind it outside Bazel.")
     batches = fixture_batches(bindings)
     paths, root = {}, None
     failed = {}
@@ -287,18 +294,18 @@ def prepare(directory, config, daemon_helper):
         manifest = {"labels": binding.targets, "errors": errors, "required": required,
                     "routes_sha256": route_digests[n - 1]}
         (directory / f"{n}.fixtures.json").write_text(json.dumps(manifest))
-    notice = " ".join(dict.fromkeys(notices))
-    (directory / "notice").write_text(f"{notice}\n" if notice else "")
+    (directory / "notice").write_text("".join(f"{notice}\n" for notice in notices))
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "--select":
-            _, _, routes, manifest, *packages = sys.argv
+            _, _, routes, manifest = sys.argv
             data = Path(routes).read_bytes()
             expected = json.loads(Path(manifest).read_text())["routes_sha256"]
-            print(json.dumps(select(json.loads(data), json.load(sys.stdin), packages,
-                                    matches_prepared=hashlib.sha256(data).hexdigest() == expected)))
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f"Test selection at {routes} differs from what the fixture builder prepared.")
+            print(json.dumps(select(json.loads(data), json.load(sys.stdin))))
         else:
             print("Preparing Go test fixtures and reading Bazel test rules.", file=sys.stderr)
             prepare(Path(sys.argv[1]).resolve(), json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])

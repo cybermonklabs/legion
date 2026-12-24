@@ -246,11 +246,65 @@ daemon_go_comparison() {
   fi
 }
 
+daemon_go_fixture_snapshot() {
+  local builder=$1 log=$2 processes pid arg output_base='' actions
+  processes=$(timeout 8s ps -ww -eo pid,ppid,stat,wchan:32,etime,args | awk -v root="$builder" '
+    NR == 1 { print; next }
+    { pid[NR] = $1; parent[$1] = $2; line[NR] = $0 }
+    END {
+      for (row = 2; row <= NR; row++) {
+        for (p = pid[row]; p > 1 && p in parent; p = parent[p]) {
+          if (p == root) { print line[row]; break }
+        }
+      }
+    }') || true
+  if [[ -z $processes ]]; then processes='Process table could not be read before the snapshot deadline.'; fi
+  printf 'Bazel process snapshot (fixture builder and descendants):\n%s\n' "$processes" >&2
+  while read -r pid _; do
+    [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || continue
+    while IFS= read -r -d '' arg; do
+      if [[ $arg == --output_base=/* ]]; then
+        output_base=${arg#--output_base=}
+        break 2
+      fi
+    done <"/proc/$pid/cmdline"
+  done <<<"$processes"
+  if [[ -n $output_base && -r $output_base/java.log ]]; then
+    printf 'Bazel java.log (%s/java.log):\n' "$output_base" >&2
+    timeout 2s tail -n 200 -- "$output_base/java.log" >&2 || true
+  else
+    printf 'Bazel java.log not available from the active fixture processes.\n' >&2
+  fi
+  actions=$(timeout 2s grep -E 'actions? running\)' "$log" | tail -n 10) || true
+  if [[ -n $actions ]]; then
+    printf 'Bazel actions still running (from build progress):\n%s\n' "$actions" >&2
+  else
+    printf 'Bazel build progress did not list any running actions.\n' >&2
+  fi
+}
+
+daemon_go_fixture_worker() {
+  local log=$1 builder
+  shift
+  trap '
+    daemon_go_fixture_snapshot "$builder" "$log"
+    kill -INT "$builder" 2>/dev/null || true
+    wait "$builder" || true
+    exit 124
+  ' USR1
+  # The inner timeout owns the builder's process group. Only the supervisor gets USR1.
+  timeout --kill-after=10s 0s "$@" <&3 3<&- &
+  builder=$!
+  wait "$builder"
+} 3<&0
+
 daemon_go_fixtures() {
   local directory=$1 config=$2 daemon_helper=$3
   shift 3
   local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
-  timeout --signal=INT --kill-after=10s "$limit" env -u OUTPUT -u INPUT "$@" \
+  timeout --foreground --signal=USR1 --kill-after=25s "$limit" \
+    bash -c 'source "$1"; shift; daemon_go_fixture_worker "$@"' _ \
+    "${BASH_SOURCE[0]}" "$directory/stderr" env -u OUTPUT -u INPUT "$@" \
     python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
   if [ "$status" -ne 0 ]; then
@@ -276,8 +330,7 @@ daemon_go_fixture_env() {
     def fixtures:
       (.required | to_entries | map("\(.key) (\(.value | join(", ")))") | join(", ")) as $required |
       if $required == "" then .labels | join(", ") else $required end;
-    if (.required | type) != "object" then error("Required fixture map is not an object.")
-    elif (.errors | length) > 0 then
+    if (.errors | length) > 0 then
       [fixtures | select(. != "") | "Required Bazel fixtures: \(.)"] + .errors | join("\n")
     elif ($ready | not) then
       fixtures as $fixtures |
@@ -319,9 +372,8 @@ daemon_go_record_setup_error() {
 
 daemon_go_select_tests() {
   local routes=$1 manifest=$2 names=$3
-  shift 3
   env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" "$manifest" "$@" <<<"$names"
+    --select "$routes" "$manifest" <<<"$names"
 }
 
 daemon_go_report_setup_errors() {
@@ -510,7 +562,7 @@ daemon_go_main() {
       names=$(jq -c '.names' <<<"$inventory")
     fi
     local route=$fixtures_dir/$n.routes
-    if ! selection=$(daemon_go_select_tests "$route" "$fixtures_dir/$n.fixtures.json" "$names" "${packages[@]}" 2>"$setup_error"); then
+    if ! selection=$(daemon_go_select_tests "$route" "$fixtures_dir/$n.fixtures.json" "$names" 2>"$setup_error"); then
       daemon_go_record_setup_error "the Job could not use the test selection at $route." "$setup_error"
       continue
     fi

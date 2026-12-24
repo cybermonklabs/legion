@@ -5,7 +5,7 @@ from functools import cache
 from pathlib import Path
 
 from bazel_patterns import flag_value, path_of
-from go_name_lists import go_code_only, problems, select_go_names, tests_of
+from go_name_lists import go_code_only, go_tests, problems, select_go_names, tests_of
 from targets import JOB_HOST_NEEDS
 
 CI_ONLY = set(JOB_HOST_NEEDS)
@@ -29,13 +29,14 @@ def missing_requirements(graph, label, provided):
     return {"tags": sorted(tags), "services": sorted(services)}
 
 
-def selectors(graph, tests, fixture_packages, *, nats):
+def selectors(graph, *, nats):
     provided = POSTGRES_SERVICES | (NATS_SERVICES if nats else set())
     by_package = defaultdict(list)
+    tests = go_tests(graph=graph)
     missing = {label: missing_requirements(graph, label, provided) for label in tests}
     affected = {test.package for label, test in tests.items() if any(missing[label].values())}
     for label, test in tests.items():
-        if test.package not in affected and test.package not in fixture_packages:
+        if test.package not in affected:
             continue
         tags = set(graph.values(label, "tags"))
         if "manual" in tags or test.tag is not None or test.build[0]:
@@ -54,54 +55,17 @@ def selectors(graph, tests, fixture_packages, *, nats):
         })
     if problems:
         raise ValueError("; ".join(problems))
-    return by_package, {f"//{package}" for package in affected}
+    return by_package
 
 
-def validate_routes(routes, packages):
-    if not isinstance(routes, dict):
-        raise ValueError("Test selection must be an object keyed by requested Go package.")
-    expected = set(packages)
-    missing, extra = sorted(expected - routes.keys()), sorted(routes.keys() - expected)
-    if missing or extra:
-        raise ValueError(f"Test selection has wrong package coverage: missing {missing}, unexpected {extra}.")
-
-    def strings(value):
-        return isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-    for package, rules in routes.items():
-        if rules is None:
-            continue
-        if not isinstance(rules, list) or not rules:
-            raise ValueError(f"{package}: test selection needs a nonempty list of rules or null for no restrictions.")
-        for rule in rules:
-            if (not isinstance(rule, dict) or not isinstance(rule.get("label"), str) or not rule["label"]
-                    or not strings(rule.get("tests"))
-                    or any(key not in rule or (rule[key] is not None and not isinstance(rule[key], str))
-                           for key in ("run", "skip"))
-                    or not isinstance(requires := rule.get("requires"), dict)
-                    or requires.keys() != {"tags", "services"}
-                    or not all(strings(items) for items in requires.values())):
-                raise ValueError(f"{package}: malformed test selection rule: {rule!r}")
-
-
-def matching_tests(rule, candidates):
-    names = set(rule["tests"])
-    if candidates is not None:
-        names.intersection_update(candidates)
-    return select_go_names(names, rule["run"], rule["skip"])
-
-
-def select(routes, names, packages, *, matches_prepared=True):
-    validate_routes(routes, packages)
-    if not matches_prepared:
-        raise ValueError("Test selection differs from what the fixture builder prepared.")
+def select(routes, names):
     candidates = set(names)
     groups = defaultdict(list)
     ci_only = defaultdict(list)
     for package, rules in routes.items():
         runnable, denied = set(), defaultdict(list)
         for rule in rules or ():
-            selected = matching_tests(rule, candidates)
+            selected = select_go_names(candidates.intersection(rule["tests"]), rule["run"], rule["skip"])
             if any(rule["requires"].values()):
                 for test in selected:
                     denied[test].append({"label": rule["label"], "requires": rule["requires"]})

@@ -88,7 +88,8 @@ It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-It also builds declared runfiles for the selected runnable Bazel rules, including the Legion executable for the stream tests.
+It also builds the change-base migration fixture and the Legion executable declared by the stream tests.
+For each step, the Job names other declared Bazel runfile variables it does not set, so a reader can tell which inputs the test supplies on its own.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
@@ -99,6 +100,8 @@ The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
 The 21-minute preparation limit covers reading Bazel rules, writing test selection files, and building fixtures.
 If preparation as a whole exceeds the limit, the Job runs no Go tests and the client exits 3.
+Before it stops Bazel, the Job records the fixture process tree, the end of Bazel's `java.log`, and any running actions visible in build progress.
+The bootstrap log holds this evidence even when Go never starts.
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
 Otherwise, the Job uses the merge base with the fetched `origin/main`.
 Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
