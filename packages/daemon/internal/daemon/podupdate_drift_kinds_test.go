@@ -89,13 +89,13 @@ func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *
 	rig.sweepsSettled(1)
 	rig.clock.advance(podUpdateGrace - time.Second)
 	rig.sweepsSettled(1)
-	if got := rig.podWaitHeldReasons(); len(got) != 0 {
+	if got := rig.podOpeningHoldReasons(); len(got) != 0 {
 		t.Fatalf("the controller got %q before the cache held the opening for the grace period", got)
 	}
 	rig.clock.advance(time.Second)
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the cache has not become ready")
-	notices := rig.podWaitHeldReasons()
+	notices := rig.podOpeningHoldReasons()
 	if len(notices) != 1 {
 		t.Fatalf("the breaking drift held before opening queued %d notices, want one even without a waiting role", len(notices))
 	}
@@ -106,12 +106,12 @@ func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *
 	}
 	caches.wait = errors.New("the replacement repository cache is still starting")
 	rig.sweepsSettled(2)
-	if got := rig.podWaitHeldReasons(); len(got) != 2 || !strings.Contains(got[1], caches.wait.Error()) {
+	if got := rig.podOpeningHoldReasons(); len(got) != 2 || !strings.Contains(got[1], caches.wait.Error()) {
 		t.Fatalf("notices for two cache answers = %q; want one for each", got)
 	}
 	caches.wait = first
 	rig.sweepsSettled(2)
-	if got := rig.podWaitHeldReasons(); len(got) != 2 {
+	if got := rig.podOpeningHoldReasons(); len(got) != 2 {
 		t.Fatalf("a repeated cache answer produced another notice for the same pod: %q", got)
 	}
 }

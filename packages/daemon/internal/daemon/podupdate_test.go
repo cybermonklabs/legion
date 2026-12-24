@@ -555,6 +555,11 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
+	return r.noticesTo(record.OutboxKindNotice)
+}
+
+func (r *podUpdateRig) noticesTo(wantKind record.OutboxKind) []record.ControllerNotice {
+	r.t.Helper()
 	var notices []record.ControllerNotice
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
@@ -565,14 +570,17 @@ func (r *podUpdateRig) notices() []record.ControllerNotice {
 			if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
 				continue
 			}
-			if kind == record.OutboxKindControllerNotice {
-				r.t.Fatalf("the sweep wrote a controller notice of kind %s (row %d), want the issue's architect told", notice.Kind, row.ID)
+			if kind != wantKind {
+				r.t.Fatalf("notice %d of kind %s was queued as %s, want %s", row.ID, notice.Kind, kind, wantKind)
 			}
 			if row.Issue != podUpdateIssue {
 				r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
 			}
-			if notice.Role == "" {
+			if kind == record.OutboxKindNotice && notice.Role == "" {
 				r.t.Fatalf("notice %d of kind %s names no role, want the role its reader is routed by", row.ID, notice.Kind)
+			}
+			if kind == record.OutboxKindControllerNotice && notice.Role != "" {
+				r.t.Fatalf("controller notice %d of kind %s names role %q, want no waiting role", row.ID, notice.Kind, notice.Role)
 			}
 			notices = append(notices, notice)
 		}
