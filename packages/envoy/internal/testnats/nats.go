@@ -1714,9 +1714,15 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends
 // early either. A wait that sends a request again when it draws no answer bounds each send by
 // readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send the server never
-// answers would hold that wait until its end. openKeyValue's open of a KV handle runs on the
-// JetStream context the handle keeps, one with this option, so it bounds by readWait its wait for
-// each open's answer instead.
+// answers would hold that wait until its end. The waits on a stream's or a consumer's copies,
+// settling or leader (AwaitStreamCopies, AwaitSettledStream, AwaitConsumerCopies,
+// AwaitStreamLeader) bound each read by a ReadLimit's window instead (ReadWithin), which grows
+// after each read that draws no answer and follows the time of each answer: the meta leader
+// answers no such read while its copy of the group still names a leader that is gone
+// (docs/testing/a-request-after-a-delete-on-a-cluster.md), and a wait that sent again only once
+// readWait ended would spend all of readWait on each such read. openKeyValue's open of a KV handle
+// runs on the JetStream context the handle keeps, one with this option, so it bounds by readWait
+// its wait for each open's answer instead.
 func MaxWait(t testing.TB) natsgo.JSOpt {
 	return natsgo.MaxWait(left(t))
 }
