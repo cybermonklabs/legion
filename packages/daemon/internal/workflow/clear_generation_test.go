@@ -52,8 +52,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 		Run:          &record.HeadRun{Anchor: record.Judgement{HeadSHA: "fix"}, Steps: []record.RunStep{{Head: "red-tests"}}},
 		State:        record.PullRequestOpen,
 		ConflictRead: &record.ConflictRead{Head: "red-tests", Base: "main", At: time.Date(2026, 9, 25, 21, 1, 0, 0, time.UTC)},
-		MergeForward: &record.MergeForward{Head: "fix", Base: "main", Phase: phase.Reviewing, Why: record.ConflictRequiresCurrent,
-			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
 		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
 			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
 		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
@@ -93,9 +91,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	if got.CheckedHead != "" || len(got.Failing) != 0 || len(got.Statuses) != 0 || got.Run != nil {
 		t.Fatalf("after ClearGeneration: checkedHead=%q failing=%v statuses=%v run=%+v, want \"\", none, none and nil",
 			got.CheckedHead, got.Failing, got.Statuses, got.Run)
-	}
-	if got.MergeForward != nil {
-		t.Fatalf("after ClearGeneration: the ask to merge forward = %+v, want none: it was the old run's", *got.MergeForward)
 	}
 	if got.ForwardRead != nil {
 		t.Fatalf("after ClearGeneration: the forward read = %+v, want none: it was the old run's", got.ForwardRead)

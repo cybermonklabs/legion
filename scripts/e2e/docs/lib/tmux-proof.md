@@ -24,7 +24,7 @@ Each item below names a function, then what it does.
 
 - `proof_prerequisites`, `proof_rig`
 
-  check the model route, the release tree the proof's `release_variable` names, the tools, the GitHub route and the proof human, and then build the release's binaries (Dispatch with `-tags testhooks`, as in Bazel's test server) and start the rig:
+  check the model route, the release tree the proof's `release_variable` names, the tools, the Bun the fake secrets broker starts on (the Bun release this checkout's `.bun-version` pins, [`pinned_bun`](./rig.md#librigsh)), the GitHub route and the proof human, and then build the release's binaries (Dispatch with `-tags testhooks`, as in Bazel's test server) and start the rig:
   Postgres and NATS, the listener and Dispatch with the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the project and its default repository, the Oh My Pi profile with the release's own plugins, the proof's instructions and daemon, the endpoint watcher, the GitHub relay and, on the proxy route, the airlock guard
 
 - `github_relay`, `relay_post`, `relay_sign`

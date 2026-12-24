@@ -212,6 +212,7 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 }
 
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
+	t.Parallel()
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	legions := plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -255,6 +256,7 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
 
 func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
+	t.Parallel()
 	storedCritic := plan.PlanRole{Name: "critic", Type: plan.TypeTesting, Prompt: "Stored critic"}
 	recorded := []plan.PlanRole{storedCritic, fuzzer}
 	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
@@ -271,6 +273,7 @@ type repositoryRolesRead struct {
 type rolesReader = func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 
 func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
+	t.Parallel()
 	undefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	answering := func(roles []plan.PlanRole, refused map[string]plan.Refusal, err error) rolesReader {
 		return func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
@@ -1236,7 +1239,6 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {

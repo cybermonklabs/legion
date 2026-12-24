@@ -2390,7 +2390,13 @@ export class DispatchApiClient {
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 
-  githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
+  githubRest(
+    path: string,
+    init: {
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly signal?: AbortSignal;
+    } = {}
+  ): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
   }
 

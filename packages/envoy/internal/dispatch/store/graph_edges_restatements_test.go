@@ -14,14 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
+// Four of the migrations that restate graph_edges after 20261109215947: the one that adds the
 // tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
-// that restates the view with every change of the restatements before it, and the one that
-// restates the view last, its tuple arm's block_ref probe read by the tuple's source alone.
+// that restates the view with every change of the restatements before it, the one that restates
+// that view with its tuple arm's block_ref probe read by the tuple's source alone, and the one
+// that restates that definition with dependency_kind as an eighth column, last of all.
 const (
 	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
-	lastRestatement           = "20261218043224_graph_edges_block_ref_probe_by_source"
+	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
+	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -53,8 +55,8 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
-	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, lastRestatement)); err != nil {
-		t.Fatalf("migrate without %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, lastRestatement, err)
+	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s, %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement, err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
@@ -79,6 +81,29 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		if got != fresh[i] {
 			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
 		}
+	}
+}
+
+func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	writeEveryGraphEdgesArm(t, tx)
+	requireEveryGraphEdgesArmAnswers(t, tx)
+	withKinds := graphEdgesInOrder(t, tx)
+	if _, err := tx.Exec(ctx, readMigrationText(t, kindsRestatement+".down.sql")); err != nil {
+		t.Fatalf("run %s's rollback: %v", kindsRestatement, err)
+	}
+	probe := graphEdgesInOrder(t, tx)
+	if !slices.Equal(withKinds, probe) {
+		t.Errorf("graph_edges as %s states it answers %d rows and as %s states it %d\nonly with the kinds: %q\nonly before them: %q",
+			kindsRestatement, len(withKinds), probeRestatement, len(probe),
+			rowsMissingFrom(withKinds, probe), rowsMissingFrom(probe, withKinds))
 	}
 }
 
@@ -135,7 +160,7 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 	rows, err := tx.Query(t.Context(), `
 		select from_kind, from_id, kind, to_kind, to_id,
 			row(case when created_at = now() then 'fixture transaction start'
-			         else created_at::text end, source_seq)::text
+			         else created_at::text end, source_seq, dependency_kind)::text
 		from graph_edges
 		order by 1, 2, 3, 4, 5, 6
 	`)
@@ -420,11 +445,11 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// graphEdgesInOrder is every row of graph_edges as text, ordered by every column.
 func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
-		select edge::text from graph_edges edge
+		select row(edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq)::text
+		from graph_edges edge
 		order by edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)

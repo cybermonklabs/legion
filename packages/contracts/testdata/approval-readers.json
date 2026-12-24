@@ -16,15 +16,29 @@
       "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestParentApprovalDoesNotSatisfyAPersonsApprovalRequest"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval"
+        ]
+      ],
       "later": ["docs#TestReviewCarryScannersAgree"]
     },
     {
       "id": "G3",
-      "reads": "the review lists of both versions and the approval built from the latest review",
+      "reads": "the review lists of both versions and the approval built from the latest review; an open request for a person remains visible over a parent review",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestDocumentShowsOpenPersonRequestAlongsideParentApproval"
+        ]
+      ],
       "later": ["api#TestApprovalReadsUseTheCommonVerdict"]
     },
     {
@@ -171,7 +185,7 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews without an approval ask and parent reviews of work assigned to the caller, GET /api/v1/me/reviews. myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview. myReviewsRead holds its rows. readMyReviews uses its own artifact_reviews select and scan.",
       "anchors": [
         [
           "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
@@ -211,10 +225,19 @@
     },
     {
       "id": "G17",
-      "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
+      "reads": "only person approvals supply the root's definitions: approvedSpecTexts selects each document's newest version approved by a person, and definitionJoinsQuery orders definitions by those approvals",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsSupplyGoverningSpecTerms"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsOrderGoverningSpecTerms"
+        ]
+      ],
       "later": []
     },
     {
@@ -251,10 +274,69 @@
     },
     {
       "id": "G22",
-      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole, so it drops no member the review's JSON writes; and openApprovalAsk reads the latest approved review (docs.LatestApprovedReview) before it opens an approval ask",
+      "reads": "the review, plan-review and approval-request routes' own holds of a review: recordReview and queueApprovalReviews hold the reviews the review routes write and answer; recordPlanReview holds the review both plan-review routes write (Ledger.QueueReview) and answers it whole; openApprovalAsk reads the latest approval by a person (docs.LatestApprovedReview) for the request card and its diff, ignoring parent approvals",
       "anchors": [],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_person_request_test.go",
+          "TestParentApprovalDoesNotReplaceThePersonsApprovalCardBaseline"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G23",
+      "reads": "result reads and writes, check settlement, and the parent approval route share the standing design version query. For Verification, all children and roots whose project gates design use the highest version whose latest authorized verdict is an approval; otherwise these consumers use the live document.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/check_states_settle_test.go",
+          "TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead"
+        ],
+        [
+          "envoy/internal/dispatch/api/check_states_publish_test.go",
+          "TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestTheFormerParentApprovalDoesNotAuthorizeTheChild"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_verification_test.go",
+          "TestUngatedChildResultsUseNewestApprovedVerification"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_settlement_test.go",
+          "TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G24",
+      "reads": "the parent architect's review route returns stored reviews or a notice with no reviews. It reads the newest deciding verdict across versions, the standing scope, and the history of approved checks the child must keep. The write leaves open requests for a person's approval unchanged.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalPinsTheChildVersionsWithoutAnAsk"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalLeavesBothPersonsApprovalRequestsOpen"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestTheParentCannotApprovePastAPersonsRequestForChanges"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished"
+        ]
+      ],
       "later": []
     },
     {
@@ -418,7 +500,7 @@
     },
     {
       "id": "C4",
-      "reads": "WrittenArtifactReviewEventPayloadSchema, the producer's own review payload",
+      "reads": "WrittenArtifactReviewEventPayloadSchema, including the review kind and the parent issue key when present",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -433,7 +515,7 @@
     },
     {
       "id": "C5",
-      "reads": "ArtifactReviewEventPayloadSchema, the bus's reading of a review payload",
+      "reads": "ArtifactReviewEventPayloadSchema, which keeps the parent issue key and strips the review kind from the bus projection",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",

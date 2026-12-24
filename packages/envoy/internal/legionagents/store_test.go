@@ -583,29 +583,77 @@ type heldReads struct {
 	key     string
 	mu      sync.Mutex
 	pending int
+	arrived chan<- struct{}
 	release chan struct{}
 }
 
 func (h *heldReads) Get(key string) (natsgo.KeyValueEntry, error) {
 	entry, err := h.KeyValue.Get(key)
+	_ = h.hold(context.Background(), key)
+	return entry, err
+}
+
+func (h *heldReads) Watching(kv jetstream.KeyValue) jetstream.KeyValue {
+	return heldWatchReads{KeyValue: kv, gate: h}
+}
+
+type heldWatchReads struct {
+	jetstream.KeyValue
+	gate *heldReads
+}
+
+func (h heldWatchReads) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	entry, err := h.KeyValue.Get(ctx, key)
+	if waitErr := h.gate.hold(ctx, key); waitErr != nil {
+		return nil, waitErr
+	}
+	return entry, err
+}
+
+func (h *heldReads) hold(ctx context.Context, key string) error {
 	if key != h.key {
-		return entry, err
+		return nil
 	}
 	h.mu.Lock()
 	if h.pending == 0 {
 		h.mu.Unlock()
-		return entry, err
+		return nil
 	}
 	h.pending--
 	if h.pending == 0 {
 		close(h.release)
 	}
 	h.mu.Unlock()
+	if h.arrived != nil {
+		h.arrived <- struct{}{}
+	}
 	select {
 	case <-h.release:
-	case <-time.After(5 * time.Second):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return entry, err
+}
+
+func TestRegistryReadStopsWhenItsCallerCancels(t *testing.T) {
+	r := openRegistry(t)
+	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
+		return &heldReads{KeyValue: kv, key: "session.ses-cancelled", pending: 2, arrived: arrived, release: release}
+	})
+	ctx, cancel := context.WithCancel(ctx(t))
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := r.store.Get(ctx, "ses-cancelled")
+		answered <- err
+	}()
+	testwait.Receive(t, "the registry read to reach the bucket", arrived)
+	cancel()
+	if err := testwait.Receive(t, "the held registry read to answer cancellation", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("registry read returned %v, want context cancellation", err)
+	}
 }
 
 func (r *registry) keys(t *testing.T) []string {

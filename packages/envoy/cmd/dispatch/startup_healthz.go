@@ -88,7 +88,7 @@ type issuers struct {
 type gitHubReads struct {
 	runs              map[githubreads.Read]bool
 	ciReconcileActive func() bool
-	recordCopy *githubreads.Copy
+	recordCopy        *githubreads.Copy
 }
 
 type gitHubReadState string

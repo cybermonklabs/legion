@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
@@ -38,7 +38,7 @@ import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
 import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
@@ -131,6 +131,34 @@ function deferred<T>() {
 }
 function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: never[] } {
   return { node: { kind, id: "node" }, edges: [] };
+}
+
+function answerShape(answer: unknown): string[] {
+  const shape = new Set<string>();
+  const walk = (value: unknown, prefix: readonly string[]) => {
+    const children: [string, unknown][] = Array.isArray(value)
+      ? value.map((item) => ["[]", item])
+      : value !== null && typeof value === "object"
+        ? Object.entries(value)
+        : [];
+    for (const [key, child] of children) {
+      const keys = [...prefix, key];
+      const type = child === null ? "null" : Array.isArray(child) ? "array" : typeof child;
+      shape.add(`${keys.join(".")} ${type}`);
+      walk(child, keys);
+    }
+  };
+  walk(JSON.parse(JSON.stringify(answer)), []);
+  return [...shape].sort();
+}
+
+function mainShape(read: string): string[] {
+  const file = new URL(
+    `../../../envoy/internal/dispatch/api/testdata/main-answer-shapes/${read}.shape.json`,
+    import.meta.url
+  );
+  const entries: { path: string; type: string }[] = JSON.parse(readFileSync(file, "utf8"));
+  return entries.map((entry) => `${entry.path} ${entry.type}`).sort();
 }
 
 type FixtureNode = Pick<GraphNode, "kind" | "id"> & Partial<GraphNode>;
@@ -18200,6 +18228,67 @@ describe("executeDispatchTool", () => {
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
       expect(inboundWords(kinds)).toBe(words);
+    });
+
+    test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
+      const component = (id: string): GraphNode => ({
+        kind: "component",
+        id: `ACME/${id}`,
+        project: "ACME",
+        ref: `dispatch://ACME/component/${id}`,
+        made_by: [],
+        made_at: "2026-11-05T10:00:00Z",
+        changed_by: [],
+        changed_at: "2026-11-06T10:00:00Z",
+        parent: { kind: "component", id: "ACME/app", ref: "dispatch://ACME/component/app" },
+        parent_version: null,
+        state: "live",
+        visibility: "project",
+      });
+      const edge = (
+        direction: "in" | "out",
+        id: string,
+        title: string,
+        dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>
+      ): GraphEdge => ({
+        kind: "depends_on",
+        ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
+        direction,
+        node: component(id),
+        excerpt: { text: title },
+        created_at: "2026-11-07T10:00:00Z",
+        source_seq: null,
+      });
+      const outgoing: GraphReferences = {
+        node: component("web"),
+        edges: [
+          edge("out", "contracts", "Contracts", "build"),
+          edge("out", "docs", "Docs"),
+          edge("out", "server", "Server", "runtime"),
+        ],
+      };
+      const incoming: GraphReferences = {
+        node: component("web"),
+        edges: [edge("in", "cli", "Command line", "runtime")],
+      };
+
+      for (const [answer, read] of [
+        [outgoing, "references-v1-from"],
+        [incoming, "references-v1-to"],
+      ] as const) {
+        expect(answerShape(answer), read).toEqual(
+          [...mainShape(read), "edges.[].dependency_kind string"].sort()
+        );
+      }
+      expect(graphSectionLines(incoming, outgoing)).toEqual([
+        "Node: component dispatch://ACME/component/web · made by nobody recorded at 2026-11-05T10:00:00Z · changed by nobody recorded at 2026-11-06T10:00:00Z · part of dispatch://ACME/component/app",
+        "Referenced by:",
+        "- depends_on (runtime) from component dispatch://ACME/component/cli (Command line · 2026-11-07T10:00:00Z)",
+        "Links:",
+        "- depends_on (build) component dispatch://ACME/component/contracts (Contracts · 2026-11-07T10:00:00Z)",
+        "- depends_on component dispatch://ACME/component/docs (Docs · 2026-11-07T10:00:00Z)",
+        "- depends_on (runtime) component dispatch://ACME/component/server (Server · 2026-11-07T10:00:00Z)",
+      ]);
     });
   });
 

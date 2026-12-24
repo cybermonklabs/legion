@@ -66,7 +66,8 @@ func submitInOrder(t *testing.T, e *engine.Engine, n int, build func(i int) engi
 
 // Three keys get forty tasks each from forty goroutines in a known order, on four workers. On each
 // key no two tasks' runs overlap and the runs follow the order of submission, and no key ever runs
-// on two workers.
+// on two workers. Each task stays in its body until every task the engine started has entered its
+// own, so a second task the engine started on a held key enters before the first one leaves.
 func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 	t.Parallel()
 	const perKey = 40
@@ -85,12 +86,14 @@ func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 		events[key] = append(events[key], event{i, enter})
 	}
 	n := perKey * len(keys)
+	var entered atomic.Uint64
 	wait := submitInOrder(t, e, n, func(i int) engine.Task {
 		key := keys[i%len(keys)]
 		return task(fmt.Sprintf("task %d", i), func(context.Context) error {
 			<-gate
 			record(key, i, true)
-			time.Sleep(2 * time.Millisecond)
+			entered.Add(1)
+			testwait.Eventually(t, "every task the engine started enters its body", func() bool { return entered.Load() == e.Series().Tasks })
 			record(key, i, false)
 			return nil
 		}, key)

@@ -1,0 +1,138 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const rowEndBound = 5 * time.Second
+
+type admitBehindTheFactLock struct {
+	supervise.Store
+	daemon    *store.Store
+	admitting chan struct{}
+}
+
+func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	close(s.admitting)
+	admitted, err := s.daemon.AdmitClaim(ctx, c)
+	if err != nil {
+		return supervise.Claim{}, err
+	}
+	return admitted, s.Store.PutClaim(ctx, admitted)
+}
+
+type endEntered struct {
+	record.Store
+	row     int64
+	entered func(ctx context.Context, tx pgx.Tx)
+}
+
+func (s *endEntered) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if entered := s.entered; entered != nil && id == s.row {
+		s.entered = nil
+		entered(ctx, tx)
+	}
+	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
+}
+
+func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, c supervise.Claim, ahead time.Duration, what string) {
+	t.Helper()
+	ctx := context.Background()
+	var issue, kind string
+	if err := pool.QueryRow(ctx, "select issue, kind from outbox where id = $1", row).Scan(&issue, &kind); err != nil {
+		t.Fatalf("read the issue and kind of the row of %s: %v", what, err)
+	}
+	daemonStore, ok := runner.trees.(*store.Store)
+	if !ok {
+		t.Fatalf("the runner's trees are a %T, want the daemon's store, whose admission takes the fact lock", runner.trees)
+	}
+	sup := runner.supervisor
+	admitting := make(chan struct{})
+	sup.deps.Store = &admitBehindTheFactLock{Store: sup.deps.Store, daemon: daemonStore, admitting: admitting}
+	type created struct {
+		machine *supervise.Machine
+		created bool
+		err     error
+		at      time.Time
+	}
+	creates := make(chan created, 1)
+	var began time.Time
+	ended := &endEntered{Store: runner.records, row: row}
+	runner.records = ended
+	ended.entered = func(ctx context.Context, tx pgx.Tx) {
+		began = time.Now()
+		if _, err := tx.Exec(ctx, fmt.Sprintf("set local idle_in_transaction_session_timeout = %d", rowEndBound.Milliseconds())); err != nil {
+			t.Errorf("bound the end of %s at %s: %v", what, rowEndBound, err)
+			return
+		}
+		go func() {
+			m, made, err := createPinnedForTest(t, sup, context.Background(), c, "")
+			creates <- created{machine: m, created: made, err: err, at: time.Now()}
+		}()
+		bound := testwait.Bounded(t, rowEndBound, time.Second)
+		if !testwait.Holds(bound, 10*time.Millisecond, func() bool {
+			select {
+			case <-admitting:
+				return factLockWaitedOn(pool)
+			default:
+				return false
+			}
+		}) {
+			t.Errorf("within %s of the %s's Create, its Store.AdmitClaim was not waiting on the fact lock the end of %s holds", bound, c.Role, what)
+		}
+	}
+	drainAt(t, runner, ahead, "the attempt that delivers "+what+" and ends its row")
+	took := time.Since(began)
+	if ended.entered != nil {
+		t.Fatalf("the row of %s ran no end that finished it under its lease: the %s's Create came during nothing", what, c.Role)
+	}
+
+	var admitted created
+	select {
+	case admitted = <-creates:
+	case <-time.After(testwait.Bounded(t, rowEndBound, time.Second)):
+		t.Fatalf("the %s's Create had not returned %s after the row of %s ran", c.Role, rowEndBound, what)
+	}
+	left := outboxRowsOfKind(t, pool, issue, record.OutboxKind(kind))
+	failed := ""
+	if left != 0 {
+		if err := pool.QueryRow(ctx, "select last_error from outbox where id = $1", row).Scan(&failed); err != nil {
+			t.Fatalf("read the error of the row of %s: %v", what, err)
+		}
+	}
+	if took > rowEndBound || left != 0 {
+		t.Errorf("the end of %s took %s and left %d %s rows of %s, its attempt failing with %q; the %s's Create returned %s after the end began. "+
+			"Want the row ended once within %s with no SQLSTATE 25P03: an end that reads the claim through the supervisor's lock while it holds the fact lock "+
+			"waits on the Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL ends the end's idle transaction",
+			what, took, left, kind, issue, failed, c.Role, admitted.at.Sub(began), rowEndBound)
+	}
+	if admitted.err != nil || !admitted.created || admitted.machine == nil {
+		t.Errorf("the %s's Create = (created %t, %v), want it to admit the %s's claim", c.Role, admitted.created, admitted.err, c.Role)
+	} else if epoch := admitted.machine.Claim().TreeEpoch; epoch == 0 {
+		t.Errorf("the %s's claim is bound to tree epoch 0, want the open epoch of %s's tree that Store.AdmitClaim binds", c.Role, c.Tree)
+	}
+	if _, found, err := daemonStore.ReadClaim(ctx, c.Token); err != nil || !found {
+		t.Errorf("the daemon's store holds the %s's claim: %t, %v; want the claim Store.AdmitClaim wrote", c.Role, found, err)
+	}
+}
+
+func factLockWaitedOn(pool *store.Pool) bool {
+	if pool.FactGateWaiting() > 0 {
+		return true
+	}
+	var waiting int
+	err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
+		where locktype = 'advisory' and not granted
+		  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting)
+	return err == nil && waiting > 0
+}

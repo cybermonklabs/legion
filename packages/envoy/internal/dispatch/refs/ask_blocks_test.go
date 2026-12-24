@@ -89,7 +89,11 @@ func indexAskPartsAt(t *testing.T, tx pgx.Tx, ask model.Ask, index int) []Target
 	if err != nil {
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
-	indexing, err := PlanAskParts(stored, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, at)
+	held, err := AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		t.Fatalf("read the ask's block: %v", err)
+	}
+	indexing, err := PlanAskParts(stored, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, AskIndexedText(ask, held), at)
 	if err != nil {
 		t.Fatalf("index the parts of ask %s: %v", ask.ID, err)
 	}
@@ -533,7 +537,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the part index of the ask: %v", err)
 	}
-	indexing, err := PlanAskParts(stored, reader, ask, at)
+	indexing, err := PlanAskParts(stored, reader, ask, AskIndexedText(ask, false), at)
 	if err != nil {
 		t.Fatalf("plan the ask's parts: %v", err)
 	}

@@ -1118,6 +1118,8 @@ func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
 	}
 	for _, b := range copiedBuckets {
@@ -1180,7 +1182,8 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 	)
 	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
 		publish = append(publish,

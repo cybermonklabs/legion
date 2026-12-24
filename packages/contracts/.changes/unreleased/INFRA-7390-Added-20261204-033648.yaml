@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents describe the kind of a `depends_on` edge: each component of the
+  architecture tree adds `dependencies`, a list of `{id, kind}` with `kind` build, runtime or null,
+  beside `depends_on`; a graph edge adds `dependency_kind`, build or runtime, on a `depends_on`
+  edge; and `GET /api/v1/references` and `GET /api/v2/references` take the query parameter
+  `dependency_kind`. No field is removed or retyped.
+time: 2026-12-04T03:36:48Z
+custom:
+  Issue: INFRA-7390

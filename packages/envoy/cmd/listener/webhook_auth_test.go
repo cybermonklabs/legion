@@ -54,13 +54,13 @@ func serveWebhookRoutes(t *testing.T, bodyBudget int64, opts ...webhook.HandlerO
 	}
 	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
 	refusals := metrics.New()
-	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), nil, opts...)
+	hooks := webhookRoutes(cfg, refusals.NewCounter(webhookBodyRefusedMetric, "test"), nil, nil, opts...)
 	mux := http.NewServeMux()
 	for _, hook := range hooks {
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
-	openWebhooks(gate, hooks, publisher, nil, nil, nil)
+	openWebhooks(gate, hooks, publisher, nil, nil, nil, nil)
 	server := newHTTPServer(mux, 10*time.Second)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })

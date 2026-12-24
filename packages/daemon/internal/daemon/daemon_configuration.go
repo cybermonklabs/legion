@@ -165,6 +165,7 @@ type plan struct {
 	taskConfirmed           func(context.Context, supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
+	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
 	workerRelease           string
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)

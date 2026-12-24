@@ -29,6 +29,7 @@ const (
 
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
 	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
@@ -53,6 +54,7 @@ const (
 	goingWriteReadAsPost      = "a read sent as a POST, which writes nothing"
 	goingWriteLegionRecord    = "the Legion daemon's record of the issue's workflow, which its session alone writes"
 	goingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
+	goingWritePushDevice      = "a signed-in browser subscribes itself to push notifications, which no agent's command does"
 )
 
 func goingToolsLeftOutNames() string {

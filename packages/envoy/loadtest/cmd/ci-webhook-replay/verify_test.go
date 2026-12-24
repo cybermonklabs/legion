@@ -113,7 +113,7 @@ func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 }
 
 func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
-	const subject = "notifications.github.o.r.ci.check_run.completed"
+	const subject = "envoy.ci.copies.o.r.check_run.completed"
 	envelope := func(source, dedupe, topic string) []byte {
 		return []byte(`{"source":"` + source + `","source_event_id":"guid-1","dedupe_key":"` + dedupe + `","topic":"` + topic + `","payload":"{\"check_run\":{\"id\":42}}"}`)
 	}
@@ -123,10 +123,10 @@ func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 		t.Errorf("the copy reads as %+v", c)
 	}
 	for name, bad := range map[string]copyLine{
-		"another topic":             copyFromMessage(subject, envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run.created"), 7),
+		"another topic":             copyFromMessage(subject, envelope("github", "github-ci.guid-1", "envoy.ci.copies.o.r.check_run.created"), 7),
 		"the normalized dedupe key": copyFromMessage(subject, envelope("github", "github.guid-1", subject), 7),
 		"another source":            copyFromMessage(subject, envelope("dispatch-repair", "github-ci.guid-1", subject), 7),
-		"a short subject":           copyFromMessage("notifications.github.o.r.ci.check_run", envelope("github", "github-ci.guid-1", "notifications.github.o.r.ci.check_run"), 7),
+		"a short subject":           copyFromMessage("envoy.ci.copies.o.r.check_run", envelope("github", "github-ci.guid-1", "envoy.ci.copies.o.r.check_run"), 7),
 		"no envelope":               copyFromMessage(subject, []byte("not json"), 7),
 	} {
 		if bad.Invalid == "" {

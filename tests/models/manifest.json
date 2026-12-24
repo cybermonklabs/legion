@@ -1403,7 +1403,11 @@
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/status_change.go"
       ],
-      "quint": { "main": "dispatch_intake_checks.qnt", "module": "dispatch_intake_ci", "tests": [] },
+      "quint": {
+        "main": "dispatch_intake_checks.qnt",
+        "module": "dispatch_intake_ci",
+        "tests": []
+      },
       "properties": [
         { "name": "everyChangeReaches", "kind": "hold" },
         { "name": "appliedOnce", "kind": "hold" },
@@ -1468,7 +1472,11 @@
         "packages/envoy/cmd/listener/role_keep.go",
         "packages/envoy/cmd/listener/send_role.go"
       ],
-      "quint": { "main": "notice_delivery_checks.qnt", "module": "notice_delivery_ci", "tests": [] },
+      "quint": {
+        "main": "notice_delivery_checks.qnt",
+        "module": "notice_delivery_ci",
+        "tests": []
+      },
       "properties": [
         { "name": "reachesSomeone", "kind": "hold" },
         { "name": "exactlyOnePair", "kind": "hold" },

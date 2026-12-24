@@ -161,9 +161,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
-	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
-		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
-	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	endedHere := current && !lateReview && entry.Ended
 	var lateFailed []string
@@ -201,10 +198,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
-	}
-	deferred := current && len(lateFailed) == 0 && technicalReadOwed(s, t, row)
-	if deferred {
-		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	}
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
@@ -285,9 +278,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
-	}
-	if deferred {
-		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	st.settleAttestations()
 	return st.s, st.effects

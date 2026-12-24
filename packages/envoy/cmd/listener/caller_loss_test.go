@@ -106,7 +106,15 @@ func TestATakeoverWhoseGrantProbeLosesItsConnectionRunsAfterReconnect(t *testing
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	cfg := rig.cfg()
-	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	probeLost := make(chan struct{})
+	noteLoss := sync.OnceFunc(func() { close(probeLost) })
+	cfg.consumerGrant = answeredBy(func(ctx context.Context) (bool, error) {
+		held, err := delivery.holdsConsumerGrant(ctx)
+		if errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err) {
+			noteLoss()
+		}
+		return held, err
+	})
 	if state := readGrantCache(delivery); state != (grantCacheState{}) {
 		t.Fatalf("the fresh session delivery already knows the grant: %+v", state)
 	}
@@ -116,12 +124,9 @@ func TestATakeoverWhoseGrantProbeLosesItsConnectionRunsAfterReconnect(t *testing
 		err := delivery.consumers.ProbeConsumerCalls(rig.ctx)
 		return err, errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err)
 	})
-	guard := heldKeptRoleGuard(t, cfg.roleKeepDrains, role)
 	ended := make(chan error, 1)
-	go func() {
-		defer guard.letGo()
-		ended <- handOverTakenRole(rig.ctx, cfg, role, guard)
-	}()
+	go func() { ended <- handOverTakenRole(rig.ctx, cfg, role) }()
+	testwait.Receive(t, "the takeover's grant probe to lose the connection", probeLost)
 	guardCtx, cancel := context.WithTimeout(rig.ctx, lockLetGoBound)
 	release, taken := cfg.roleKeepDrains.hold(guardCtx, role)
 	cancel()

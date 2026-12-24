@@ -86,6 +86,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+        "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
         "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",

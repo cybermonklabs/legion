@@ -46,13 +46,22 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	t.Setenv("POD_UID", "pod-7")
 	ctx, cancel := context.WithCancel(context.Background())
 	var stdout, stderr syncBuffer
-	exited := make(chan int, 1)
+	exited, ended := make(chan int, 1), make(chan struct{})
 	go func() {
+		defer close(ended)
 		exited <- run(ctx, []string{
 			"legion", "launcher", "--connect", "tcp://" + listener.Addr().String(), "--sandbox", "legion-acme-1",
 			"--roles-dir", rolesDir, "--role", "tester", "--role", "reviewer", "--stop-grace", "2s",
 		}, &stdout, &stderr)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
+			t.Errorf("the launcher had not exited after the test stopped it; stderr: %s", stderr.String())
+		}
+	})
 
 	hellos := map[string]shimwire.LauncherHello{}
 	for range 2 {

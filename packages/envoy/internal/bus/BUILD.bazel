@@ -216,6 +216,7 @@ go_test(
         "life_drop_test.go",
         "listener_names_test.go",
         "listener_state_keys_test.go",
+        "lock_held_reads_test.go",
         "log_url_test.go",
         "loss_at_once_test.go",
         "lost_reply_before_wait_test.go",
