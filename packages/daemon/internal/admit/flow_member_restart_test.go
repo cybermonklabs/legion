@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
@@ -111,6 +113,27 @@ func TestFlowReadmittedMemberClearsItsObligation(t *testing.T) {
 				t.Fatalf("%s leaves: got a pending restart for %s, want none", departing, rmImplementing)
 			}
 		})
+	}
+}
+
+func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
+	t.Parallel()
+	db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	before := issue(t, db, rmReopened)
+	openRootGate(t, db)
+	inTx(t, db, func(tx pgx.Tx) {
+		if err := a.store.PutRankState(t.Context(), tx, testProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: fixedNow}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applyUnsettled(t, db, "flow-proof", "readmitted-tree", intake.ProjectResumed{}, a.engine, a)
+	if got := openMemberFlowRun(t, db, rmReopened); got != 0 {
+		t.Fatalf("reentered member at the repository limit: got run %d, want no run", got)
+	}
+	if got := issue(t, db, rmReopened); got.Generation <= before.Generation || got.Phase != phase.Admitted {
+		t.Fatalf("reentered member: got generation %d in %s, want newer than %d in admitted", got.Generation, got.Phase, before.Generation)
 	}
 }
 
