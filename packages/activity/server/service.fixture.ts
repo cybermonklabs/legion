@@ -122,6 +122,7 @@ export async function startService(directory: string, entry?: ServiceEntry) {
   const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
   const settings = await serviceSettings(directory, store.url);
   const service = await start(settings, entry ?? (await serviceEntry()));
+  await service.ready;
   return {
     settings,
     get: (path: string, signal?: AbortSignal) =>

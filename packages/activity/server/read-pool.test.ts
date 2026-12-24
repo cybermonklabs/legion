@@ -441,6 +441,9 @@ test("the service answers surface reads from read worker processes it starts fro
     ACTIVITY_READ_WORKERS: "1",
   });
   try {
+    await service.ready;
+    const health = await fetch(new URL("/healthz", service.server.url));
+    expect([health.status, await health.json()]).toEqual([200, { state: "ready" }]);
     const summary = await fetch(
       new URL("/api/timeline/summary?scope=all&hours=24", service.server.url),
       { headers }

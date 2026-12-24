@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
-import { createHandler, routeRunner } from "./http";
+import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { createSources } from "./sources";
@@ -11,6 +11,7 @@ import { createReader } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
+import { warmFile } from "./warm";
 import { superviseWriter } from "./writer-process";
 
 const positiveInteger = z.coerce.number().int().positive();
@@ -66,51 +67,67 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       },
     })
   );
-  // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
-  const reads = await startReadPool({
-    size: settings.ACTIVITY_READ_WORKERS,
-    spawn: (receive) =>
-      Bun.spawn({
-        cmd: [process.execPath, entryPath, "--read"],
-        env,
-        serialization: "advanced",
-        stdio: ["ignore", "inherit", "inherit"],
-        ipc: (message) => receive(message),
-      }),
-  });
+  // The service listens at once and says it is warming. Reading the file in order first keeps a
+  // read model on a network disk from answering each request with slow random reads.
+  let progress = 0;
   const assets = serveAssets(web);
-  const fetch = createHandler([main, reads], {
+  const handlerOptions = {
     revision: settings.ACTIVITY_REVISION,
-    asset: (_request, path) => assets(path),
+    asset: (_request: Request, path: string) => assets(path),
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: settings.ACTIVITY_PORT,
+    fetch: warmingHandler({ ...handlerOptions, progress: () => progress }),
   });
-  let server: Bun.Server<undefined>;
-  try {
-    server = Bun.serve({ hostname: "127.0.0.1", port: settings.ACTIVITY_PORT, fetch });
-  } catch (cause) {
-    await reads.close();
-    throw cause;
-  }
-
-  // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event loop.
-  const writer = superviseWriter(
-    {
-      database: dbPath,
-      retryMs: settings.ACTIVITY_REFRESH_SECONDS * 1000,
-      spawn: () =>
+  let reads: Awaited<ReturnType<typeof startReadPool>> | undefined;
+  let writer: Promise<void> | undefined;
+  const ready = (async () => {
+    const started = performance.now();
+    await warmFile(dbPath, (fraction) => {
+      progress = fraction;
+    });
+    if (lifetime.signal.aborted) return;
+    console.log(
+      `Activity read model loaded into memory in ${Math.round(performance.now() - started)} ms`
+    );
+    // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
+    reads = await startReadPool({
+      size: settings.ACTIVITY_READ_WORKERS,
+      spawn: (receive) =>
         Bun.spawn({
-          cmd: [process.execPath, entryPath, "--refresh"],
+          cmd: [process.execPath, entryPath, "--read"],
           env,
+          serialization: "advanced",
           stdio: ["ignore", "inherit", "inherit"],
-          // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
-          ipc: () => undefined,
+          ipc: (message) => receive(message),
         }),
-    },
-    lifetime.signal
-  );
+    });
+    if (lifetime.signal.aborted) return;
+    server.reload({ fetch: createHandler([main, reads], handlerOptions) });
+    // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
+    // loop. Pages it writes stay in the page cache, so a new generation needs no second warm-up.
+    writer = superviseWriter(
+      {
+        database: dbPath,
+        retryMs: settings.ACTIVITY_REFRESH_SECONDS * 1000,
+        spawn: () =>
+          Bun.spawn({
+            cmd: [process.execPath, entryPath, "--refresh"],
+            env,
+            stdio: ["ignore", "inherit", "inherit"],
+            // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
+            ipc: () => undefined,
+          }),
+      },
+      lifetime.signal
+    );
+  })();
   let closing: Promise<void> | undefined;
   async function close() {
     lifetime.abort();
     await server.stop(true);
+    await ready.catch(() => undefined);
     await Promise.all(
       [...children].map((child) => {
         child.kill("SIGKILL");
@@ -118,9 +135,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       })
     );
     await writer;
-    await reads.close();
+    await reads?.close();
   }
-  return { server, stop: () => (closing ??= close()) };
+  return { server, ready, stop: () => (closing ??= close()) };
 }
 
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
@@ -242,13 +259,21 @@ export async function runService(
   } else if (argv[2] === "--surface") {
     await surfaceChild(env, entry.surfaces, argv[3] ?? "");
   } else {
-    const { server, stop } = await start(env, entry);
+    const { server, ready, stop } = await start(env, entry);
     const onSignal = () => {
       void stop();
     };
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
     console.info(`Activity listening at ${server.url}`);
+    ready.then(
+      () => console.info("Activity ready"),
+      async (cause: unknown) => {
+        console.error("Activity could not load its read model.", cause);
+        process.exitCode = 1;
+        await stop();
+      }
+    );
   }
 }
 

@@ -4,6 +4,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { residentBytes } from "./surface-child";
+import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
 const temp = temporaryDirectories("activity-surface-child");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
@@ -73,6 +74,31 @@ test("a main route that kills its child on cancel stops the child when the calle
   }
 }, 20_000);
 
+// Fails if a main route can start a child after the service has begun to stop, because the stop
+// kills only the children it knows of when it begins.
+test("a main route cannot start a surface child once the service stops", async () => {
+  const entry = await serviceEntry();
+  let deps: MainRouteDependencies | undefined;
+  const capture: SurfaceModule = {
+    routes: () => [],
+    mainRoutes(given) {
+      deps = given;
+      return [];
+    },
+  };
+  const service = await startService(temp(), { ...entry, surfaces: [...entry.surfaces, capture] });
+  await service.stop();
+  let child: SurfaceChild | undefined;
+  try {
+    expect(() => {
+      child = deps?.spawnSurface("probe", () => undefined);
+    }).toThrow("The Activity service is stopping.");
+    expect(deps).toBeDefined();
+  } finally {
+    child?.kill("SIGKILL");
+  }
+}, 20_000);
+
 test("the service process exits on SIGTERM and stops the surface child processes it started", async () => {
   const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
   const entry = await serviceEntry();
@@ -89,9 +115,10 @@ test("the service process exits on SIGTERM and stops the surface child processes
   try {
     const lines = service.stdout.getReader();
     let printed = "";
-    while (!printed.includes("Activity listening at ")) {
+    // The service listens at once and serves data once it says it is ready.
+    while (!printed.includes("Activity ready")) {
       const chunk = await lines.read();
-      if (chunk.done) throw new Error("The service stopped before it listened.");
+      if (chunk.done) throw new Error("The service stopped before it was ready.");
       printed += new TextDecoder().decode(chunk.value);
     }
     const url = /Activity listening at (\S+)/.exec(printed)?.[1] ?? "";

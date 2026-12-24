@@ -99,11 +99,50 @@ export function abortedResult(signal: AbortSignal): RouteResult {
     : errorResult(499, "cancelled", "The caller cancelled the request.");
 }
 
-function respond({ status, body }: RouteResult): Response {
+function respond({ status, body }: RouteResult, headers: Record<string, string> = {}): Response {
   return new Response(body, {
     status,
-    headers: { ...jsonHeaders, "Content-Type": "application/json;charset=utf-8" },
+    headers: { ...jsonHeaders, "Content-Type": "application/json;charset=utf-8", ...headers },
   });
+}
+
+/** The readiness path. A probe sends no caller, so it answers before the caller check. */
+export const healthPath = "/healthz";
+const warmingRetrySeconds = 5;
+
+/** Serves while the read model loads: assets and the preview work, data requests wait. */
+export function warmingHandler(options: HandlerOptions & { progress: () => number }) {
+  return async (request: Request): Promise<Response> => {
+    const path = new URL(request.url).pathname;
+    const percent = Math.floor(Math.min(1, Math.max(0, options.progress())) * 100);
+    const retry = { "Retry-After": String(warmingRetrySeconds) };
+    if (path === healthPath)
+      return Response.json(
+        { state: "warming", progress: percent / 100 },
+        { status: 503, headers: { ...jsonHeaders, ...retry } }
+      );
+    const caller = request.headers.get(callerHeader)?.trim();
+    if (!caller || caller.includes(","))
+      return respond(
+        errorResult(401, "identity_required", "Sign in on the private network to use Activity.")
+      );
+    if (request.method === "GET" && path === "/api/preview")
+      return Response.json(
+        { revision: options.revision ?? "unversioned", caller },
+        { headers: jsonHeaders }
+      );
+    if (path.startsWith("/api/"))
+      return respond(
+        errorResult(
+          503,
+          "warming",
+          `Activity is loading its data (${percent}%). Try again in a few seconds.`
+        ),
+        retry
+      );
+    if (request.method === "GET" && options.asset) return options.asset(request, path);
+    return respond(errorResult(404, "not_found", "This request path does not exist."));
+  };
 }
 
 function content(schema: z.ZodType) {
@@ -258,6 +297,8 @@ export function createHandler(
   const document = openApi([preview, ...surfaces].flatMap((runner) => runner.operations));
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
+    if (new URL(request.url).pathname === healthPath)
+      return Response.json({ state: "ready" }, { headers: jsonHeaders });
     const caller = request.headers.get(callerHeader)?.trim();
     if (!caller || caller.includes(",")) {
       return respond(

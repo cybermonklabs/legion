@@ -14,6 +14,33 @@ export function isStaleGeneration(error: Error | null) {
   return error instanceof ActivityReadError && error.code === "stale_generation";
 }
 
+// The service answers 503 "warming" for a short time after it starts. The read stays pending,
+// so the page keeps its loading state, and tries again after the time the server names.
+async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
+  while (true) {
+    const response = await fetch(url, { signal });
+    if (response.status !== 503) return response;
+    const body: unknown = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    const error = errorSchema.safeParse(body);
+    if (!error.success || error.data.error.code !== "warming") return response;
+    const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, seconds * 1000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      },
+      { once: true }
+    );
+    await promise;
+  }
+}
+
 export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
@@ -23,7 +50,7 @@ export async function readActivity<T extends { receipt: Receipt }>(
 ): Promise<T> {
   const params = selectionParams(selection);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await fetch(`${path}?${params}`, { signal });
+  const response = await untilWarm(`${path}?${params}`, signal);
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(body);

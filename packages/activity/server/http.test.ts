@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
-import { createHandler, defineRoute } from "./http";
+import { createHandler, defineRoute, warmingHandler } from "./http";
 import { createReader } from "./sources/store";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
@@ -283,4 +283,41 @@ test("a disconnected HTTP caller cancels the source before the service deadline"
   } finally {
     await server.stop(true);
   }
+});
+
+test("while the read model loads, data requests wait with a reason and readiness says warming", async () => {
+  const handle = warmingHandler({
+    revision: "frozen-build",
+    progress: () => 0.426,
+    asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
+  });
+  const health = await handle(new Request("http://localhost/healthz"));
+  expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
+    503,
+    "5",
+    { state: "warming", progress: 0.42 },
+  ]);
+  const data = await handle(new Request(path, { headers: caller }));
+  expect([data.status, data.headers.get("Retry-After"), await data.json()]).toEqual([
+    503,
+    "5",
+    {
+      error: {
+        code: "warming",
+        message: "Activity is loading its data (42%). Try again in a few seconds.",
+      },
+    },
+  ]);
+  expect((await handle(new Request(path))).status).toBe(401);
+  const preview = await handle(new Request("http://localhost/api/preview", { headers: caller }));
+  expect(await preview.json()).toEqual({
+    revision: "frozen-build",
+    caller: "operator@example.com",
+  });
+  const page = await handle(new Request("http://localhost/timeline", { headers: caller }));
+  expect([page.status, await page.text()]).toEqual([200, "<!doctype html>"]);
+  // Once ready, readiness answers without a caller and data requests reach their routes.
+  const ready = createHandler([]);
+  const answer = await ready(new Request("http://localhost/healthz"));
+  expect([answer.status, await answer.json()]).toEqual([200, { state: "ready" }]);
 });

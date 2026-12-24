@@ -118,3 +118,43 @@ test("leaving a non-Timeline view aborts its in-flight continuation", async () =
     fetch.mockRestore();
   }
 });
+
+test("a read waits while the service warms, then returns the data, and other errors still fail", async () => {
+  const warming = () =>
+    Response.json(
+      {
+        error: {
+          code: "warming",
+          message: "Activity is loading its data (40%). Try again in a few seconds.",
+        },
+      },
+      { status: 503, headers: { "Retry-After": "1" } }
+    );
+  const responses = [warming(), warming(), Response.json(first)];
+  const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
+  const { client, observer } = fixture();
+  try {
+    const started = performance.now();
+    const result = await observer.refetch();
+    expect(result.data?.pages).toEqual([first]);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(1_900);
+    expect(responses).toHaveLength(0);
+  } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+  const unavailable = replaceFetch(async () =>
+    Response.json(
+      { error: { code: "model_unavailable", message: "No data yet." } },
+      { status: 503 }
+    )
+  );
+  const other = fixture();
+  try {
+    const result = await other.observer.refetch();
+    expect(result.error?.message).toBe("No data yet.");
+  } finally {
+    other.client.clear();
+    unavailable.mockRestore();
+  }
+}, 10_000);
