@@ -212,7 +212,7 @@ type CIObservation struct {
 // runs on a pull request's head, through its head branch, which carries that head's ref even
 // where the list is empty (githubCIHeadBranchPullRequest).
 //
-// The rules both mappings apply, in githubCIObservationOf:
+// The rules both mappings apply, in GithubCIParser.observation:
 //
 // A check_suite delivery whose action is requested or rerequested maps to none. GitHub sends it
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
@@ -231,6 +231,17 @@ type CIObservation struct {
 // headers, which it does not, choose nothing here. Each check run maps whatever its App, the merge
 // window's `merge-window` run included.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
+	return GithubCIParser{VerdictAppID: verdictAppID}.Observations(event, body)
+}
+
+// GithubCIParser maps deliveries and logs why it drops a suite.
+// A nil Logger uses the standard logger.
+type GithubCIParser struct {
+	VerdictAppID string
+	Logger       *log.Logger
+}
+
+func (p GithubCIParser) Observations(event string, body map[string]any) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
 		number := githubCIHeadBranchPullRequest(event, body)
@@ -239,7 +250,7 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		}
 		numbers = []string{number}
 	}
-	obs, ok := githubCIObservationOf(event, body, verdictAppID, numbers)
+	obs, ok := p.observation(event, body, numbers)
 	if !ok {
 		return nil
 	}
@@ -258,24 +269,28 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 // (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
 // GithubCIObservations takes, and where it carries nothing recordable.
 func GithubCIUnattributed(event string, body map[string]any, verdictAppID string) (CIObservation, bool) {
+	return GithubCIParser{VerdictAppID: verdictAppID}.Unattributed(event, body)
+}
+
+func (p GithubCIParser) Unattributed(event string, body map[string]any) (CIObservation, bool) {
 	if !githubCIEvent(event) {
 		return CIObservation{}, false
 	}
 	if len(githubCIPullRequests(event, body)) > 0 || githubCIHeadBranchPullRequest(event, body) != "" {
 		return CIObservation{}, false
 	}
-	return githubCIObservationOf(event, body, verdictAppID, nil)
+	return p.observation(event, body, nil)
 }
 
-func githubCIObservationOf(event string, body map[string]any, verdictAppID string, numbers []string) (CIObservation, bool) {
+func (p GithubCIParser) observation(event string, body map[string]any, numbers []string) (CIObservation, bool) {
 	owner, repo := githubRepo(body)
 	object := mapValue(body[event])
 	obs, ok := GithubCIObservation(event, object, owner, repo, "")
 	if !ok {
 		return CIObservation{}, false
 	}
-	if VerdictAppsOwnSuite(obs, verdictAppID) {
-		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+	if VerdictAppsOwnSuite(obs, p.VerdictAppID) {
+		p.logger().Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
 			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
 		return CIObservation{}, false
 	}
@@ -285,12 +300,19 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID strin
 			return CIObservation{}, false
 		}
 		if !GithubSuiteCanHold(obs.AppID) {
-			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+			p.logger().Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
 				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
 			return CIObservation{}, false
 		}
 	}
 	return obs, true
+}
+
+func (p GithubCIParser) logger() *log.Logger {
+	if p.Logger != nil {
+		return p.Logger
+	}
+	return log.Default()
 }
 
 // VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,

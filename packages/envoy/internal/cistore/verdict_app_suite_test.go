@@ -77,10 +77,6 @@ func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListen
 	t := d.t
 	t.Helper()
 	logged := &logtest.Buffer{}
-	previous, flags := log.Writer(), log.Flags()
-	log.SetOutput(logged)
-	log.SetFlags(0)
-	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	store := openListener(t, d.client.Conn, cistore.WithClock(d.fake))
 	loop, endLoop := context.WithCancel(t.Context())
 	t.Cleanup(endLoop)
@@ -99,7 +95,8 @@ func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListen
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store,
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCIVerdictLogger(log.New(logged, "", 0)))
 	deliveries := 0
 	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, logged: logged, handler: func(event, body string) {
 		t.Helper()
@@ -172,6 +169,7 @@ func (l *verdictListener) recorded(id int, status, app string) {
 
 // If this test fails because it is brittle, delete it.
 func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.recorded(820, "queued", "")
 	l.suite(900, "completed", "completed", "success", actionsApp)
@@ -259,8 +257,10 @@ func (l *verdictListener) decode(msg *nats.Msg) cistore.Summary {
 
 // If this test fails because it is brittle, delete it.
 func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"requested", "rerequested", "completed"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			l := newVerdictListener(t)
 			l.suite(800, action, "queued", "", verdictApp)
 			if want := fmt.Sprintf("ci: left out the verdict App's own check suite suite=800 app_id=%d action=%s repo=acme/widgets sha=%s pr=42", verdictApp, action, verdictHead); !strings.Contains(l.logged.String(), want) {
@@ -278,6 +278,7 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
 	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
@@ -297,6 +298,7 @@ func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.recorded(810, "queued", fmt.Sprint(actionsApp))
 	l.suite(811, "requested", "queued", "", otherApp)
@@ -314,6 +316,7 @@ func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T) {
+	t.Parallel()
 	d := newVerdictDeployment(t)
 	before := verdictListenerOn(d, "")
 	before.recorded(800, "queued", fmt.Sprint(verdictApp))
@@ -322,6 +325,9 @@ func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T
 	after.suite(800, "completed", "completed", "success", verdictApp)
 	if !strings.Contains(after.logged.String(), "ci: left out the verdict App's own check suite suite=800") {
 		t.Fatalf("the listener with the setting logged\n%s\nwant the verdict App's completed suite left out", after.logged.String())
+	}
+	if strings.Contains(before.logged.String(), "ci: left out the verdict App's own check suite suite=800") {
+		t.Fatalf("the listener without the setting got the other handler's log:\n%s", before.logged.String())
 	}
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
@@ -332,6 +338,7 @@ func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T
 }
 
 func TestAnotherAppsSuiteRecordedBeforeTheSettingStillHoldsTheHead(t *testing.T) {
+	t.Parallel()
 	d := newVerdictDeployment(t)
 	before := verdictListenerOn(d, "")
 	before.recorded(810, "queued", fmt.Sprint(actionsApp))

@@ -86,6 +86,7 @@ const githubResponseWriteReserve = 500 * time.Millisecond
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
+	ciParser := contracts.GithubCIParser{VerdictAppID: verdictAppID, Logger: options.ciLogger}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -167,7 +168,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(line)
 		}
 		notes, _ := ci.(ciSuiteNotes)
-		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+		if obs := ciParser.Observations(event, payload); len(obs) > 0 {
 			recorded := 0
 			for _, o := range obs {
 				if o.CheckName == "" {
@@ -179,7 +180,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					recorded++
 					continue
 				}
-				if !githubVerdictKept(o, verdictAppID) {
+				if !githubVerdictKept(options.ciLogger, o, verdictAppID) {
 					if notes != nil {
 						if err := notes.NoteDroppedRun(answer, o); err != nil && !errors.Is(err, bus.ErrRefused) {
 							failures.deliveryFailed(w, "github dropped CI run note", err, failedOn{delivery: delivery, event: event})
@@ -252,13 +253,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if job, ok := contracts.GithubJobAttempt(event, payload); ok && heldFailed("github CI job attempt", notes.NoteJobAttempt(answer, job)) {
 				return
 			}
-			if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && o.CheckName != "" &&
-				!githubVerdictKept(o, verdictAppID) && heldFailed("github dropped CI run note", notes.NoteDroppedRun(answer, o)) {
+			if o, ok := ciParser.Unattributed(event, payload); ok && o.CheckName != "" &&
+				!githubVerdictKept(options.ciLogger, o, verdictAppID) && heldFailed("github dropped CI run note", notes.NoteDroppedRun(answer, o)) {
 				return
 			}
 		}
 		heldRecords := 0
-		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
+		if o, ok := ciParser.Unattributed(event, payload); ok && (o.CheckName == "" || githubVerdictKept(options.ciLogger, o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
 				recorded := o
@@ -356,16 +357,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 	}
 }
 
-func githubVerdictKept(o contracts.CIObservation, verdictAppID string) bool {
+func githubVerdictKept(logger *log.Logger, o contracts.CIObservation, verdictAppID string) bool {
 	switch contracts.ReviewerVerdictDecision(o.CheckName, o.AppID, verdictAppID) {
 	case contracts.VerdictNoVerdictApp:
-		log.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
+		logger.Printf("WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured check=%q app_id=%q pr=%s", o.CheckName, o.AppID, o.Number)
 		return false
 	case contracts.VerdictUntrusted:
-		log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
+		logger.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
 		return false
 	case contracts.VerdictAppsOwnRun:
-		log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
+		logger.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 		return false
 	}
 	return true

@@ -28,6 +28,7 @@ type githubOptions struct {
 	statusApp  string
 	mergeState MergeStateObserver
 	bodies     bool
+	ciLogger   *log.Logger
 }
 
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
@@ -37,10 +38,18 @@ func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	}
 }
 
+// WithCIVerdictLogger sets the logger for the handler's CI verdict decisions.
+func WithCIVerdictLogger(logger *log.Logger) GitHubOption {
+	return func(o *githubOptions) { o.ciLogger = logger }
+}
+
 func githubHandlerOptions(opts []GitHubOption) githubOptions {
 	var o githubOptions
 	for _, opt := range opts {
 		opt(&o)
+	}
+	if o.ciLogger == nil {
+		o.ciLogger = log.Default()
 	}
 	return o
 }
