@@ -18,7 +18,6 @@ function memberAlias(value, member) {
   return `${value === computedBun ? "bun" : value}.${member ?? "unknown"}`;
 }
 
-
 function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
@@ -63,7 +62,9 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const simple = (node) =>
     node && (ts.isIdentifier(node) || ts.isStringLiteral(node)) ? node.text : null;
   const literalText = (node) =>
-    node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
+    node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+      ? node.text
+      : null;
   const propertyAccess = (node) =>
     ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
   const memberName = (node) =>
@@ -92,12 +93,22 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (module === "bun") return "bun";
     if (ts.isIdentifier(expr)) {
       const name = symbol(expr);
-      return name ? aliases.get(name) : expr.text === "Bun" ? "bun" : globals.has(expr.text) ? expr.text : undefined;
+      return name
+        ? aliases.get(name)
+        : expr.text === "Bun"
+          ? "bun"
+          : globals.has(expr.text)
+            ? expr.text
+            : undefined;
     }
     if (propertyAccess(expr)) {
       const receiver = ts.skipOuterExpressions(expr.expression);
       const member = memberName(expr);
-      if (ts.isIdentifier(receiver) && !symbol(receiver)?.declarations?.length && globalObjects.has(receiver.text))
+      if (
+        ts.isIdentifier(receiver) &&
+        !symbol(receiver)?.declarations?.length &&
+        globalObjects.has(receiver.text)
+      )
         return member === "Bun" ? "bun" : member === null ? computedBun : undefined;
       const left = callee(expr.expression);
       return left ? memberAlias(left, member) : undefined;
@@ -160,7 +171,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         if (bindings && ts.isNamedImports(bindings)) {
           for (const item of bindings.elements)
             if (!item.isTypeOnly)
-              aliases.set(symbol(item.name), memberAlias("*", simple(item.propertyName ?? item.name)));
+              aliases.set(
+                symbol(item.name),
+                memberAlias("*", simple(item.propertyName ?? item.name))
+              );
         }
       }
       if (name && Object.hasOwn(wrappers, name) && !node.importClause?.isTypeOnly) {
@@ -203,8 +217,14 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return true;
     }
     const root = value.split(".")[0];
-    if (root !== "*" && root !== "unknown" && root !== "bun" && root !== computedBun &&
-        !roots.has(root) && !mockRoots.has(root))
+    if (
+      root !== "*" &&
+      root !== "unknown" &&
+      root !== "bun" &&
+      root !== computedBun &&
+      !roots.has(root) &&
+      !mockRoots.has(root)
+    )
       return false;
     if (root === "bun" && value !== "bun" && !loaderApi(value)) return false;
     if (!ts.isObjectBindingPattern(name)) {
@@ -337,7 +357,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       }
       const inner = new Map(scope);
       for (const [position, parameter] of helper.parameters.entries()) {
-        if (!ts.isIdentifier(parameter.name) || written.has(symbol(parameter.name))) return undefined;
+        if (!ts.isIdentifier(parameter.name) || written.has(symbol(parameter.name)))
+          return undefined;
         let bound = parameter.dotDotDotToken ? args.slice(position) : args[position];
         if (bound === undefined && parameter.initializer)
           bound = value(parameter.initializer, inner);
@@ -457,44 +478,90 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   }
 
   function inertValue(node) {
-    return !!node && (literalText(node) !== null || ts.isNumericLiteral(node) ||
-      node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||
-      node.kind === ts.SyntaxKind.NullKeyword || ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
-      (ts.isObjectLiteralExpression(node) && node.properties.every(
-        (prop) => ts.isPropertyAssignment(prop) && simple(prop.name) !== null && inertValue(prop.initializer)
-      )));
+    return (
+      !!node &&
+      (literalText(node) !== null ||
+        ts.isNumericLiteral(node) ||
+        node.kind === ts.SyntaxKind.TrueKeyword ||
+        node.kind === ts.SyntaxKind.FalseKeyword ||
+        node.kind === ts.SyntaxKind.NullKeyword ||
+        ts.isArrowFunction(node) ||
+        ts.isFunctionExpression(node) ||
+        (ts.isObjectLiteralExpression(node) &&
+          node.properties.every(
+            (prop) =>
+              ts.isPropertyAssignment(prop) &&
+              simple(prop.name) !== null &&
+              inertValue(prop.initializer)
+          )))
+    );
   }
   function objectPluginModules(node) {
     const [options] = node.arguments;
     if (node.arguments.length !== 1 || !ts.isObjectLiteralExpression(options)) return;
     const setups = options.properties.filter((prop) => simple(prop.name) === "setup");
-    if (setups.length !== 1 || options.properties.some((prop) => prop !== setups[0] &&
-        !(ts.isPropertyAssignment(prop) && simple(prop.name) === "name" && literalText(prop.initializer) !== null)))
+    if (
+      setups.length !== 1 ||
+      options.properties.some(
+        (prop) =>
+          prop !== setups[0] &&
+          !(
+            ts.isPropertyAssignment(prop) &&
+            simple(prop.name) === "name" &&
+            literalText(prop.initializer) !== null
+          )
+      )
+    )
       return;
     const setup = setups[0];
     if (!ts.isMethodDeclaration(setup) || !setup.body) return;
     if (!setup.parameters.length && !setup.body.statements.length) return [];
-    if (setup.parameters.length !== 1 ||
-        !ts.isIdentifier(setup.parameters[0].name) || setup.parameters[0].initializer || setup.parameters[0].dotDotDotToken)
+    if (
+      setup.parameters.length !== 1 ||
+      !ts.isIdentifier(setup.parameters[0].name) ||
+      setup.parameters[0].initializer ||
+      setup.parameters[0].dotDotDotToken
+    )
       return;
     const builder = symbol(setup.parameters[0].name);
     if (!builder) return;
     const modules = [];
     for (const statement of setup.body.statements) {
-      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return;
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression))
+        return;
       const { expression, arguments: args } = statement.expression;
-      if (args.length !== 2 || !propertyAccess(expression) || memberName(expression) !== "module" ||
-          !ts.isIdentifier(expression.expression) || symbol(expression.expression) !== builder)
+      if (
+        args.length !== 2 ||
+        !propertyAccess(expression) ||
+        memberName(expression) !== "module" ||
+        !ts.isIdentifier(expression.expression) ||
+        symbol(expression.expression) !== builder
+      )
         return;
       const name = literalText(args[0]);
-      if (name === null || name.startsWith(".") || name === "bun" ||
-          !/^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
-          !ts.isArrowFunction(args[1]) || args[1].parameters.length || args[1].modifiers?.length)
+      if (
+        name === null ||
+        name.startsWith(".") ||
+        name === "bun" ||
+        !/^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
+        !ts.isArrowFunction(args[1]) ||
+        args[1].parameters.length ||
+        args[1].modifiers?.length
+      )
         return;
       const body = ts.skipOuterExpressions(args[1].body);
-      if (!ts.isObjectLiteralExpression(body) || !inertValue(body) || body.properties.length !== 2 ||
-          !body.properties.some((prop) => simple(prop.name) === "loader" && literalText(prop.initializer) === "object") ||
-          !body.properties.some((prop) => simple(prop.name) === "exports" && ts.isObjectLiteralExpression(prop.initializer)))
+      if (
+        !ts.isObjectLiteralExpression(body) ||
+        !inertValue(body) ||
+        body.properties.length !== 2 ||
+        !body.properties.some(
+          (prop) => simple(prop.name) === "loader" && literalText(prop.initializer) === "object"
+        ) ||
+        !body.properties.some(
+          (prop) =>
+            simple(prop.name) === "exports" && ts.isObjectLiteralExpression(prop.initializer)
+        )
+      )
         return;
       modules.push(name);
     }
@@ -812,17 +879,28 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return member !== null && member !== "plugin" && member !== "jest";
     }
     const target = use.expression;
-    if (!propertyAccess(target) || memberName(target) !== "apply" || use.arguments[1] !== receiver ||
-        !ts.isIdentifier(target.expression) || target.expression.text !== "Reflect" || symbol(target.expression))
+    if (
+      !propertyAccess(target) ||
+      memberName(target) !== "apply" ||
+      use.arguments[1] !== receiver ||
+      !ts.isIdentifier(target.expression) ||
+      target.expression.text !== "Reflect" ||
+      symbol(target.expression)
+    )
       return false;
     const fn = use.arguments[0];
-    return !(ts.isIdentifier(fn) && written.has(symbol(fn))) &&
-      ["bun.spawn", "bun.spawnSync"].includes(callee(fn));
+    return (
+      !(ts.isIdentifier(fn) && written.has(symbol(fn))) &&
+      ["bun.spawn", "bun.spawnSync"].includes(callee(fn))
+    );
   }
 
   const valueOrdinals = new Map();
   function valueUses(node) {
-    if (propertyAccess(node) && (memberName(node) === null || ["module", "mock", "plugin"].includes(memberName(node)))) {
+    if (
+      propertyAccess(node) &&
+      (memberName(node) === null || ["module", "mock", "plugin"].includes(memberName(node)))
+    ) {
       const api = callee(node);
       const outer = outerUse(node);
       const called = ts.isCallExpression(outer.parent) && outer.parent.expression === outer;
@@ -835,19 +913,36 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       (ts.isShorthandPropertyAssignment(node.parent) ||
         (ts.isExpressionNode(node) &&
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
-    const binding = reference ? callee(node)
-      : propertyAccess(node) && memberName(node) === "Bun" && callee(node) === "bun" ? "bun" : undefined;
-    if (mockApis.has(binding) || mockRoots.has(binding) || loaderApi(binding) || binding === "bun") {
+    const binding = reference
+      ? callee(node)
+      : propertyAccess(node) && memberName(node) === "Bun" && callee(node) === "bun"
+        ? "bun"
+        : undefined;
+    if (
+      mockApis.has(binding) ||
+      mockRoots.has(binding) ||
+      loaderApi(binding) ||
+      binding === "bun"
+    ) {
       const outer = outerUse(node);
       const use = outer.parent;
       const called = ts.isCallExpression(use) && use.expression === outer;
       const readMember = propertyAccess(use) && use.expression === outer;
       const aliased = ts.isVariableDeclaration(use) && use.initializer === outer;
-      if ((loaderApi(binding) && !called) ||
-          (binding === "bun" && !readMember && !aliased && !ts.isTypeOfExpression(use) && !safeBunReceiver(use, outer)))
+      if (
+        (loaderApi(binding) && !called) ||
+        (binding === "bun" &&
+          !readMember &&
+          !aliased &&
+          !ts.isTypeOfExpression(use) &&
+          !safeBunReceiver(use, outer))
+      )
         transformsModules = true;
-      if ((mockApis.has(binding) || mockRoots.has(binding)) && !called &&
-          !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
+      if (
+        (mockApis.has(binding) || mockRoots.has(binding)) &&
+        !called &&
+        !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use)))
+      )
         mocks.push(null);
     }
     if (binding) {
@@ -863,13 +958,18 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       }
       const api = callee(chain);
       const root = api?.split(".")[0];
-      const registration = api === "*" || (binding === "*" && members[0] === null) ||
-        (roots.has(root) && (root !== "jest" || api === "jest" || api.startsWith("jest.setTimeout")));
+      const registration =
+        api === "*" ||
+        (binding === "*" && members[0] === null) ||
+        (roots.has(root) &&
+          (root !== "jest" || api === "jest" || api.startsWith("jest.setTimeout")));
       const parent = chain.parent;
       const called = ts.isCallExpression(parent) && parent.expression === chain;
       const allowed =
         (called &&
-          !members.some((part) => part === null || part === "apply" || part === "call" || part === "bind")) ||
+          !members.some(
+            (part) => part === null || part === "apply" || part === "call" || part === "bind"
+          )) ||
         (ts.isVariableDeclaration(parent) && parent.initializer === chain) ||
         ts.isTypeOfExpression(parent) ||
         (chain !== node && ts.isAssignmentTarget(chain));
