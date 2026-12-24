@@ -1520,6 +1520,9 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // a related-item check - and each is read with the fill done, still labelling, and behind a lock
 // that ends the read with 55P03. That last one records the fill done first, so the false it
 // answers is the failed read's and not the row's.
+//
+// The last caller opens its transaction at a cut but passes the read a present-time context: the
+// end of the savepoint must follow the transaction it ran in, not that context.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})

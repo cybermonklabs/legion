@@ -4,8 +4,8 @@
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
-// net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
+// net/http), the pattern (a literal or a constant, through go/types), the handler, the scopes,
+// the versions, the test-hook and INFRA-979 marks, and the query and
 // body types. The routes the server mounts with its test hooks in, which of them register keys,
 // and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
 // (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
