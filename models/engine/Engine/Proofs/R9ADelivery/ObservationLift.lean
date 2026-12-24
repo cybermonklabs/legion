@@ -98,7 +98,7 @@ theorem cutoverTerminalExitDischargesEarlierDelivery {rules : Rules} (r : Runner
     {n m epoch : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
     (after : n ≤ m) (exit : CutoverTerminalExit r m key epoch res) : DeliveryOutcome r b n key duty := by
   obtain ⟨row, found, _, stopped | closed⟩ := exit.2.1
-  refine Or.inr ⟨m + 1, by omega, Or.inr (Or.inl ⟨row, found, ?_⟩)⟩
+  all_goals refine Or.inr ⟨m + 1, by omega, Or.inr (Or.inl ⟨row, found, ?_⟩)⟩
   · obtain ⟨_, stop, exactKey, _, saved, _⟩ := stopped
     exact Or.inr (Or.inl ⟨stop, saved, exactKey⟩)
   · exact Or.inl closed.2.1
@@ -110,7 +110,7 @@ theorem installedNativeSettlementGivesDeliveryOrResponsibility {rules : Rules} (
     {n installed generation : Nat} {key : EscalationKey} {duty : DutyId}
     {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
     (observed : n ≤ installed) (clock : DutyClock (r.state n) duty = some (debt.since, debt.deadline))
-    (settled : InstalledNativeDutySettlement r b installed key duty generation res) :
+    (settled : InstalledNativeDutySettlement r b installed key duty generation res debt) :
     DeliveryOutcome r b n key duty ∨ DutyModeDisposition r n key duty ∨
     ∃ next ≥ installed,
       (∃ attempt, ActiveDeliveryReader (r.state next) key attempt ∧ DepartedDutyAt r b installed next key duty attempt) ∨
