@@ -7,7 +7,7 @@ kind_kubeconfig=
 kind_node=
 kind_node_image=
 
-kind_busybox=ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+kind_busybox=docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 kind_release_url=https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
 kind_release_sha256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
 
@@ -23,7 +23,7 @@ kind_sandbox_install_kind() {
   echo "$kind_release_sha256  $1/kind" | sha256sum -c -
   chmod +x "$1/kind"
   kind_bin=$1/kind
-  kind_node_image=ghcr.io/cybermonklabs/legion/ci@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  kind_node_image=docker.io/kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 }
 
 kind_sandbox_create() {

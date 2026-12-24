@@ -22,8 +22,8 @@ In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daem
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
-It needs git, go, python3, psql, curl and Docker.
-It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.
+It needs git, go, python3, psql, curl, Bazel and Docker.
+It builds and loads the Bazel PostgreSQL fixture and starts it with a 1 GiB `/dev/shm`.
 It names that server in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
 The tests' `testnats` starts NATS containers of its own, as under Bazel, unless `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server.

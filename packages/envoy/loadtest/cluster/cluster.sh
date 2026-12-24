@@ -5,7 +5,8 @@
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
-#                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
+#                 --pg-image REPO@sha256:DIGEST --production-repo OWNER/REPO
+#                 [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
@@ -397,7 +398,7 @@ ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+PG_IMAGE_REPO=ghcr.io/cybermonklabs/legion/ci
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
@@ -591,7 +592,7 @@ positional() {
 
 
 registry_digest() {
-  local registry=$1 repo=$2 ref=$3 url headers first realm="" service="" token
+  local registry=$1 repo=$2 ref=$3 output=${4:-digest} url headers first realm="" service="" token=""
   url="https://$registry/v2/$repo/manifests/$ref"
   headers=$(curl -sSI --max-time 30 -H "Accept: $MANIFEST_TYPES" "$url" | tr -d '\r') || return 1
   first=${headers%%$'\n'*}
@@ -607,6 +608,14 @@ registry_digest() {
     first=${headers%%$'\n'*}
   fi
   [[ $first =~ ^HTTP/[0-9.]+\ 200 ]] || return 1
+  if [ "$output" = manifest ]; then
+    if [ -n "$token" ]; then
+      printf 'Authorization: Bearer %s' "$token" | curl -fsS --max-time 30 -H @- -H "Accept: $MANIFEST_TYPES" "$url"
+    else
+      curl -fsS --max-time 30 -H "Accept: $MANIFEST_TYPES" "$url"
+    fi
+    return
+  fi
   sed -n 's/^docker-content-digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\).*$/\1/Ip' <<<"$headers" | grep -m1 .
 }
 
@@ -631,6 +640,25 @@ resolve_image() {
   fi
   printf '%s/%s@%s\n' "$registry" "$repo" "$got"
 }
+
+verified_postgres_image() (
+  local image=$1 digest=${1#"$PG_IMAGE_REPO"@} manifest got
+  [[ $image == "$PG_IMAGE_REPO"@* && $digest =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    die "up: --pg-image must be a digest from the PostgreSQL publisher ($PG_IMAGE_REPO@sha256:<64 hex digits>)"
+  manifest=$(mktemp)
+  trap 'rm -f -- "$manifest"' EXIT
+  registry_digest "${PG_IMAGE_REPO%%/*}" "${PG_IMAGE_REPO#*/}" "$digest" manifest >"$manifest" ||
+    die "up: $image does not resolve to a published image index"
+  got=$(sha256sum <"$manifest")
+  [ "sha256:${got%% *}" = "$digest" ] || die "up: $image returned manifest bytes of a different digest"
+  jq -e '.annotations["org.opencontainers.image.title"] == "legion-postgres-fixture"' "$manifest" >/dev/null ||
+    die "up: $image is not the PostgreSQL fixture index"
+  gh attestation verify "oci://$image" --repo "$LEGION_REPO" \
+    --cert-identity "https://github.com/$LEGION_REPO/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+    --source-ref refs/heads/main --deny-self-hosted-runners >&2 ||
+    die "up: $image does not carry the PostgreSQL publisher's main-branch attestation"
+  printf '%s\n' "$image"
+)
 
 image_for_commit() {
   local commit=$1 image c i
@@ -3511,7 +3539,7 @@ down_run() {
 
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit pg-major pg-image production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3562,8 +3590,10 @@ up_run() {
   case $major in
     18) ;;
     "") die "up: --pg-major is required: 18, production's Postgres major" ;;
-    *) die "up: --pg-major '$major' is not 18, the only major with a pinned pgvector-textsearch image" ;;
+    *) die "up: --pg-major '$major' is not 18, the only major the published PostgreSQL fixture provides" ;;
   esac
+  local pg_image
+  pg_image=$(verified_postgres_image "${OPT[pg-image]:-}") || exit 1
   [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
   valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
   HOLDER_POD=$(hostname)
@@ -3639,7 +3669,7 @@ up_run() {
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
     --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
-    --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
+    --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
@@ -3950,7 +3980,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major pg-image production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in

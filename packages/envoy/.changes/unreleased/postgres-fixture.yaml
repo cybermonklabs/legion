@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The local and acceptance databases use the Bazel PostgreSQL 18 fixture with pgvector and pg_textsearch. The Kubernetes load test takes the published fixture digest as `--pg-image` and verifies its release attestation before it creates the copy.
+time: 2026-12-24T14:16:45Z
+custom:
+  Issue: INFRA-6469

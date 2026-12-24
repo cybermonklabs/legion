@@ -371,10 +371,12 @@ its stack's database before every row by default. A worker finds its stack by
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
 
-A stack's PostgreSQL comes from one of two variables. On a machine with Docker and no PostgreSQL binaries,
-`DISPATCH_E2E_PG_IMAGE` names the image digest to run. `DISPATCH_E2E_PG_BIN` names a directory containing
-`initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
-stack refuses to start when neither variable is set.
+A stack's PostgreSQL comes from one of two variables.
+On Linux with Docker, run `bazel run //bazel/images/postgres:postgres_built_load` from the repository root and set `DISPATCH_E2E_PG_IMAGE=legion-built/bazel/images/postgres:postgres`.
+The harness only uses a loaded image and does not pull one.
+`DISPATCH_E2E_PG_BIN` names a directory containing `initdb` and `pg_ctl`.
+The sealed browser targets use the binaries Bazel declares.
+A run of more than one stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no

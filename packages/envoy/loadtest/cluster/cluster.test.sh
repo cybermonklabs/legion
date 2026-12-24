@@ -609,6 +609,9 @@ printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
   *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
   *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
+  attestation\ verify\ oci://ghcr.io/cybermonklabs/legion/ci@sha256:*)
+    [ "${FAKE_PG_ATTESTATION_FAIL:-}" != 1 ]
+    ;;
   *)
     echo "fake gh: unexpected call: $*" >&2
     exit 1
@@ -634,6 +637,13 @@ case $url in
     done
     slug=${url#*/artifacts/}
     cp "$FAKE_DIR/parts/${slug%%/versions/*}" "$out" || exit 22
+    ;;
+  https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/sha256:*)
+    if [ "$1" = -fsS ]; then
+      cat "${FAKE_PG_INDEX:-$FAKE_DIR/postgres-index.json}"
+    else
+      printf 'HTTP/2 200 \r\ndocker-content-digest: %s\r\n\r\n' "${url##*/}"
+    fi
     ;;
   */manifests/*)
     ref=${url##*/manifests/}
@@ -1144,7 +1154,11 @@ logged_steps() {
   printf '%s\n' "${names[*]}"
 }
 
-up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+printf '%s\n' '{"annotations":{"org.opencontainers.image.title":"legion-postgres-fixture"}}' >"$fake/postgres-index.json"
+pg_sum=$(sha256sum <"$fake/postgres-index.json")
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:${pg_sum%% *}
+up_common_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
+up_args=("${up_common_args[@]}" --pg-image "$pg_image")
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 
 pod_sessions() {
@@ -1322,6 +1336,23 @@ all_gone() {
 
 part_refusals() {
 reset_fake
+run_cluster up "${up_common_args[@]}" --dispatch-commit "$commit_ok" --pg-image ghcr.io/cybermonklabs/legion/ci:postgres-fixture
+((RC != 0)) && no_create || fail "up admitted a tag where it needs the PostgreSQL publisher's digest"
+grep -qF 'must be a digest' "$tmp/out" || fail "up did not diagnose the PostgreSQL tag"
+
+printf '%s\n' '{"annotations":{"org.opencontainers.image.title":"nats-hub"}}' >"$fake/other-index.json"
+other_sum=$(sha256sum <"$fake/other-index.json")
+FAKE_PG_INDEX=$fake/other-index.json run_cluster up "${up_common_args[@]}" --dispatch-commit "$commit_ok" \
+  --pg-image "ghcr.io/cybermonklabs/legion/ci@sha256:${other_sum%% *}"
+((RC != 0)) && no_create || fail "up admitted an index that is not the PostgreSQL fixture"
+grep -qF 'is not the PostgreSQL fixture index' "$tmp/out" || fail "up did not diagnose the wrong index"
+
+FAKE_PG_ATTESTATION_FAIL=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) && no_create || fail "up admitted a digest without a valid publisher attestation"
+grep -qF 'does not carry the PostgreSQL publisher' "$tmp/out" || fail "up did not diagnose the missing attestation"
+pass "up refuses a PostgreSQL tag, a different image and an unverified digest before creating anything"
+
+reset_fake
 FAKE_BT_NO_PERSON=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --browsertype-commit "$commit_bt"
 ((RC != 0)) || fail "up accepted a browsertype with no -person"
 grep -qF -- "has no -person flag" "$tmp/out" || fail "up's refusal of a browsertype without -person does not say so: $(tail -3 "$tmp/out")"
@@ -1358,6 +1389,8 @@ for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
 done
 [ "$(stat -c %a "$run_dir/state.json")" = 600 ] || fail "state.json is not mode 600"
+[ "$(jq -r '.images.postgres' "$run_dir/state.json")" = "$pg_image" ] &&
+  grep -qF "image: $pg_image" "$fake/applied.yaml" || fail "up did not install the verified PostgreSQL digest"
 pg_password=$(jq -r .secrets.pg_password "$run_dir/state.json")
 checker=$(jq -c .stored_order "$run_dir/state.json")
 
