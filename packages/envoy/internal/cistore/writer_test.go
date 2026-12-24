@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -270,7 +271,9 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -288,10 +291,28 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 		carriage, err := writer.CarriesHead(owner, repo, number, sha)
 		answered <- answer{carriage, err, time.Since(began)}
 	}()
-	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
+	testwait.Until(t, "CarriesHead to send its read of the record to the stream's leader", func() (int, bool) {
+		sent := leader.Sent()
+		return sent, sent > 0
+	})
+	want := []time.Time{start.Add(cistore.RecordWait)}
+	if armed := fake.Armed(); !slices.Equal(armed, want) {
+		t.Fatalf("CarriesHead armed %v on the writer's clock over its unanswered read, want %v, its RecordWait alone", armed, want)
+	}
+	fake.Advance(cistore.RecordWait - time.Nanosecond)
+	select {
+	case got := <-answered:
+		t.Fatalf("CarriesHead answered %+v (%v) %s past its start, before its RecordWait", got.carriage, got.err, cistore.RecordWait-time.Nanosecond)
+	default:
+	}
+	if armed := fake.Armed(); !slices.Equal(armed, want) {
+		t.Fatalf("CarriesHead's bound is %v a nanosecond before its RecordWait, want it still pending at %v", armed, want)
+	}
+	fake.Advance(time.Nanosecond)
+	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record at its RecordWait", answered)
 	if got.took >= bus.RequestTimeout {
-		t.Fatalf("CarriesHead took %s over a read the bucket never answers (%v), want it ended within RecordWait, %s, not a read's RequestTimeout, %s",
-			got.took, got.err, cistore.RecordWait, bus.RequestTimeout)
+		t.Fatalf("CarriesHead took %s over a read the bucket never answers (%v), want it ended at its RecordWait on the writer's clock, not a read's RequestTimeout, %s",
+			got.took, got.err, bus.RequestTimeout)
 	}
 	if !errors.Is(got.err, context.DeadlineExceeded) || got.carriage != (cistore.Carriage{}) {
 		t.Fatalf("CarriesHead over a read the bucket never answers = %+v (%v), want nothing carried and RecordWait's context.DeadlineExceeded", got.carriage, got.err)
