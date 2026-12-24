@@ -49,7 +49,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
 	}
 	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, executable: currentTwoBuildExecutable(t)}
-	older := pair.startPrevious(t, nil)
+	older := pair.startPrevious(t, upkeepBlockIndexWake())
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
 	before := createUpkeepIssue(t, older, "Written before the migration")
@@ -57,6 +57,9 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	testwait.Until(t, "the earlier build to window the untouched issue's document", func() (withOutput[bool], bool) {
 		windowed := upkeepSQLBool(t, db, `select exists (select from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1)`,
 			untouched.PrimaryArtifactID)
+		if !windowed {
+			wakeTwoBuildBlockIndex(t, db)
+		}
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
@@ -155,7 +158,11 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		where source = 'window' and kind in ('comment_block', 'ask_part'))`
 	upkeepExec(t, db, `delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, docs.BlockIndexLease)
 	registration := holdInTransaction(t, db, "lock table server_processes in share mode")
-	older := b.launchPrevious(t, model.env)
+	olderEnv := upkeepBlockIndexWake()
+	for name, value := range model.env {
+		olderEnv[name] = value
+	}
+	older := b.launchPrevious(t, olderEnv)
 	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
 		requireBooting(t, older)
 		if upkeepSQLBool(t, db, `select not marking from search_upkeep_state where id`) {
@@ -187,18 +194,37 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 
 	older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		`{"name":"verification.md","content":":::check{#upkeep surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"}`, http.StatusCreated)
-	until := time.Now().Add(30 * time.Second)
-	for n := 0; time.Now().Before(until); n++ {
+	var laterComment string
+	var lastRound time.Time
+	for n := 0; ; n++ {
+		if laterComment != "" && upkeepSQLBool(t, db, `select exists (select from embeddings
+			where kind = 'comment_block' and split_part(id, '#', 1) = $1)`, "comment/"+laterComment) {
+			break
+		}
+		if wait := 2*time.Second - time.Since(lastRound); n > 0 && wait > 0 {
+			select {
+			case <-t.Context().Done():
+				t.Fatal(t.Context().Err())
+			case <-time.After(wait):
+			}
+		}
+		if n >= 30 {
+			t.Fatalf("the older index wrote no window of the comment %s after %d rounds of writes", laterComment, n)
+		}
+		lastRound = time.Now()
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
 		upkeepVersion(t, older, issue.Key, fmt.Sprintf("A version written after rollback %d.", n))
-		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"A window the older index must write."}`, http.StatusCreated)
+		var comment struct {
+			ID string `json:"id"`
+		}
+		upkeepRequire(t, json.Unmarshal(older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			`{"body":"A window the older index must write."}`, http.StatusCreated), &comment))
+		if laterComment == "" {
+			laterComment = comment.ID
+		}
 		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
 		recordUpkeepHandoff(t, older, issue.Key)
-		select {
-		case <-t.Context().Done():
-			t.Fatal(t.Context().Err())
-		case <-time.After(2 * time.Second):
-		}
+		wakeTwoBuildBlockIndex(t, db)
 	}
 	upkeepWaitFor(t, db, "the older index to write a comment window", `select exists (select from embeddings where kind='comment_block')`)
 	if !upkeepSQLBool(t, db, `select not marking and activated_at is null from search_upkeep_state where id`) {
