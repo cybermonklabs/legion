@@ -74,7 +74,7 @@ allowlist=(
   # The Go tests that plant the old package's marker and assert each lane's refusal.
   packages/daemon/internal/daemon/bootgate_test.go
   packages/daemon/internal/daemon/imageprobe_test.go
-  packages/daemon/cmd/legion/controller_test.go
+  packages/daemon/internal/app/admincmd/controller_test.go
   .github/workflows/release.yaml
   # This check and its test spell the name they hunt.
   .github/scripts/check-plugin-names.sh
