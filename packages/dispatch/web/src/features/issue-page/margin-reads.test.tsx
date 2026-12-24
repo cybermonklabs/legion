@@ -28,14 +28,18 @@ afterEach(() => {
 
 interface MarginReads {
   readonly getMyState: Mock<typeof api.getMyState>;
-  readonly listComments: Mock<typeof api.listComments>;
+  readonly listCommentThreads: Mock<typeof api.listCommentThreads>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
 }
 
 function stubMarginReads(): MarginReads {
   const reads: MarginReads = {
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
-    listComments: spyOn(api, "listComments").mockResolvedValue([]),
+    listCommentThreads: spyOn(api, "listCommentThreads").mockResolvedValue({
+      before: null,
+      remaining: 0,
+      threads: [],
+    }),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
   };
   restore = () => {
@@ -81,7 +85,9 @@ async function firstAnswers(
   decisions?: Mock<typeof api.getIssueDecisions>
 ): Promise<void> {
   await waitFor(() => {
-    for (const read of Object.values(reads)) expect(read).toHaveBeenCalledTimes(1);
+    expect(reads.getMyState).toHaveBeenCalledTimes(1);
+    expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
+    expect(reads.listCommentThreads).toHaveBeenCalledTimes(decisions === undefined ? 0 : 1);
     if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
     expect(client.isFetching()).toBe(0);
   });
@@ -93,7 +99,7 @@ const BESIDE = [
 ] as const;
 
 test.each(BESIDE)(
-  "with no drawer beside %s, a focus past 30 s reads the margin's asks, comments and decisions again",
+  "with no drawer beside %s, focus reads only the margin's shown data again",
   async (_beside, spec) => {
     const reads = stubMarginReads();
     const decisions = spec === undefined ? undefined : stubDecisionsRead();
@@ -105,7 +111,7 @@ test.each(BESIDE)(
       await waitFor(() => {
         expect(reads.getMyState).toHaveBeenCalledTimes(2);
         expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
-        expect(reads.listComments).toHaveBeenCalledTimes(2);
+        expect(reads.listCommentThreads).toHaveBeenCalledTimes(spec === undefined ? 0 : 2);
         if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(2);
       });
     } finally {

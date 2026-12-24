@@ -32,6 +32,7 @@ go_test(
         "catchup_served_test.go",
         "catchup_subjects_test.go",
         "ci_lane_grant_test.go",
+        "ci_repairs_test.go",
         "clickhouse_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",

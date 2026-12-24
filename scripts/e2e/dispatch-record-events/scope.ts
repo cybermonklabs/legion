@@ -281,6 +281,7 @@ interface Introspection {
   readonly client_id: string;
   readonly jkt: string;
   readonly exp: number;
+  readonly valid_for: number;
 }
 
 function startBroker(answers: ReadonlyMap<string, Introspection>): Server<undefined> {
@@ -648,6 +649,7 @@ async function main(): Promise<number> {
       client_id: exchangeClientId,
       jkt: thumbprint(key),
       exp: Math.floor(Date.now() / 1000) + 3600,
+      valid_for: 8,
     });
     sessions.push(session);
   }

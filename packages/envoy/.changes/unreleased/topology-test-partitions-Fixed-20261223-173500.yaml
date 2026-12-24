@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The topology adapter tests run in shared-binary parts with at most ten fresh NATS clusters
-  per part. Every existing drift, limit, write and default-setting case keeps its assertions
-  and the 60-second deadline, without exhausting that deadline in earlier fixtures' setup.
-time: 2026-12-23T17:35:00Z
-custom:
-  Issue: pr9105

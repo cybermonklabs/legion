@@ -235,10 +235,17 @@ type MessageBody struct {
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
-	TargetSession string `json:"target_session,omitempty"`
-	ConnectedOnly bool   `json:"connected_only,omitempty"`
-	Role          string `json:"role,omitempty"`
-	KeepFor       string `json:"keep_for,omitempty"`
+	TargetSession string      `json:"target_session,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
+	Role          string      `json:"role,omitempty"`
+	KeepFor       string      `json:"keep_for,omitempty"`
+}
+
+// DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
+type DirectSend struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no

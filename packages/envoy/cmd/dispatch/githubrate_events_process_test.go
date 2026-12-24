@@ -76,7 +76,9 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}}).URL
 
 	launched := time.Now()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: githubAppEnv(t, github)})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"] = "1s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
 	want := []string{"installation/101", "app/4242", "none/dispatch"}
@@ -91,14 +93,15 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 		}
 		return n
 	}
-	appListed := 0
-	held := testwait.Until(t, "the server's first github_rate message of each scope, and an App message counting the App's installations list, on "+bus.Stream, func() (map[string]storedGitHubRate, bool) {
+	var installationReading storedGitHubRate
+	held := testwait.Until(t, "the first github_rate message of each scope and messages counting the App and installation reads", func() (map[string]storedGitHubRate, bool) {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil || info.State.Msgs == 0 {
 			return nil, false
 		}
 		found := map[string]storedGitHubRate{}
-		appListed = 0
+		appListed := 0
+		var hasInstallationReading bool
 		for _, item := range storedGitHubRates(t, js) {
 			key := string(item.payload.ScopeKind) + "/" + item.payload.ScopeID
 			if _, seen := found[key]; !seen {
@@ -107,13 +110,17 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			if key == "app/4242" {
 				appListed += callsOf(item, rateReadingCaller)
 			}
+			if key == "installation/101" && len(item.payload.Windows) > 0 && callsOf(item, rateReadingCaller) > 0 {
+				installationReading = item
+				hasInstallationReading = true
+			}
 		}
 		for _, key := range want {
 			if _, ok := found[key]; !ok {
 				return found, false
 			}
 		}
-		return found, appListed > 0
+		return found, appListed > 0 && hasInstallationReading
 	})
 	for _, key := range want {
 		item := held[key]
@@ -133,7 +140,7 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			t.Errorf("%s: %v", key, err)
 		}
 	}
-	installation := held["installation/101"]
+	installation := installationReading
 	if installation.payload.Account != "acme" || len(installation.payload.Windows) == 0 || installation.payload.Windows[0].Limit != 15000 {
 		t.Errorf("the installation's message: account %q, windows %+v; want acme and the core window GitHub named", installation.payload.Account, installation.payload.Windows)
 	}

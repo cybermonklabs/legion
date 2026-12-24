@@ -2,35 +2,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
 
-_DRIFT_CHECK_CASES = [
-    "TestCheckNamesStreamStorageDifferencesAndSendsNoWrite",
-    "TestCheckNamesStreamOptionDifferencesAndSendsNoWrite",
-    "TestCheckNamesConsumerDifferencesAndSendsNoWrite",
-    "TestCheckNamesMetadataAndMissingStoresAndSendsNoWrite",
-    "TestCheckNamesStreamLimitDifferencesAndSendsNoWrite",
-    "TestCheckNamesStreamAccessDifferencesAndSendsNoWrite",
-    "TestCheckNamesConsumerIdentityDifferencesAndSendsNoWrite",
-    "TestCheckNamesMetadataEdgesAndSendsNoWrite",
-]
-
-_DRIFT_APPLY_CASES = ["TestApplyUpdatesTowardTheDeclaredValues"]
-
-_CHECK_CASES = [
-    "TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged",
-    "TestCheckNamesASourceAMirrorARepublishOrATransform",
-    "TestTheFreshModeChecksAnExistingFixedNameDurable",
-]
-
-_LIMIT_CASES = ["TestApplyNeverLowersALimitOrAReplicaCount"]
-
-_DEFAULT_CASES = [
-    "TestApplyMovesAnUndeclaredKeyBackToItsDefault",
-    "TestFreshConsumerUpdateDoesNotRecreateALostDurable",
-]
-
-_WRITE_CASES = [
-    "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
-    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
+_DRIFT_CASES = [
+    "TestApplyUpdatesTowardTheDeclaredValues",
+    "TestCheckNamesEachDifferenceAndSendsNoWrite",
+    "TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares",
 ]
 
 go_library(
@@ -64,7 +39,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_DRIFT_CHECK_CASES + _DRIFT_APPLY_CASES + _CHECK_CASES + _LIMIT_CASES + _DEFAULT_CASES + _WRITE_CASES),
+        anchored(_DRIFT_CASES),
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
@@ -92,7 +67,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
@@ -100,7 +74,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
@@ -108,7 +81,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -116,7 +88,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -124,7 +95,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
@@ -132,7 +102,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
@@ -140,7 +109,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
@@ -148,7 +116,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -156,7 +123,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -164,7 +130,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
@@ -172,38 +137,20 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
 )
 
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        of = "topology_test",
-        args = [
-            "-test.run",
-            anchored(cases),
-        ],
-        shared = True,
-        tags = ["exclusive-if-local"],
-    )
-    for name, cases in [
-        ("topology_check_test", _CHECK_CASES),
-        ("topology_limits_test", _LIMIT_CASES),
-        ("topology_defaults_test", _DEFAULT_CASES),
-        ("topology_write_test", _WRITE_CASES),
-        ("topology_drift_test", [_DRIFT_CHECK_CASES[0]]),
-        ("topology_drift_options_test", [_DRIFT_CHECK_CASES[1]]),
-        ("topology_drift_consumers_test", [_DRIFT_CHECK_CASES[2]]),
-        ("topology_drift_metadata_test", [_DRIFT_CHECK_CASES[3]]),
-        ("topology_drift_apply_test", _DRIFT_APPLY_CASES),
-        ("topology_drift_limits_test", [_DRIFT_CHECK_CASES[4]]),
-        ("topology_drift_access_test", [_DRIFT_CHECK_CASES[5]]),
-        ("topology_drift_identity_test", [_DRIFT_CHECK_CASES[6]]),
-        ("topology_drift_metadata_edges_test", [_DRIFT_CHECK_CASES[7]]),
-    ]
-]
+go_test_part(
+    name = "topology_drift_test",
+    size = "small",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(_DRIFT_CASES),
+    ],
+    shared = True,
+    tags = ["exclusive-if-local"],
+)

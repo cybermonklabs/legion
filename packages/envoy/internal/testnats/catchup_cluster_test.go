@@ -238,7 +238,6 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 		contracts.AgentSubject(contracts.NoProject, other),
 		mailbox,
 		topology.CatchupRequestsSubjectPrefix + sid + "." + ctx,
-		topology.CIRevisionsSubjectPrefix + "x",
 	} {
 		requireCatchupPublishRefused(t, session, subject)
 	}

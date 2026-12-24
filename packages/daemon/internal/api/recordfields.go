@@ -44,6 +44,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "WorkRevisionOp", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "WorkAdvance", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "CompletionWrite", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "RetireNoStop", Column: ColumnWithheld,
+		Reason: "the machine's memory-only word to the store that a retirement is no stop, so its write stamps no stop mark; the store keeps no copy of it and no surface carries it"},
 	{Field: "RetirementMark", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "SessionAgent", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "StepSuspended", Column: ColumnWithheld,
