@@ -38,14 +38,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestRigLaunch is the label's own code for the skill-scenario rig's launches
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh launch): the system prompt, the pane's
-// environment and the gh files of one claim's launch, each made as this label's daemon and its
-// tmux runtime make them, and the publish of each notice of the request to the run's Envoy
-// listener, as the outbox's notice executor publishes it. With RIG_TEXTS_REQUEST and
-// RIG_TEXTS_ANSWER it reads the launch request (scored-runs-contracts.ts, LaunchRequest) and
-// writes the launch answer; with neither it runs its own cases. It reads those two variables and
-// sets none, so it runs beside the package's other tests.
 func TestRigLaunch(t *testing.T) {
 	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")

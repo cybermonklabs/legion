@@ -75,11 +75,6 @@ func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
 	return r.made.Pod, true
 }
 
-// PodLacksReviewCommits answers as the Sandbox runtime does (sandbox's Runtime.PodLacksReviewCommits):
-// the live pod made names lacks the role-init that prepares role's recorded review commits where
-// its record stands below this daemon's review-commits capability, by the one rule a launch and
-// the daemon's waits read (sandbox.Contracts.ReviewRolesGap), which never holds the built-in
-// reviewer. Whether role is a review role is the caller's to read.
 func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if r.made.Pod == "" {
 		return "", runtime.DriftReason{}, false
@@ -119,10 +114,6 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	return runner, sup, rt, issue
 }
 
-// A start of a role that the issue's pod was built before waits on its row and makes no claim:
-// the launch, not the pod's round or its release, would otherwise decide the pod, and a launch
-// into it would replace it with the issue's disk. Where the pod holds the role, the
-// same row creates the claim and spawns it.
 func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -173,14 +164,6 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 	}
 }
 
-// A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
-// outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
-// (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPodSince), and the row holds the moment
-// the try ended. A later try that ends in another error clears the wait: here the issue's record
-// has moved to another tree while the start backed off, so the start's tree check refuses it
-// with a plain error before its fence runs. The control is retryAt handing no moment for any
-// cause, which leaves the first try recording no wait.
 func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -257,14 +240,6 @@ func retriedAfter(row record.OutboxRow, err error, at time.Time) record.OutboxRo
 	return row
 }
 
-// A legacy/injected alias start of a plan role judges the pod by its actual slot alone.
-// This fixture deliberately puts prober on the implementer's claim; a new workflow start of
-// `implementer:a prober:a` instead uses prober's own claim (record.StepRunClaim,
-// PlanStep.OfAnotherRole).
-// A missing alias slot still waits and names that slot, not the step's role.
-//
-// The fault it guards: the start waits for the pod's update round, naming prober as the role of
-// its step.
 func TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
@@ -348,20 +323,6 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-// Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
-// holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
-// records a process in that pod no update round opens over it either: nothing ends the wait until
-// an operator acts, so the controller is told, once for each wait that finds no process in the pod.
-// Where a claim records a process there, the round the wait opens asks each role to push and
-// replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
-// and the controller is told nothing; where the idle release is on, it ends the wait.
-//
-// The mark that the wait was told is the text of the row's last error, read only while the row's
-// own wait stands (its awaits_pod_since). A start of another role written over a told row carries
-// that text and no wait (record.Store.EnqueueStart), so its own wait is told again, here through
-// the outbox's whole run of each row: the lane's claim, the fence, the settle and its retry. The
-// control is the fence reading the mark from the text alone, which tells the second start's wait
-// to nobody.
 func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -539,15 +500,6 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	})
 }
 
-// A round open over the issue's pod where no claim records that pod, no process in it and no
-// launch that waits on it (the case podlessRound handles), makes the pod the walk's
-// (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
-// the controller nothing of its wait under a deployment with no idle release, over two tries, and
-// marks no notice on the row, where with no round open it tells that the start waits until an
-// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The controls are the
-// walk's ownership without the open round and the fence telling whatever the walk's ownership
-// answers, each of which told the wait as one nothing but an operator ends while the walk's round
-// decided the pod.
 func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -585,16 +537,6 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 	}
 }
 
-// A start of the checker that waits on the pod while a decline of that pod stands, where no claim
-// of the issue records a pod (a process in it, or a launch that waits on it), is told to the
-// controller once by its own fence: no round can open, and the idle release holds the pod for the
-// decline. The notice names the checker, the pod, what the read found, what ends the wait and how
-// to start a role in the pod, and offers no update round on request, which the request refuses
-// where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
-// claim records a process in the pod, the walk owns the pod (walkOwnsPod) and decides the round,
-// so the fence tells nobody, whenever the decline was read. The controls are the fence reading no
-// decline as standing, which told only a wait under no idle release with no process in the pod,
-// and the notice offering the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -710,14 +652,6 @@ func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 	}
 }
 
-// A write the fence makes to tell the controller of a start's wait, or a read it makes for it,
-// that fails leaves the wait untold and the row a start that waits for its pod: the try answers
-// the untold wait (runtime.ErrAwaitsPodUpdate, beginning pods.StartWaitsForPodPrefix), so the row's
-// retry keeps the wait dated from that try (record.Store.RetryOutbox's awaits_pod_since), and the
-// next try, once the store takes the notice, tells the controller once with that date unmoved.
-// Here the store refuses the pod-wait-held notice under a deployment with no idle release, where no
-// claim records the pod. The control is the fence answering the failure as the try's error, which
-// the retry reads as a failed delivery: it clears the wait, whose date then starts again.
 func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -764,19 +698,6 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	}
 }
 
-// The fence tells the controller of a decline only where the decline holds the pod against the
-// idle release of a pod no claim holds, by that release's own rule (workflow.NoRoleDiskHold) over
-// the facts that release reads: every claim of the issue, the retired among them, and whether the
-// issue's Sandbox keeps a volume the issue's next pod mounts. A read that found work holds the pod
-// until a claim of the issue starts or runs a turn after it, a stopped or a retired claim's turn
-// included, whatever read failed after it and however long ago; a read that failed holds the pod
-// for an hour where the Sandbox keeps no volume, and not at all where it keeps one, which the
-// release keeps, so it deletes no disk. Each notice says what holds the pod. Each subtest reads the
-// clock once it starts, after its t.Parallel, and dates every read, turn, volume and row from it,
-// because the fence ages a decline by the daemon's own clock and a parallel subtest can start an
-// hour after its parent's body, behind the package's long tests. The control is the fence reading
-// the decline as standing (pods.IdleDecline.Stands), which told the turn of a stopped claim after
-// the read that found work.
 func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -912,25 +833,6 @@ func unreadablePlanRoles(t *testing.T, pool *store.Pool) func() {
 	}
 }
 
-// A start that waits on its pod keeps its wait while the outbox cannot read whether the issue's
-// plan defines a role it judges a wait by: the walk lists a waiting start by its row's wait alone
-// (awaits_pod_since, pods.StartWaitsForPodSQL), which the row's retry keeps only for a try that
-// ends in runtime.ErrAwaitsPodUpdate (retryAt, record.Store.RetryOutbox), so the start must stay in
-// that list. Two starts wait. A start of the checker waits behind a decline read after it was
-// queued, of a pod a claim records a process in, beside another start that waits on the pod, a
-// deliberately injected prober alias in the reviewer's slot, whose role only the walk reads
-// (readPodPlanRoles): the fence reads no plan for it, since the walk owns the pod (walkOwnsPod).
-// The checker's start keeps its own wait while the read fails and once it answers, and nobody is
-// told either way: the fence tells only of the decline of a pod no claim records a process in
-// (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce), and the walk decides this pod's round.
-// And the start's own read: an injected prober alias in the implementer's slot, whose role
-// decides what the pod lacks of it (roleWaitsForItsPod), keeps the wait its row holds, its date
-// and its text, through its settle, and a start that does not wait yet fails with the read's
-// error, whatever its last error says.
-//
-// The fault it guards: the failed read's error, or a wait that is not runtime.ErrAwaitsPodUpdate,
-// clears the row's wait, the walk no longer lists the start, and a boot reading then ends a round
-// only that start opened, as one over drift that drains.
 func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -145,7 +145,6 @@ func bootNameRows() []bootNameRow {
 const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, and each
 	legionState(t)
 	for _, tc := range bootNameRows() {
 		t.Run(tc.name, func(t *testing.T) {

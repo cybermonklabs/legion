@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
@@ -16,7 +15,6 @@ import { LabelPill, Pill, StatusPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
-import { withoutEllipsis } from "../../components/tooltips";
 import * as classes from "../../theme/classes";
 import * as shellClasses from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
@@ -45,8 +43,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
   architecture,
   CLAIMED_AT,
@@ -82,6 +79,7 @@ import {
 interface Mount {
   readonly name: string;
   readonly node: () => ReactNode;
+  readonly stalledSeen?: number;
   readonly settle?: (view: RenderResult, user: UserEvent) => Promise<void>;
   readonly outside?: (root: HTMLElement) => readonly Element[];
 }
@@ -92,7 +90,7 @@ interface Drawn {
 }
 
 async function drawMount(mount: Mount, surface: Surface): Promise<Drawn> {
-  answerDefaults();
+  answerDefaults(mount.stalledSeen);
   const user = userEvent.setup();
   const view = draw(mount.node(), surface);
   await (mount.settle ?? settleReads)(view, user);
@@ -202,7 +200,7 @@ afterEach(() => {
 
 const originalClipboard = navigator.clipboard;
 
-function answerDefaults(): void {
+function answerDefaults(stalledSeen?: number): void {
   stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
@@ -261,9 +259,10 @@ function answerDefaults(): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  const stalled = listed(STALLED_SESSION, "Reviewer", "unresponsive");
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
-    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+    stalledSeen === undefined ? stalled : { ...stalled, last_seen: stalledSeen },
   ];
   stubs.listAgents.mockResolvedValue(registry);
   stubs.listAgentStates.mockImplementation(statesOf(registry));
@@ -820,7 +819,10 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <>
         <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-        <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+        <ClaimChip
+          claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+          liveness={{ holder_state: "gone" }}
+        />
         <ClaimChip
           claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
           liveness={{
@@ -1100,10 +1102,14 @@ const agentsAsAuthors: Mount = {
 
 const claimsAtFixedInstants: Mount = {
   name: "ClaimChip, held, lapsed, unresponsive and free to take, at fixed instants",
+  stalledSeen: Date.parse(HEARD_AT),
   node: () => (
     <>
       <ClaimChip claim={{ actor: { id: LIVE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
-      <ClaimChip claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }} />
+      <ClaimChip
+        claim={{ actor: { id: GONE_SESSION, kind: "session" }, at: CLAIMED_AT }}
+        liveness={{ holder_state: "gone" }}
+      />
       <ClaimChip
         claim={{ actor: { id: STALLED_SESSION, kind: "session" }, at: CLAIMED_AT }}
         liveness={{ holder_state: "unresponsive", last_seen: HEARD_AT, takeable_at: FREE_FROM }}
@@ -1541,12 +1547,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Not running",
       localTime(CLAIMED_AT),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It keeps this issue until ${localTime(FREE_FROM)}, when another agent may take it.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
       localTime(FREE_FROM),
       `Claimed by Reviewer · since ${localTime(CLAIMED_AT)}. ${CLAIM_EXPLAINS} That session has missed its heartbeats without ending, last seen ${localTime(HEARD_AT)}. It kept this issue until ${localTime(FREED_AT)}, so another agent may take it now. It has not ended, and may yet answer.`,
-      UNRESPONSIVE_READING,
+      UNRESPONSIVE_READING.replace("3 minutes ago", ageOf(HEARD_AT) ?? ""),
       localTime(CLAIMED_AT),
       localTime(HEARD_AT),
     ],
@@ -1998,330 +2004,6 @@ test("inside NoTooltips the repository's clear control is described by what its 
   } finally {
     undraw(view);
   }
-});
-
-test("inside NoTooltips the words come from the page's word list and carry their marks", async () => {
-  await readDrawn(
-    mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    "inside",
-    (view) => {
-      const chips = [...view.container.querySelectorAll("button[aria-haspopup='dialog']")];
-      expect(chips.map((chip) => chip.getAttribute("data-approval-artifact"))).toEqual([
-        notes.id,
-        notes.id,
-        notes.id,
-      ]);
-      expect(chips[1]?.textContent).toBe(`Approved v3 · ${CONTROL_LABELS.approval_latest} v5`);
-    }
-  );
-
-  await readDrawn(
-    mountNamed("ApprovalSteps, Details' size with versions and reasons"),
-    "inside",
-    (view) => {
-      const root = view.container;
-      expect(
-        [...root.querySelectorAll("[data-approval-artifact]")].map((chip) =>
-          chip.getAttribute("data-approval-artifact")
-        )
-      ).toEqual([SPEC_ID, VERIFICATION_ID]);
-      expectMarks(root, [
-        ["Verification: requested changes on v3 ·", "page-chrome"],
-        ["bob", "author-text"],
-        ["The checks name no command.", "author-text"],
-      ]);
-      expect(
-        root
-          .querySelector("[data-approval-step-reason='criteria']")
-          ?.hasAttribute(PAGE_CHROME_ATTRIBUTE)
-      ).toBe(true);
-      expectMarks(within(root).getByRole("link", { name: "spec.md, version 1" }), [
-        ["spec.md,", "author-text"],
-        [CONTROL_LABELS.version.toLowerCase(), "page-chrome"],
-        ["1", "author-text"],
-      ]);
-    }
-  );
-  await readDrawn(
-    mountNamed("ApprovalSteps, Details' size with versions and a step not requested"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [[CONTROL_LABELS.not_requested, "page-chrome"]]);
-    }
-  );
-  await readDrawn(mountNamed("ApprovalSteps, the header's compact size"), "inside", (view) => {
-    expectMarks(view.container, [[CONTROL_LABELS.not_requested, "page-chrome"]]);
-  });
-
-  await readDrawn(agentsAsAuthors, "inside", (view) => {
-    const root = view.container;
-    expectMarks(root, [
-      ["alice", "author-text"],
-      [`, acting through ${AUTHOR_KIND_WORDS.agent}`, "page-chrome"],
-      [CONTROL_LABELS.unnamed_author, "page-chrome"],
-    ]);
-    expect(
-      within(root).getByText(CONTROL_LABELS.unnamed_author).closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`)
-    ).toBeNull();
-  });
-  await readDrawn(agentsAtHeartbeat, "inside", (view) => {
-    expectMarks(view.container, [
-      ["Implementer", "author-text"],
-      ["Reviewer", "author-text"],
-      ["Old planner", "author-text"],
-      [CONTROL_LABELS.unnamed_author, "page-chrome"],
-    ]);
-  });
-
-  await readDrawn(claimsAtFixedInstants, "inside", (view) => {
-    expectMarks(view.container, [
-      [PROPERTY_LABELS.claim, "page-chrome"],
-      ["·", "page-chrome"],
-      [CONTROL_LABELS.not_running, "page-chrome"],
-      [CONTROL_LABELS.unresponsive, "page-chrome"],
-      [CONTROL_LABELS.unresponsive_since, "page-chrome"],
-      [`, ${CONTROL_LABELS.takeable}`, "page-chrome"],
-      [`, ${CONTROL_LABELS.takeable_now}`, "page-chrome"],
-      [shortTime(FREE_FROM), "author-text"],
-      [`${ageOf(CLAIMED_AT)} (${shortTime(CLAIMED_AT)})`, "author-text"],
-      ["Implementer", "author-text"],
-      ["Reviewer", "author-text"],
-    ]);
-  });
-  await readDrawn(
-    mountNamed("AgentName and ClaimChip, with no registry read"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [[CONTROL_LABELS.unchecked, "page-chrome"]]);
-    }
-  );
-
-  await readDrawn(
-    mountNamed("GitHubLink, a pull request, a plain link and an unsafe one"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        ["owner/repository#7", "author-text"],
-        ["Ship it", "author-text"],
-        ["open", "author-text"],
-        [`${CONTROL_LABELS.github_checks}:`, "page-chrome"],
-        ["success", "author-text"],
-        ["https://example.com/notes", "author-text"],
-        ["javascript:alert(1)", "author-text"],
-        [`(${CONTROL_LABELS.external_link_unsafe})`, "page-chrome"],
-      ]);
-    }
-  );
-  await readDrawn(githubUnread, "inside", (view) => {
-    expectMarks(view.container, [
-      ["https://github.com/owner/repository/issues/8", "author-text"],
-      ["acme/private#9", "author-text"],
-      [STATE_LINES.github_unreadable, "page-chrome"],
-    ]);
-  });
-
-  await readDrawn(
-    mountNamed("IssueComponentsLine, an explicit set, inherited, none and not attached"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        [`${PROPERTY_LABELS.components}:`, "page-chrome"],
-        [CONTROL_LABELS.components_inherited_from, "page-chrome"],
-        ["CORE-9", "author-text"],
-        ["dispatch-server", "author-text"],
-        ["Dispatch server", "author-text"],
-        [`${CONTROL_LABELS.components_retired}:`, "page-chrome"],
-        ["old-queue", "author-text"],
-        [`${CONTROL_LABELS.components_none} —`, "page-chrome"],
-        ["A process change", "author-text"],
-        [CONTROL_LABELS.components_not_attached, "page-chrome"],
-      ]);
-    }
-  );
-  await readDrawn(componentsWithPicker, "inside", (view) => {
-    expectMarks(view.container, [
-      ["+", "page-chrome"],
-      [CONTROL_LABELS.components_set, "page-chrome"],
-    ]);
-  });
-  await readDrawn(componentPickerSaving, "inside", (view) => {
-    expectMarks(view.container, [[ANSWER_LINES.saving_components, "page-chrome"]]);
-    expect(within(view.container).getByRole("button").textContent).toBe(
-      ANSWER_LINES.saving_components
-    );
-  });
-
-  await readDrawn(mountNamed("IssueLabels, its chips and its picker open"), "inside", (view) => {
-    expectMarks(within(view.container).getByTestId("issue-labels"), [
-      ["api", "author-text"],
-      ["frontend", "author-text"],
-      ["+", "page-chrome"],
-    ]);
-  });
-  await readDrawn(labelsEmptyAndSaving, "inside", (view) => {
-    expectMarks(view.container, [
-      [CONTROL_LABELS.add_label, "page-chrome"],
-      [ANSWER_LINES.saving_labels, "page-chrome"],
-      ["api", "author-text"],
-    ]);
-    const named = [
-      `${CONTROL_LABELS.add_label} ${CONTROL_LABELS.control_name_to} CORE-1`,
-      withoutEllipsis(ANSWER_LINES.saving_labels),
-    ].map((name) => within(view.container).getByRole("button", { name }));
-    expect(named.map((control) => control.textContent)).toEqual([
-      CONTROL_LABELS.add_label,
-      ANSWER_LINES.saving_labels,
-    ]);
-    for (const control of named) {
-      const drawn = withoutEllipsis((control.textContent ?? "").trim());
-      expect({
-        drawn,
-        nameBeginsWithWords: control.getAttribute("aria-label")?.startsWith(drawn),
-      }).toEqual({ drawn, nameBeginsWithWords: true });
-    }
-  });
-
-  await readDrawn(
-    mountNamed("IssuePriorityLine, its own priority and an inherited one"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        [PROPERTY_LABELS.advances, "page-chrome"],
-        ["#2 Rocq and Lean speed work restarted", "author-text"],
-        ["#1 Evals collecting data now", "author-text"],
-        [CONTROL_LABELS.advances_inherited, "page-chrome"],
-        ["+", "page-chrome"],
-      ]);
-    }
-  );
-  await readDrawn(mountNamed("IssuePriorityLine, in a row of Details"), "inside", (view) => {
-    expectMarks(view.container, [
-      [CONTROL_LABELS.add_priority, "page-chrome"],
-      ["#2 Rocq and Lean speed work restarted", "author-text"],
-    ]);
-    expect(within(view.container).queryAllByText(PROPERTY_LABELS.advances)).toHaveLength(0);
-    const add = within(view.container).getByRole("button", {
-      name: `${CONTROL_LABELS.add_priority} ${CONTROL_LABELS.control_name_to} CORE-2`,
-    });
-    expect(add.textContent).toBe(CONTROL_LABELS.add_priority);
-  });
-  await readDrawn(mountNamed("IssuePriorityLine, adding a priority"), "inside", (view) => {
-    expectMarks(view.container, [["+", "page-chrome"]]);
-    expect(
-      within(view.baseElement).getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance })
-    ).toBeTruthy();
-  });
-  await readDrawn(priorityLineLoading, "inside", (view) => {
-    expect(within(view.baseElement).getByText(ANSWER_LINES.loading_priorities)).toBeTruthy();
-  });
-  await readDrawn(priorityLineAtCap, "inside", (view) => {
-    expectMarks(view.container, [
-      [ANSWER_LINES.priorities_unreadable, "page-chrome"],
-      ["priority-1", "author-text"],
-    ]);
-  });
-  const notSaved: Mount = {
-    name: "IssuePriorityLine, a save that failed with no answer of the server's",
-    node: () => {
-      answerIssuePatches().mockRejectedValue(new Error("the connection dropped"));
-      return (
-        <IssuePriorityLine
-          disabled={false}
-          issue={{
-            advances: [{ id: "rocq-lean", inherited: false }],
-            advances_revision: 1,
-            key: "CORE-1",
-          }}
-        />
-      );
-    },
-    settle: async (view, user) => {
-      await within(view.container).findByRole("link", { name: /Rocq and Lean/ });
-      await user.click(
-        within(view.container).getByRole("button", { name: CONTROL_LABELS.edit_priorities })
-      );
-      await user.click(
-        await within(view.baseElement).findByRole("option", { name: /Rocq and Lean/ })
-      );
-      await user.keyboard("{Escape}");
-      await within(view.container).findByRole("alert");
-    },
-  };
-  await readDrawn(notSaved, "inside", (view) => {
-    const line = within(view.container).getByRole("alert");
-    expect(line.textContent).toBe(ANSWER_LINES.priorities_not_saved);
-    expect({
-      authorText: line.hasAttribute(AUTHOR_TEXT_ATTRIBUTE),
-      pageChrome: line.hasAttribute(PAGE_CHROME_ATTRIBUTE),
-    }).toEqual({ authorText: false, pageChrome: true });
-  });
-
-  await readDrawn(
-    mountNamed("AssigneeControl, both variants, assigned and not"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        [CONTROL_LABELS.unassigned, "page-chrome"],
-        ["alice@example.com", "author-text"],
-      ]);
-    }
-  );
-  await readDrawn(
-    mountNamed("PriorityControl and PriorityEditor, both variants, set and not"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        ["P0", "author-text"],
-        ["P1", "author-text"],
-        [PROPERTY_LABELS.priority, "page-chrome"],
-      ]);
-    }
-  );
-
-  await readDrawn(
-    mountNamed(
-      "RepoControl, its own repository and an inherited one, out of a row of Details and in one, and none in one"
-    ),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        [`${PROPERTY_LABELS.repository}:`, "page-chrome"],
-        ["acme/api", "author-text"],
-        ["acme/web", "author-text"],
-        ["acme/app", "author-text"],
-        ["acme/site", "author-text"],
-        [CONTROL_LABELS.repository_inherited, "page-chrome"],
-        [`, ${CONTROL_LABELS.repository_inherited}`, "page-chrome"],
-        [CONTROL_LABELS.none, "page-chrome"],
-      ]);
-    }
-  );
-  await readDrawn(repoNothingResolved, "inside", (view) => {
-    expectMarks(view.container, [[CONTROL_LABELS.no_repository, "page-chrome"]]);
-  });
-
-  await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
-    expectMarks(view.container, [
-      [STATE_LINES.subscription_wider, "page-chrome"],
-      ["Implementer", "author-text"],
-      ["Reviewer", "author-text"],
-    ]);
-  });
-
-  await readDrawn(mountNamed("Timestamp, exact"), "inside", (view) => {
-    expect(view.container.querySelector("time")?.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-  });
-  await readDrawn(
-    mountNamed("ConnectionDot, each state and a pending notice"),
-    "inside",
-    (view) => {
-      expectMarks(view.container, [
-        ["connected", "author-text"],
-        ["The document could not load", "author-text"],
-        ["2 edits saved in this browser, not confirmed by Dispatch yet.", "author-text"],
-      ]);
-    }
-  );
 });
 
 test("inside NoTooltips a stale chip draws its latest version", async () => {

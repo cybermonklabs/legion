@@ -17,15 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The two daemons of these tests, each its project's own account, whose pods both run as
-// carryPodAccount, as every public project's pods run as legion-worker.
 const (
 	acmeDaemonAccount   = "system:serviceaccount:legion:legion-acme-daemon"
 	globexDaemonAccount = "system:serviceaccount:legion:legion-globex-daemon"
 )
 
-// twoDaemons is a Service whose deployment binds carryPodAccount to the daemon service both
-// daemons log in as, and each daemon's token login.
 func twoDaemons(t *testing.T) (svc *Service, issuer *oidctest.Issuer, key *oidctest.Key, acme, globex Credential) {
 	t.Helper()
 	svc = newService(t)
@@ -36,7 +32,6 @@ func twoDaemons(t *testing.T) (svc *Service, issuer *oidctest.Issuer, key *oidct
 	return svc, issuer, key, rig.login(t, acmeDaemonAccount, ""), rig.login(t, globexDaemonAccount, "")
 }
 
-// enrolPod enrols pod podUID of carryPodAccount under session, by the daemon whose login cred is.
 func enrolPod(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest.Key, cred Credential, session, podUID string) Enrollment {
 	t.Helper()
 	enr, err := svc.Create(context.Background(), cred, Enrollment{
@@ -49,8 +44,6 @@ func enrolPod(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest
 	return enr
 }
 
-// endLeavingDormant revokes enr as its own daemon does when it lets the role's process go, which
-// leaves a named session's grant standing on the row for the session's next enrolment.
 func endLeavingDormant(t *testing.T, svc *Service, cred Credential, enr Enrollment) {
 	t.Helper()
 	if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher"); err != nil {
@@ -61,9 +54,6 @@ func endLeavingDormant(t *testing.T, svc *Service, cred Credential, enr Enrollme
 	}
 }
 
-// spellAccountAlone rewrites enr's carry principal to the account alone, the spelling every pod
-// row a broker before migration 0037 wrote carries, and one an older replica still writes while
-// the broker rolls.
 func spellAccountAlone(t *testing.T, svc *Service, id uuid.UUID) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set carry_principal = 'account:' || subject where id = $1`, id); err != nil {
@@ -71,17 +61,6 @@ func spellAccountAlone(t *testing.T, svc *Service, id uuid.UUID) {
 	}
 }
 
-// TestAPodOfAnotherDaemonCannotAdoptASessionsGrants: ACME's daemon enrols an ACME pod under
-// session S and the session is granted a secret; the pod ends, leaving the grant for S's next
-// enrolment. GLOBEX's daemon then enrols a GLOBEX pod, of the same account, under S, as a GLOBEX
-// role that reported an ACME claim's session id would have it do: nothing moves, the ACME row still
-// holds the grant and the GLOBEX row holds none. ACME's daemon's next enrolment of S takes it. The same
-// holds of a row an older broker replica wrote under the account alone: its own daemon takes it,
-// and the other daemon does not.
-//
-// The control: the account alone as a pod's carry principal (carryPrincipal's pod branch
-// answering kubernetes.Principal(*in.Subject)); GLOBEX's enrolment adopts the grant, and the test
-// fails naming it (the pull request records the run).
 func TestAPodOfAnotherDaemonCannotAdoptASessionsGrants(t *testing.T) {
 	for _, spelling := range []struct {
 		name   string
@@ -117,16 +96,6 @@ func TestAPodOfAnotherDaemonCannotAdoptASessionsGrants(t *testing.T) {
 	}
 }
 
-// TestALegacyRowsWithheldNamesMoveByTheSessionRule: a row an older broker replica wrote under the
-// account alone for this daemon's login, holding a withheld name and no grant or request, is the
-// session rule's predecessor as a row of the pair is (adopt's ofThisSession, read in its where
-// clause and in its Session and Carries columns alike): the next pod of its session takes the
-// withheld name, so a replaced box does not undo what an operator took back, and the audit row
-// names the session rule.
-//
-// The control (the pull request records the run): the Session and Carries columns reading the
-// pair alone, as main's text did (`e.carry_principal=$1 and e.session_id=$2`); the row is then read
-// as the claim rule's, which moves no withheld name, and the test fails naming it.
 func TestALegacyRowsWithheldNamesMoveByTheSessionRule(t *testing.T) {
 	svc, issuer, key, acme, _ := twoDaemons(t)
 	const session = "ses_withheld"
@@ -148,16 +117,6 @@ func TestALegacyRowsWithheldNamesMoveByTheSessionRule(t *testing.T) {
 	}
 }
 
-// TestAPodAndItsTradeStillShareOneSessionName: a pod's grants follow a pair, but its session name
-// is still held under its account, the principal its own token exchange claims the name under
-// (oauth.Provider.claimSession binds the kubernetes provider's Principal), so the pod's enrolment
-// under S and its trade under S never refuse each other. A pod enrolled under a login that proved
-// no account carries nothing, and its name is held under its account all the same.
-//
-// The control: bind the pair in bindSessionName (in.carry for in.name). The name is then held by
-// the pair, or by no principal under the login that proved no account, and not by the pod's
-// account, so the test fails at the name's holder, naming S, before it reaches the trade (the pull
-// request records the run).
 // If this test fails because it is brittle, delete it.
 func TestAPodAndItsTradeStillShareOneSessionName(t *testing.T) {
 	ctx := context.Background()
@@ -203,20 +162,6 @@ func TestAPodAndItsTradeStillShareOneSessionName(t *testing.T) {
 	}
 }
 
-// TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration: a session's pod rows written before
-// migration 0037, carrying the account alone, one dormant and one live and each holding a grant,
-// are rewritten by the migration to the pair its own daemon's enrolment spells, in SQL spelled as
-// exchange.LaunchedBy spells it. An older broker replica's adopt, which matches a pod's
-// predecessors on the account alone (carry_principal = 'account:' || subject), then finds none of
-// the session's rows: that is what the rewrite is for, since while the broker rolls it keeps an
-// older replica from handing those rows to another daemon's pod enrolled under the session's name.
-// The next enrolment of the session by its own daemon then takes both grants. That half is a
-// regression guard and no proof of the rewrite: a new replica's adopt also takes an account-alone
-// row whose login proved the enrolling login's account, so it passes without the rewrite.
-//
-// The control: skip the rewrite (run nothing for 0037); the rows keep the account alone, and the
-// test fails naming them and the count of them the older replica's match finds, while the
-// adoption half still passes (the pull request records the run).
 // If this test fails because it is brittle, delete it.
 func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 	ctx := context.Background()
@@ -264,16 +209,6 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 	}
 }
 
-// TestTheCarryMigrationTakesItsRowsInAdoptsOrder: migration 0037 locks the rows it rewrites in id
-// order, the order adopt locks a session's predecessors in, so it cannot deadlock with an older
-// broker replica's adoption of the same rows while the broker rolls, and fail the boot. An
-// adoption holds the lower of two rows of one session; the rewrite waits on it, holding nothing;
-// the adoption then takes the higher row, as adopt's `order by e.id for update` does, and commits;
-// the rewrite completes and rewrites both.
-//
-// The control: the rewrite's `order by e.id desc`; it takes the higher row first and waits on the
-// lower, the adoption waits on the higher, Postgres ends one of the two as a deadlock, and the
-// test fails naming it (the pull request records the run).
 // If this test fails because it is brittle, delete it.
 func TestTheCarryMigrationTakesItsRowsInAdoptsOrder(t *testing.T) {
 	ctx := context.Background()

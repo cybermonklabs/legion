@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The runtime's tick is what wakes a controller when no event does: on its period it applies a
-// ControllerTick, and with a controller registered admission queues one `tick` controller notice
-// named by the project, however many ticks pass before it is published. Here a slot is free; the
-// tick's indifference to the slots is admission's to prove (controller_wake_test.go).
 func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -86,9 +82,6 @@ func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	}
 }
 
-// The runtime ticks once shortly after it starts, not a full interval later, so a daemon restarted
-// more often than controller_wake_interval_seconds still wakes its controller: with an hour's
-// interval, the first tick is the early one.
 func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -115,13 +108,7 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 }
 
-// The tick of a daemon that booted carries the silent list, because the boot registers the
-// deployment's `worker_silence_minutes` with admission (openWorkflow, admit's
-// UseWorkerSilence). The runtime here is the boot's own rather than one this test assembled, so
-// a boot that registered no bound would leave the rule off and the tick below would name
-// nothing at all. That is the whole of what this test holds: what the notice names of each
-// silent worker is admission's own (internal/admit's silent_tick_test.go), and the architect of
-// the issue is told the same fact in a `worker-silent` notice.
+// silent worker is admission's own (internal/admit's silent_tick_test.go).
 func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -136,11 +123,6 @@ func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	}
 }
 
-// The boot registers `worker_background_hours` beside the silence bound (openWorkflow, admit's
-// UseWorkerSilence), so the tick names a worker whose own session has reported background work
-// running for longer than it. The worker here reports background work, which the silence rule
-// reads as explaining its quiet, so a boot that registered only the silence bound would name
-// nothing.
 func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

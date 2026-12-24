@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
-// its GitHub durable as a row plants it.
 type readerCloseRig struct {
 	server  *testnats.InProcessServer
 	hooks   *testnatsinprocess.Hooks
@@ -51,8 +49,6 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable, clock: clock}
 }
 
-// requireOpenConnection fails t unless the daemon still holds candidate's connection, open: a
-// reader's close must not land while an open of the same logical name may still read on it.
 func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after string) {
 	t.Helper()
 	r.d.mu.Lock()
@@ -63,8 +59,6 @@ func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after str
 	}
 }
 
-// requireSettled fails t unless the open ended with no error on a fresh name other than
-// abandoned, which the record retired.
 func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string) {
 	t.Helper()
 	if err != nil {
@@ -76,16 +70,6 @@ func (r readerCloseRig) requireSettled(t *testing.T, err error, abandoned string
 	}
 }
 
-// One reader under a repositories change: the record of the GitHub durable holds a create another
-// boot left open, and a repositories change's open (SetRepositories) reads its candidate on the
-// candidate's connection, held at the server. A state read (Lag, info) beside it reads the same
-// candidate on the same connection, finds it gone, abandons the create and retires the candidate,
-// and must not close that connection: the change's read is still in flight on it, and a close
-// would end it on "nats: connection closed", which Ensure does not retry, so SetRepositories
-// would be refused. Once the hold is released, the change's read finds the candidate gone, its
-// abandon conflicts with the reader's, and Ensure settles on a fresh name. The control is the code
-// before this row, whose reader closed the connection under the change's read.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a consumer info at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
 	r := newReaderCloseRig(t)
@@ -95,7 +79,7 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 		testnatsinprocess.Subject("$JS.API.CONSUMER.INFO."+notificationStream+"."+abandoned))
 	opened := make(chan error, 1)
 	go func() {
-		_, err := r.d.open(context.Background(), r.github)
+		_, err := r.d.open(context.Background(), r.github, false)
 		opened <- err
 	}()
 	held.Reached(t)
@@ -110,17 +94,6 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 	r.requireSettled(t, testwait.Receive(t, "the repositories change's open to end", opened), abandoned)
 }
 
-// Two readers under a repositories change's own create: the change's create of its candidate is
-// held at the server past the settle age (2 s). A first state read finds the candidate gone,
-// abandons the create and retires the candidate, and a second reads the record after it. Neither
-// may close the candidate's connection while the change's create, and launch's read of the
-// candidate after it, may still be in flight on it: a close would end the create, launch would
-// read the candidate again on a new connection, and the second reader would close that one under
-// the read, so launch would end on "nats: connection closed" rather than retry. Once the hold is
-// released, the change's publish conflicts with the abandon's write, and Ensure settles on a fresh
-// name. The control is the code before this row, whose first reader closed the connection under
-// the change's create.
-//
 //nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through newReaderCloseRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
 	r := newReaderCloseRig(t)
@@ -129,7 +102,7 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 		testnatsinprocess.Where("the create of a fresh name of "+r.logical, func(e testnatsinprocess.Event) bool { return strings.HasPrefix(e.Subject, createPrefix) }))
 	opened := make(chan error, 1)
 	go func() {
-		_, err := r.d.open(context.Background(), r.github)
+		_, err := r.d.open(context.Background(), r.github, false)
 		opened <- err
 	}()
 	parked := held.Reached(t)

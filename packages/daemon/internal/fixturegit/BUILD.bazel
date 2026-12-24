@@ -3,8 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:exclude jj_pin_lookup_test.go
 
-# The jj rows of .github/ci-tools.yaml, which readJJPin reads under Bazel for every test that runs
-# the pinned jj: a change to any other row re-keys none of the tests that link this package.
 ci_tools_excerpt(
     name = "jj_rows",
     ci_tools = "//:.github/ci-tools.yaml",
@@ -29,7 +27,6 @@ go_library(
         "pinned.go",
         "subcommands.go",
     ],
-    # readJJPin reads from :jj_rows under Bazel or .github/ci-tools.yaml in a plain go test.
     data = [":jj_rows"],  # keep
     embedsrcs = ["gitcache.gitconfig"],
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
@@ -50,7 +47,6 @@ go_test(
     tags = ["x86_64"],
 )
 
-# Check the Bazel fixture's pin lookup independently of the Git cache tests.
 # keep
 go_test(
     name = "jj_pin_lookup_test",

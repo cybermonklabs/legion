@@ -464,14 +464,6 @@ func routeNotCurrentStep(role string, at int, key string) string {
 		"end this turn without completing; the daemon sends you any next task itself", role, at, key)
 }
 
-// Task a of LEGION-304 walks tester, alpha, tester, the tester's two steps on one agent, and stands
-// at step 3 with the tester's run of step 1 (entry 1) and alpha's of step 2 ended and the tester's
-// run of step 3 (entry 2) open, its task not yet delivered: the tester's claim still serves step
-// 1's task. Its report of step 1, at the head a stands on, passes the entry rule (a report behind
-// its entry at the head answers for it, rule 8c), so only the place of its own run tells it from
-// step 3's: refused 409 HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is the core reading
-// the report as current by the role's place on the line alone (step 3's): step 1's report closes
-// step 3, which no report of step 3 ever did.
 func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-304"
@@ -498,14 +490,6 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)})
 }
 
-// Task a of LEGION-305 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but the
-// tester's run of step 1 was started again at entry 2 and ended undelivered, and its run of step 3,
-// open and undelivered, is of entry 3: the tester's claim still serves entry 1, step 1's first run.
-// The core holds each place's run of its highest entry alone (record.Postgres.EntryRuns), so step 1's
-// entry 2 hides entry 1 there and the core holds no run of the claim at entry 1; the route still finds
-// it (record.Store.RunOfEntry) and names step 1 as the report's step. The report is refused 409
-// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is the core reading the report at the role's
-// place on the line, step 3, with the claim's newest run as its own: step 1's report closes step 3.
 func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent(t *testing.T) {
 	const key = "LEGION-305"
 	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
@@ -531,15 +515,6 @@ func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 3)})
 }
 
-// Task a of LEGION-306 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but a
-// second agent of the tester's role, tester-2, works step 3 on its own claim, its run of entry 2
-// open and delivered. The tester's claim ran step 1 at entry 1, which ended, and holds step 1's
-// task with no entry, so the entry it serves is 0. The route then reads no run of a served entry and
-// names the step of the claim's open or latest run, step 1, as the report's step. The report is
-// judged at step 1, a step a left in the phase it stands in, and refused 409
-// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is a route that names no step for a claim
-// serving entry 0: the core then reads the report at the role's place on the line, step 3, whose
-// worker is tester-2, and refuses it as another worker's (HANDOFF_NOT_THE_STEPS_WORKER).
 func TestATestersReportOfAnEarlierStepWhoseClaimServesEntryZeroIsJudgedAtThatStep(t *testing.T) {
 	const key = "LEGION-306"
 	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
@@ -580,13 +555,6 @@ func routeReturnFlow(t *testing.T, zAgent string) *routeFlow {
 	return f
 }
 
-// beta reports again on its earlier run of a's step 2 after a returned there while the engine holds
-// a's start there for beta's busy agent: a has no current run at step 2, so the report is refused
-// 409 HANDOFF_NOT_CURRENT_STEP, unspent, and the owed route tells beta's claim it owes nothing. The
-// fault it catches is the core reading the report as current because task z runs beta: a moves on
-// from a step whose new run never started. The control frees beta's agent, so the engine starts beta
-// again and that run's pass is taken; the boundary case, an earlier entry while the new run stands,
-// is rule 8's to answer.
 func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	t.Run("a waits for beta's busy agent at step 2", func(t *testing.T) {

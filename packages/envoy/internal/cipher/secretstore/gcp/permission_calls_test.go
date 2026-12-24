@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 )
 
-// permissionRow is one permission some call the forms make needs, with one such call: store is
-// "gcp" for a Secret Manager call. The refusal check reads every permission any call needs, so one
-// row per permission tests it.
 type permissionRow struct{ store, call, permission string }
 
 var permissionRows = []permissionRow{
@@ -32,9 +29,6 @@ var permissionRows = []permissionRow{
 	{"gcp", "ListSecretVersions", "secretmanager.versions.list"},
 }
 
-// refusedWords is what a form prints of a refusal of the row's call that names its permission,
-// as Google writes it, beside a made-up secret: Secret Manager's PermissionDenied through the
-// interceptor every call goes through.
 func refusedWords(t *testing.T, row permissionRow, planted string) string {
 	t.Helper()
 	refused := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {

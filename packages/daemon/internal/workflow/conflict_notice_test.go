@@ -133,9 +133,6 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	assertRoleMessages(t, pool, key, want)
 }
 
-// A delivered notice is of its head alone (record.PullRequest.ConflictNotice): a head that moves
-// away and comes back finds no delivery standing, so a conflict confirmed at it again tells the
-// tester again. A delivery that survived the return would leave that conflict told to nobody.
 func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -163,11 +160,6 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 	assertRoleMessages(t, pool, key, notice)
 }
 
-// A merge GitHub made while the task works outside merging (merged) leaves the record no notice of a
-// confirmed conflict (record.PullRequest.ConflictNotice), as it leaves no conflict: a merged pull
-// request merges nothing more, so the notice tells of evidence the merge discarded. The merge names
-// the conflicting head, so no move of the head clears the notice (putPullRequest), and the issue
-// stays in testing, so no move out of the phase clears the record.
 func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -240,29 +232,6 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 	}
 }
 
-// Two repositories of the issue each hold an open pull request numbered 45 at ownTaskHeadB whose
-// conflict with main is confirmed: task b's own in sjawhar/legion, the issue's repository, and a
-// pull request the issue links in acme/other, which is no task's (twoRepositoryTasks). The conflict
-// of one of them is told as the read that confirms it tells it (mergeability): its row read by its
-// repository and number (Engine.pullRequest), the scope that row is read on (issueOfPullRequest),
-// and tellConfirmedConflict on both. Its queued notice is then fenced (ConflictNoticeAt) and its
-// delivered end at launch 1 recorded (ConflictNoticeEnded), as the daemon's executor delivers it
-// (conflictNoticeRowDelivered). b's row is read on b's scope, whose tester's step test-b works, at
-// testing, where b stands. The link is read on the scope of c, the task that merges
-// (pullRequestScope, for a pull request no task holds), and told where c stands (conflictAt): c
-// waits for a and b at no act, in admitted, which the architect works, so the notice goes to the
-// architect that owns the issue, at admitted. The notice names that pull
-// request's repository and number, and stays on that one pull request: its row holds the notice
-// owned by its scope's recipient, the fence answers that row, its row then holds the notice
-// delivered at launch 1, and the row of the other repository holds no notice throughout, nor does
-// any task's own pull request but the told row. Each row is told in a run of its own.
-//
-// The faults it catches are a notice written by the issue, the number and the head alone (its
-// control: record.Store.PutConflictNotice's update with no repository), which writes it on both
-// rows at the assignment and at the delivered end, and a fence or a delivered end that reads one
-// of the issue's rows of the notice's number (its control: replace PullRequestRowByNumber with a
-// number-only read, retaining the pr.Issue == key ownership check), which answers one row for both
-// notices, so that the other row's notice is neither fenced nor ended on its own row.
 func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -340,14 +309,6 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	})
 }
 
-// At step the notice follows the role of the running step, which the phase alone does not name.
-// On the task `implementer checker linter`, standing at the checker's step, a confirmed conflict
-// that needs no merge (the one required check is green) tells the checker, on its own role topic
-// and not the architect's (Walk.endingRole). The checker's pass then moves the task to the
-// linter's step before that row is delivered: the issue stays at step, the notice moves to the
-// linter, whose row the executor delivers, and the row addressed to the checker delivers nothing
-// (tellConfirmedConflict and ConflictNoticeAt, by conflictStepLeft). A rule that keys the notice by
-// the phase alone leaves it with the checker, whose step has ended, and tells the linter nothing.
 func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -368,15 +329,6 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 	}
 }
 
-// A notice the checker received stays the checker's when the task moves on: a delivered notice
-// does not move (tellConfirmedConflict), so the record's notice still names the checker's claim at
-// step after the checker's pass moves the task to the linter's step. The checker's claim then
-// launches again, and its launch queues the notice to it again (conflictNoticesAtLaunch,
-// tellConflictAgain), since the record names it the notice's owner still. That row delivers
-// nothing: the checker's step has ended. Nothing moved the row's addressee, so the record's own
-// match passes it (matchesConflictNotice), and only the fence's read of the running step's role
-// holds it back (ConflictNoticeAt, by conflictStepLeft). The control is the fence without that
-// read, which delivers the row to the checker, whose step has ended.
 func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

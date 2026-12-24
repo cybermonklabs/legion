@@ -24,7 +24,6 @@ import (
 type syncBuffer = testlog.Buffer
 
 func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	rolesDir := t.TempDir()
 	for _, role := range []string{"tester", "reviewer"} {
 		for _, name := range []string{"launcher", "private"} {
@@ -496,7 +495,6 @@ func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 }
 
 func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	const farSide = "moved to https://legion-reader@d.example/launch?token=planted-query-token-4"
 	connect := notADaemon(t, farSide)
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")

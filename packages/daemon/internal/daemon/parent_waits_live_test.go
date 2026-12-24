@@ -30,10 +30,6 @@ const (
 	parentWaitsChildMerge = "pw-child-merge"
 )
 
-// parentWaitsLive is one run of the proof: the booted daemon, the root it drives and the child
-// released under it with the number of the child's pull request, the root's implementer and
-// architect as their agents reach the daemon, and the Dispatch sequence the next envelope the
-// driver publishes carries.
 type parentWaitsLive struct {
 	liveIssueProof
 	child   string

@@ -1,39 +1,5 @@
 //go:build e2e
 
-// The live proof of the two operations dispatch://INFRA-956 R3 gives an operator and a project's
-// controller over a claim whose provider keeps refusing its session: `legion claims compact` and
-// the controller's `compact`, and `legion claims retry --fresh-session` and the controller's
-// `fresh_session`. Each is driven through both of its doors against real `omp --mode rpc` panes
-// under the real daemon. scripts/e2e/claim-compaction.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
-//
-// It is a sibling of provider_error_retry_live_test.go and role_prompt_rule_live_test.go, and
-// what the three share is the live-proof
-// base that sits beside them (live_agent_proof_test.go): liveAgentProof's reads of a claim and
-// of the daemon's own log, the recording log handler, the model stand-in, the overlay writers,
-// the run's own database and the two plugins packed from this checkout. The local runtime that
-// starts a pane where there is no tmux is localruntime_live_test.go's. What it proves is the
-// other half of R3, so it is a script of its own rather than more steps of that one: the two
-// runs would otherwise share a wall clock, and this one starts four panes and waits out a
-// compaction the endpoint holds for over half a minute.
-//
-// The compaction the daemon asks for is Oh My Pi's handoff, never its `compact`, whose summary
-// request Anthropic refuses for a long Claude session (dispatch://INFRA-5798). Step 2 and step 4
-// read the compaction entry back out of the pane's own session file and hold that its method is
-// `handoff` and its summary is text (awaitCompactionEntry). The overlays are this deployment's
-// rendered shape (paneOverlays), with `compaction.keepRecentTokens` small enough that a session
-// of a few turns has anything to hand off at all.
-//
-// What stands in is the model endpoint and nothing else. Each pane talks to one HTTP stand-in of
-// the driver's own (paneStandin), which answers a turn's request and a handoff's request
-// separately, so one pane can walk the provider-error ladder while its compaction succeeds, is
-// refused, or is held past the daemon's RPC timeout.
-//
-// Each phase worker is seeded holding the task its phase's start left pending, and the root
-// architect's issue stands in accepting, because admission repairs a slotted worker that holds
-// no task by starting its phase again (internal/admit/admit.go's resumeSlottedWorkers): the
-// seed's own comment says what each of those two agrees with. Every pane answers that task
-// before the step that drives it, so what a step delivers is still the first task it reads.
 package daemon
 
 import (
@@ -105,14 +71,6 @@ type compactPane struct {
 	stand *paneStandin
 }
 
-// TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive drives the eight steps
-// in the order each one's state follows from the last: the overlays every pane runs under, the
-// operator's compaction of a phase worker the ladder holds, the controller's own compaction and
-// the second notice its count reset makes possible, a root architect that owes nothing, a
-// compaction the endpoint holds past the RPC timeout, every refusal through both doors, the
-// fresh sessions both doors start, and the fresh session that starts a worker whose process is
-// gone, which runs last because it kills the panes the steps before it drive.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
 	fixtureenv.Live(t)

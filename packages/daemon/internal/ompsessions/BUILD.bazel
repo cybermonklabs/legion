@@ -50,9 +50,6 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    # The pinned servers its owned-server tests start as child processes of their own
-    # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
-    # and PgBouncer 1.25.2 with its lib/.
     data = glob(["testdata/**"]) + [
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
@@ -67,8 +64,6 @@ go_test(
         "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
-    # The database tests read LEGION_TEST_PG_DSN from their own PostgreSQL service. The search
-    # path test also starts PgBouncer in front of that service.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -83,10 +78,6 @@ go_test(
     ],
 )
 
-# The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
-# -test.v for its summary line. Its servers are the base's pinned trees (data, env), which it
-# starts on unix sockets in directories of its own, so it runs in the sandbox, reads no job's
-# server, and Bazel reuses its result until an input changes.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",

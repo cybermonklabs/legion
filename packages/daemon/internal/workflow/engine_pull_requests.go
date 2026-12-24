@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -78,36 +76,6 @@ func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, b
 	return e.pullRequestsUnder(ctx, tx, repo, func(name string) ([]record.PullRequest, error) {
 		return e.store.OpenPullRequestRowsOnBranch(ctx, tx, name, branch)
 	})
-}
-
-func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
-	rows, err := e.store.PullRequestRowsOnBranch(ctx, tx, repo, branch)
-	if err != nil {
-		return nil, err
-	}
-	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
-		also, err := e.store.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, also...)
-		slices.SortStableFunc(rows, func(a, b record.PullRequest) int {
-			if aOpen, bOpen := a.State == record.PullRequestOpen, b.State == record.PullRequestOpen; aOpen != bOpen {
-				if aOpen {
-					return -1
-				}
-				return 1
-			}
-			if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
-				if bNone {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
-		})
-	}
-	return e.ownPullRequests(ctx, tx, rows, repo)
 }
 
 func (e *Engine) pullRequestSet(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {

@@ -117,24 +117,6 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	return pool, st
 }
 
-// A running task that waits for its agent has a held start of its own in the state the workflow
-// core's loader gives: a waiter of that task at the issue's generation and at the task's place, of
-// an episode other than 0, whose start obligation the project's table holds open (the verification
-// ledger's rows HC-4 and PG-K9). It holds after each writer that leaves a task waiting for its agent:
-//
-//   - the core's busy start: p's start finds k busy, as s does k (coreWait), and p waits on the
-//     core's one wait for k;
-//   - a re-admission's carry of that run to generation 2 (record.Store.CarryPlan, carried, and the
-//     issue written at generation 2, as admit's readmit writes both);
-//   - the deploy over a wait the release before wrote: y's step waits for k on its row alone, which
-//     20261217084907_core_agent_wait marked 0, while x does k, and the deploy migrates the store
-//     (store.Store.Migrate) as the daemon's boot does.
-//
-// The first and the third load a waiting task, so the check is not empty there. The fault it catches
-// is a writer that leaves a step waiting for its agent on no wait of the core's, which the loader then
-// gives with episode 0 (a carry that copies step_wait and not its mark, or no migration that
-// converts a legacy wait), or skips (its control: the carry's or the migration's conversion taken
-// out).
 func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 	t.Parallel()
 	busy := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
