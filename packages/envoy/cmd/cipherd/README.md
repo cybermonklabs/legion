@@ -645,7 +645,8 @@ tests.
 `TestARevocationStopsEveryHolderWithinTenSeconds` revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer and the airlock admit them, each probed every 100 ms.
 It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
-It runs serially, since it holds a wall-clock bound.
+It runs serially, since it holds a wall-clock bound, and in a test target of its own, `//packages/envoy/cmd/cipherd:cipherd_holder_bound_test`, which `cipherd_test` skips it for: Go starts no parallel test of a binary until its serial tests have run, so in a shard of `cipherd_test` it would hold every parallel test past the waits a 60 s test binary allows.
+`TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds` runs in `//packages/envoy/cmd/cipherd:cipherd_websocket_bound_test` for the same reason.
 `TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
 The inventory inspects evaluated power masks, including variable and combined powers.
 `TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
