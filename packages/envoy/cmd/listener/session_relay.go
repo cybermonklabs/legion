@@ -34,6 +34,13 @@ import (
 const relayHeaderWithheld = "Envoy-Relay-Withheld"
 
 const (
+	relayHeaderFirstHandling      = bus.FirstHandlingHeader
+	relayHeaderFirstHandlingReply = "Envoy-First-Handling-Reply"
+	relayFirstHandlingPrefix      = "first:v1:"
+	directSendProofWriteBudget    = 500 * time.Millisecond
+)
+
+const (
 	relayReplyReceived = "received"
 	relayReplyProgress = "progress"
 	relayReplyDone     = "done"
@@ -248,6 +255,8 @@ type sessionRelays struct {
 	noticeFrames    map[string]string
 	refusedLoggedAt time.Time
 	refusedHeld     int
+	proofs          map[string]*relaySessionProofs
+	receiptBinding  uint64
 	refusals        map[string]map[relayRefusal]relayRefused
 	lines           inflight
 	runStarts       uint64
@@ -549,6 +558,8 @@ type relayRun struct {
 	connLostOnMain    bool
 	sentSeq           uint64
 	startID           uint64
+	receiptBinding    uint64
+	proofFloorRead    time.Time
 	returned          bool
 	exitMu            sync.Mutex
 	exiting           bool
@@ -656,6 +667,8 @@ type relayFrame struct {
 	answered       bool
 	streamID       string
 	streamSeq      uint64
+	proofReply     string
+	proofEpoch     string
 	summaryHeard   bool
 	gapMark        string
 	reply, subject string
@@ -669,6 +682,79 @@ type relayFrame struct {
 	noticeReply    string
 	receipt        bus.KeptReceipt
 	item           contracts.Envelope
+}
+
+const relayProofLimit = bus.SessionConsumerMaxAckPending
+
+type relayReceiptPublication struct {
+	attempt     bus.DirectSendAttempt
+	publication bus.DirectSendPublication
+}
+
+type relaySendProof struct {
+	key     relayReceiptPublication
+	subject string
+	settled bool
+}
+
+type relaySessionProofs struct {
+	receiver, streamID string
+	byPublication      map[relayReceiptPublication]*relaySendProof
+	byToken            map[string]*relaySendProof
+	skippedThrough     uint64
+}
+
+func newRelaySessionProofs(receiver, streamID string) *relaySessionProofs {
+	return &relaySessionProofs{
+		receiver: receiver, streamID: streamID,
+		byPublication: make(map[relayReceiptPublication]*relaySendProof),
+		byToken:       make(map[string]*relaySendProof),
+	}
+}
+
+func (s *relaySessionProofs) add(inbox string, key relayReceiptPublication) *relaySendProof {
+	if proof := s.byPublication[key]; proof != nil {
+		return proof
+	}
+	seq := key.publication.Sequence
+	if seq <= s.skippedThrough {
+		return nil
+	}
+	if len(s.byPublication) >= relayProofLimit {
+		s.skippedThrough = seq
+		return nil
+	}
+	subject := bus.SessionReplySubject(inbox+"."+key.attempt.Session, "first")
+	proof := &relaySendProof{key: key, subject: subject}
+	s.byPublication[key] = proof
+	s.byToken[replyLastToken(subject)] = proof
+	return proof
+}
+
+func (s *relaySessionProofs) prune(floor uint64) {
+	for key, proof := range s.byPublication {
+		if key.publication.Sequence <= floor {
+			delete(s.byToken, replyLastToken(proof.subject))
+			delete(s.byPublication, key)
+		}
+	}
+	if s.skippedThrough <= floor {
+		s.skippedThrough = 0
+	}
+}
+
+func replyLastToken(subject string) string {
+	return subject[strings.LastIndexByte(subject, '.')+1:]
+}
+
+func relayProofToken(suffix string) (string, bool) {
+	token, found := strings.CutPrefix(suffix, "first.")
+	return token, found && bus.FirstHandlingToken(token)
+}
+
+func relayTransportProofToken(suffix string) (string, bool) {
+	proof, ack, found := strings.Cut(suffix, ".")
+	return proof, found && bus.FirstHandlingToken(proof) && bus.FirstHandlingToken(ack)
 }
 
 const relayEdgeInFlight = 16
@@ -722,7 +808,17 @@ func (m *sessionRelays) clk() clock.Clock {
 }
 
 func (m *sessionRelays) setOwned(owned bool) {
-	if m == nil || m.owned.Swap(owned) == owned {
+	if m == nil {
+		return
+	}
+	m.framesMu.Lock()
+	changed := m.owned.Swap(owned) != owned
+	if changed && !owned {
+		m.receiptBinding++
+		m.proofs = nil
+	}
+	m.framesMu.Unlock()
+	if !changed {
 		return
 	}
 	if owned {
@@ -858,8 +954,13 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
 	if ours, why := m.wanted(sessionID); !ours {
+		m.framesMu.Lock()
 		if run != nil {
 			run.cancel(why)
+		}
+		delete(m.proofs, sessionID)
+		m.framesMu.Unlock()
+		if run != nil {
 			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, why)
 		}
@@ -868,6 +969,13 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		delete(m.givenBack, sessionID)
 		m.repositoryGapsMu.Unlock()
 		return
+	}
+	if event&relayRestart != 0 {
+		m.framesMu.Lock()
+		if proofs := m.proofs[sessionID]; proofs != nil && proofs.receiver != m.receiptReceiver(sessionID) {
+			delete(m.proofs, sessionID)
+		}
+		m.framesMu.Unlock()
 	}
 	switch {
 	case run == nil:
@@ -916,6 +1024,98 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 	return true, relayCancelUnknown
 }
 
+func (m *sessionRelays) receiptReceiver(sessionID string) string {
+	if !m.owned.Load() || m.ctx.Err() != nil {
+		return ""
+	}
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil || entry.Delivery != session.DeliveryConsumer || entry.MachineID != m.machineID ||
+		!bus.FirstHandlingEpoch(entry.Epoch) {
+		return ""
+	}
+	return receiptEpochReceiver(entry.Epoch)
+}
+
+func receiptEpochReceiver(epoch string) string {
+	receiver, _, _ := strings.Cut(epoch, ".")
+	return receiver
+}
+
+func (m *sessionRelays) proofSetLocked(run *relayRun, pub bus.DirectSendPublication) *relaySessionProofs {
+	if run.receiptBinding != m.receiptBinding {
+		return nil
+	}
+	receiver := m.receiptReceiver(run.sessionID)
+	if receiver == "" || receiver != receiptEpochReceiver(pub.Epoch) {
+		return nil
+	}
+	proofs := m.proofs[run.sessionID]
+	if proofs == nil || proofs.receiver != receiver || proofs.streamID != pub.StreamID {
+		proofs = newRelaySessionProofs(receiver, pub.StreamID)
+		if m.proofs == nil {
+			m.proofs = make(map[string]*relaySessionProofs)
+		}
+		m.proofs[run.sessionID] = proofs
+	}
+	return proofs
+}
+
+func (m *sessionRelays) pruneProofs(run *relayRun, start bus.SessionConsumerStart) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.receiptBinding != m.receiptBinding {
+		return
+	}
+	if proofs := m.proofs[run.sessionID]; proofs != nil {
+		if proofs.streamID != start.StreamID {
+			delete(m.proofs, run.sessionID)
+		} else {
+			proofs.prune(start.AckFloor)
+		}
+	}
+}
+
+func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key relayReceiptPublication) string {
+	if key.publication.Epoch == "" || ctx.Err() != nil {
+		return ""
+	}
+	m.framesMu.Lock()
+	proofs := m.proofSetLocked(run, key.publication)
+	if proofs == nil {
+		m.framesMu.Unlock()
+		return ""
+	}
+	if proof := proofs.byPublication[key]; proof != nil {
+		m.framesMu.Unlock()
+		return proof.subject
+	}
+	if len(proofs.byPublication) >= relayProofLimit {
+		now := m.clk().Now()
+		if !now.Before(run.proofFloorRead) {
+			run.proofFloorRead = now.Add(time.Second)
+			m.framesMu.Unlock()
+			read, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+			info, err := m.delivery.consumers.Info(read, run.sessionID)
+			cancel()
+			m.framesMu.Lock()
+			if m.proofs[run.sessionID] != proofs || ctx.Err() != nil ||
+				run.receiptBinding != m.receiptBinding || m.receiptReceiver(run.sessionID) != proofs.receiver {
+				m.framesMu.Unlock()
+				return ""
+			}
+			if err == nil && info.Name == run.consumerName && info.Created.Equal(run.consumerCreated) {
+				proofs.prune(info.AckFloor.Stream)
+			}
+		}
+	}
+	proof := proofs.add(m.inbox, key)
+	m.framesMu.Unlock()
+	if proof == nil {
+		return ""
+	}
+	return proof.subject
+}
+
 func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
@@ -941,6 +1141,9 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
 	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, startID: m.runStarts}
+	m.framesMu.Lock()
+	run.receiptBinding = m.receiptBinding
+	m.framesMu.Unlock()
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
@@ -1603,7 +1806,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
 	msg.Data = verdict.data(msg.Data)
-	if err := m.sendFrame(callCtx, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
+	if err := m.sendFrame(callCtx, run, msg, frame); err != nil {
 		return rewind(relayRewindSendFailed)
 	}
 	if owed != "" {
@@ -1676,6 +1879,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	}
 	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
 	m.pruneRefusals(run, start)
+	m.pruneProofs(run, start)
 	for {
 		next := ctx
 		cancelNext := context.CancelFunc(func() {})
@@ -1939,12 +2143,21 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 }
 
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
-	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
-	token := reply[strings.LastIndexByte(reply, '.')+1:]
+	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
+	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
+	replySession := run.sessionID
+	if proofReply != "" {
+		replySession += "." + replyLastToken(proofReply)
+	}
+	reply := bus.SessionReplySubject(m.inbox, replySession)
+	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
+	}
+	if proofReply != "" {
+		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
 	}
 	m.framesMu.Lock()
 	run.sentSeq++
@@ -1956,14 +2169,19 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
 	m.framesMu.Unlock()
-	return m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
+	return m.sendFrame(ctx, run, msg, frame)
 }
 
-func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string) error {
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
+	if frame.proofReply != "" {
+		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
+		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
+	}
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
-		Reply:   reply,
-		Header:  bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
+		Reply:   frame.reply,
+		Header:  header,
 		Data:    msg.Data,
 	}
 	err := m.delivery.consumers.Publish(ctx, out)
@@ -1971,14 +2189,21 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
-	out.Reply = m.noticeReply(run, reply)
-	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
+	if frame.proofReply != "" {
+		header.Del(relayHeaderFirstHandling)
+		header.Del(relayHeaderFirstHandlingReply)
+		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+			return err
+		}
+	}
+	out.Reply = m.noticeReply(run, frame.reply)
+	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge)
 }
 
 func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	token := replyToken(reply)
+	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := m.frames[token]
 	if frame == nil {
 		return reply
@@ -1990,15 +2215,11 @@ func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
 	return frame.noticeReply
 }
 
-func replyToken(reply string) string {
-	return reply[strings.LastIndexByte(reply, '.')+1:]
-}
-
 func (f *relayFrame) noticeToken() string {
 	if f.noticeReply == "" {
 		return ""
 	}
-	return replyToken(f.noticeReply)
+	return replyLastToken(f.noticeReply)
 }
 
 func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool) {
@@ -2085,6 +2306,16 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if !ok {
 		return
 	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+				m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	var (
 		summary   relayRefusalSummary
@@ -2108,6 +2339,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	frame := m.frames[awaited]
 	if frame == nil {
+		if !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
 		m.framesMu.Unlock()
 		return
 	}
@@ -2149,6 +2385,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			}()
 		}
 		return
+	}
+	if frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
 	var (
@@ -2229,6 +2468,41 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
 		}()
 	}
+}
+
+func (m *sessionRelays) settleProofLocked(sessionID, token string) *relaySendProof {
+	proofs := m.proofs[sessionID]
+	if proofs == nil {
+		return nil
+	}
+	proof := proofs.byToken[token]
+	if proof == nil || proof.settled || m.receiptReceiver(sessionID) != proofs.receiver {
+		return nil
+	}
+	proof.settled = true
+	return proof
+}
+
+func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication, requestKey, token string) {
+	at := time.Now()
+	m.lines.Add()
+	go func() {
+		defer m.lines.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
+		defer cancel()
+		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
+			!errors.Is(err, bus.ErrCursorMoved) {
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+		}
+	}()
+}
+
+func relayFirstHandling(data []byte) (string, bool) {
+	if len(data) != len(relayFirstHandlingPrefix)+36 {
+		return "", false
+	}
+	key, ok := strings.CutPrefix(string(data), relayFirstHandlingPrefix)
+	return key, ok && bus.FirstHandlingKey(key)
 }
 
 type relayEvictedLine struct {
