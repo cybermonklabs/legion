@@ -43,7 +43,11 @@ import {
   readGitHubSnippetMetadata,
   WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  HeldRejectionResponse,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -87,6 +91,7 @@ import type {
   DispatchEvent,
   DispatchUser,
   DuplicateCandidate,
+  EditPrecondition,
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
@@ -670,6 +675,17 @@ export function commentBodyRequest(
     ifMatch: etag,
     method: "PUT",
     path: routeUrl("/api/v2/comments/{id}/body", { id }),
+  };
+}
+
+export function commentRejectionRequest(
+  id: string,
+  precondition: EditPrecondition
+): WriteRequest<HeldRejectionResponse> {
+  return {
+    body: { precondition },
+    method: "POST",
+    path: routeUrl("/api/v2/comments/{id}/rejections", { id }),
   };
 }
 
@@ -1840,6 +1856,10 @@ export class DispatchApiClient {
 
   rejectComment(id: string, bounds: WriteBounds) {
     return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+  }
+
+  rejectCommentHeld(id: string, precondition: EditPrecondition, bounds: WriteBounds) {
+    return this.send(commentRejectionRequest(id, precondition), bounds);
   }
 
   createCommentDelivery(

@@ -56,6 +56,7 @@ import type {
   EditArtifactInput,
   EditArtifactResponse,
   EditAskInput,
+  EditPrecondition,
   FileRoundTripInput,
   GraphEdge,
   GraphEdgeKind,
@@ -484,9 +485,13 @@ export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.status === 404 &&
-    error.code === "NOT_FOUND" &&
+    isNoRouteCode(error.code) &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
+}
+
+function isNoRouteCode(code: string | undefined): boolean {
+  return code === "NOT_FOUND" || code === "NO_ROUTE";
 }
 
 export class DispatchNoRouteError extends DispatchServiceError {
@@ -998,7 +1003,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   }
   if (
     status === 404 &&
-    answer.code === "NOT_FOUND" &&
+    isNoRouteCode(answer.code) &&
     answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
   ) {
     return "no-route";
@@ -2519,6 +2524,19 @@ export class DispatchClient {
       ["api", "v1", "comments", id, "reject"],
       WRITE_ROWS.rejectSuggestion,
       { actor }
+    );
+  }
+
+  async rejectSuggestionHeld(
+    id: string,
+    actor: Actor,
+    precondition: EditPrecondition
+  ): Promise<WithWriteRecipients<Comment>> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "comments", id, "rejections"],
+      WRITE_ROWS.rejectSuggestionHeld,
+      { actor, precondition }
     );
   }
 

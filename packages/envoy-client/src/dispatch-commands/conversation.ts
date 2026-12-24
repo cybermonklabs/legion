@@ -201,9 +201,12 @@ export async function rejectSuggestionCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
   const { client, actor } = context;
-  const { comment, label, details } = await writeOnComment(context, (id) =>
-    client.rejectSuggestion(id, actor)
-  );
+  const { comment, label, details } = await writeOnComment(context, async (id) => {
+    const { anchor } = (await client.getComment(id)).comment;
+    if (anchor === null || anchor === undefined) return client.rejectSuggestion(id, actor);
+    const { token } = await client.docRead(anchor.artifact_id);
+    return client.rejectSuggestionHeld(id, actor, { document: token });
+  });
   return withWriteRecipients(
     {
       text: `Rejected suggestion ${comment.id} on ${label}: it is out of the document, and its thread is resolved.`,

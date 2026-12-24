@@ -385,6 +385,10 @@ const SCOPED_BODY = [
       ["level line mode", "state or routing tags"]
     ),
   },
+  {
+    match: routes([["POST", "/api/v2/comments/{id}/rejections"]]),
+    fields: DOCUMENT_PRECONDITION,
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

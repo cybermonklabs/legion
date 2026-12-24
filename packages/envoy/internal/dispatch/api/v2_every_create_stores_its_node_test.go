@@ -117,6 +117,7 @@ var v2CreateCalls = map[string]v2CreateCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
+	"POST /api/v2/comments/{id}/rejections": {postCall: noObject},
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {

@@ -236,13 +236,22 @@ function samePlacements(
 ): boolean {
   if (held.size !== next.size) return false;
   const nextEntries = next.entries();
-  for (const [id, { pos, top }] of held) {
+  for (const [id, { blocks, pos, top }] of held) {
     const entry = nextEntries.next();
     if (entry.done) return false;
     const [nextId, placement] = entry.value;
     if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+    if (!sameBlocks(blocks, placement.blocks)) return false;
   }
   return true;
+}
+
+function sameBlocks(
+  held: readonly string[] | undefined,
+  next: readonly string[] | undefined
+): boolean {
+  if (held === undefined || next === undefined) return held === next;
+  return held.length === next.length && held.every((block, index) => block === next[index]);
 }
 
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {

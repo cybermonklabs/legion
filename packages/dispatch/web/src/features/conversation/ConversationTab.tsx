@@ -47,7 +47,7 @@ import {
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
@@ -284,6 +284,12 @@ export const ConversationTab = memo(function ConversationTab({
       return read;
     },
   });
+  const pressCommentAction = (id: string, kind: CommentAction) =>
+    commentActions.mutateItem(
+      kind === "reject"
+        ? { anchor: commentRows.find((row) => row.id === id)?.anchor, id, kind }
+        : { id, kind }
+    );
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
@@ -443,7 +449,7 @@ export const ConversationTab = memo(function ConversationTab({
     }));
 
   const latestActions: ConversationActions = {
-    commentAction: (id, kind) => commentActions.mutateItem({ id, kind }),
+    commentAction: pressCommentAction,
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
@@ -663,7 +669,7 @@ export const ConversationTab = memo(function ConversationTab({
                     item={phoneThread}
                     isPhone
                     key={phoneThread.id}
-                    onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
+                    onAction={pressCommentAction}
                     onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
                     onPhoneThreadToggle={phone.leave}
                     onRetryAction={commentActions.retryItem}

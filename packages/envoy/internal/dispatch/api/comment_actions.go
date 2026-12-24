@@ -110,6 +110,27 @@ func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "reject")
 }
 
+type commentRejectionInput struct {
+	Actor        *model.Actor           `json:"actor,omitempty"`
+	Precondition model.EditPrecondition `json:"precondition" required:"true"`
+}
+
+func (s *server) postCommentRejectionV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+		return
+	}
+	input := v2Body[commentRejectionInput](r)
+	if err := docs.ValidateEditPrecondition(input.Precondition); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.correctionActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	s.commentActionAs(w, r, actor, "reject", &input.Precondition)
+}
+
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "reopen")
 }
@@ -474,10 +495,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 		s.reopenCommentAs(w, r, actor)
 		return
 	}
-	s.commentActionAs(w, r, actor, action)
+	s.commentActionAs(w, r, actor, action, nil)
 }
 
-func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string, precondition *model.EditPrecondition) {
 	if action == "accept" {
 		r = s.withDocumentWriter(r)
 	}
@@ -500,6 +521,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	projectionKind := ""
+	var tokens *model.WriteTokens
 	eventType := "comment.resolved"
 	resolvedBy, err := encodeJSON(actor)
 	if err != nil {
@@ -565,10 +587,14 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		if comment.Anchor != nil {
 			var markErr error
+			var written *model.WriteTokens
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				written, markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
+			}
+			if markErr == nil {
+				tokens = written
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -647,6 +673,13 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
+	var settled *docs.VersionResult
+	if action == "reject" && precondition != nil && comment.Anchor != nil {
+		if settled, err = s.settleVersionInRequest(documentCtx, comment.Anchor.ArtifactID, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	events := make([]*model.Event, 0, 2)
 	if action == "accept" {
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
@@ -688,6 +721,14 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
+	if settled != nil {
+		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		events = append(events, versionEvent)
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -700,7 +741,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	s.publish(r.Context(), appendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -708,12 +749,30 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
+	if precondition != nil {
+		WriteJSON(w, http.StatusOK, heldRejection{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens})
+		return
+	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+}
+
+func (s *server) settleVersionInRequest(documentCtx context.Context, artifactID string, actor model.Actor) (*docs.VersionResult, error) {
+	written, err := s.deps.Docs.SettleVersion(documentCtx, artifactID, actor)
+	if err != nil || !written.Wrote {
+		return nil, err
+	}
+	return &written, nil
 }
 
 type acceptedComment struct {
 	shapedComment
-	Lost *bool `json:"lost"`
+	Lost   *bool              `json:"lost"`
+	Tokens *model.WriteTokens `json:"tokens,omitempty"`
+}
+
+type heldRejection struct {
+	shapedComment
+	Tokens *model.WriteTokens `json:"tokens,omitempty"`
 }
 
 func acceptedVersionName(body, quote, replaceWith string) string {

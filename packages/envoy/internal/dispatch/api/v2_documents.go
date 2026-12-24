@@ -32,12 +32,13 @@ var (
 )
 
 var (
-	roleDocumentNameRefusal     = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
-	noSettledVersionRefusal     = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
-	reviewInvalidRefusal        = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
-	fileStoreDownRefusal        = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
-	documentPreconditionRefusal = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
-	specFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
+	roleDocumentNameRefusal          = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
+	noSettledVersionRefusal          = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
+	reviewInvalidRefusal             = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
+	fileStoreDownRefusal             = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
+	documentPreconditionRefusal      = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
+	editPreconditionMalformedRefusal = apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition}
+	specFormBrokenRefusal            = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}

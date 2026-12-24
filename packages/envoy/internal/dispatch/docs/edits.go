@@ -707,6 +707,10 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
+	return validateEditPrecondition(precondition)
+}
+
 func validateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
@@ -789,10 +793,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	if precondition.Document != "" {
 		return nil, nil
 	}
-	covered := make(map[string]struct{}, len(precondition.Blocks))
-	for _, block := range precondition.Blocks {
-		covered[block.ID] = struct{}{}
-	}
+	covered := guardedBlocks(precondition)
 	required, uncovered, rewritten := make(map[string]struct{}), make(map[string]struct{}), make(map[string]struct{})
 	if _, err := runBatch(tree, ops, func(current *batchTree, op model.EditOp) error {
 		names, removed, rewrites, err := operationPreconditionBlocks(current, op)
@@ -818,8 +819,8 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	}, before, nil); err != nil {
 		return nil, err
 	}
-	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
-		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	if err := refuseUnnamedBlocks(required, covered); err != nil {
+		return nil, err
 	}
 	unremoved, unrewritten := unnamedBlocks(uncovered, covered), unnamedBlocks(rewritten, covered)
 	if len(unremoved) == 0 && len(unrewritten) == 0 {
@@ -837,6 +838,76 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 		return nil, &ErrPreconditionFailed{CurrentDocument: before, Mismatches: []model.EditPreconditionMismatch{}, Unguarded: refused}
 	}
 	return readBlockTokens(unrewritten, tokens.blocks), nil
+}
+
+func guardedBlocks(precondition model.EditPrecondition) map[string]struct{} {
+	covered := make(map[string]struct{}, len(precondition.Blocks))
+	for _, block := range precondition.Blocks {
+		covered[block.ID] = struct{}{}
+	}
+	return covered
+}
+
+func refuseUnnamedBlocks(required, covered map[string]struct{}) error {
+	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
+		return &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	}
+	return nil
+}
+
+func requireRejectCoverage(valid pmdoc.ValidDocument, spans []pmdoc.Range, precondition model.EditPrecondition) error {
+	if precondition.Document != "" || len(spans) == 0 {
+		return nil
+	}
+	children := valid.Node().Children
+	indexes := make(map[int]struct{}, len(spans))
+	for _, span := range spans {
+		first, last, err := valid.BlockIndexes(span)
+		if err != nil {
+			return err
+		}
+		for index := first; index <= last; index++ {
+			indexes[index] = struct{}{}
+		}
+	}
+	covered := guardedBlocks(precondition)
+	if len(indexes) == 1 {
+		whole := pmdoc.Range{From: spans[0].From, To: spans[len(spans)-1].To}
+		inner, err := pmdoc.BlockIDForRange(valid.Node(), whole)
+		if err != nil {
+			return err
+		}
+		if _, named := covered[inner]; named && inner != "" {
+			return nil
+		}
+	}
+	required := make(map[string]struct{}, len(indexes))
+	for index := range indexes {
+		block := children[index]
+		if block.ID() == "" {
+			return &ErrInvalidPrecondition{Reason: "the suggestion spans a block with no id, which no block guard can name: hold the reject to the document's token"}
+		}
+		required[block.ID()] = struct{}{}
+	}
+	return refuseUnnamedBlocks(required, covered)
+}
+
+func writeTokens(before, after pmdoc.ValidDocument) model.WriteTokens {
+	was, now := documentTokens(before), documentTokens(after)
+	tokens := model.WriteTokens{
+		Document: model.TokenChange{Before: was.document, After: now.document},
+		Blocks:   []model.BlockTokenChange{},
+	}
+	for _, block := range after.Node().Children {
+		id := block.ID()
+		old, held := was.blocks[id]
+		current, holds := now.blocks[id]
+		if id == "" || !held || !holds || old == current {
+			continue
+		}
+		tokens.Blocks = append(tokens.Blocks, model.BlockTokenChange{ID: id, Before: old, After: current})
+	}
+	return tokens
 }
 
 func unnamedBlocks(blocks, covered map[string]struct{}) []string {

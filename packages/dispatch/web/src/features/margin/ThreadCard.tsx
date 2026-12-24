@@ -62,7 +62,7 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import { type CommentActionFailure, useHeldDocumentRead } from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -454,6 +454,7 @@ export function ThreadCard({
     rootSuggestion.accepted === null &&
     !thread.resolved &&
     root.anchor?.orphaned !== true;
+  useHeldDocumentRead(actionableSuggestion ? root.anchor?.artifact_id : undefined);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"

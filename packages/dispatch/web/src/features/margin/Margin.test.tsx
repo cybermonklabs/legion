@@ -25,7 +25,7 @@ import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answ
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { issueDocumentAsksQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, liveTextQueryOptions } from "../../api/queries";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -2507,6 +2507,9 @@ function renderDocumentMargin(comments: Comment[]) {
   );
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
+  queryClient.setQueryData(liveTextQueryOptions(documentArtifact.id).queryKey, {
+    token: "sha256:document",
+  } as never);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
   const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
     answer: {
@@ -2858,7 +2861,7 @@ for (const action of ["Accept", "Reject", "Resolve"] as const) {
       action === "Accept"
         ? "acceptComment"
         : action === "Reject"
-          ? "rejectComment"
+          ? "rejectCommentHeld"
           : "resolveComment"
     ).mockReturnValue(answer.promise);
     const margin = renderDocumentMargin([root, sibling]);

@@ -69,6 +69,9 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
+  http.get("/api/v1/artifacts/:id/text", () =>
+    Response.json({ markdown: "", token: "sha256:unit-document", version: 1 })
+  ),
   http.get("/api/v1/priorities", () =>
     Response.json({
       empty:

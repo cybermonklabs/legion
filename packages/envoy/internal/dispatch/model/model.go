@@ -4540,6 +4540,22 @@ type EditBlockPrecondition struct {
 	Token string `json:"token"`
 }
 
+type WriteTokens struct {
+	Document TokenChange        `json:"document"`
+	Blocks   []BlockTokenChange `json:"blocks"`
+}
+
+type TokenChange struct {
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+type BlockTokenChange struct {
+	ID     string `json:"id"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
 // EditPreconditionMismatch names a stale document or block and its current token.
 // Current is nil when the expected block no longer exists.
 type EditPreconditionMismatch struct {

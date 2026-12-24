@@ -34,7 +34,7 @@ import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
-import type { CommentActionFailure } from "../margin/useCommentActionQueue";
+import { type CommentActionFailure, useHeldDocumentRead } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
 import {
   AgentName,
@@ -732,6 +732,11 @@ export function CommentTurn({
   const anchorArtifact =
     item.root.anchor === null ? undefined : issueArtifacts.get(item.root.anchor.artifact_id);
   const artifactSlug = anchorArtifact?.slug;
+  useHeldDocumentRead(
+    item.root.anchor !== null && item.root.suggestion?.accepted === null
+      ? item.root.anchor.artifact_id
+      : undefined
+  );
   const currentExpanded = forceExpanded || expanded;
   const toggleThread = () => {
     if (currentExpanded && replySendingNow()) return;

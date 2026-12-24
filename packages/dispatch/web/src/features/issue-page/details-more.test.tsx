@@ -32,6 +32,7 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  liveTextQueryOptions,
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -164,6 +165,7 @@ function readsHeld(): QueryClient {
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["whoami"], { login: "alice" });
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  client.setQueryData(liveTextQueryOptions("spec-1").queryKey, { token: "sha256:spec-1" } as never);
   return client;
 }
 
@@ -1405,6 +1407,51 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     putIssueState.mockRestore();
     resolveComment.mockRestore();
     acceptComment.mockRestore();
+  }
+});
+
+test("a comment's facts reject its suggestion held to the document as the facts read it", async () => {
+  const suggested = bobsComment("comment-9", {
+    anchor: HELD_ANCHOR,
+    suggestion: { accepted: null, replace_with: "the drafts store" },
+  });
+  const listComments = spyOn(api, "listComments").mockResolvedValue([suggested]);
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue(readTo(0));
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
+    ...suggested,
+    resolved: true,
+    suggestion: { accepted: false, replace_with: "the drafts store" },
+  } as never);
+  const client = readsHeld();
+  client.setQueryData(["comments", KEY], [suggested]);
+  client.setQueryData(["user-state"], readTo(0));
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={commentNode(suggested)} />
+          <FactsOverState />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.reject });
+    const controls = document.querySelector<HTMLElement>("[data-focused-controls]");
+    if (controls === null) throw new Error("the comment's facts draw no controls");
+    await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.reject }));
+    await waitFor(() =>
+      expect(rejectCommentHeld).toHaveBeenCalledWith(
+        "comment-9",
+        { document: "sha256:spec-1" },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    getMyState.mockRestore();
+    rejectCommentHeld.mockRestore();
   }
 });
 

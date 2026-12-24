@@ -387,6 +387,7 @@ function answerFor(
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
+    if (rest === "" && method === "GET") return response({ comment: commentBody(), replies: [] });
     if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
       return response(commentBody());
     }

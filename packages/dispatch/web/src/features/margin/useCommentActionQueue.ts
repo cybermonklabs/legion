@@ -1,3 +1,4 @@
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 
 import {
@@ -7,16 +8,24 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import { artifactBlocksQuery, liveTextQueryOptions } from "../../api/queries";
 import type { ReadHold } from "../../api/query-client";
+import type { Anchor, EditPrecondition, WriteTokens } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
-export interface CommentActionInput {
-  id: string;
-  kind: CommentAction;
-}
+export type CommentActionInput =
+  | { readonly id: string; readonly kind: Exclude<CommentAction, "reject"> }
+  | {
+      readonly id: string;
+      readonly kind: "reject";
+      readonly anchor: Anchor | null | undefined;
+      readonly blocks?: readonly string[];
+    };
+
+type SentCommentAction = CommentActionInput & { readonly precondition?: EditPrecondition };
 
 export interface CommentActionFailure {
   id: string;
@@ -29,7 +38,14 @@ const permanentRefusals = new Set([
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
+  "INVALID_PRECONDITION",
+  "PRECONDITION_FAILED",
 ]);
+
+const heldRefusals = new Set(["INVALID_PRECONDITION", "PRECONDITION_FAILED"]);
+
+export const DOCUMENT_STILL_READ =
+  "The document is still being read, so this reject cannot be held to it yet. Try again.";
 
 function actionFailure(
   id: string,
@@ -59,10 +75,100 @@ const ACTION_LABELS: Record<CommentAction, string> = {
   resolve: "Comment resolved",
 };
 
-function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBounds) {
-  if (kind === "accept") return api.acceptComment(id, bounds);
-  if (kind === "reject") return api.rejectComment(id, bounds);
-  if (kind === "reopen") return api.reopenComment(id, bounds);
+export function useHeldDocumentRead(document: string | undefined): void {
+  useQuery({ ...liveTextQueryOptions(document ?? ""), enabled: document !== undefined });
+}
+
+function heldPrecondition(
+  queryClient: QueryClient,
+  anchor: Anchor,
+  blocks: readonly string[] | undefined
+): EditPrecondition | undefined {
+  const document = anchor.artifact_id;
+  if (blocks !== undefined && blocks.length > 0) {
+    const read = queryClient.getQueryData(artifactBlocksQuery(document).queryKey);
+    const held = blocks.map((id) => ({
+      id,
+      token: read?.find((block) => block.id === id)?.token ?? "",
+    }));
+    if (held.every(({ token }) => token !== "")) return { blocks: held };
+  }
+  const token = queryClient.getQueryData(liveTextQueryOptions(document).queryKey)?.token;
+  return token === undefined || token === "" ? undefined : { document: token };
+}
+
+function rebasedToken(
+  token: string,
+  change: { readonly before: string; readonly after: string } | undefined
+): string {
+  return change !== undefined && change.before === token ? change.after : token;
+}
+
+function blockChange(tokens: WriteTokens, id: string) {
+  return tokens.blocks?.find((changed) => changed.id === id);
+}
+
+function rebased(precondition: EditPrecondition, tokens: WriteTokens): EditPrecondition {
+  const { blocks, document } = precondition;
+  if (document !== undefined && document !== "") {
+    return { document: rebasedToken(document, tokens.document) };
+  }
+  return {
+    blocks: (blocks ?? []).map((block) => ({
+      id: block.id,
+      token: rebasedToken(block.token, blockChange(tokens, block.id)),
+    })),
+  };
+}
+
+type CommentActionAnswer = Awaited<ReturnType<typeof submitCommentAction>>;
+
+function writtenTokens(
+  answer: CommentActionAnswer | null | undefined
+): { readonly document: string; readonly tokens: WriteTokens } | undefined {
+  if (typeof answer !== "object" || answer === null || !("tokens" in answer)) return undefined;
+  const { anchor, tokens } = answer;
+  if (anchor === null || anchor === undefined || !isWriteTokens(tokens)) return undefined;
+  return { document: anchor.artifact_id, tokens };
+}
+
+function isWriteTokens(value: unknown): value is WriteTokens {
+  return typeof value === "object" && value !== null && "document" in value;
+}
+
+function rebaseCachedReads(queryClient: QueryClient, document: string, tokens: WriteTokens) {
+  queryClient.setQueryData(artifactBlocksQuery(document).queryKey, (read) =>
+    read?.map((block) => ({
+      ...block,
+      token: rebasedToken(block.token, blockChange(tokens, block.id)),
+    }))
+  );
+  queryClient.setQueryData(liveTextQueryOptions(document).queryKey, (read) =>
+    read === undefined ? read : { ...read, token: rebasedToken(read.token, tokens.document) }
+  );
+}
+
+function readHeldAgain(queryClient: QueryClient, input: SentCommentAction) {
+  if (input.kind !== "reject" || input.precondition === undefined) return;
+  const { anchor, precondition } = input;
+  if (anchor === null || anchor === undefined) return;
+  const document = anchor.artifact_id;
+  const read =
+    typeof precondition.document === "string" && precondition.document !== ""
+      ? queryClient.fetchQuery({ ...liveTextQueryOptions(document), staleTime: 0 })
+      : queryClient.fetchQuery({ ...artifactBlocksQuery(document), staleTime: 0 });
+  void read.catch(() => undefined);
+}
+
+function submitCommentAction(input: SentCommentAction, bounds: WriteBounds) {
+  const { id } = input;
+  if (input.kind === "accept") return api.acceptComment(id, bounds);
+  if (input.kind === "reject") {
+    return input.precondition === undefined
+      ? api.rejectComment(id, bounds)
+      : api.rejectCommentHeld(id, input.precondition, bounds);
+  }
+  if (input.kind === "reopen") return api.reopenComment(id, bounds);
   return api.resolveComment(id, bounds);
 }
 
@@ -73,21 +179,26 @@ export function useCommentActionQueue<TContext = undefined>({
   onMutate,
   onSuccess,
 }: CommentActionQueueOptions<TContext>) {
+  const queryClient = useQueryClient();
   const actionGuard = useSubmitGuard();
-  const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentAction>());
+  const inFlight = useRef<SentCommentAction | undefined>(undefined);
+  const queued = useRef(new Map<string, SentCommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [unheld, setUnheld] = useState<CommentActionInput | undefined>(undefined);
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
-  const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
+  const action = useKeyedWrite<CommentActionAnswer, SentCommentAction, TContext>({
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
     method: "POST",
     write: submitCommentAction,
-    onError,
+    onError: (error, input, context) => {
+      if (apiErrorCodeIn(error, heldRefusals)) readHeldAgain(queryClient, input);
+      onError?.(error, input, context);
+    },
     onMutate,
-    onSettled: async (_data, error, input) => {
+    onSettled: async (data, error, input) => {
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
@@ -96,22 +207,57 @@ export function useCommentActionQueue<TContext = undefined>({
         return;
       }
       const reading = onSuccess?.(input);
+      const written = writtenTokens(data);
+      if (written !== undefined) {
+        rebaseCachedReads(queryClient, written.document, written.tokens);
+        for (const [id, waiting] of queued.current) {
+          if (
+            waiting.kind === "reject" &&
+            waiting.anchor?.artifact_id === written.document &&
+            waiting.precondition !== undefined
+          ) {
+            queued.current.set(id, {
+              ...waiting,
+              precondition: rebased(waiting.precondition, written.tokens),
+            });
+          }
+        }
+      }
       if (reading !== undefined) await reading;
       actionGuard.release();
       inFlight.current = undefined;
       const next = queued.current.entries().next();
       if (next.done) return;
-      const [id, kind] = next.value;
+      const [id, queuedInput] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
-      start({ id, kind });
+      start(queuedInput);
     },
   });
-  function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
+  function start(input: SentCommentAction, press = () => action.mutate(input)): boolean {
     return actionGuard.guard(() => {
       inFlight.current = input;
       press();
     });
+  }
+  function sent(input: CommentActionInput): SentCommentAction | undefined {
+    if (input.kind !== "reject" || input.anchor === null) return input;
+    if (input.anchor === undefined) return undefined;
+    const precondition = heldPrecondition(queryClient, input.anchor, input.blocks);
+    return precondition === undefined ? undefined : { ...input, precondition };
+  }
+  function press(input: CommentActionInput): void {
+    const held = sent(input);
+    if (held === undefined) {
+      setUnheld(input);
+      return;
+    }
+    setUnheld(undefined);
+    if (start(held)) return;
+    const current = inFlight.current;
+    if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
+    queued.current.set(input.id, held);
+    syncQueuedIds();
   }
 
   const activeId = action.isPending ? action.variables?.id : undefined;
@@ -119,25 +265,24 @@ export function useCommentActionQueue<TContext = undefined>({
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const failedId = action.isError ? action.variables?.id : undefined;
   const { error, method } = action;
-  const failure = useMemo(
-    () =>
-      failedId === undefined || error === null
-        ? undefined
-        : actionFailure(failedId, { error, method }),
-    [error, failedId, method]
-  );
+  const failure = useMemo(() => {
+    if (unheld !== undefined) {
+      return { id: unheld.id, message: DOCUMENT_STILL_READ, retryable: true };
+    }
+    return failedId === undefined || error === null
+      ? undefined
+      : actionFailure(failedId, { error, method });
+  }, [error, failedId, method, unheld]);
 
   return {
     actionFailure: failure,
-    mutateItem: (input: CommentActionInput) => {
-      if (start(input)) return;
-      const current = inFlight.current;
-      if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input.kind);
-      syncQueuedIds();
-    },
+    mutateItem: press,
     pendingActionIds,
     retryItem: () => {
+      if (unheld !== undefined) {
+        press(unheld);
+        return;
+      }
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };

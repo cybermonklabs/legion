@@ -40,7 +40,7 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { useCommentActionQueue, useHeldDocumentRead } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
@@ -299,6 +299,7 @@ function ItemControls({
   const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
+  useHeldDocumentRead(undecided && !orphaned ? comment?.anchor?.artifact_id : undefined);
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
@@ -410,7 +411,9 @@ function ItemControls({
             <button
               aria-busy={pending || undefined}
               className={control}
-              onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
+              onClick={() =>
+                actions.mutateItem({ anchor: comment?.anchor, id: item.id, kind: "reject" })
+              }
               type="button"
               {...pageChrome}
             >

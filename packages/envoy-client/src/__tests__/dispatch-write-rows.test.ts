@@ -310,6 +310,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
+    method: "rejectSuggestionHeld",
+    route: "POST /api/v2/comments/{id}/rejections",
+    call: (client) =>
+      client.rejectSuggestionHeld("comment-1", actor, { document: "sha256:document" }),
+  },
+  {
     method: "editComment",
     route: "PATCH /api/v1/comments/{id}",
     call: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
@@ -715,7 +721,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = instance(answer.schema, extent, 0, answer.components);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -740,7 +746,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = instance(first.schema, "least", 0, first.components);
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({

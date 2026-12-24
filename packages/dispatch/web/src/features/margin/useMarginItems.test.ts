@@ -12,9 +12,11 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { artifactBlocksQuery, liveTextQueryOptions } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
+  ArtifactBlock,
   AskWithTrees,
   Comment,
   CommentWithTrees,
@@ -27,11 +29,13 @@ import type {
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { DOCUMENT_STILL_READ } from "./useCommentActionQueue";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
   issueMarginCommentsKey,
   type MarginOwner,
+  type MarkPlacement,
   marginItemId,
   useMarginItems,
 } from "./useMarginItems";
@@ -1020,6 +1024,408 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
   }
 });
 
+function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPlacement> }) {
+  const { actionFailure, mutateItem } = useMarginItems(
+    { key: "CORE-1", kind: "issue" },
+    "comments",
+    artifact,
+    placements,
+    new Map(),
+    undefined
+  );
+  return createElement(
+    "div",
+    null,
+    createElement(
+      "output",
+      { "aria-label": "Action failure" },
+      JSON.stringify(
+        actionFailure === undefined
+          ? null
+          : { message: actionFailure.message, retryable: actionFailure.retryable }
+      )
+    ),
+    ...["S", "Q", "F", "M"].map((id) =>
+      createElement(
+        "button",
+        { key: id, onClick: () => mutateItem({ id, kind: "reject" }), type: "button" },
+        `Reject ${id}`
+      )
+    )
+  );
+}
+
+function pendingSuggestion(id: string, blockId: string | null): Comment {
+  const row = comment(id, `mark-${id}`, "2026-09-09T00:00:00Z");
+  return {
+    ...row,
+    anchor: row.anchor === null ? null : { ...row.anchor, block_id: blockId },
+    suggestion: { accepted: null, replace_with: "red" },
+  };
+}
+
+function specBlock(id: string, token: string): ArtifactBlock {
+  return {
+    from: 0,
+    id,
+    references: { asks: 0, comments: 1 },
+    to: 20,
+    token,
+    type: "paragraph",
+  };
+}
+
+const shownBlocks = [
+  specBlock("block-1", "sha256:shown"),
+  specBlock("block-2", "sha256:second"),
+  specBlock("block-3", "sha256:third"),
+];
+
+const shownDocument = "sha256:document";
+
+const acrossThreeBlocks: ReadonlyMap<string, MarkPlacement> = new Map([
+  ["mark-F", { blocks: ["block-1", "block-2", "block-3"], pos: 1, top: 0 }],
+]);
+
+const bothInBlockOne: ReadonlyMap<string, MarkPlacement> = new Map([
+  ["mark-S", { blocks: ["block-1"], pos: 1, top: 0 }],
+  ["mark-Q", { blocks: ["block-1"], pos: 3, top: 0 }],
+]);
+
+const acrossTwoBlocks: ReadonlyMap<string, MarkPlacement> = new Map([
+  ["mark-F", { blocks: ["block-1", "block-2"], pos: 1, top: 0 }],
+]);
+
+function renderRejectButtons(
+  placements: ReadonlyMap<string, MarkPlacement> = new Map(),
+  documentRead = true
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  const comments = [
+    pendingSuggestion("S", "block-1"),
+    pendingSuggestion("Q", "block-1"),
+    pendingSuggestion("F", null),
+  ];
+  queryClient.setQueryData(["issue", "CORE-1"], {
+    artifacts: [artifact],
+    primary_artifact_id: artifact.id,
+  });
+  queryClient.setQueryData(["asks", "CORE-1"], []);
+  queryClient.setQueryData(issueMarginCommentsKey("CORE-1", artifact.id), comments);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(artifactBlocksQuery(artifact.id).queryKey, shownBlocks);
+  if (documentRead) {
+    queryClient.setQueryData(liveTextQueryOptions(artifact.id).queryKey, {
+      token: shownDocument,
+    } as never);
+  }
+  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(
+    commentThreadPage(comments)
+  );
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues/CORE-1/spec"] },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RejectButtons, { placements })
+      )
+    )
+  );
+  return { listComments, queryClient, unmount: view.unmount };
+}
+
+test("a reject from the margin of a suggestion the editor draws across three blocks carries every block's token", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons(acrossThreeBlocks);
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]).toEqual([
+      "F",
+      {
+        blocks: [
+          { id: "block-1", token: "sha256:shown" },
+          { id: "block-2", token: "sha256:second" },
+          { id: "block-3", token: "sha256:third" },
+        ],
+      },
+      keyedAttempt,
+    ]);
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a reject from the margin of a suggestion whose mark is not drawn carries the document's token", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject Q" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: shownDocument });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a reject pressed before the view's read has answered sends nothing, and its Retry holds it to that read", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    token: "sha256:fetched-at-press",
+  } as never);
+  const { listComments, queryClient, unmount } = renderRejectButtons(new Map(), false);
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: DOCUMENT_STILL_READ, retryable: true })
+    );
+    expect(rejectCommentHeld).not.toHaveBeenCalled();
+    act(() => {
+      queryClient.setQueryData(liveTextQueryOptions(artifact.id).queryKey, {
+        token: shownDocument,
+      } as never);
+    });
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: shownDocument });
+  } finally {
+    unmount();
+    getArtifactText.mockRestore();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a reject refused for a document that changed since shows its reason with no Retry", async () => {
+  const user = userEvent.setup();
+  const refusal = "document edit precondition failed: document changed";
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    token: shownDocument,
+  } as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
+    );
+  } finally {
+    unmount();
+    getArtifactText.mockRestore();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a reject refused for blocks that no longer cover its suggestion shows its reason with no Retry", async () => {
+  const user = userEvent.setup();
+  const refusal = "invalid precondition: blocks must include tokens for resolved blocks: block-4";
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockRejectedValue(
+    new ApiError(400, { code: "INVALID_PRECONDITION", error: refusal })
+  );
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(shownBlocks);
+  const { listComments, unmount } = renderRejectButtons(acrossTwoBlocks);
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
+    );
+  } finally {
+    unmount();
+    getArtifactBlocks.mockRestore();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("after a reject refused for a document that changed, the next press is held to the document as it stands now", async () => {
+  const user = userEvent.setup();
+  const refusal = "document edit precondition failed: document changed";
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal }))
+    .mockResolvedValueOnce({} as never);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    token: "sha256:now",
+  } as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(actionFailureShown()?.message).toBe(refusal));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejectCommentHeld.mock.calls[1]?.[1]).toEqual({ document: "sha256:now" });
+  } finally {
+    unmount();
+    getArtifactText.mockRestore();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+function answerOfS(before: string) {
+  return {
+    ...pendingSuggestion("S", "block-1"),
+    tokens: {
+      blocks: [{ after: "sha256:after-first", before, id: "block-1" }],
+      document: { after: "sha256:document-after", before: shownDocument },
+    },
+  };
+}
+
+async function twoRejectsInOneBlock(answer: object, second: () => Promise<never>) {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<never>();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(second);
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([
+    specBlock("block-1", "sha256:read-again"),
+  ]);
+  const rendered = renderRejectButtons(bothInBlockOne);
+  await user.click(screen.getByRole("button", { name: "Reject S" }));
+  await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "Reject Q" }));
+  await act(async () => {
+    first.resolve(answer as never);
+    await first.promise;
+  });
+  return {
+    rejectCommentHeld,
+    restore: () => {
+      rendered.unmount();
+      getArtifactBlocks.mockRestore();
+      rejectCommentHeld.mockRestore();
+      rendered.listComments.mockRestore();
+    },
+  };
+}
+
+test("two of the reader's own rejects in one block both land, the second rebased on the first's tokens", async () => {
+  const rejects = await twoRejectsInOneBlock(answerOfS("sha256:shown"), async () => ({}) as never);
+  try {
+    await waitFor(() => expect(rejects.rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[0]).toBe("Q");
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:after-first" }],
+    });
+    expect(actionFailureShown()).toBeNull();
+  } finally {
+    rejects.restore();
+  }
+});
+
+test("a queued reject keeps its press token where another person changed its block first, and is refused", async () => {
+  const refusal = 'document edit precondition failed: block "block-1" changed';
+  const rejects = await twoRejectsInOneBlock(answerOfS("sha256:moved"), async () => {
+    throw new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal });
+  });
+  try {
+    await waitFor(() => expect(rejects.rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:shown" }],
+    });
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: refusal, retryable: false })
+    );
+  } finally {
+    rejects.restore();
+  }
+});
+
+test("a queued reject behind an answer with no tokens goes held to its press token", async () => {
+  const refusal = 'document edit precondition failed: block "block-1" changed';
+  const rejects = await twoRejectsInOneBlock(pendingSuggestion("S", "block-1"), async () => {
+    throw new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal });
+  });
+  try {
+    await waitFor(() => expect(rejects.rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejects.rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:shown" }],
+    });
+  } finally {
+    rejects.restore();
+  }
+});
+
+test("a press right after the reader's own reject lands holds the tokens that reject left", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockResolvedValueOnce(answerOfS("sha256:shown") as never)
+    .mockResolvedValueOnce({} as never);
+  const { listComments, unmount } = renderRejectButtons(bothInBlockOne);
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "Reject Q" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejectCommentHeld.mock.calls[1]?.[1]).toEqual({
+      blocks: [{ id: "block-1", token: "sha256:after-first" }],
+    });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a press right after the reader's own reject lands holds the document token that reject left", async () => {
+  const user = userEvent.setup();
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld")
+    .mockResolvedValueOnce(answerOfS("sha256:shown") as never)
+    .mockResolvedValueOnce({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject S" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: shownDocument });
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "Reject F" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(2));
+    expect(rejectCommentHeld.mock.calls[1]?.[1]).toEqual({ document: "sha256:document-after" });
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    listComments.mockRestore();
+  }
+});
+
+test("a reject pressed while its comment's row is missing sends nothing and says the document is still being read", async () => {
+  const user = userEvent.setup();
+  const rejectComment = spyOn(api, "rejectComment").mockResolvedValue({} as never);
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({} as never);
+  const { listComments, unmount } = renderRejectButtons();
+  try {
+    await user.click(screen.getByRole("button", { name: "Reject M" }));
+    await waitFor(() =>
+      expect(actionFailureShown()).toEqual({ message: DOCUMENT_STILL_READ, retryable: true })
+    );
+    expect(rejectComment).not.toHaveBeenCalled();
+    expect(rejectCommentHeld).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    rejectCommentHeld.mockRestore();
+    rejectComment.mockRestore();
+    listComments.mockRestore();
+  }
+});
 function ResolvableThreads() {
   const { mutateItem, resolvedThreads, threads } = useMarginItems(
     { key: "CORE-1", kind: "issue" },

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The v2 OpenAPI document declares `POST /api/v2/comments/{id}/rejections`, the held reject of a
+  suggestion: its body `CommentRejectionInput` with a required `precondition`, its answer
+  `HeldRejectionResponse`, its `400 INVALID_PRECONDITION`, `409 PRECONDITION_FAILED`
+  (`EditPreconditionError`) and `409 EDIT_LOST_TO_CONCURRENT_CHANGE` (`EditLostError`). The held
+  reject's answer and `AcceptSuggestionResponse` gain an optional `tokens` (`WriteTokens`, with
+  `TokenChange` and `BlockTokenChange`): the document's token, and each changed top-level block's,
+  before and after the write. The descriptions of `DELETE /api/v1/comments/{id}`,
+  `DELETE /api/v2/comments/{id}` and the `dispatch_delete_comment` tool say that a delete whose
+  reject of a pending insert suggestion rewrote kept text that a concurrent change removed before
+  version capture answers `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing, and the
+  `dispatch_reject_suggestion` tool says how a suggestion tied to text is held and what to do when
+  it is refused.
+time: 2026-12-18T22:59:59Z
+custom:
+  Issue: INFRA-5567

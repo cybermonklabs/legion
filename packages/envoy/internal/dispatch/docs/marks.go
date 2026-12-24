@@ -246,14 +246,14 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 // AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
 // suggestion's own, text the server already holds, so no count of deletes is judged for it
 // (withCallerContent).
-func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
-	return err
+func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) (*model.WriteTokens, error) {
+	_, tokens, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true, nil)
+	return tokens, err
 }
 
-func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
-	return err
+func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor, precondition *model.EditPrecondition) (*model.WriteTokens, error) {
+	_, tokens, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false, precondition)
+	return tokens, err
 }
 
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
@@ -264,11 +264,14 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	kind, _, err := s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false, nil)
+	return kind, err
 }
 
-func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool, precondition *model.EditPrecondition) (string, *model.WriteTokens, error) {
 	var kind string
+	var tokens *model.WriteTokens
+	measure := accept || precondition != nil
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
@@ -277,9 +280,31 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return err
 		}
 		tree := valid.Node()
+		measured := func() {
+			if !measure {
+				return
+			}
+			left, err := treeOfUnshared(doc)
+			if err != nil {
+				return
+			}
+			if written := writeTokens(valid, left); written.Document.After != "" {
+				tokens = &written
+			}
+		}
+		if precondition != nil {
+			if _, err := checkEditPrecondition(tree, *precondition); err != nil {
+				return err
+			}
+		}
 		range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
 		if !ok {
 			return ErrAnchorOrphaned
+		}
+		if precondition != nil {
+			if err := requireRejectCoverage(valid, pmdoc.MarkSpans(tree, string(MarkSuggestion), id), *precondition); err != nil {
+				return err
+			}
 		}
 		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
@@ -299,6 +324,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if unmarkErr != nil {
 				return unmarkErr
 			}
+			measured()
 			return nil
 		}
 
@@ -324,7 +350,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			return write(next, nil)
+			if err := write(next, nil); err != nil {
+				return err
+			}
+			measured()
+			return nil
 		}
 
 		with := pmdoc.LineFeeds(replaceWith)
@@ -389,16 +419,20 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if err := refuseMisreadAccept(tree, next, with); err != nil {
 			return err
 		}
-		return write(next, func(refusal error) error {
+		if err := write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
 			)}
-		})
+		}); err != nil {
+			return err
+		}
+		measured()
+		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return kind, nil
+	return kind, tokens, nil
 }
 
 func refuseBrokenAsks(before, after *pmdoc.Node) error {

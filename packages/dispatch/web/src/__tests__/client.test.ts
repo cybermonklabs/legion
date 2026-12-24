@@ -1914,6 +1914,22 @@ test("API client reaches every remaining documented endpoint", async () => {
   ]);
 });
 
+test("a held reject posts its precondition to the held route, and an unheld one the empty body as before", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+  const precondition = { blocks: [{ id: "block-1", token: "sha256:shown" }] };
+
+  await api.rejectCommentHeld("comment-1", precondition, keyed("reject-1"));
+  await api.rejectComment("comment-2", keyed("reject-2"));
+
+  expect(
+    stub.requests.map(({ body, init, path }) => [init?.method, path, JSON.parse(String(body))])
+  ).toEqual([
+    ["POST", "/api/v2/comments/comment-1/rejections", { precondition }],
+    ["POST", "/api/v1/comments/comment-2/reject", {}],
+  ]);
+});
+
 test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {
   const row = {
     capabilities: ["steer"],

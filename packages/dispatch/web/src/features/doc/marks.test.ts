@@ -73,6 +73,54 @@ test("markPlacements reports the first position and matching vertical offset of 
   ]);
 });
 
+test("markPlacements names the blocks each mark's text stands in, and none across a block with no id", () => {
+  const comment = schema.marks.proofComment.create({ by: "alice", id: "c-1" });
+  const ask = schema.marks.dispatchAsk.create({ by: "bob", id: "a-1" });
+  const doc = schema.node("doc", undefined, [
+    schema.node("paragraph", { blockId: "block-1" }, [
+      schema.text("Hello"),
+      schema.text("QQ", [comment]),
+    ]),
+    schema.node("paragraph", { blockId: "block-2" }, [
+      schema.text("ZZ", [comment, ask]),
+      schema.text(" world."),
+    ]),
+    schema.node("paragraph", undefined, [schema.text("fox", [ask])]),
+  ]);
+
+  expect([
+    ...markPlacements(
+      doc,
+      new Map([
+        ["c-1", 40],
+        ["a-1", 72],
+      ])
+    ),
+  ]).toEqual([
+    ["c-1", { blocks: ["block-1", "block-2"], pos: 6, top: 40 }],
+    ["a-1", { pos: 10, top: 72 }],
+  ]);
+});
+
+test("markPlacements names every block from a mark's first to its last, an empty paragraph between them too", () => {
+  const comment = schema.marks.proofComment.create({ by: "alice", id: "c-1" });
+  const doc = schema.node("doc", undefined, [
+    schema.node("paragraph", { blockId: "block-1" }, [
+      schema.text("Hello"),
+      schema.text("QQ", [comment]),
+    ]),
+    schema.node("paragraph", { blockId: "block-2" }),
+    schema.node("paragraph", { blockId: "block-3" }, [
+      schema.text("ZZ", [comment]),
+      schema.text(" world."),
+    ]),
+  ]);
+
+  expect([...markPlacements(doc, new Map([["c-1", 40]]))]).toEqual([
+    ["c-1", { blocks: ["block-1", "block-2", "block-3"], pos: 6, top: 40 }],
+  ]);
+});
+
 test("blockPlacements reports each stable block's position and offset", () => {
   const doc = schema.node("doc", undefined, [
     schema.node("paragraph", { blockId: "block-1" }, schema.text("First")),

@@ -191,6 +191,12 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
+export const liveTextQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryKey: ["artifact", artifactId, "text"],
+    queryFn: () => api.getArtifactText(artifactId),
+  });
+
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
   let batch: string[] = [];

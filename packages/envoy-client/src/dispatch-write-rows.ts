@@ -331,6 +331,7 @@ export const WRITE_ROWS = {
   reopenComment: commentOwner,
   acceptSuggestion: commentOwner.extend({ lost: z.boolean().nullish() }),
   rejectSuggestion: commentOwner,
+  rejectSuggestionHeld: commentOwner,
   editComment: commentOwner,
   message: writeObject({ id: messageFields.id, advice }),
   editMessage: writeObject({ id: messageFields.id, issue_key: messageFields.issue_key }),

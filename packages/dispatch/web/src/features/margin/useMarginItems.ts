@@ -93,6 +93,7 @@ export type MarginItem =
 export interface MarkPlacement {
   pos: number;
   top: number;
+  blocks?: readonly string[];
 }
 
 export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries">;
@@ -624,7 +625,12 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const {
+    actionFailure,
+    mutateItem: pressAction,
+    pendingActionIds,
+    retryItem,
+  } = useCommentActionQueue<{
     previous: Comment[] | undefined;
   }>({
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
@@ -667,6 +673,18 @@ export function useMarginItems(
       }
     },
   });
+  const mutateItem = ({ id, kind }: { id: string; kind: CommentAction }) => {
+    if (kind !== "reject") {
+      pressAction({ id, kind });
+      return;
+    }
+    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor;
+    const blocks =
+      anchor === null || anchor === undefined
+        ? undefined
+        : markPlacements.get(anchor.mark_id)?.blocks;
+    pressAction({ anchor, blocks, id, kind });
+  };
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =

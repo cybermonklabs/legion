@@ -14,24 +14,40 @@ export function markPlacements(
 ): Map<string, MarkPlacement> {
   const placements = new Map<string, MarkPlacement>();
   if (offsets.size === 0) return placements;
+  const extents = new Map<string, { first: number; last: number }>();
   doc.descendants((node, pos) => {
     if (!node.isText) {
       return true;
     }
     for (const mark of node.marks) {
+      const id = mark.attrs.id;
       if (
-        recordMarkTypes.includes(mark.type.name as (typeof recordMarkTypes)[number]) &&
-        typeof mark.attrs.id === "string" &&
-        !placements.has(mark.attrs.id)
+        !recordMarkTypes.includes(mark.type.name as (typeof recordMarkTypes)[number]) ||
+        typeof id !== "string"
       ) {
-        const top = offsets.get(mark.attrs.id);
-        if (top !== undefined) {
-          placements.set(mark.attrs.id, { pos, top });
-        }
+        continue;
       }
+      const top = offsets.get(id);
+      if (top === undefined) continue;
+      if (!placements.has(id)) placements.set(id, { pos, top });
+      const index = doc.resolve(pos).index(0);
+      const extent = extents.get(id);
+      extents.set(id, { first: extent?.first ?? index, last: index });
     }
     return true;
   });
+  for (const [id, { first, last }] of extents) {
+    const placed = placements.get(id);
+    const named: string[] = [];
+    for (let index = first; index <= last; index += 1) {
+      const block = doc.child(index).attrs.blockId;
+      if (typeof block !== "string") break;
+      named.push(block);
+    }
+    if (placed !== undefined && named.length === last - first + 1) {
+      placements.set(id, { ...placed, blocks: named });
+    }
+  }
   return placements;
 }
 
