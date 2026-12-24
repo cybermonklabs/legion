@@ -108,9 +108,7 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 			}
 			queue := func(tx pgx.Tx, kind OutboxKind, body string, epoch int64) int64 {
 				t.Helper()
-				var id int64
-				err := tx.QueryRow(ctx, `insert into outbox (issue, kind, payload, next_at, created_at)
-					values ($1, $2, $3, $4, $4) returning id`, issue, kind, body, now).Scan(&id)
+				id, err := records.EnqueueID(ctx, tx, OutboxRow{Issue: issue, Kind: kind, Payload: []byte(body), NextAt: now, CreatedAt: now})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -131,7 +129,7 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 					return err
 				}
 				if err := records.PutStanding(ctx, tx, Issue{Key: issue, Tree: issue, Project: "TEST", Title: issue,
-					Generation: 1, Status: "in_progress", Phase: phase.Implementing}, PhaseCopy{Phase: phase.Implementing}); err != nil {
+					Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, Status: "in_progress", Phase: phase.Implementing}, PhaseCopy{Phase: phase.Implementing}); err != nil {
 					return err
 				}
 				stale = queue(tx, OutboxKindSupervise, `{"op":"start","generation":1}`, 1)
