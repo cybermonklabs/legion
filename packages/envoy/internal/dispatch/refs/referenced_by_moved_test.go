@@ -68,7 +68,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 		},
 		{
 			name: "a block of the moved document beside a block reserved for alice",
-			database: shapeMovedDocument(t, stays[:1],
+			database: shapeMovedDocument(t, map[string][]string{BlockNodeKind: stays[:1]},
 				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
 				`update block_refs set created_at = `+movedDocumentEpoch+` + case when from_node = 'MOV-1/stays#b1' then interval '1 minute' else interval '2 minutes' end`),
 			stated: []string{moved[0], stays[0]},
@@ -87,7 +87,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 		},
 		{
 			name: "a block of the moved document beside a newer block reserved for alice",
-			database: shapeMovedDocument(t, stays[:1],
+			database: shapeMovedDocument(t, map[string][]string{BlockNodeKind: stays[:1]},
 				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
 				`update block_refs set created_at = `+movedDocumentEpoch+` + case when from_node = 'MOV-1/stays#b1' then interval '2 minutes' else interval '1 minute' end`),
 			stated: []string{moved[0], stays[0]},
@@ -106,7 +106,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 		},
 		{
 			name: "a block of the moved document beside a newer block reserved for alice under its new ref_key",
-			database: shapeMovedDocument(t, []string{"MOV-2/moved#b9"},
+			database: shapeMovedDocument(t, map[string][]string{BlockNodeKind: {"MOV-2/moved#b9"}},
 				`delete from block_refs where from_node <> 'MOV-1/moved#b1'`,
 				`update block_refs set created_at = `+movedDocumentEpoch+` + interval '1 minute'`,
 				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -150,6 +150,18 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 			},
 		},
 		{
+			name: "a block of the moved document beside a block of a document reserved for alice",
+			database: shapeMovedDocument(t, map[string][]string{"artifact": {"MOV-1/stays"}},
+				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`),
+			stated: []string{moved[0], stays[0]}, listed: every(stays[:1]),
+			unread: func(reader referencedByReader) []string {
+				if reader.who == privateAuthor {
+					return nil
+				}
+				return stays[:1]
+			},
+		},
+		{
 			name: "a block of the moved document beside a block of the kind depends_on",
 			database: shapeMovedDocument(t, nil,
 				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`,
@@ -166,7 +178,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 	}
 }
 
-func shapeMovedDocument(t *testing.T, reserved []string, statements ...string) *store.Store {
+func shapeMovedDocument(t *testing.T, reserved map[string][]string, statements ...string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -181,8 +193,10 @@ func shapeMovedDocument(t *testing.T, reserved []string, statements ...string) *
 			t.Fatalf("shape the moved document: %v\n%s", err, statement)
 		}
 	}
-	for _, block := range reserved {
-		reserveForAuthor(t, tx, BlockNodeKind, block)
+	for kind, ids := range reserved {
+		for _, id := range ids {
+			reserveForAuthor(t, tx, kind, id)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the moved document's shape: %v", err)
