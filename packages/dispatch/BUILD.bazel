@@ -200,6 +200,7 @@ bun_test(
     bun_args = _ACCEPTANCE_JUDGE_TESTS,
     data = _LANE_DATA,
     script = "test:harness",
+    tools = ["tar"],
 )
 
 _TYPECHECK_DATA = _LANE_DATA + glob([
