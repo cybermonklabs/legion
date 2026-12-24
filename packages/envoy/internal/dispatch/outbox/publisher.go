@@ -52,9 +52,6 @@ const (
 	// copy as a comment_fallback_copies row and publishes the event (destinations.leftTo), and
 	// keeps or forwards the role's copy with whatever settled by then.
 	mentionPendingDelay = 2 * time.Second
-
-	controllerVacancyRetry = 30 * time.Second
-
 	// recordTimeout bounds the write of a batch's or a fallback pass's outcome (recordBatch,
 	// recordFallbackCopies), which a stopping process still makes after its context has ended: one
 	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
@@ -918,13 +915,12 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
+// resolution held pending, and backs it off exactly as backOff does. Nothing was sent and nothing
+// failed: the event is waiting for each holder to answer, so the line is below ERROR and names
+// the holders and the states they were held on, and an operator who greps ERROR or alerts on the
+// publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
 func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
-	if len(holds) == 1 && holds[0].heldState == heldControllerVacant {
-		result.state = blocked
-		result.delay = new(controllerVacancyRetry)
-		return result
-	}
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
@@ -2155,6 +2151,10 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 	return item, ownerSubjects(event, item), nil
 }
 
+// ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
+// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
+// names its project, the project's form of the issue's subject too. A row without a stored
+// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil

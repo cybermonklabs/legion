@@ -39,24 +39,9 @@ type recordIssue struct {
 
 const recordLanePrefix = "record-event:"
 
-const controllerFeedLanePrefix = "controller-feed:"
-const controllerFeedLaneSQL = `type = '` + model.ControllerFeedEventType + `'`
-
-const readLaneColumns = `select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, `
-const readLaneFrom = ` from events
-	where published_at is null
-	  and (payload ->> 'pending') is distinct from 'true'
-	  and ($4 || id::text) <> all($2::text[])`
-const ordinaryCandidates = readLaneColumns + `false as feed` + readLaneFrom + `
-	  and not (` + controllerFeedLaneSQL + `)
-	  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])`
-const feedCandidates = readLaneColumns + `true as feed` + readLaneFrom + `
-	  and (` + controllerFeedLaneSQL + `)
-	  and ($5 || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])`
-const freshLane = ` and next_attempt_at is null
-	order by id limit $1`
-const retryLane = ` and next_attempt_at is not null and next_attempt_at <= now()
-	order by next_attempt_at, id limit $1`
+const controllerFeedOwnerPrefix = "controller-feed:"
+const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
+const inFlightOwnerSQL = `(case when ` + controllerFeedSQL + ` then $5 else '' end || coalesce(issue_key, artifact_id::text, project_key, ''))`
 
 type routing struct {
 	route    *string
@@ -65,13 +50,24 @@ type routing struct {
 
 const readBatchSQL = `
 	with fresh as (
-		(` + ordinaryCandidates + freshLane + `)
-		union all
-		(` + feedCandidates + freshLane + `)
+		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
+		from events
+		where published_at is null and next_attempt_at is null
+		  and (payload ->> 'pending') is distinct from 'true'
+		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		  and ($4 || id::text) <> all($2::text[])
+		order by id
+		limit $1
 	), retried as (
-		(` + ordinaryCandidates + retryLane + `)
-		union all
-		(` + feedCandidates + retryLane + `)
+		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
+		from events
+		where published_at is null and next_attempt_at is not null
+		  and (payload ->> 'pending') is distinct from 'true'
+		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		  and ($4 || id::text) <> all($2::text[])
+		  and next_attempt_at <= now()
+		order by next_attempt_at, id
+		limit $1
 	), due as (
 		select id, owner, next_attempt_at, feed from fresh
 		union all
@@ -81,37 +77,32 @@ const readBatchSQL = `
 		from due
 		where owner is not null
 		group by owner, feed
-		order by row_number() over (partition by feed order by min(id)), feed
+		order by first
 		limit $1
 	), chosen as (
-		select o.first, o.candidates, w.id, w.next_attempt_at, o.feed
+		select o.first, o.candidates, w.id, w.next_attempt_at
 		from owners o
 		cross join lateral (
 			select e.id, e.next_attempt_at
 			from events e
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
+			  and (e.` + controllerFeedSQL + `) = o.feed
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
-			  and (` + controllerFeedLaneSQL + `) = o.feed
 			order by e.id
 			limit $1
 		) w
 		union all
-		select d.id, array[d.id], d.id, d.next_attempt_at, d.feed
+		select d.id, array[d.id], d.id, d.next_attempt_at
 		from due d
 		where d.owner is null
 	), ranked as (
 		select chosen.*,
 		       (next_attempt_at is null or next_attempt_at <= now()) as due,
 		       count(*) filter (where next_attempt_at is null or next_attempt_at <= now())
-		           over (partition by feed order by id) as lane_sendable,
+		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	), balanced as (
-		select ranked.*,
-		       count(*) filter (where due)
-		           over (order by lane_sendable - due::int, feed, id) as sendable
-		from ranked
 	)
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
@@ -120,7 +111,7 @@ const readBatchSQL = `
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key
-	from balanced r
+	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
@@ -141,7 +132,7 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedLanePrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -187,7 +178,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		if owner != nil {
 			item.owner = *owner
 			if item.event.Type == model.ControllerFeedEventType {
-				item.owner = controllerFeedLanePrefix + item.owner
+				item.owner = controllerFeedOwnerPrefix + item.owner
 			}
 		}
 		if recordKey != nil && recordProject != nil {

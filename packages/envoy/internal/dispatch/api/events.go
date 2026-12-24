@@ -30,16 +30,10 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
-const eventFrom = `
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
-const eventSelect = eventColumns + eventFrom
-
-const globalEventVisible = `e.type <> '` + model.ControllerFeedEventType + `'
-	and (e.type <> '` + model.RoleUndeliveredEventType + `' or e.payload->>'event_type' is distinct from '` + model.ControllerFeedEventType + `')`
-const globalEventCondition = ` and (` + globalEventVisible + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -301,27 +295,17 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2`+globalEventCondition+`
+		where e.id > $1 and e.id <= $2
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
 
-type relayEventPage struct {
-	events []model.Event
-	count  int
-	lastID int64
-	lastAt time.Time
-}
-
-func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) (relayEventPage, error) {
-	var page relayEventPage
-	events, err := s.readEventRowsWithPage(ctx, who, &page, eventColumns+`, (`+globalEventVisible+`)`+eventFrom+`
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
 	`, after, through, limit, afterAt)
-	page.events = events
-	return page, err
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
@@ -365,10 +349,6 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventRowsWithPage(ctx, who, nil, query, arguments...)
-}
-
-func (s *server) readEventRowsWithPage(ctx context.Context, who model.Actor, page *relayEventPage, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -376,11 +356,10 @@ func (s *server) readEventRowsWithPage(ctx context.Context, who model.Actor, pag
 	defer rows.Close()
 	events := []model.Event{}
 	actors := [][]byte{}
-	var visible bool
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
-		fields := [...]any{
+		if err := rows.Scan(
 			&event.ID,
 			&event.IssueKey,
 			&event.ArtifactID,
@@ -391,21 +370,8 @@ func (s *server) readEventRowsWithPage(ctx context.Context, who model.Actor, pag
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
-			&visible,
-		}
-		n := len(fields)
-		if page == nil {
-			n--
-		}
-		if err := rows.Scan(fields[:n]...); err != nil {
+		); err != nil {
 			return nil, err
-		}
-		if page != nil {
-			page.count++
-			page.lastID, page.lastAt = event.ID, event.CreatedAt
-			if !visible {
-				continue
-			}
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
