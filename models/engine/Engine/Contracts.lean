@@ -3459,7 +3459,7 @@ def r12_16_prematureSlotRelease (mutant : Rules) : Prop :=
 /-- Decision 5, R58: "Only a stop, `done` or refusal of an uncommitted grant
 releases it." A committed rank change cannot free a held slot; the mutant's
 rank commit gives one up. -/
-def r12_decision5_rankFreesSlot : Prop :=
+def r12_21_rankFreesSlot : Prop :=
   ExactControl { fleet := .releasesSlotOnRank } admission false
     (fun r _ n (w : Admission.Reservation × IssueId) =>
       w.1 ∈ (fleet (r.state n)).occupied ∧ ¬ IssueReplaced r n w.1.key ∧
