@@ -26,6 +26,8 @@ import sys
 # Tags no BUILD.bazel declares, so that Gazelle keeps their files out of every target, each with
 # the directories whose files may need it.
 UNDECLARED = {
+    # Catch-up's load workloads, which go test -tags catchupload runs in builds Jobs, not Bazel.
+    "catchupload": ("packages/envoy/internal/catchup",),
     # Builds of agent-secrets that tests run beside :cipher; their own go_binary targets set the
     # tags (packages/envoy/cmd/cipher/BUILD.bazel). cipher_test_backoff's binary also reaches the
     # tagged testhooks.go of googleidentity and cipherclient through its dependencies, whose
