@@ -23,7 +23,6 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow",
-        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
@@ -53,6 +52,7 @@ go_library(
 go_test(
     name = "workflow_test",
     size = "medium",  # keep
+    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
@@ -124,7 +124,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_tools//go/packages",

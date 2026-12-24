@@ -437,7 +437,7 @@ func joinInputsForReport(tasks []Task, t Task, fails bool) ([]Input, bool) {
 }
 
 func reworksHead(t Task, head string) bool {
-	return (t.State == TaskRunning || t.State == TaskHeld) && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
+	return t.State == TaskRunning && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
 		head != "" && t.PassedHead == head
 }
 

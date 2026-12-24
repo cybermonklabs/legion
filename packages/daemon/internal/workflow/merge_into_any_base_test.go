@@ -230,21 +230,10 @@ type movedOn struct {
 	reportDefect, toRoot bool
 }
 
-// A merge of the task's own pull request into another Legion issue's branch before the move into
-// merging is taken at that move exactly as the same merge into main is, whichever move it is
-// (startMove): the release of a parent held for its child before its merge and
-// its retro, once the child leaves (StartHeldRetro), and the pass of the last step of a parent with
-// nothing beneath it (transition). Each path runs once with #42 merged into main, the control, and
-// once with #42 merged into LEGION-300's branch, and the two end where the control does: out of
-// merging, with the same status, the same starts of the retro beside the merge and the same place
-// for its findings.
-//
-// The fault it catches is a move into merging that judges a merge by its base, under which the
-// merge into another issue's branch left the issue in merging with its findings sent elsewhere.
 func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
-	reviewing := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine) {
+	reviewing := func(t *testing.T) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)
 		engine, _ := loggedEngine()
@@ -254,9 +243,6 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
 			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		if child {
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		}
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
@@ -288,24 +274,8 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		return got
 	}
 	paths := map[string]func(t *testing.T, base string) movedOn{
-		"the release of a parent held for its child": func(t *testing.T, base string) movedOn {
-			pool, engine := reviewing(t, true)
-			heldFromMerging := func(when string) {
-				t.Helper()
-				if held := issueOf(t, pool, engine, key); !record.HeldForChildren(held) || record.PlacedAt(held) != phase.Merging {
-					t.Fatalf("%s after %s stands in %s with hold %+v, want held from merging for its children", key, when, held.Phase, held.Hold)
-				}
-			}
-			approveReview(t, pool, engine)
-			heldFromMerging("the review")
-			mergesInto(t, pool, engine, base)
-			heldFromMerging("its merge")
-			mark := lastOutboxID(t, pool)
-			childLeavesDone(t, pool, engine)
-			return standing(t, pool, engine, mark)
-		},
 		"the pass of the last step": func(t *testing.T, base string) movedOn {
-			pool, engine := reviewing(t, false)
+			pool, engine := reviewing(t)
 			mergesInto(t, pool, engine, base)
 			issueStandsIn(t, pool, key, phase.Reviewing)
 			mark := lastOutboxID(t, pool)

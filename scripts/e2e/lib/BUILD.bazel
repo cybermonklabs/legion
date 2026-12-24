@@ -45,6 +45,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_session_model_proxy",
+    size = "small",
+    srcs = ["session-model-proxy.test.ts"],
+    bun_args = ["scripts/e2e/lib/session-model-proxy.test.ts"],
+    data = [
+        "session-model-proxy.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],

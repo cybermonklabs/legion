@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -133,7 +134,7 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 				return err
 			}
 		}
-		if err := r.records.HoldTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "e"), record.HoldEscalated); err != nil {
+		if err := recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "e"), record.HoldEscalated); err != nil {
 			return err
 		}
 		for _, evidence := range []record.Attestation{

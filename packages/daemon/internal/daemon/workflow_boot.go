@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -250,9 +248,7 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	if _, err = w.runner.DeliverPoint(ctx, point); errors.Is(err, corerun.ErrPointHeld) {
-		return fmt.Errorf("%w: %w", wait.ErrWaiting, err)
-	}
+	_, err = w.runner.DeliverPoint(ctx, point)
 	return err
 }
 

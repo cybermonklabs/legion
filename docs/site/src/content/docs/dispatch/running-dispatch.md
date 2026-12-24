@@ -1132,7 +1132,7 @@ out.
 Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
-Count serving, surge and terminating Dispatch processes together when sizing a roll.
+Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
@@ -1501,8 +1501,10 @@ lints each migration a change adds with Squawk, a maintained PostgreSQL migratio
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
 under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
-timeout. A migration that exceeds its timeout fails that run.
+with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
+migration that declares one for a build is refused; a concurrent index drop runs under its declared
+bound (`-- pgmigrate:statement-timeout`) or ten minutes. A migration that exceeds its timeout fails
+that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 

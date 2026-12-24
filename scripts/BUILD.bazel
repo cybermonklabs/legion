@@ -305,6 +305,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/daemon/internal/store:__pkg__",
         "//packages/daemon/internal/supervise:__pkg__",
         "//packages/daemon/internal/workflow:__pkg__",

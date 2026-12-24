@@ -465,8 +465,15 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 }
 
-// mark the claim would be relaunched with no task.
-func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
+// The operator's retry of the phase its worker stands in hands that worker the entry its run
+// already stands on, with a task of its own that names the retry's reason (intake.RestartPhase,
+// which the workflow core owes again through workflow.Engine.SendOwedEntryOfStep). The claim it
+// reaches here is the one the entry alone cannot decide: its worker confirmed the entry's last task
+// and the turn that worked it ended, so the claim holds that entry as its given one
+// (supervise.Claim.GivenEntry) with no delivery pending and no outbox row of the retry recorded
+// against it. The start says it resends that entry (record.SuperviseRequest.ResendEntry), and the
+// task reaches the worker; without the mark the claim would be relaunched with no prompt.
+func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const textVersionsUnwrittenMainQuery = `
@@ -139,7 +140,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 	seedCoreWithADefaultAssignee(t, store)
 	seedTextVersionsEvents(t, ctx, store, textVersionsUnwrittenPlanEvents,
 		`timestamptz '2026-11-01 00:00:00+00' + n * interval '1 second'`)
-	if _, err := store.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	var newest int64

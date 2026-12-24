@@ -102,17 +102,6 @@ func StandsAt(issue Issue) phase.Phase {
 }
 
 func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
-	if HeldForOf(at, hold, HoldForChildren) {
-		return phase.Retro
-	}
-	return PlacedAtOf(at, hold)
-}
-
-func PlacedAt(issue Issue) phase.Phase {
-	return PlacedAtOf(issue.Phase, issue.Hold)
-}
-
-func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
 	if at == phase.Held && hold != nil && hold.From != "" {
 		return hold.From
 	}
@@ -128,7 +117,7 @@ func AcceptedPhase(p phase.Phase) bool {
 }
 
 func Accepted(issue Issue) bool {
-	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
+	return AcceptedPhase(StandsAt(issue))
 }
 
 func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
@@ -261,10 +250,6 @@ func HeldFor(issue Issue, reason HoldReason) bool {
 
 func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
 	return at == phase.Held && hold != nil && hold.Reason == reason
-}
-
-func HeldForChildren(issue Issue) bool {
-	return HeldFor(issue, HoldForChildren)
 }
 
 func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
@@ -419,7 +404,6 @@ type LineFacts struct {
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
-	RetroHolds          map[string]RetroHolds
 	childrenFirst       map[string]ChildWait
 	pass                *passChain
 }
@@ -587,18 +571,11 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
-	held := RetroHeldParents(issues)
 	pass := &passChain{issues: issues, above: facts.Parents}
 	facts.pass = pass
-	var children map[string]ChildWait
-	if facts.childrenFirst, facts.StartedParentWaits, children, err = readChildWaits(ctx, tx, store, project, held, facts, pass); err != nil {
+	if facts.childrenFirst, facts.StartedParentWaits, err = readChildWaits(ctx, tx, store, project, facts, pass); err != nil {
 		return LineFacts{}, err
 	}
-	resting, err := RestingRootsOn(ctx, tx, store, held)
-	if err != nil {
-		return LineFacts{}, err
-	}
-	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
 	return facts, nil
 }
 

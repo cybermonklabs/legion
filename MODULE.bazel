@@ -531,7 +531,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "f4b496dd994339aca576708e6e1821b868477fa9",
+    commit = "2baf8629dae5b77dac0eb0e6a9bf66ffefaf3c8f",
     include_pi_shared = True,
 )
 use_repo(

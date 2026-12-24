@@ -91,6 +91,7 @@ go_test(
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     data = glob(["*_way_back.sql"]) + [
+        "obsolete_holds_precheck.sql",
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep

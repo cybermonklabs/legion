@@ -36,6 +36,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 | [`production-check-look-id.sh`](production-check-look-id.md) | `no-look-id` | `//packages/daemon/internal/workflow:control_production_check_look_id_no_look_id` |
 | | `route-ignores-look-id` | `//packages/daemon/internal/api:control_production_check_look_id_route_ignores_look_id` |
 | [`approved-version-news.sh`](approved-version-news.md#the-base-and-the-negative-control) | `no-changed-sections` | `//packages/daemon/internal/workflow:control_approved_version_news_no_changed_sections` |

@@ -428,7 +428,7 @@ if [ "$parts" = both ]; then
     refuse "LEGION_OMP_PATH is required: it names the Oh My Pi every pane of part two runs (an absolute executable path). Part two launches real agents and guesses no build"
   [ -x "$LEGION_OMP_PATH" ] || refuse "LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file"
   [ -n "${ANTHROPIC_BASE_URL:-}" ] || refuse "ANTHROPIC_BASE_URL is required: it names the model gateway part two's sessions reach"
-  key_file=${APPROVED_VERSION_NEWS_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
+  key_file=${APPROVED_VERSION_NEWS_MODEL_KEY_FILE:-/var/run/operator/token}
   if [ -r "$key_file" ] && [ -s "$key_file" ]; then
     key_said="model key file $key_file (read by the driver, never printed)"
   else

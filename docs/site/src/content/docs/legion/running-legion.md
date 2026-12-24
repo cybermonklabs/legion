@@ -1315,10 +1315,12 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
-  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
-  `any`, which is also what a hook that leaves the key out takes.
+  but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
+  `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
+  line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
+  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
+  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  the word `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the

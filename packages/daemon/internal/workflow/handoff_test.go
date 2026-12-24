@@ -540,14 +540,14 @@ func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
 func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		at     phase.Phase
-		role   claim.Role
-		want   []claim.Role
-		child  bool
-		busy   bool
-		held   bool
-		merged bool
+		name      string
+		at        phase.Phase
+		role      claim.Role
+		want      []claim.Role
+		child     bool
+		busy      bool
+		openChild bool
+		merged    bool
 	}{
 		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: []claim.Role{claim.RoleImplementer}},
 		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: []claim.Role{claim.RoleTester}},
@@ -555,7 +555,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
 		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
 		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
-		{name: "the parent is held before its merge", at: phase.Testing, role: claim.RoleTester, held: true},
+		{name: "a parent with an open child starts its retro", at: phase.Testing, role: claim.RoleTester, want: []claim.Role{claim.RoleImplementer}, openChild: true},
 		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -567,12 +567,12 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedIssuesArchitect(t, pool, key, "failed", "")
 			}
 			token := wakeTokenOf(t, key, tc.role)
-			if tc.held || tc.busy {
+			if tc.openChild || tc.busy {
 				stepRoot(t, pool, tc.at)
 			} else {
 				seedAt(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)), tc.at)
 			}
-			if tc.held {
+			if tc.openChild {
 				seedAt(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"), phase.Implementing)
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
@@ -627,8 +627,8 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					t.Fatalf("next step = %+v, want it waiting for its busy agent", got)
 				}
 			}
-			if tc.held && issueAt(t, pool, key) != phase.Held {
-				t.Fatalf("parent stands in %s, want held before its merge", issueAt(t, pool, key))
+			if tc.openChild && issueAt(t, pool, key) != phase.Retro {
+				t.Fatalf("parent stands in %s, want its retro: an open child holds no retro", issueAt(t, pool, key))
 			}
 			if tc.merged && issueAt(t, pool, key) != phase.Verifying {
 				t.Fatalf("merged issue stands in %s, want verifying with no merger start", issueAt(t, pool, key))

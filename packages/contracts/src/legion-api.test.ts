@@ -64,7 +64,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -312,7 +311,6 @@ const schemas: Record<string, z.ZodType> = {
   "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
-  "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
@@ -1362,15 +1360,11 @@ test("a failed claim carries its cause", () => {
       }
     >;
   };
-  const held = state.issues["LEGION-210"];
-  const failed = held?.workers.implementer?.claim;
-  if (held === undefined || failed === undefined) {
+  const issue = state.issues["LEGION-210"];
+  const failed = issue?.workers.implementer?.claim;
+  if (issue === undefined || failed === undefined) {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
-  expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
-    heldFrom: "implementing",
-  });
   const record = {
     cause: "died" as const,
     detail: "launch failures ran out",
@@ -1379,9 +1373,9 @@ test("a failed claim carries its cause", () => {
   };
   expect(failed.failure).toEqual(record);
 
-  const parsed = LegionStateResponse.parse(state).issues["LEGION-210"];
-  expect(parsed?.heldFrom).toBe("implementing");
-  expect(parsed?.workers?.implementer?.claim?.failure).toEqual(record);
+  expect(
+    LegionStateResponse.parse(state).issues["LEGION-210"]?.workers?.implementer?.claim?.failure
+  ).toEqual(record);
 
   failed.failure = {
     cause: "unrecorded",
@@ -1392,9 +1386,15 @@ test("a failed claim carries its cause", () => {
   failed.failure = { ...failed.failure, cause: "exploded" };
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.failure = undefined;
-  held.heldFrom = "unrecorded";
+  issue.holdReason = "escalated";
+  issue.heldFrom = "implementing";
+  expect(LegionStateResponse.parse(state).issues["LEGION-210"]).toMatchObject({
+    holdReason: "escalated",
+    heldFrom: "implementing",
+  });
+  issue.heldFrom = "unrecorded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  held.heldFrom = undefined;
+  issue.heldFrom = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
 
   const claim = fixture("operator-forget-session.json") as { failure?: Record<string, unknown> };
@@ -1560,11 +1560,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     [
       "escalate",
@@ -2481,6 +2476,23 @@ test("a state message says the transaction goes on only with more: true", () => 
   expect(legionStateMessage.safeParse(goesOn).error?.issues ?? []).toEqual([]);
   expect<unknown>(legionStateMessage.parse(goesOn)).toEqual(goesOn);
   expect(legionStateMessage.safeParse({ ...message, more: false }).success).toBeFalse();
+});
+
+test("sign_off and request_backward_move take an optional non-empty task", () => {
+  const cases = [
+    [
+      "phase backward",
+      LegionPhaseBackwardRequest,
+      { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
+    ],
+    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+  ] as const;
+  for (const [name, schema, base] of cases) {
+    expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();
+    expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
+    expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
+    expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
 });
 
 test("claim actions require a non-empty claim token and accept no other selector", () => {
