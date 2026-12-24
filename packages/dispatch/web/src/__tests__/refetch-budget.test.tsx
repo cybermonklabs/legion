@@ -29,6 +29,7 @@ import { appQueryClient, inABrowser } from "./app-query-client";
 import { commentThreadPage } from "./comment-fixture";
 import { realClock, settle } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
+import { installIntersectionObserver } from "./intersection-observer";
 import { answerIssuePageReads } from "./issue-page-reads";
 import { details } from "./issue-picks";
 import { installFakeLiveSockets } from "./live-socket-harness";
@@ -1052,35 +1053,43 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
   const last = issues.at(-1);
   if (first === undefined || last === undefined) throw new Error("no issues seeded");
   const data = fixture({ issues, projects: [project("CORE", "Core")] });
-  await withPage("/projects/CORE", data, async (page) => {
-    const card = (item: IssueDetails, title = item.title) => {
-      const board = screen.queryByRole("region", { name: "Project board" });
-      return board === null
-        ? null
-        : within(board).queryByRole("article", { name: `${item.key} ${title}` });
-    };
-    const button = await visibleBy(
-      () => screen.queryByRole("button", { name: "Board" }),
-      2_000,
-      "Board view control"
-    );
-    await userOnFakeClock().click(button);
-    await visibleBy(() => card(last), 2_000, "last card before the burst");
-    expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
-    const barrierTitle = `${first.title} (barrier 1)`;
-    await page.writeIssue(first, { title: barrierTitle }, ["title"]);
-    await visibleBy(() => card(first, barrierTitle), 2_000, "first card's event barrier");
-    await drain(data);
-    const before = data.reads.length;
-    const start = Date.now();
-    for (const [index, item] of issues.entries()) {
-      await advanceTo(start + index * 250);
-      await page.writeIssue(item, { title: `${item.title} renamed` }, ["title"]);
-    }
-    await visibleBy(() => card(last, `${last.title} renamed`), 2_000, "last renamed card");
-    await drain(data);
-    const listReads = data.sent(projectRead, before);
-    expect(listReads.length, "CORE project list GETs").toBeGreaterThan(0);
-    expect(listReads.length, "CORE project list GETs").toBeLessThanOrEqual(7);
+  const viewport = installIntersectionObserver((node) => {
+    const status = node.getAttribute("data-board-column");
+    return status === null ? undefined : { visible: status === "triage" ? 100 : 0 };
   });
+  try {
+    await withPage("/projects/CORE", data, async (page) => {
+      const card = (item: IssueDetails, title = item.title) => {
+        const board = screen.queryByRole("region", { name: "Project board" });
+        return board === null
+          ? null
+          : within(board).queryByRole("article", { name: `${item.key} ${title}` });
+      };
+      const button = await visibleBy(
+        () => screen.queryByRole("button", { name: "Board" }),
+        2_000,
+        "Board view control"
+      );
+      await userOnFakeClock().click(button);
+      await visibleBy(() => card(last), 2_000, "last card before the burst");
+      expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
+      const barrierTitle = `${first.title} (barrier 1)`;
+      await page.writeIssue(first, { title: barrierTitle }, ["title"]);
+      await visibleBy(() => card(first, barrierTitle), 2_000, "first card's event barrier");
+      await drain(data);
+      const before = data.reads.length;
+      const start = Date.now();
+      for (const [index, item] of issues.entries()) {
+        await advanceTo(start + index * 250);
+        await page.writeIssue(item, { title: `${item.title} renamed` }, ["title"]);
+      }
+      await visibleBy(() => card(last, `${last.title} renamed`), 2_000, "last renamed card");
+      await drain(data);
+      const listReads = data.sent(projectRead, before);
+      expect(listReads.length, "CORE project list GETs").toBeGreaterThan(0);
+      expect(listReads.length, "CORE project list GETs").toBeLessThanOrEqual(7);
+    });
+  } finally {
+    viewport.restore();
+  }
 });
