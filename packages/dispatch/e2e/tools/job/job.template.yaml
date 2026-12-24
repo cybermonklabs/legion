@@ -31,7 +31,7 @@ spec:
       annotations:
         @LABEL_DOMAIN@/omp-session-title: *omp-session-title
         size.@LABEL_DOMAIN@/source: placeholder
-        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and one four-worker browser target at a time, as each target is tagged exclusive-if-local and cpu:16"}'
+        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and the browser targets Bazel runs side by side within their cpu tags"}'
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

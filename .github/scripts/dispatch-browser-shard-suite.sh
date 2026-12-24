@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One spec group of the Dispatch browser suite's full lane, a target `e2e_full_shard_<n>` of
 # packages/dispatch/BUILD.bazel: a real-stack group's own file store and private runtime, its
-# readiness and no-growth checks, the group's specs in the lane's projects with four Playwright
-# workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
+# readiness and no-growth checks, the group's specs in the lane's projects with one Playwright
+# worker for each CPU the target reserves, and the reports, sampler readings and diagnostics cached
+# in Bazel's test outputs.
 #
 #   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <stub|real> \
 #     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
@@ -367,8 +368,12 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
 # The group's Playwright workers (`--workers` below), and so the stacks a real-stack group's
-# globalSetup starts, one a worker (e2e/global-setup.ts).
-workers=4
+# globalSetup starts, one a worker (e2e/global-setup.ts): one for each CPU the target reserves.
+workers=${DISPATCH_E2E_CPU_BUDGET:-}
+[[ $workers =~ ^[1-9][0-9]*$ ]] || {
+  echo "::error::DISPATCH_E2E_CPU_BUDGET must give the target's CPU reservation, its worker count, not '$workers'" >&2
+  exit 2
+}
 
 if [ "$stack" = real ]; then
 
