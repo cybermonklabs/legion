@@ -28,9 +28,9 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -112,6 +112,7 @@ type AppContextOptions struct {
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
+	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
@@ -244,6 +245,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
+		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,
