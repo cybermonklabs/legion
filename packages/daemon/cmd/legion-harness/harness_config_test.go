@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 )
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
@@ -314,5 +317,38 @@ func TestReservedActorRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A credential reaches tools only through --tool-secret-env, which masks it in their output. The
+// same name also given to --tool-env is refused, so its value cannot reach a tool unmasked by that
+// route. Control: the name given to --tool-secret-env alone is accepted and stays out of ToolEnv.
+func TestHarnessToolSecretEnvRefusesAToolEnvName(t *testing.T) {
+	// Not parallel: t.Setenv sets the credential for the whole process.
+	const name, value = "LEGION_TEST_TOOL_SECRET", "a-credential-value"
+	t.Setenv(name, value)
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		cmd := newCommand(io.Discard, io.Discard)
+		if usage := cmd.Flags().Lookup("tool-env").Usage; !strings.Contains(usage, "not for credentials: use --tool-secret-env") {
+			t.Errorf("%s --tool-env help %q does not send credentials to --tool-secret-env", cmd.Name(), usage)
+		}
+	}
+	logger := slog.New(slog.DiscardHandler)
+	flags := driverFlags{
+		routeFlags:    routeFlags{agentsDir: t.TempDir(), models: &agentdef.ModelTable{}},
+		toolEnv:       []string{"PATH=/usr/bin:/bin"},
+		toolSecretEnv: []string{name},
+	}
+	cfg, err := flags.config(nil, nil, nil, logger)
+	if err != nil || cfg.ToolSecrets[name] != value {
+		t.Fatalf("--tool-secret-env %s alone: secrets %v, error %v; want the value registered", name, cfg.ToolSecrets, err)
+	}
+	if _, plain := cfg.ToolEnv[name]; plain {
+		t.Fatalf("--tool-secret-env %s also put the value in the unmasked tool environment %v", name, cfg.ToolEnv)
+	}
+	flags.toolEnv = append(flags.toolEnv, name+"="+value)
+	if _, err := flags.config(nil, nil, nil, logger); err == nil ||
+		!strings.Contains(err.Error(), name+" is set by both --tool-env and --tool-secret-env") {
+		t.Fatalf("%s given to both --tool-env and --tool-secret-env: got %v; want a refusal naming both flags", name, err)
 	}
 }

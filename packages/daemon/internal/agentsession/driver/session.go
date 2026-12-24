@@ -160,6 +160,15 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 			if fault := d.cfg.Log.RecordSessionFault(bound, sid, epoch, s.historySeq, s.faultSeq, !isPanic, err.Error()); fault != nil {
 				return errors.Join(err, fmt.Errorf("record session fault: %w", fault))
 			}
+			head, check := d.cfg.Log.Head(bound, sid)
+			if check != nil {
+				return errors.Join(err, fmt.Errorf("read session after recording fault: %w", check))
+			}
+			if head.QuarantineReason != "" {
+				if stop := d.stopToolScopes(bound, sid, epoch); stop != nil {
+					return errors.Join(err, stop)
+				}
+			}
 		}
 	}
 	if !l.isLost() {

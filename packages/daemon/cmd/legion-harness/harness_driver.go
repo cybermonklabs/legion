@@ -57,6 +57,7 @@ type driverFlags struct {
 	lease, renew, stop   time.Duration
 	executorCallTimeout  time.Duration
 	toolEnv              []string
+	toolSecretEnv        []string
 	compactAt            int
 	outputTokens         int
 	maxModelSteps        int
@@ -77,7 +78,8 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
 	cmd.Flags().DurationVar(&f.executorCallTimeout, "executor-call-timeout", driver.DefaultExecutorCallTimeout, "the maximum time for one HTTP request to an executor, including its response")
-	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
+	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; not for credentials: use --tool-secret-env")
+	cmd.Flags().StringArrayVar(&f.toolSecretEnv, "tool-secret-env", nil, "name of a credential in the driver's environment to inject into workspace tools and mask in their output; repeatable")
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the default answer token allowance when a model's catalog entry does not set output_tokens")
 	cmd.Flags().IntVar(&f.maxModelSteps, "max-model-steps", driver.DefaultMaxModelSteps, "the maximum number of model steps in one turn, a positive integer")
@@ -123,6 +125,23 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		}
 		env[k] = v
 	}
+	var secrets map[string]string
+	if len(f.toolSecretEnv) != 0 {
+		secrets = make(map[string]string, len(f.toolSecretEnv))
+	}
+	for _, name := range f.toolSecretEnv {
+		if !toolEnvName.MatchString(name) {
+			return driver.Config{}, errors.New("--tool-secret-env requires an environment variable name, not a value")
+		}
+		if _, exists := env[name]; exists {
+			return driver.Config{}, fmt.Errorf("%s is set by both --tool-env and --tool-secret-env; use only --tool-secret-env for credentials", name)
+		}
+		value := os.Getenv(name)
+		if len(value) < toolwrap.MinSecretBytes {
+			return driver.Config{}, fmt.Errorf("--tool-secret-env %s is unset or shorter than %d bytes", name, toolwrap.MinSecretBytes)
+		}
+		secrets[name] = value
+	}
 	owner := f.owner
 	if owner == "" {
 		host, _ := os.Hostname()
@@ -130,7 +149,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	}
 	return driver.Config{
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
-		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
+		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env, ToolSecrets: secrets,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 		// Oh My Pi's compaction defaults.
 		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
@@ -141,6 +160,8 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 
 // agentName is a definition's name as a file of the definitions directory may carry it: no path.
 var agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+var toolEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // definitionsIn reads the definition named name as <dir>/<name>.md.
 func definitionsIn(dir string) func(string) ([]byte, string, error) {
@@ -223,8 +244,9 @@ func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Id
 	}
 	return executor.New(executor.Config{
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Toolwrap: f.toolwrap,
-		User:    identity,
-		Resolve: registry.Resolver(), Log: log, Start: procgroup.NoReaper,
+		User:                 identity,
+		EnableToolNamespaces: true,
+		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
 		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
 		Activity: activity,
 	})

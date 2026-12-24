@@ -33,20 +33,23 @@ type Identity struct {
 // Spec is what the executor hands `legion-toolwrap` as the first line of its standard input: the
 // call, the files of its record and output, and exactly one of Argv and File to run.
 type Spec struct {
-	Session  uuid.UUID `json:"session"`
-	Call     string    `json:"call"`
-	Reply    int64     `json:"reply,omitempty"`
-	Epoch    int64     `json:"epoch"`
-	Record   string    `json:"record"`
-	Output   string    `json:"output"`
-	Stdin    string    `json:"stdin,omitempty"`
-	Argv     []string  `json:"argv"`
-	File     string    `json:"file,omitempty"`
-	Env      []string  `json:"env"`
-	Dir      string    `json:"dir,omitempty"`
-	User     *Identity `json:"user,omitempty"`
-	Deadline int64     `json:"deadline_ms,omitempty"`
-	Grace    int64     `json:"grace_ms"`
+	Session        uuid.UUID `json:"session"`
+	Call           string    `json:"call"`
+	Reply          int64     `json:"reply,omitempty"`
+	Epoch          int64     `json:"epoch"`
+	Record         string    `json:"record"`
+	Output         string    `json:"output"`
+	Stdin          string    `json:"stdin,omitempty"`
+	Argv           []string  `json:"argv"`
+	File           string    `json:"file,omitempty"`
+	Env            []string  `json:"env"`
+	SecretEnv      []string  `json:"secret_env,omitempty"`
+	Dir            string    `json:"dir,omitempty"`
+	User           *Identity `json:"user,omitempty"`
+	Deadline       int64     `json:"deadline_ms,omitempty"`
+	Grace          int64     `json:"grace_ms"`
+	NamespacePID   int       `json:"namespace_pid,omitempty"`
+	NamespaceStart uint64    `json:"namespace_start,omitempty"`
 }
 
 // Ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
@@ -66,9 +69,11 @@ const GoLine = "go\n"
 
 // Modes of the held child. FlagUnprivileged asks the child to refuse to run with capabilities.
 const (
-	ModeExec         = "exec"
-	ModeFile         = "file"
-	FlagUnprivileged = "-u"
+	ModeExec           = "exec"
+	ModeFile           = "file"
+	FlagUnprivileged   = "-u"
+	ModeNamespace      = "pid-namespace"
+	ModeProbeNamespace = "probe-pid-namespace"
 )
 
 // KillBound is how long a stop waits for the group to go after its SIGKILL.
@@ -110,7 +115,7 @@ func Main(in io.Reader, out io.Writer) int {
 		answer(Ready{Error: err.Error()})
 		return 2
 	}
-	answer(Ready{PID: w.cmd.Process.Pid, DirectoryFallback: w.directoryFallback})
+	answer(Ready{PID: w.rec.PID, DirectoryFallback: w.directoryFallback})
 	if line, err := lines.ReadString('\n'); err != nil || line != GoLine {
 		w.abort()
 		return 3
@@ -120,8 +125,12 @@ func Main(in io.Reader, out io.Writer) int {
 		w.abort()
 		return 3
 	}
-	answer(Ready{PID: w.cmd.Process.Pid, Running: true})
-	w.supervise(terms)
+	answer(Ready{PID: w.rec.PID, Running: true})
+	if spec.NamespacePID > 0 {
+		w.superviseNamespace(terms)
+	} else {
+		w.supervise(terms)
+	}
 	return 0
 }
 
@@ -150,6 +159,7 @@ type wrapped struct {
 	gate       *os.File
 	rec        Record
 	releasedAt time.Time
+	capture    *outputCapture
 
 	directoryFallback bool
 }
@@ -163,7 +173,11 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	if err != nil {
 		return nil, fmt.Errorf("toolwrap: output: %w", err)
 	}
-	defer output.Close()
+	defer func() {
+		if output != nil {
+			_ = output.Close()
+		}
+	}()
 	var stdin *os.File
 	if spec.Stdin != "" {
 		if stdin, err = os.Open(spec.Stdin); err != nil {
@@ -193,6 +207,22 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		defer stages.Close()
 		mode, argv = ModeFile, []string{spec.File, fileReceipt(spec.Call), strconv.FormatInt(spec.Reply, 10)}
 	}
+	var capture *outputCapture
+	var capturing bool // a started child holds the capture's write end
+	if forms := maskForms(spec.Env, spec.SecretEnv); spec.NamespacePID > 0 || len(forms) != 0 {
+		capture, err = captureOutput(output, forms)
+		if err != nil {
+			_ = gate.Close()
+			return nil, fmt.Errorf("toolwrap: create masked output pipe: %w", err)
+		}
+	}
+	endCapture := func() {
+		if capturing {
+			(&wrapped{capture: capture}).finishCapture()
+		} else if capture != nil {
+			capture.abort()
+		}
+	}
 	fork := func(cwd string, report *os.File) (*exec.Cmd, error) {
 		args := make([]string, 1, 3+len(argv))
 		args[0] = mode
@@ -212,6 +242,9 @@ func startHeld(spec *Spec) (*wrapped, error) {
 			cmd.Env = os.Environ()
 		}
 		cmd.Stdout, cmd.Stderr = output, output
+		if capture != nil {
+			cmd.Stdout, cmd.Stderr = capture.write, capture.write
+		}
 		if stdin != nil {
 			cmd.Stdin = stdin
 		}
@@ -231,6 +264,10 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		if err := startDroppingAmbient(cmd); err != nil {
 			return nil, err
 		}
+		if capture != nil {
+			capture.start()
+			capturing, output = true, nil // capture owns the spool until it finishes draining
+		}
 		return cmd, nil
 	}
 	var cmd *exec.Cmd
@@ -241,16 +278,18 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		})
 		if err != nil {
 			_ = gate.Close()
+			endCapture()
 			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
 		}
 	}
 	if cmd == nil {
 		if cmd, err = startWithDirectoryHandshake(spec.Dir, fork, gate); err != nil {
 			_ = gate.Close()
+			endCapture()
 			return nil, err
 		}
 	}
-	w := &wrapped{spec: spec, cmd: cmd, gate: gate, directoryFallback: fallback}
+	w := &wrapped{spec: spec, cmd: cmd, gate: gate, capture: capture, directoryFallback: fallback}
 	self, _ := StartTime(os.Getpid())
 	start, _ := StartTime(cmd.Process.Pid)
 	w.rec = Record{
@@ -258,6 +297,12 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		File:       spec.File != "",
 		Supervisor: os.Getpid(), SupervisorStart: self,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
+	}
+	if spec.NamespacePID > 0 {
+		// The executor must never signal a namespace-local process number.
+		w.rec.Namespace = true
+		w.rec.Supervisor, w.rec.SupervisorStart = spec.NamespacePID, spec.NamespaceStart
+		w.rec.PID, w.rec.Start, w.rec.PGID = spec.NamespacePID, spec.NamespaceStart, 0
 	}
 	if err := WriteRecord(spec.Record, &w.rec); err != nil {
 		w.abort()
@@ -297,6 +342,7 @@ func startWithDirectoryHandshake(dir string, fork func(string, *os.File) (*exec.
 func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
+	w.finishCapture()
 	w.rec.State, w.rec.Ended = StateExited, EndedNotStarted
 	if err := WriteRecord(w.spec.Record, &w.rec); err != nil {
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
@@ -341,6 +387,7 @@ func (w *wrapped) supervise(terms <-chan os.Signal) {
 	stop := func(why Ending) {
 		if w.rec.Ended == "" {
 			w.rec.Ended = why
+			w.capture.stop()
 			signal(syscall.SIGTERM)
 			grace = time.After(time.Duration(w.spec.Grace) * time.Millisecond)
 			graceUntil = time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)
@@ -377,6 +424,7 @@ wait:
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", stopErr)
 		w.rec.Ended = EndedLost
 	}
+	w.finishCapture()
 	w.rec.State = StateExited
 	if state := w.cmd.ProcessState; state != nil {
 		code := state.ExitCode()

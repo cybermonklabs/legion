@@ -242,6 +242,22 @@ jobs:
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
 
+      - name: Check tool shutdown in the worker image
+        if: inputs.publish
+        env:
+          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          test -n "$DIGEST"
+          # The fixture has no credentials or network. Docker masks parts of
+          # /proc by default, which otherwise prevents nesting a procfs.
+          docker run --rm --network none --user 1000:1000 \
+            --security-opt no-new-privileges \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=linux-sandbox \
+            --security-opt systempaths=unconfined \
+            --volume "$PWD/packages/daemon/docker/tool-namespace-check.py:/tool-namespace-check.py:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE@$DIGEST" /tool-namespace-check.py
+
       - name: Record digest
         id: record
         if: inputs.publish

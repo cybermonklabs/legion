@@ -124,6 +124,16 @@ func (l executorWindowLog) FullChunks(ctx context.Context, sid uuid.UUID, callID
 	return l.log.FullChunks(ctx, sid, callID, size)
 }
 
+func (l executorWindowLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	l.w.note("executor Head")
+	return l.log.Head(ctx, sid)
+}
+
+func (l executorWindowLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
+	l.w.note("executor CanStopToolSession")
+	return l.log.CanStopToolSession(ctx, sid, epoch)
+}
+
 // startWindowBytes is what the driver reads of the committed reply and plan, and what the
 // executor's fenced tool_started reads back, less the decimal transaction ID its opening batch
 // returns: a fixed workload's tool start, from the commit of the reply and plan to that of

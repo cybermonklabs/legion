@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -57,11 +60,42 @@ func (s *session) do(eff core.Effect) error {
 		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
 			return err
 		}
+		if err := s.stopToolScopes(); err != nil {
+			return err
+		}
 		return s.closeChildren()
 	case core.PublishChildEnd:
 		return s.publishChildEnd(e)
 	}
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
+}
+
+// stopToolScopes includes normally exited calls and workspace executors replaced
+// since they started. The session's current workspace alone cannot name them.
+func (s *session) stopToolScopes() error {
+	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch)
+}
+
+func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	ids, err := d.cfg.Log.ToolExecutors(ctx, sid)
+	if err != nil {
+		return fmt.Errorf("find workspace executors with tool calls: %w", err)
+	}
+	for _, id := range ids {
+		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
+		ex, err := d.cfg.CurrentExecutor(callCtx, id)
+		if err == nil {
+			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, All: true})
+		}
+		cancel()
+		if err != nil {
+			d.cfg.Logger.Warn("driver: could not confirm tool namespace cleanup", "session", sid, "executor", id, "error", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // write appends one decision fenced by the lease's epoch and feeds the log up to it.
@@ -155,6 +189,10 @@ func (s *session) runTool(call core.CallID) error {
 			run.Reply = planned.Opened
 			break
 		}
+	}
+	if len(s.d.cfg.ToolSecrets) != 0 {
+		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
+		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
 	}
 	runErr := ex.Run(s.ctx(), run)
 	switch {
@@ -337,6 +375,9 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 // killTool kills a workspace call's process group, through the executor that started it, else
 // the workspace's. A driver-side call has none.
 func (s *session) killTool(call core.CallID) error {
+	if s.callStatus(call) == core.Done {
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok || plan.Placement == event.PlacementDriver {
 		return nil

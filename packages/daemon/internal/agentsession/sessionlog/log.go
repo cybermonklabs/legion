@@ -26,6 +26,8 @@ type Log interface {
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	// Head reads the current session state without loading its history.
+	Head(ctx context.Context, sid uuid.UUID) (Head, error)
 	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
 	// request), unfenced. The actor's permission and any requested workspace are checked before
 	// the delivery id. A permitted repeat by the same actor and relay returns the first seq,
@@ -82,6 +84,8 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	// Raw reads the raw bytes of event seq, such as a model reply's provider output; nil for none.
 	Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error)
+	// ToolExecutors names every executor that started a namespaced tool in the session.
+	ToolExecutors(ctx context.Context, sid uuid.UUID) ([]string, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields a Notice for each commit that adds events (Seq is the new head), and one

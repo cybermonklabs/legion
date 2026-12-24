@@ -63,6 +63,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "callids_test.go",
+        "cancel_scope_test.go",
         "compaction_parts_test.go",
         "compaction_property_test.go",
         "compaction_test.go",

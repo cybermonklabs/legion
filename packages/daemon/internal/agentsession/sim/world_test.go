@@ -419,6 +419,14 @@ func (l *execLog) FullChunks(ctx context.Context, sid uuid.UUID, callID string, 
 	return l.log.FullChunks(ctx, sid, callID, size)
 }
 
+func (l *execLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	return l.log.Head(ctx, sid)
+}
+
+func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
+	return l.log.CanStopToolSession(ctx, sid, epoch)
+}
+
 // callOf is the call id of a tool event's body.
 func callOf(ev event.Event) string {
 	var b struct {

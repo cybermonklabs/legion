@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -38,8 +38,12 @@
+@@ -41,8 +41,12 @@
  		}
  		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
  	case core.MarkMayHaveRun:
