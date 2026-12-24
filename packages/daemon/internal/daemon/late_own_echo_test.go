@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t *testing.T) {
@@ -78,6 +80,62 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	}
 }
 
+func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesAfterTheChangeStarts(t *testing.T) {
+	t.Parallel()
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
+	r := newOwnerMoveRig(t)
+	r.dispatch.append(daemon, "testing")
+	r.catchUp()
+	r.movesToMerging()
+	r.dispatch.append(daemon, "retro")
+	r.catchUp()
+	r.merges()
+	r.writesStatuses()
+	echo := r.dispatch.last()
+	if echo.status != "testing" || echo.seq <= r.applied {
+		t.Fatalf("Dispatch's last event after the merge is %+v with the record at sequence %d, want the daemon's testing, not yet applied", echo, r.applied)
+	}
+	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild},
+		Unmerged: []record.UnmergedHead{{Task: "default", Head: "head-unmerged"}}})
+	started := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild)
+	if started.NextChange == 0 || started.Status != "todo" {
+		t.Fatalf("after the read naming an unmerged head the child stands in %s with status %s and change %d, want its next change started at todo; its wait is %s",
+			started.Phase, started.Status, started.NextChange, started.CloseWait)
+	}
+	r.writesStatuses()
+	if shown := r.dispatch.last().status; shown != "todo" {
+		t.Fatalf("Dispatch shows the child at %s after its next change started, want todo", shown)
+	}
+	r.catchUpThrough(echo.seq)
+	r.startsFirstPhase()
+	promoted := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild)
+	want := workflow.PhaseStatus(promoted.Phase)
+	if want == "" || want == "todo" {
+		t.Fatalf("after the late echo the child's change stands in %s with status %s, want its first phase, which writes a status", promoted.Phase, promoted.Status)
+	}
+	r.writesStatuses()
+	if shown := r.dispatch.last().status; shown != want {
+		t.Fatalf("Dispatch shows the child at %s after its change moved into %s, want %s; its log is %+v", shown, promoted.Phase, want, r.dispatch.log)
+	}
+}
+
+func (r *ownerMoveRig) startsFirstPhase() {
+	r.t.Helper()
+	ctx := r.engine.OpenFact(context.Background())
+	if err := store.TransactScoped(ctx, r.pool, "the change's first phase", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		child, err := r.records.Issue(ctx, tx, ownerMoveChild)
+		if err != nil {
+			return err
+		}
+		if err := r.engine.StartFirstPhase(ctx, tx, *child, nil); err != nil {
+			return err
+		}
+		return r.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("start the first phase of the child's change: %v", err)
+	}
+}
+
 func (r *ownerMoveRig) movesToMerging() {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -98,6 +156,17 @@ func (r *ownerMoveRig) movesToMerging() {
 
 func (r *ownerMoveRig) mergesAndCloses(verifying func(r *ownerMoveRig)) {
 	r.t.Helper()
+	r.merges()
+	if verifying != nil {
+		verifying(r)
+	}
+	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}})
+	r.writesStatuses()
+	r.catchUp()
+}
+
+func (r *ownerMoveRig) merges() {
+	r.t.Helper()
 	ctx := context.Background()
 	if _, err := intake.ApplyFact(ctx, r.pool, "github", "merged",
 		intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, r.engine, r.admission); err != nil {
@@ -106,18 +175,23 @@ func (r *ownerMoveRig) mergesAndCloses(verifying func(r *ownerMoveRig)) {
 	if child := storedIssueOf(r.t, ctx, r.pool, r.records, ownerMoveChild); child.Phase != phase.Verifying {
 		r.t.Fatalf("the merged child stands in %s, want verifying", child.Phase)
 	}
-	if verifying != nil {
-		verifying(r)
-	}
+}
+
+func (r *ownerMoveRig) readsChecks(answer record.CheckReadAnswer) {
+	r.t.Helper()
+	ctx := context.Background()
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", "read", intake.CloseChecksRead{Issue: ownerMoveChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}}}, r.engine, r.admission); err != nil {
+		Answer: &answer}, r.engine, r.admission); err != nil {
 		r.t.Fatalf("apply the read of the checks: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, "delete from outbox where issue = $1 and kind in ('close_read', 'close_wait_publish')", ownerMoveChild); err != nil {
 		r.t.Fatalf("finish the close's other rows: %v", err)
 	}
-	if drained, _ := r.runner.drain(ctx, ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
+}
+
+func (r *ownerMoveRig) writesStatuses() {
+	r.t.Helper()
+	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
-	r.catchUp()
 }
