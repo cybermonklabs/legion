@@ -894,6 +894,7 @@ go_test_part(
     size = "medium",
     timeout = "moderate",
     of = "dispatch_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/event_store_containers_test.tsv",
     args = [
         "-test.run",
         anchored(EVENT_STORE),
