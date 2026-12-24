@@ -169,7 +169,7 @@ A socket operation is a call of a function or method outside the repository, by 
   A `nats.Connect` to a server's address in a bubble is a finding.
 
 Inside a bubble, a call of code outside the repository (a function or method outside it, a function value made outside it, or one the walk cannot see) that takes a socket value, as its receiver or an argument, is a socket operation too, and so is a call of a method of an interface the repository declares whose receiver holds one.
-A method value of an interface outside the repository, such as `w.Write`, keeps the value it was taken from as its receiver, so a call of it takes the values that receiver holds, as a call of the method does.
+A method value of a method outside the repository, such as `w.Write` or `bufio.NewReader(c).Read`, keeps the value it was taken from as its receiver, so a call of it takes the values that receiver holds, as a call of the method does, and its results take the socket values that receiver holds.
 A socket value is:
 
 - the result of a socket operation, such as the conn `net.Dial` returns or the response `http.Get` returns;
@@ -294,6 +294,8 @@ A call resolves through these rules, and through nothing else:
 
 - A function or method the type checker names, an instance by its generic declaration.
   A callee of the repository joins the reach, with its parameters and receiver taking the call's arguments and receiver; one outside the repository is classified, as the clock and boundary rows say, and not entered.
+  A value that passes through a type parameter between an instance and its generic declaration is a value the walk cannot see where the instance's type is followed: a result, an argument or a receiver whose type is a type parameter on one side, and an element or a key of a container, or of a container a pointer points to, that a result, an argument or a receiver is, whose element or key type is a type parameter on one side.
+  Its reason is `a value that a call of <function> passes through a type parameter (SSA call across a generic function's instance)`.
 
 - A function value, through each value its location holds.
   A parameter holds the arguments of each call site of its function in the call graph as the fixpoint builds it, calls through values and interfaces included, and a variadic one each of its arguments.
@@ -301,16 +303,21 @@ A call resolves through these rules, and through nothing else:
 
 - A method of an interface: that method of each type the reach converts to an interface, from any package (the repository's, the standard library's or the NATS client's), and of each dynamic type the receiver holds.
   A type argument a generic function or type is instantiated with counts as converted to its type parameter's constraint, and a method promoted from an embedded interface field is that field's interface's.
+  A call of a method on a value of a type parameter's type is that method of each type of the reach that implements the type parameter's constraint, a type argument the parameter is instantiated with among them, and never the constraint's method itself, which has no body.
+  A method expression of an interface's method, such as `io.Writer.Write`, called or used as a value, is that method of each type of the reach that implements the interface, entered with its first argument as the receiver, and the method outside the repository too where the interface is declared outside it.
   A method of the standard library or the NATS client reached this way is classified as a call outside the repository.
 
 - A value made outside the repository: the result of a call of a function outside it, a variable or a field of a package outside it, and a method value of a method outside it.
   It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
   A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
 
-Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address a package the test binary links takes, a value a range over a function yields, a call of a value of a type parameter's type, the result of a call that does not resolve, and what code outside the repository passes a parameter of a function it is handed.
+Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address a package the test binary links takes, in a body a fixpoint reaches or not, a value a range over a function yields, a call of a value of a type parameter's type, a field of a generic type's instance whose declared type is a type parameter, an element or a key of a container such a field holds whose declared element or key type is a type parameter, a value converted from a value of a type parameter's type, the result of a call that does not resolve, and what code outside the repository passes a parameter of a function it is handed.
+The reasons of the generic shapes name the shape and its SSA kind: `the field <F> of a generic type's instance, whose declared type is a type parameter (SSA field selection)`, `an element of the field <F> of a generic type's instance, whose declared element type is a type parameter (SSA field selection)` and `a value converted from a value of a type parameter (SSA <kind>)`, where the kind is `ChangeType`, `Convert`, `MultiConvert`, `ChangeInterface` or `MakeInterface`.
 A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value or on one code outside the repository made, since the walk cannot see its dynamic type; that call's results do not resolve either, whatever other types' methods it reaches.
+A method value of an interface the repository declares, taken from such a value or from one code outside the repository made, holds a value the walk cannot see, `a method value of an interface value whose dynamic type the walk cannot see: <why>`, so a call of it does not resolve either.
 A type assertion, a map index and a receive in the comma-ok form give their value as the single-value form does, and each result of a call passed as all of another call's arguments, `f(g())`, is an argument of its own.
-A call through a function value that holds no value the walk can see, or through a method of an interface the repository declares on a value that holds no dynamic type the walk can see, reaches no callee and does not resolve either, and takes its candidates (see "Against the base") as any call that does not resolve does.
+A call through a function value that holds no value the walk can see reaches no callee and does not resolve either, and neither does a call of a method of an interface the repository declares on a value that holds no dynamic type the walk can see, though other types' methods are its callees; each takes its candidates (see "Against the base") as any call that does not resolve does.
+Once a fixpoint is quiet, each call through a function value or of an interface's method that it reaches holds a callee, a receiver value or a value the walk cannot see, or is one of the calls the last sentence names; a call that holds none of them is a fault of the runner, and the run stops with exit 2 and a `runner defect:` line.
 
 Where these rules are silent, the inventory reads code as follows:
 
@@ -322,6 +329,7 @@ Where these rules are silent, the inventory reads code as follows:
   So a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run where they are handed out.
   Its parameters hold what code outside passes, which the walk cannot see, except that a NATS value a NATS call passes it belongs to that call's connections.
   Its receiver holds what the method value or the conversion that handed it out was taken from.
+  A repository function whose body the walk cannot enter, such as one written in assembly, handed out this way, as a bubble's callback, a candidate for one or otherwise, is a fault of the runner: the run stops with exit 2 and a `runner defect:` line, since no row can judge what it runs.
 
 - Another test or `TestMain` can leave a value in a package-level variable.
   The binary's fixpoint holds the stores of every body that can run in the binary, so a walk sees such a value.
@@ -398,6 +406,7 @@ For a value read through a pointer, the place is any target of a pointer of that
 Otherwise the place is the variable, field or element whose address a package the test binary links takes, and a write there is a store into it.
 An address-taken variable, field or element is a target of a pointer of its type, wherever a package the test binary links takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
 A package takes the address of a variable, a field or an element where an instruction of the SSA form of one of its functions, reached or not, uses that address other than to load from it, store into it, take a field's or an element's address through it, or capture the variable in a function literal or a range-over-func loop body: `&x` that is used, slicing an array, a method with a pointer receiver called on it or on its embedded field or taken as a value, and storing or passing its address all take it.
+A method expression's SSA thunk takes the addresses its selection takes, under the package that uses the expression, so `(*Box).Set(&b, f)`, with `Set` promoted from `Box`'s embedded field `F`, takes the address of `b.F` as `b.F.Set(f)` does.
 A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
 The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
 Shared package state, where another test or `TestMain` can leave a value, is every target of a pointer, since a read through a pointer names no target; an address-taken package-level variable of a package the binary links; and an address-taken field, and the elements and keys of a type, that the binary's package-level variables hold, through pointers, struct fields and containers, as a test's own fixpoint takes them from the binary's (see "The reach of a test").
@@ -413,8 +422,10 @@ The candidates of a call that does not resolve are what Rapid Type Analysis take
 A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
 The candidates of a call through a method of an interface are that method of each runtime type of the reach that implements the interface (`types.Implements`).
 Those of a call through a function value the walk cannot see or that holds no value the walk can see, and of a bubble's callback the walk cannot see, are the functions, method values, method expressions and function literals of an identical signature, as `types.Identical` reads it, that the reach uses as values, and such a bubble runs each of them.
+A call through a function value the walk cannot see that may be `synctest.Test` or `synctest.Run` with a callback the walk cannot see takes the candidates of both: those of its own signature and those of the callback's.
 A body uses a value as a value where an instruction of its SSA form takes a function, of the repository or outside it, as an operand other than the function a call calls, or makes a closure of a function literal or a method value; and where a body, or a package-level declaration, gives a function, a method expression or a function literal to the blank identifier, by `_ = f`, `_, _ = f, g`, `var _ = f` or `var _ T = f`, which SSA drops; no other form is read from the source.
 Each is filed by the signature of the value: a method value's has no receiver, a method expression's takes the receiver as its first parameter, and an instance's is the instance's.
+A method expression of a promoted method given to the blank identifier is its SSA wrapper, entered with the first argument as the receiver the expression selects; one of an interface's method is that method of each runtime type of the reach that implements the interface; and one whose wrapper the walk cannot build is a value the walk cannot see.
 A candidate outside the repository is classified as a callee outside it, as a call of it would be.
 Each round of a fixpoint reads every call it files candidates for, and every call whose results then do not resolve, before it walks any of them.
 The binary's own fixpoint, which the walks read, takes no candidates.

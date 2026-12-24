@@ -666,7 +666,7 @@ func writesTo(st *state, places map[place]bool) []string {
 				params := f.sig.Params()
 				for i := range params.Len() {
 					pn := p.varNodeOf(params.At(i).Origin())
-					if pn == nil || i >= len(site.args) || len(site.args[i]) == 0 {
+					if pn == nil || i >= len(site.args) {
 						continue
 					}
 					for _, pl := range writtenPlaces(st, p.template(f), pn) {

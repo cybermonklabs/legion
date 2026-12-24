@@ -279,7 +279,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 			}
 			t := l.check(id)
 			for _, f := range t.files {
-				name := r.fset.Position(f.Package).Filename
+				name := r.fset.PositionFor(f.Package, false).Filename
 				if !strings.HasSuffix(name, "_test.go") || (only != nil && !only[name]) {
 					continue
 				}
@@ -378,7 +378,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			if node == nil {
 				continue
 			}
-			at := r.fset.Position(fn.Pos())
+			at := r.fset.PositionFor(fn.Pos(), false)
 			pkgPath, _, _ := strings.Cut(tf.pkg.id, " ")
 			key := testKey{pkg: pkgPath, build: l.build, name: fn.Name.Name}
 			if r.wanted != nil && !r.wanted[key.unit()] {
@@ -860,7 +860,7 @@ func readTexts(file string) (*fileTexts, error) {
 	}
 	out := &fileTexts{pkg: parsed.Name.Name, decls: map[string][]litText{}, lits: map[string][]litText{}}
 	text := func(n ast.Node) litText {
-		at := fset.Position(n.Pos())
+		at := fset.PositionFor(n.Pos(), false)
 		return litText{fmt.Sprintf("%d:%d", at.Line, at.Column), string(src[at.Offset:fset.Position(n.End()).Offset])}
 	}
 	collect := func(key string, n ast.Node) {

@@ -145,8 +145,9 @@ func (p *program) indexSyntax(t *typedPkg) {
 			p.locals[key] = append(p.locals[key], v)
 		}
 	}
-	for _, obj := range info.Implicits {
-		if v, ok := obj.(*types.Var); ok {
+	implicits := slices.SortedFunc(maps.Keys(info.Implicits), func(x, y ast.Node) int { return cmp.Compare(x.Pos(), y.Pos()) })
+	for _, declared := range implicits {
+		if v, ok := info.Implicits[declared].(*types.Var); ok {
 			if key := (localKey{t.types, v.Pos()}); !slices.Contains(p.locals[key], v) {
 				p.locals[key] = append(p.locals[key], v)
 			}

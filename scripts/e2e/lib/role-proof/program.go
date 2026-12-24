@@ -292,7 +292,7 @@ func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[
 
 func (p *program) markAltered(files, specs, lits map[string]map[string]bool) {
 	at := func(pos token.Pos) (string, string) {
-		position := p.fset.Position(pos)
+		position := p.fset.PositionFor(pos, false)
 		return position.Filename, fmt.Sprintf("%d:%d", position.Line, position.Column)
 	}
 	altered := map[*funcNode]bool{}
@@ -455,9 +455,16 @@ func mapKey(t types.Type) types.Type {
 }
 
 func (p *program) field(st types.Type, i int) *types.Var {
+	if ptr, ok := st.Underlying().(*types.Pointer); ok {
+		st = ptr.Elem()
+	}
 	st = types.Unalias(st)
+	s, ok := st.Underlying().(*types.Struct)
+	if !ok {
+		defect("the field selection %d of %s names no field of a struct", i, st)
+	}
 	if _, named := st.(*types.Named); named {
-		return st.Underlying().(*types.Struct).Field(i).Origin()
+		return s.Field(i).Origin()
 	}
 	return p.intern(st).Underlying().(*types.Struct).Field(i)
 }

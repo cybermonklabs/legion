@@ -81,7 +81,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 			continue
 		}
 		for _, f := range t.files {
-			if !strings.HasSuffix(p.fset.Position(f.Package).Filename, "_test.go") {
+			if !strings.HasSuffix(p.fset.PositionFor(f.Package, false).Filename, "_test.go") {
 				continue
 			}
 			for _, declared := range f.Decls {
@@ -338,12 +338,18 @@ func (b *binary) seed() *state {
 	seed := newState(b, nil)
 	seed.candidates = true
 	held := b.held()
-	for v, n := range p.vars {
-		if v.IsField() || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !b.linked[p.repo[v.Pkg()]] {
-			continue
-		}
-		for _, o := range b.state.objects(n) {
-			seed.add(n, o)
+	for _, t := range b.pkgs {
+		scope := t.types.Scope()
+		for _, name := range scope.Names() {
+			v, ok := scope.Lookup(name).(*types.Var)
+			if !ok {
+				continue
+			}
+			if n := p.vars[v]; n != nil {
+				for _, o := range b.state.objects(n) {
+					seed.add(n, o)
+				}
+			}
 		}
 	}
 	for _, f := range held.fields {

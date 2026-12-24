@@ -42,7 +42,7 @@ type state struct {
 	valueUses    map[types.Type][]valueUse
 	valueSites   map[types.Type][]candidateSite
 	callbacks    map[*callSite][]source
-	filed        map[*callSite]bool
+	filed        map[filing]bool
 	calleeless   map[*callSite]bool
 	emptied      map[*callSite]bool
 	work         []pending
@@ -51,6 +51,11 @@ type state struct {
 type candidateSite struct {
 	site     *callSite
 	sig      *types.Signature
+	callback bool
+}
+
+type filing struct {
+	site     *callSite
 	callback bool
 }
 
@@ -81,7 +86,7 @@ type escapeKey struct {
 }
 
 func newState(b *binary, parent *state) *state {
-	return &state{
+	s := &state{
 		p:            b.p,
 		bin:          b,
 		parent:       parent,
@@ -112,9 +117,28 @@ func newState(b *binary, parent *state) *state {
 		valueUses:    map[types.Type][]valueUse{},
 		valueSites:   map[types.Type][]candidateSite{},
 		callbacks:    map[*callSite][]source{},
-		filed:        map[*callSite]bool{},
+		filed:        map[filing]bool{},
 		calleeless:   map[*callSite]bool{},
 		emptied:      map[*callSite]bool{},
+	}
+	if parent == nil {
+		s.takenElements()
+	}
+	return s
+}
+
+func (s *state) takenElements() {
+	var nodes []*node
+	for elem := range s.bin.taken.elems {
+		if n := s.p.elemNodeOf(elem); n != nil {
+			nodes = append(nodes, n)
+		}
+	}
+	slices.SortFunc(nodes, func(x, y *node) int { return x.id - y.id })
+	for _, n := range nodes {
+		unknown := s.p.unknown(0, s.p.elemPlace(n.typ), "an element whose address is taken")
+		s.add(n, unknown)
+		s.addUnseenSocket(n, unknown)
 	}
 }
 
@@ -354,21 +378,24 @@ func (s *state) settle() {
 				if (calleeless || s.recvUnseen(site)) && !s.isEmptied(site) {
 					empty = append(empty, site)
 				}
-				if !s.candidates || s.isFiled(site) {
+				if !s.candidates {
 					continue
 				}
-				cs := candidateSite{site: site, sig: s.unseenCallback(site), callback: true}
-				unseen := slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objUnknown })
-				if cs.sig == nil && site.iface == nil && (calleeless || unseen) {
-					cs = candidateSite{site: site, sig: calleeSig(site)}
-				}
-				if cs.sig != nil {
-					files = append(files, cs)
+				if sig := s.unseenCallback(site); sig != nil && !s.isFiled(filing{site, true}) {
+					files = append(files, candidateSite{site: site, sig: sig, callback: true})
 					noCallee = append(noCallee, calleeless)
+				}
+				unseen := slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objUnknown })
+				if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
+					if sig := calleeSig(site); sig != nil {
+						files = append(files, candidateSite{site: site, sig: sig})
+						noCallee = append(noCallee, calleeless)
+					}
 				}
 			}
 		}
 		if len(empty) == 0 && len(files) == 0 {
+			s.checkHeld()
 			return
 		}
 		for _, site := range empty {
@@ -376,7 +403,7 @@ func (s *state) settle() {
 			s.unknownResults(site)
 		}
 		for i, cs := range files {
-			s.filed[cs.site] = true
+			s.filed[filing{cs.site, cs.callback}] = true
 			if !cs.callback && noCallee[i] {
 				s.calleeless[cs.site] = true
 			}
@@ -385,11 +412,34 @@ func (s *state) settle() {
 	}
 }
 
+func (s *state) checkHeld() {
+	for _, fn := range s.reachable() {
+		for _, site := range s.p.template(fn).calls {
+			if s.holdsNothing(site) {
+				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, types.ExprString(site.call), site.holder.name(s.p.fset))
+			}
+		}
+	}
+}
+
+func (s *state) holdsNothing(site *callSite) bool {
+	switch {
+	case s.isEmptied(site):
+		return false
+	case site.iface != nil && s.p.repoInterface(site.iface):
+		return len(s.sourceObjects(site.recv)) == 0
+	case site.dynamic || site.iface != nil:
+		return len(s.siteCallees(site)) == 0
+	}
+	return false
+}
+
 func (s *state) recvUnseen(site *callSite) bool {
 	if site.iface == nil || !s.p.repoInterface(site.iface) {
 		return false
 	}
-	return slices.ContainsFunc(s.sourceObjects(site.recv), func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
+	objs := s.sourceObjects(site.recv)
+	return len(objs) == 0 || slices.ContainsFunc(objs, func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
 }
 
 func (s *state) isEmptied(site *callSite) bool {
@@ -407,14 +457,14 @@ func (s *state) unknownResults(site *callSite) {
 		for _, n := range []*node{r, site.resElems[i]} {
 			s.add(n, unknown)
 			s.addUnseenSocket(n, unknown)
-			s.socketResult(site, n, "")
+			s.socketResult(site, n, "", nil)
 		}
 	}
 }
 
-func (s *state) isFiled(site *callSite) bool {
+func (s *state) isFiled(f filing) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.filed[site] {
+		if l.filed[f] {
 			return true
 		}
 	}
@@ -426,6 +476,9 @@ func (s *state) reachesNoCallee(site *callSite) bool {
 		if l.calleeless[site] {
 			return true
 		}
+	}
+	if site.iface != nil && s.p.repoInterface(site.iface) && len(s.sourceObjects(site.recv)) == 0 {
+		return true
 	}
 	return len(s.siteCallees(site)) == 0
 }
@@ -574,17 +627,33 @@ func (s *state) addMethodValue(mv methodValue) {
 	}
 	for _, src := range mv.recv {
 		if src.obj != nil {
-			if src.obj.kind == objType {
-				s.methodValueDispatch(mv, src.obj.typ)
-			}
+			s.methodValueObject(mv, src.obj)
 			continue
 		}
 		s.mvRecvs[src.node] = append(s.mvRecvs[src.node], mv)
 		for _, o := range s.objects(src.node) {
-			if o.kind == objType {
-				s.methodValueDispatch(mv, o.typ)
-			}
+			s.methodValueObject(mv, o)
 		}
+	}
+}
+
+func (s *state) methodValueObject(mv methodValue, o *object) {
+	switch o.kind {
+	case objType:
+		s.methodValueDispatch(mv, o.typ)
+	case objUnknown, objMade:
+		if !s.p.repoInterface(mv.iface) {
+			return
+		}
+		why := "a method value of an interface value code outside the repository made, whose dynamic type the walk cannot see"
+		if o.kind == objUnknown {
+			why = "a method value of an interface value whose dynamic type the walk cannot see: " + o.why
+		}
+		var at place
+		if len(o.places) > 0 {
+			at = o.places[0]
+		}
+		s.add(mv.node, s.p.obj(objKey{kind: objUnknown, why: why, at: at}))
 	}
 }
 
@@ -697,7 +766,7 @@ func (s *state) dispatch(site *callSite, o *object) {
 		if body := s.p.decls[o.fn]; body != nil {
 			s.enter(site, body)
 		} else {
-			s.outside(site, o.fn)
+			s.outside(site, o.fn, o.recv)
 		}
 	case objLit:
 		s.enter(site, o.lit)
@@ -715,42 +784,137 @@ func (s *state) enter(site *callSite, body *funcNode) {
 	if body.sig == nil {
 		return
 	}
-	args, recv := site.args, site.recv
+	args, argTypes, recv, recvType := site.args, site.argTypes, site.recv, site.recvType
 	params := body.sig.Params()
-	if sig := calleeSig(site); body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0 {
-		args, recv = args[1:], args[0]
+	sig := calleeSig(site)
+	if body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0 {
+		args, argTypes, recv, recvType = args[1:], argTypes[1:], args[0], argTypes[0]
+	}
+	var generic *object
+	unseen := func(n *node) {
+		if generic == nil {
+			generic = s.p.unknown(site.call.Pos(), place{}, "a value that a call of %s passes through a type parameter (SSA call across a generic function's instance)", body.name(s.p.fset))
+		}
+		s.add(n, generic)
+		s.addUnseenSocket(n, generic)
+	}
+	elems := func(declared, actual types.Type) {
+		for _, e := range typeParamElems(declared, actual, nil, nil) {
+			if n := s.p.elemNodeOf(s.p.intern(e)); n != nil {
+				unseen(n)
+			}
+		}
 	}
 	for i := range params.Len() {
 		v := params.At(i)
 		if body.sig.Variadic() && i == params.Len()-1 {
+			if site.ellipsis {
+				if i < len(argTypes) {
+					elems(v.Type(), argTypes[i])
+				}
+				continue
+			}
 			elem := s.p.elemNode(containerElem(v.Type()))
-			if elem != nil && !site.ellipsis {
-				for j := i; j < len(args); j++ {
-					for _, src := range args[j] {
-						s.addFlow(src, elem)
-					}
+			for j := i; j < len(args); j++ {
+				elems(containerElem(v.Type()), argTypes[j])
+				for _, src := range args[j] {
+					s.addFlow(src, elem)
 				}
 			}
 			continue
 		}
-		if i >= len(args) || !s.p.tracked(v.Type()) {
+		if i >= len(args) {
+			continue
+		}
+		elems(v.Type(), argTypes[i])
+		if !s.p.tracked(v.Type()) {
 			continue
 		}
 		pn := s.p.varNode(v)
 		for _, src := range args[i] {
 			s.addFlow(src, pn)
 		}
-	}
-	if r := body.sig.Recv(); r != nil && s.p.tracked(r.Type()) {
-		for _, src := range recv {
-			s.addFlow(src, s.p.varNode(r))
+		if len(args[i]) == 0 && isTypeParam(argTypes[i]) {
+			unseen(pn)
 		}
 	}
+	if r := body.sig.Recv(); r != nil {
+		elems(r.Type(), recvType)
+		if s.p.tracked(r.Type()) {
+			for _, src := range recv {
+				s.addFlow(src, s.p.varNode(r))
+			}
+			if len(recv) == 0 && isTypeParam(recvType) {
+				unseen(s.p.varNode(r))
+			}
+		}
+	}
+	results := body.sig.Results()
 	for i, r := range site.results {
-		if r != nil && i < len(body.results) && body.results[i] != nil {
+		switch {
+		case r == nil:
+		case i < len(body.results) && body.results[i] != nil:
 			s.addFlow(source{node: body.results[i]}, r)
+		default:
+			unseen(r)
+		}
+		if sig != nil && i < results.Len() && i < sig.Results().Len() {
+			elems(results.At(i).Type(), sig.Results().At(i).Type())
 		}
 	}
+}
+
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
+}
+
+func typeParamElems(x, y types.Type, seen []*types.Named, out []types.Type) []types.Type {
+	if x == nil || y == nil {
+		return out
+	}
+	for _, t := range []types.Type{x, y} {
+		if n, ok := types.Unalias(t).(*types.Named); ok {
+			if slices.Contains(seen, n.Origin()) {
+				return out
+			}
+			seen = append(seen, n.Origin())
+		}
+	}
+	pair := func(ex, ey types.Type) {
+		switch {
+		case isTypeParam(ex) && !isTypeParam(ey):
+			out = append(out, ey)
+		case isTypeParam(ey) && !isTypeParam(ex):
+			out = append(out, ex)
+		case !isTypeParam(ex):
+			out = typeParamElems(ex, ey, seen, out)
+		}
+	}
+	switch ux := x.Underlying().(type) {
+	case *types.Pointer:
+		if uy, ok := y.Underlying().(*types.Pointer); ok {
+			return typeParamElems(ux.Elem(), uy.Elem(), seen, out)
+		}
+	case *types.Slice:
+		if uy, ok := y.Underlying().(*types.Slice); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Array:
+		if uy, ok := y.Underlying().(*types.Array); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Chan:
+		if uy, ok := y.Underlying().(*types.Chan); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Map:
+		if uy, ok := y.Underlying().(*types.Map); ok {
+			pair(ux.Key(), uy.Key())
+			pair(ux.Elem(), uy.Elem())
+		}
+	}
+	return out
 }
 
 func (s *state) natsInputs(site *callSite) []source {
@@ -769,9 +933,12 @@ func (s *state) natsInputs(site *callSite) []source {
 	return in
 }
 
-func (s *state) outside(site *callSite, fn *types.Func) {
+func (s *state) outside(site *callSite, fn *types.Func, bound *node) {
 	natsCall := fn.Pkg() != nil && isNATSPackage(fn.Pkg().Path())
 	in := s.natsInputs(site)
+	if bound != nil && isNATS(bound.typ) {
+		in = append(in, source{node: bound})
+	}
 	op := socketOp(fn)
 	for i, r := range site.results {
 		switch {
@@ -784,7 +951,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 			}
 		default:
 			s.add(r, s.p.made(fn, site))
-			s.socketResult(site, r, op)
+			s.socketResult(site, r, op, bound)
 		}
 		if e := site.resElems[i]; e != nil {
 			if isNATS(e.typ) && !isFunc(e.typ) {
@@ -793,7 +960,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 				}
 			} else {
 				s.add(e, s.p.made(fn, site))
-				s.socketResult(site, e, op)
+				s.socketResult(site, e, op, bound)
 			}
 		}
 	}
@@ -804,7 +971,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 	s.escapeArgs(site, to)
 }
 
-func (s *state) socketResult(site *callSite, r *node, op string) {
+func (s *state) socketResult(site *callSite, r *node, op string, bound *node) {
 	if r == nil || !r.socketOnly {
 		return
 	}
@@ -814,6 +981,9 @@ func (s *state) socketResult(site *callSite, r *node, op string) {
 	}
 	for _, src := range site.recv {
 		s.addSockFlow(src, r)
+	}
+	if bound != nil {
+		s.addSockFlow(source{node: bound}, r)
 	}
 	for _, arg := range site.args {
 		for _, src := range arg {
@@ -838,7 +1008,7 @@ func (s *state) callMade(site, maker *callSite) {
 	for i, r := range site.results {
 		for _, n := range []*node{r, site.resElems[i]} {
 			s.add(n, made)
-			s.socketResult(site, n, "")
+			s.socketResult(site, n, "", nil)
 		}
 	}
 	s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
@@ -880,6 +1050,9 @@ func (s *state) addEscape(src source, to escapeTo) {
 func (s *state) escape(o *object, to escapeTo) {
 	body := s.p.bodyOf(o)
 	if body == nil {
+		if o.kind == objFunc && s.p.inRepo(o.fn.Pkg()) {
+			defect("a fixpoint of %s hands %s, a repository function whose body the walk cannot enter, to code that calls it", s.bin.id, o.fn.FullName())
+		}
 		return
 	}
 	s.edge(to.holder, body)
@@ -957,9 +1130,9 @@ func (s *state) solve() {
 				for _, site := range l.recvSites[w.n] {
 					s.ifaceDispatch(site, w.o.typ)
 				}
-				for _, mv := range l.mvRecvs[w.n] {
-					s.methodValueDispatch(mv, w.o.typ)
-				}
+			}
+			for _, mv := range l.mvRecvs[w.n] {
+				s.methodValueObject(mv, w.o)
 			}
 		}
 	}
