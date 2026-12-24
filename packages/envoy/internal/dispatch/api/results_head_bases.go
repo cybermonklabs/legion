@@ -177,7 +177,10 @@ func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis
 	switch {
 	case head.LinkedRepo != "":
 		basis.Repo = head.LinkedRepo
-	case issueRepo == nil || !strings.EqualFold(head.Repo, *issueRepo):
+	case head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo),
+		issueRepo != nil && !strings.EqualFold(head.Repo, *issueRepo):
+		// A parent's pull request is named by its repository whatever the issue resolves to, as the
+		// release before named a read-through row; another repository's, where the issue has one.
 		basis.Repo = head.Repo
 	}
 	if head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {

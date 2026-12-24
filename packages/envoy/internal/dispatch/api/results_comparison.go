@@ -858,6 +858,12 @@ func (c *comparisonReader) commitStands(
 	}
 	if check.When == docs.CheckWhenBeforeMerge || compared.mergeUnread != "" {
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
+		if owner.linked != "" && c.storedBasisNames(ctx, check.IssueKey, compared, owner.linked) {
+			// A repository one of the pull requests compared with names (a parent's pull request
+			// whose head is the fork's) is known by its stored row: a commit at none of them is
+			// another commit, with no read of that repository.
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+		}
 		if owner.linked != "" && owner.read == delivery.RepositoryUnseen {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: owner.named}
 		}
@@ -887,6 +893,18 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 		}
 	}
 	return nil
+}
+
+// storedBasisNames is whether repo names either repository of a pull request basis compared
+// holds whose head is another repository's (a parent's pull request; basisNames).
+func (c *comparisonReader) storedBasisNames(ctx context.Context, issueKey string, compared comparison, repo string) bool {
+	own := ""
+	if issueRepo, _ := c.repositoryOf(ctx, issueKey); issueRepo != nil {
+		own = *issueRepo
+	}
+	return slices.ContainsFunc(compared.bases, func(basis model.CheckBasis) bool {
+		return basis.Kind == model.CheckBasisPullRequest && basis.HeadRepo != "" && basisNames(basis, own, repo)
+	})
 }
 
 // basisNames is whether repo names either repository of basis, a pull request's head: its
