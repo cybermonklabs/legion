@@ -544,8 +544,9 @@
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
 //   - 80 s, upkeep.RecountTimeout: every statement of the activation's counts fill (upkeep's
-//     fillCounts) and of the coverage recount's measure (embedqueue's measureUpkeepRecount), each
-//     of which reads search upkeep's whole input tables. The coverage scale test holds four times
+//     fillCounts), and the deadline of embedqueue's coverage counts recount and upkeep recount
+//     (coverageRecountTimeout, measureUpkeepRecount), each of which reads search upkeep's whole
+//     input tables. The coverage scale test holds four times
 //     the longest whole recount at its scale within it; nothing has measured the fill at
 //     production's size.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
@@ -696,9 +697,9 @@
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition), the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
-// lock_timeout of its own statement bound (upkeep.RecountTimeout), set ahead of its input tables'
-// lock so that the lock comes before its repeatable-read snapshot (upkeep's fillCounts), and a
-// migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
+// lock_timeout of its own statement bound (upkeep.RecountTimeout): only settings, which take no
+// snapshot, precede its input tables' lock, so the lock comes before its repeatable-read snapshot
+// (upkeep's fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind

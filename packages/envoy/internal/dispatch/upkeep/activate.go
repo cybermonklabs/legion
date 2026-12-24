@@ -418,7 +418,8 @@ on conflict (kind, id) do update set model = excluded.model, written_at = exclud
 where (a.model, a.written_at) is distinct from (excluded.model, excluded.written_at)`
 
 // RecountTimeout bounds each statement that reads search upkeep's whole input tables: the
-// activation's counts fill (fillCounts) and the coverage recount's measure (embedqueue).
+// activation's counts fill (fillCounts), and embedqueue's coverage counts recount and upkeep
+// recount, whose deadlines and schedules it also sets (coverageRecountTimeout).
 const RecountTimeout = 80 * time.Second
 
 func (r *runner) fillCounts(ctx context.Context) error {
