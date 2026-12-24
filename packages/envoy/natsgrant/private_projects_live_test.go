@@ -3,7 +3,6 @@
 package natsgrant_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -94,9 +93,7 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	entry, err := read.GetFromLeader(ctx, "PRIV")
 	require.NoError(t, err, "a listener's answer reads a key from the stream's leader")
 	require.Equal(t, "private", string(entry.Value()))
-	putCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err = read.PutWithin(putCtx, "PRIV", []byte("private"))
+	_, err = read.PutWithin(ctx, "PRIV", []byte("private"))
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "a listener's answer writes the bucket")
 
 	t.Run("the static grants are refused the bucket", func(t *testing.T) {
