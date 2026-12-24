@@ -28,9 +28,14 @@ func (r Route) ReplayScope() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Match the providers' input parameter/path or their history-specific error names, not every
-// bad request (invalid tool configuration, output limit, temperature, and so on).
-var rejectedHistory = regexp.MustCompile("(?i)invalid_encrypted_content|encrypted_content.{0,80}(invalid|expired|not issued)|invalid.{0,16}signature.{0,32}thinking|reasoning.{0,80}required following item|[\"']param[\"']\\s*:\\s*[\"'](?:input|messages)(?:[.\\[]|[\"'])|(?:^|[\\s\"'])(?:input|messages)(?:\\[[0-9]+\\]|\\.[0-9]+|\\s*:)")
+// OpenAI's SDK can retain only the message from an error body, so also recognize the
+// provider's history-specific text. Do not retry unrelated 400s such as unsupported settings.
+var rejectedHistory = regexp.MustCompile(`(?i)` +
+	`invalid_encrypted_content|encrypted[_ ]content.{0,80}(invalid|expired|not issued)|` +
+	`encrypted content[^.\n]*(?:could not be (?:verified|decrypted)|organization_id did not match)|` +
+	`no tool output found for (?:function|custom tool) call|no tool call found for (?:function|custom tool) call output|` +
+	`invalid.{0,16}signature.{0,32}thinking|reasoning.{0,80}required following item|` +
+	`["']param["']\s*:\s*["'](?:input|messages)(?:[.\[]|["'])|(?:^|[\s"'])(?:input|messages)(?:\[[0-9]+\]|\.[0-9]+|\s*:)`)
 
 func historyWasRefused(r agentloop.CallResult) bool {
 	return r.Fault == agentloop.FaultProviderError && r.Status == http.StatusBadRequest && rejectedHistory.MatchString(r.Detail)
