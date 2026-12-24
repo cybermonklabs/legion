@@ -147,9 +147,6 @@ type AppContextOptions struct {
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
 	GitHubFacts githubapi.Facts
-	// Each module's part of api.DepsInput that the caller sets whole, which BuildAppContext hands to
-	// api.NewDeps. The github module's part it makes of App, GitHubAPIBase and GitHubRate with
-	// SigningKey and GitHubLink, and the graph module's of SigningKey alone.
 	api.ChecksDepsInput
 	api.IssuesDepsInput
 	api.DocumentsDepsInput

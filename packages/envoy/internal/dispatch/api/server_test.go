@@ -166,8 +166,6 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
-// testServerOptions configure the server an API test drives. A module's new option goes in its
-// part, in testserver_<module>_test.go.
 type testServerOptions struct {
 	testHooks              bool
 	servedOrigins          []string
