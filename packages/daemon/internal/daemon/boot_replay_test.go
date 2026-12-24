@@ -263,9 +263,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	bootTokens := make([]string, n)
 	events := make([]string, n)
 	for i := range n {
