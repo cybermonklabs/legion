@@ -435,6 +435,40 @@ test("a pull request run tests its base, so its creation time can place it", () 
   );
 });
 
+test("without a merge record, a pull request run's base is dated only by a push receipt", async () => {
+  const minute = 60_000;
+  // A hand-entered change on main; the run's head, `earlier`, lacks it.
+  const unrecorded = { ...input, number: undefined, workflowEvent: "pull_request" };
+  const placed = async (receipts: unknown[]) =>
+    (
+      await readEvidence(
+        fixture({
+          "push-destination": [push],
+          "workflow-duration": [
+            cohortRow("baseline", 1, [1234], 0),
+            cohortRow("comparison", 1, [900], 0, {
+              attempts: [[earlier, "900", 0, String(changeMs + 60 * minute), ["30"]]],
+            }),
+          ],
+          capture: captured,
+          "pull-bases": [{ number: "30", bases: ["main"] }],
+          "branch-receipts": receipts,
+        }),
+        unrecorded,
+        signal,
+        context()
+      )
+    ).containment;
+  const receipt = (offset: number) => ({
+    branch: "main",
+    head: revision,
+    created_ms: String(changeMs + offset * minute),
+  });
+  expect(await placed([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await placed([receipt(58)])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(await placed([receipt(55)])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+});
+
 test("an attempt or marker the store cannot place leaves the population unknown", async () => {
   for (const extra of [
     [{ ...cohortRow("baseline", 0, [], 0, { ids: [] }), cohort: "unplaced", unplaced: "4" }],
