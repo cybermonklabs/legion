@@ -304,8 +304,7 @@ theorem staleEligibleAdmissionControl :
   let reserved := create first 1
   let moved : Issue := { todo with row := todo.row.edit .todo false }
   let w := reserved.fleet.engine.world
-  let revised := withWorld reserved { w with dispatch := { w.dispatch with
-    parents := put w.dispatch.parents 0 (some 1), issues := put w.dispatch.issues 0 (some moved) } }
+  let revised := withWorld reserved { w with dispatch := w.dispatch.reparentIssue 0 1 todo }
   let ready := publish revised 0 moved true
   let refused := answerAs ready 3 oldGrant
   let admitted := answerAs ready 3 { oldGrant with basis := moved.row.basis }

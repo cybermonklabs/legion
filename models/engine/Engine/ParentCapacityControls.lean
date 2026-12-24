@@ -340,7 +340,7 @@ private theorem enqueueEnabled {s : State} {key : ParentDutyKey} {limit : Nat} (
     (new : s.fleet.engine.pending key = none) (episode : key.episode = 0) :
     ∃ p t, MoveWith .original s p (enqueueEvent key) t := by
   obtain ⟨cause, current, since, queued, late⟩ := overdue
-  obtain ⟨_, _, _, _, _, _, _, _, guard⟩ := id current
+  obtain ⟨_, _, _, _, _, _, _, _, guard, _⟩ := id current
   exact ⟨_, _, .native (.base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ key since s.now limit (s.now + limit) cause
     current queued (guard cause) late (Or.inl episode) new) trivial trivial) trivial trivial) (Or.inl rfl)⟩
 
@@ -782,7 +782,7 @@ private def parentKey : EscalationKey := ⟨0, 0⟩
 private def childKey : EscalationKey := ⟨1, 0⟩
 /-- The parent's architect declares a wait on its child with deadline 2. -/
 def childWait : WaitDeclaration := ⟨0, 8, parentKey, 1, 2⟩
-def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0⟩
+def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0, 0⟩
 
 def init : State := empty 1
 private def created : State := create (create init 0 none) 1 (some 0)
@@ -833,7 +833,7 @@ private theorem unadmitted (k : Nat) : duty.child.issue ∉ (at_ due k).fleet.en
   decide
 
 private theorem current (k : Nat) : duty.current (at_ due k).fleet.engine.world :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unadmitted k⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => unadmitted k), rfl⟩
 
 private theorem enabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent duty) t :=
   ⟨_, enqueueStep (at_ due k) duty 0 2 rfl (current k) rfl (unadmitted k)
@@ -936,7 +936,7 @@ namespace WakingParents
 private def holderKey : EscalationKey := ⟨0, 0⟩
 private def childKey : EscalationKey := ⟨1, 0⟩
 def childWait : WaitDeclaration := ⟨0, 8, holderKey, 1, 2⟩
-def duty : ParentDutyKey := ⟨holderKey, childKey, .childOverdue, 0⟩
+def duty : ParentDutyKey := ⟨holderKey, childKey, .childOverdue, 0, 0⟩
 
 private def direct (s : State) (i : IssueId) : State :=
   let w := s.fleet.engine.world
@@ -1010,7 +1010,7 @@ private theorem unadmitted (k : Nat) : duty.child.issue ∉ (at_ due k).fleet.en
   decide
 
 private theorem current (k : Nat) : duty.current (at_ due k).fleet.engine.world :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unadmitted k⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => unadmitted k), rfl⟩
 
 private theorem enabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent duty) t :=
   ⟨_, enqueueStep (at_ due k) duty 0 2 rfl (current k) rfl (unadmitted k)
@@ -1074,7 +1074,7 @@ private def parentKey : EscalationKey := ⟨0, 0⟩
 private def holderKey : EscalationKey := ⟨1, 0⟩
 private def childKey : EscalationKey := ⟨2, 0⟩
 def childWait : WaitDeclaration := ⟨0, 8, parentKey, 2, 2⟩
-def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0⟩
+def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0, 0⟩
 
 def init : State := empty 2
 private def created : State := create (create (create init 0 none) 1 none) 2 (some 0)
@@ -1202,7 +1202,7 @@ private theorem unadmitted (reports : Table Nat AuthoredReport) :
   decide
 
 private theorem current (reports : Table Nat AuthoredReport) : duty.current (withReports reports).fleet.engine.world :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unadmitted reports⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => unadmitted reports), rfl⟩
 
 private theorem enabled (reports : Table Nat AuthoredReport) :
     ∃ t, Step (withReports reports) .daemon (enqueueEvent duty) t :=
@@ -1307,7 +1307,7 @@ namespace BothWaiting
 private def secondChildKey : EscalationKey := ⟨3, 0⟩
 def secondWait : WaitDeclaration := ⟨1, 9, ⟨1, 0⟩, 3, 4⟩
 def firstDuty : ParentDutyKey := ProductiveHolder.duty
-def secondDuty : ParentDutyKey := ⟨⟨1, 0⟩, secondChildKey, .childOverdue, 0⟩
+def secondDuty : ParentDutyKey := ⟨⟨1, 0⟩, secondChildKey, .childOverdue, 0, 0⟩
 
 def init : State := ProductiveHolder.init
 private def created : State := create ProductiveHolder.due 3 (some 1)
@@ -1342,10 +1342,10 @@ private theorem secondUnadmitted (k : Nat) :
   decide
 
 private theorem firstCurrent (k : Nat) : firstDuty.current (at_ due k).fleet.engine.world :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => firstUnadmitted k⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => firstUnadmitted k), rfl⟩
 
 private theorem secondCurrent (k : Nat) : secondDuty.current (at_ due k).fleet.engine.world :=
-  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => secondUnadmitted k⟩
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => secondUnadmitted k), rfl⟩
 
 private theorem firstEnabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent firstDuty) t :=
   ⟨_, enqueueStep (at_ due k) firstDuty 0 2 rfl (firstCurrent k) rfl (firstUnadmitted k)

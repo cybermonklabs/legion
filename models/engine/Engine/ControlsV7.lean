@@ -45,7 +45,7 @@ private def mixed : State := {
       attempts := put (put (fun _ => none) 2 (some ⟨⟨2, 0⟩, .worker, .running⟩))
         0 (some ⟨rootKey, .architect, .running⟩)
       architectAuthority := put (fun _ => none) rootKey (some 0) } } }
-private def parentKey : ParentDutyKey := ⟨rootKey, childKey, .childOverdue, 0⟩
+private def parentKey : ParentDutyKey := ⟨rootKey, childKey, .childOverdue, 0, 0⟩
 private def notice : ParentDuty := ⟨4, 8⟩
 private def queued : State := { mixed with pending := put mixed.pending parentKey (some notice) }
 private def committed : State := { queued with owed := put queued.owed parentKey (some notice) }
@@ -57,7 +57,7 @@ private def later : State := { decided with pending := put decided.pending rearm
 
 private theorem currentMixed (episode : Nat) : ({ parentKey with episode }).current mixed.world :=
   ⟨rfl, baseIssue, childIssue, rfl, rfl, rfl, rfl, Or.inl rfl,
-    fun _ => (by decide : 1 ∉ ([0, 2] : List Nat))⟩
+    (fun _ => (by decide : 1 ∉ ([0, 2] : List Nat))), rfl⟩
 
 /-- With no free slot and a productive second holder, the old all-held-waiting
     predicate is false. The child timer still creates the parent's owed decision. -/

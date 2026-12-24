@@ -14,6 +14,7 @@ structure ParentDutyKey where
   child : EscalationKey
   cause : ParentCause
   episode : Nat
+  linkGeneration : Nat := 0
   deriving DecidableEq, Repr
 
 inductive ParentDecision where
@@ -98,13 +99,54 @@ def ParentDutyKey.current (key : ParentDutyKey) (s : World) : Prop :=
       s.dispatch.issues key.parent.issue = some parent ∧
       s.dispatch.issues key.child.issue = some child ∧
       parent.key key.parent.issue = key.parent ∧ child.key key.child.issue = key.child ∧ parent.active ∧
-      (key.cause = .childOverdue → key.child.issue ∉ s.daemon.slots)
+      (key.cause = .childOverdue → key.child.issue ∉ s.daemon.slots) ∧
+      key.linkGeneration = s.dispatch.parentLinkGeneration key.child.issue
 
 def ParentCancellation.matches (reason : ParentCancellation) (key : ParentDutyKey) (s : World) : Prop :=
   match reason with
-  | .childMoved => s.dispatch.parents key.child.issue ≠ some key.parent.issue
+  | .childMoved => s.dispatch.parents key.child.issue ≠ some key.parent.issue ∨
+      key.linkGeneration ≠ s.dispatch.parentLinkGeneration key.child.issue
   | .childAdmitted => key.cause = .childOverdue ∧ key.child.issue ∈ s.daemon.slots
   | .staleRun => key.current s → False
+
+/-- The old key becomes stale even when the same parent is again named. -/
+theorem ParentDutyKey.notCurrentOfDifferentLinkGeneration {key : ParentDutyKey} {s : World}
+    (changed : key.linkGeneration ≠ s.dispatch.parentLinkGeneration key.child.issue) :
+    ¬ key.current s := by
+  rintro ⟨_, _, _, _, _, _, _, _, _, generation⟩
+  exact changed generation
+
+theorem ParentDutyKey.differentLinkGeneration {a b : ParentDutyKey}
+    (changed : a.linkGeneration ≠ b.linkGeneration) : a ≠ b :=
+  fun same => changed (congrArg ParentDutyKey.linkGeneration same)
+
+/-- A cancelled incarnation cannot acquire a newly current parent link by
+returning to its previous parent. -/
+theorem ParentDutyKey.historicalAfterReturn (key : ParentDutyKey) (before : Dispatch) (away : IssueId)
+    (outward returned : Issue)
+    (linked : before.parents key.child.issue = some key.parent.issue)
+    (generation : key.linkGeneration = before.parentLinkGeneration key.child.issue)
+    (different : away ≠ key.parent.issue) :
+    let detached := before.reparentIssue key.child.issue away outward
+    let back := detached.reparentIssue key.child.issue key.parent.issue returned
+    key.linkGeneration ≠ back.parentLinkGeneration key.child.issue := by
+  dsimp only
+  let child := key.child.issue
+  let detached := before.reparentIssue child away outward
+  have leaving : before.parents child ≠ some away := by
+    intro h
+    exact different (Option.some.inj (h.symm.trans linked))
+  have returning : detached.parents child ≠ some key.parent.issue := by
+    simpa [detached, Dispatch.reparentIssue, put] using different
+  change key.linkGeneration ≠ (detached.reparentIssue child key.parent.issue returned).parentLinkGeneration child
+  rw [Dispatch.changedParentLinkAdvances _ _ _ _ returning]
+  change key.linkGeneration ≠ (before.reparentIssue child away outward).parentLinkGeneration child + 1
+  rw [Dispatch.changedParentLinkAdvances _ _ _ _ leaving, generation]
+  omega
+
+#print axioms ParentDutyKey.notCurrentOfDifferentLinkGeneration
+#print axioms ParentDutyKey.differentLinkGeneration
+#print axioms ParentDutyKey.historicalAfterReturn
 
 def State.firstOrRearmed (s : State) (key : ParentDutyKey) (now : Nat) : Prop :=
   key.episode = 0 ∨ ∃ k earlier,
