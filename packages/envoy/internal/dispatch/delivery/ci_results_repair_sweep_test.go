@@ -144,7 +144,142 @@ func TestAPassListsAtMostCIResultsPagesPerPassPages(t *testing.T) {
 	}
 }
 
-// listingsOf counts the requests that listed the runs of workflow file of repository.
+// TestARecentListingCutShortGoesOnAndTheSweepIsReached: runs created in the first second of a
+// process's recent window make its listing halve the window down to that second, 11 requests,
+// before it lists the second's runs and the windows beside the way down. 51 completed runs take
+// two pages, 24 in all, more than CIResultsPagesPerPass: the first pass reads them and the cap ends
+// it inside that listing. 451 runs in progress take ten pages: the window of that second is started
+// under the cap and gets all its pages, 22 in the first pass, and the cap ends the pass at the next
+// window. In both, the next pass goes on from the end of the last window the first one finished,
+// not from the recent window's start, finishes the recent listing, and reaches the sweep, which
+// reads a run created 3 days ago.
+func TestARecentListingCutShortGoesOnAndTheSweepIsReached(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		runs              int64
+		status            string
+		firstPages, reads int
+	}{
+		{name: "51 completed runs", runs: 51, status: "completed", firstPages: CIResultsPagesPerPass, reads: 51},
+		{name: "451 runs in progress", runs: 451, status: "in_progress", firstPages: 22, reads: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			start := time.Now().UTC().Truncate(time.Second)
+			advance := h.clockAt(start)
+			runs := newCIResultsRuns(t, h)
+			recentSince := start.Add(-h.reconcile.tickInterval() - CIResultsRecentReach)
+			for k := int64(1); k <= row.runs; k++ {
+				runs.addAt(8000+k, row.status, recentSince)
+			}
+			const old = 9001
+			runs.addAt(old, "completed", start.Add(-3*24*time.Hour))
+
+			h.pass()
+			first := h.passLine()
+			if pages, capped := number(t, first, "ci_results_run_pages"), first["ci_results_pages_capped"]; pages != row.firstPages || capped != true {
+				t.Fatalf("the first pass listed %d pages, pages capped %v; want %d and true", pages, capped, row.firstPages)
+			}
+			if read := number(t, first, "ci_results_runs_read"); read != row.reads {
+				t.Fatalf("the first pass read %d runs, want %d", read, row.reads)
+			}
+			if stored, found := h.readOf(old); found {
+				t.Fatalf("the first pass recorded %+v for run %d, want it unread: the cap ended the pass before the sweep", stored, old)
+			}
+			asked := len(runs.windows(0))
+
+			advance(ReconcileInterval)
+			h.pass()
+			if next := runs.windows(asked); len(next) == 0 || !next[0].since.After(recentSince) || !next[0].until.Equal(start) {
+				t.Fatalf("the second pass asked for %v, want the rest of the recent window first: from after %s, where the first pass's listing finished windows, to %s", next, recentSince, start)
+			}
+			if stored, found := h.readOf(old); !found || stored.Outcome != specresults.ReadRecorded {
+				t.Fatalf("the record of run %d's read = %+v, %v; want recorded by the second pass's sweep", old, stored, found)
+			}
+		})
+	}
+}
+
+// TestARecentWindowTheReadCapCutShortIsListedAgainFirst: 120 runs no read is recorded of, one every
+// 30 seconds from the start of a process's recent window, and 110 created 2 days ago. The first
+// pass's recent listing reads CIResultsReadsPerPass of the recent runs, and the read cap leaves the
+// last 20, in the listing's last window, unread. The next pass lists that window again ahead of the
+// sweep, which would reach the older runs first, and reads the 20: every recent run is recorded
+// after it.
+func TestARecentWindowTheReadCapCutShortIsListedAgainFirst(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	recentSince := start.Add(-h.reconcile.tickInterval() - CIResultsRecentReach)
+	created := func(k int64) time.Time { return recentSince.Add(time.Duration(k) * 30 * time.Second) }
+	const recent = 120
+	for k := int64(0); k < recent; k++ {
+		runs.addAt(8000+k, "completed", created(k))
+	}
+	for k := int64(1); k <= 110; k++ {
+		runs.addAt(10000+k, "completed", start.Add(-48*time.Hour-time.Duration(k)*time.Minute))
+	}
+
+	h.pass()
+	first := h.passLine()
+	if read, capped := number(t, first, "ci_results_runs_read"), number(t, first, "ci_results_runs_capped"); read != CIResultsReadsPerPass || capped == 0 {
+		t.Fatalf("the first pass read %d runs and left %d to the read cap; want %d and some", read, capped, CIResultsReadsPerPass)
+	}
+	deferred := int64(-1)
+	for k := int64(0); k < recent; k++ {
+		if _, found := h.readOf(8000 + k); !found {
+			deferred = k
+			break
+		}
+	}
+	if deferred < 0 {
+		t.Fatal("the first pass recorded every recent run, want the read cap to leave some unread")
+	}
+	asked := len(runs.windows(0))
+
+	advance(ReconcileInterval)
+	h.pass()
+	if next := runs.windows(asked); len(next) == 0 || next[0].since.After(created(deferred)) {
+		t.Fatalf("the second pass asked for %v, want the recent window again first, from no later than %s, the creation of run %d, the first the read cap left", next, created(deferred), 8000+deferred)
+	}
+	for k := int64(0); k < recent; k++ {
+		if stored, found := h.readOf(8000 + k); !found || stored.Outcome != specresults.ReadRecorded {
+			t.Fatalf("after the second pass the record of recent run %d's read = %+v, %v; want recorded ahead of the sweep's older runs", 8000+k, stored, found)
+		}
+	}
+}
+
+// TestASweepWhoseFirstSecondHoldsManyRunsFinishesThatWindow: 51 runs created in the first second of
+// a process's first sweep, CIResultsSweepReach ago, make the sweep halve its 72 days 22 times down
+// to that second, more requests than CIResultsPagesPerPass leaves after the recent listings. The
+// cap ends a listing only between windows, so the first pass lists the second's two pages and
+// reads its 51 runs, past the cap, rather than asking for the same halvings again each pass.
+func TestASweepWhoseFirstSecondHoldsManyRunsFinishesThatWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	for k := int64(1); k <= 51; k++ {
+		runs.addAt(8000+k, "completed", start.Add(-CIResultsSweepReach))
+	}
+
+	h.pass()
+	first := h.passLine()
+	if pages, capped := number(t, first, "ci_results_run_pages"), first["ci_results_pages_capped"]; pages <= CIResultsPagesPerPass || capped != true {
+		t.Fatalf("the first pass listed %d pages, pages capped %v; want more than %d, the way down to the sweep's first second, and true", pages, capped, CIResultsPagesPerPass)
+	}
+	for k := int64(1); k <= 51; k++ {
+		if stored, found := h.readOf(8000 + k); !found || stored.Outcome != specresults.ReadRecorded {
+			t.Fatalf("the record of run %d's read = %+v, %v; want recorded by the first pass's sweep", 8000+k, stored, found)
+		}
+	}
+}
+
 func listingsOf(h *harness, repository, file string) int {
 	want := "/repos/" + repository + "/actions/workflows/.github/workflows/" + file + "/runs"
 	listed := 0

@@ -71,15 +71,26 @@ const CIResultsRecentReach = time.Hour
 // watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
-// CIResultsPagesPerPass is the most listing pages one pass asks GitHub for (listRuns), recent
-// listings and sweeps together. A sweep of CIResultsSweepReach can be tens of thousands of runs, and
-// a pass would otherwise spend its whole share of the pass's bound on listing pages; with the cap,
-// the delivery reconcile's passes spend at most 12 times this an hour on listings. The pages the cap
-// leaves are the next pass's: a sweep goes on from its own position, and the watermark from the
-// last window the pass finished. A pass the cap ends makes the next pass start at the repository
-// the cap stopped at, which then has the whole cap, or at the one after it where it was already the
-// first of its pass, so within as many capped passes as there are default repositories, each one
-// is either listed whole or starts a pass.
+// CIResultsPagesPerPass is how many listing pages one pass asks GitHub for before it starts no
+// further listing window (listRuns), recent listings and sweeps together. The cap ends a listing
+// only between windows: once a listing asks for a page, the halvings and pages that lead to its
+// next window all reach it, so a listing whose next window holds many runs created in one second
+// finishes that window and moves on rather than asking for the same pages each pass. A deadline or
+// a GitHub rate limit can still end it inside a window. The longest way down to a window is 22
+// halvings of a sweep's CIResultsSweepReach to a window shorter than 2 seconds and that
+// window's 20 pages of 50 (githubResultCap runs), so a pass asks for at most CIResultsPagesPerPass
+// + 41 pages; a window of up to 50 runs is one page. A sweep of CIResultsSweepReach can be tens of
+// thousands of runs, and a pass would otherwise spend its whole share of the pass's bound on
+// listing pages; with the cap, each of the delivery reconcile's 12 passes an hour asks for
+// CIResultsPagesPerPass listing pages, and what is left of one way down to a window, at most. The
+// cap counts pages, not requests: a page GitHub answers 502 or 504, or does not answer in time, is
+// asked again, up to githubPageAttempts times in all, so the listing requests of a pass are at
+// most githubPageAttempts times its pages. The pages the cap leaves are the next pass's: a recent
+// listing goes on from the end of the last window it finished, a sweep from its own position, and
+// the watermark from the last window the pass finished. A pass the cap ends makes the next pass
+// start at the repository the cap stopped at, which then has the whole cap, or at the one after it
+// where it was already the first of its pass, so within as many capped passes as there are default
+// repositories, each one is either listed whole or starts a pass.
 const CIResultsPagesPerPass = 20
 
 // CIResultsMissingWorkflowWait is how long a pass leaves a repository's listing of one CI-results
@@ -186,6 +197,7 @@ type ciRunsKey struct {
 
 type ciRunsListing struct {
 	from, resume, sweptAt time.Time
+	recentResume          time.Time
 	recent                bool
 }
 
@@ -345,8 +357,18 @@ func (r *CIResultsRepair) readRecentRuns(ctx context.Context, c *ciResultsCounts
 	if r.recentUntil.IsZero() {
 		r.recentUntil = until
 	}
-	finished, at, where, ended := r.listRuns(ctx, c, project, owner, name, key, r.recentSince, r.recentUntil,
-		"the listing of the recent "+path+" runs of "+repository, "dispatch: CI-results repair listed no recent CI-results runs of a workflow", nil)
+	since := laterOf(r.recentSince, r.ciRuns[key].recentResume)
+	capped := c.runsCapped
+	finished, at, where, ended := r.listRuns(ctx, c, project, owner, name, key, since, r.recentUntil,
+		"the listing of the recent "+path+" runs of "+repository, "dispatch: CI-results repair listed no recent CI-results runs of a workflow",
+		func(windowUntil, _ time.Time) {
+			if c.runsCapped > capped {
+				return
+			}
+			state := r.ciRuns[key]
+			state.recentResume = windowUntil
+			remember(&r.ciRuns, key, state)
+		})
 	if finished {
 		r.recentListed(key)
 	}
@@ -392,8 +414,9 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 	if r.runsPerWindow > 0 {
 		window = r.runsPerWindow
 	}
+	descending := false
 	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, window, window, func() error {
-		if c.runPages >= CIResultsPagesPerPass {
+		if !descending && c.runPages >= CIResultsPagesPerPass {
 			c.pagesCapped, ended = true, true
 			return errRunsEnded
 		}
@@ -406,10 +429,12 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 			return errRunsEnded
 		}
 		r.pace(ctx, c)
+		descending = true
 		c.runCalls++
 		c.runPages++
 		return nil
 	}, func(windowUntil time.Time, runs []FetchedRun) error {
+		descending = false
 		slices.SortStableFunc(runs, func(a, b FetchedRun) int { return a.CreatedAt.Compare(b.CreatedAt) })
 		for _, run := range runs {
 			runKey := specresults.RunKey{Repository: key.repository, RunID: run.RunID, Attempt: latestAttempt(run)}
