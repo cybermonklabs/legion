@@ -950,7 +950,7 @@ var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	out := filepath.Join(dir, issueListCorpusFileName)
 	corpus, counts, err := seedIssueLists(ctx, database.Pool, issuelistseed.Production, out)
 	if err != nil {

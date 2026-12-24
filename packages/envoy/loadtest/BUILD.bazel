@@ -361,23 +361,45 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "loadtest_v2_forms_judge_test",
+    name = "loadtest_v2_forms_judge_groups_test",
     size = "small",
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(V2_FORMS_JUDGE),
+        anchored([V2_FORMS_JUDGE[0]]),
     ],
 )
 
 # keep
 go_test_part(
-    name = "loadtest_tenth_corpus_test",
+    name = "loadtest_v2_forms_judge_last_minutes_test",
     size = "small",
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(TENTH_CORPUS),
+        anchored([V2_FORMS_JUDGE[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_seed_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_counts_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[1]]),
     ],
 )
 
