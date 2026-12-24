@@ -35,6 +35,7 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 		{2, "LEGION", "architect-stalled", time.Minute},
 		{3, "LEGION", "tree-stalled", time.Minute},
 		{4, "OTHER", "tick", time.Minute},
+		{6, "LEGION", "provider-errors", time.Minute},
 		{5, "LEGION", "tick", store.PublishedControllerNoticeRetention + time.Minute},
 	} {
 		payload, err := json.Marshal(markedNotice{Notice: record.Notice{Kind: fixture.kind}, Origin: "daemon", Key: keyOf(fixture.id)})
@@ -84,11 +85,12 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(requests) != 2 {
-		t.Fatalf("withdrawals = %+v; want two attempts for the tick and no third after success", requests)
+		t.Fatalf("withdrawals = %+v; want two attempts for the retired notices and no third after success", requests)
 	}
+	want := []string{keyOf(1), keyOf(2), keyOf(6)}
 	for _, req := range requests {
-		if req.Role != string(claim.ControllerToken("legion")) || !slices.Equal(req.Keys, []string{keyOf(1)}) {
-			t.Fatalf("withdrawal = %+v; want only this project's retained tick (%s)", req, keyOf(1))
+		if req.Role != string(claim.ControllerToken("legion")) || !slices.Equal(req.Keys, want) {
+			t.Fatalf("withdrawal = %+v; want only this project's retained notices %v", req, want)
 		}
 	}
 }

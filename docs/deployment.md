@@ -33,8 +33,8 @@ Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
 Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt between shared guidance.
-Alerts and watched workflows' failed runs leave the controller.
-Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
+The daemon sends alerts to `LEGION_ALERT_TOPIC`, not to the controller.
+With the variable unset, the daemon logs each alert as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
 The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of that text, and Legion keeps only the part that gives the role its task, its handoff and its `legion` operations.

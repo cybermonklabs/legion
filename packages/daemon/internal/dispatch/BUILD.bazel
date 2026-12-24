@@ -21,6 +21,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],

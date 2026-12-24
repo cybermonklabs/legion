@@ -5,8 +5,6 @@
 # panes run under it — the real `legion worker-shim`, this checkout's `legion`, and this checkout's
 # @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against three
 # HTTP model stand-ins of the driver's own. A 529 keeps the task on the claim and the daemon sends
-# it to the same session again after 30 s, 60 s and 120 s; the sixth turn in a row tells the
-# project's controller, once, and holds nothing; an OpenAI `finish_reason: content_filter` with no
 # fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the
 # issue for nobody; an HTTP 400, a client error that is none of 401, 403, 408 and 429, fails the claim and
 # holds its issue for its architect; and `legion claims stop`,

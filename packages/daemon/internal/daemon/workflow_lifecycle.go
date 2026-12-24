@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -64,19 +65,18 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// give-up of a Dispatch event wakes the issue reconcile to read that event's issue from Dispatch
 	// at once (wakeIssueReconcile), and the Dispatch consumer created past a gap wakes it to read
 	// every issue of the project (wakeIssueRelist).
-	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
-	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		ControllerReports: true,
-		WatchedWorkflows:  cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission:  w.reviewerCanWrite,
-		PrepareRepository: w.prepareRepository,
-		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
-		RankWatch: w.admission.RankWatch,
-		Names:     cfg.ConsumerNames,
+		AckWait:           cfg.WorkerRPCTimeout,
+		NakDelay:          time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
+		ReviewPermission:     w.reviewerCanWrite,
+		PrepareRepository:    w.prepareRepository,
+		EnqueueGivenUpNotice: w.records.Enqueue,
+		DispatchGivenUp:      w.wakeIssueReconcile,
+		DispatchGap:          w.wakeIssueRelist,
+		RankWatch:            w.admission.RankWatch,
+		Names:                cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
 			// A generation's connection name ends in the daemon's build token, as the daemon's own
 			// does (natsauth.ConnectionName); its watchdog names it by intake's name.
@@ -95,6 +95,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	if reader, ok := w.dispatch.(interface {
+		IntakeOwner(context.Context, string, uint64, string) (dispatchwire.IntakeOwner, error)
+	}); ok {
+		spec.ReadGitHubFailureOwner = func(ctx context.Context, sequence uint64, eventID string) (dispatchwire.IntakeOwner, error) {
+			return reader.IntakeOwner(ctx, cfg.Project, sequence, eventID)
+		}
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {

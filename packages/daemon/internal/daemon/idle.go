@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -398,9 +396,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	}
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	var waiting []pods.PodWaitingStart
-	var heldFor string
-	var byOperator, byController []string
 	podUID := w.runningPod(issue)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
 	// pass counts the release from what ReleaseIdleIssue answers, never from a hook, so a hook the
@@ -433,8 +428,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= w.idlePeriod
 		holding = view.Holding
-		waiting, heldFor = view.WaitingStarts, view.HeldFor
-		byOperator, byController = heldSuspensions(view)
 		if !decision.Release {
 			return store.IdleReleaseMark{}, nil
 		}
@@ -455,110 +448,12 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	}
 	if !marked {
 		w.log.Debug("unowned release: the pod is kept", "issue", issue, "hold", decision.Hold.String())
-		// A suspension the operator or the controller holds keeps a pod a role's start waits for,
-		// a wait nothing ends until the one who suspended the claim acts: the controller is told
-		// once for each streak of the hold, at the pass that opens it (HeldFor names no streak of
-		// it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
-		// notice and the streak it is told once for are written together or not at all. The hold
-		// is one a deployment reads and the pod is quiet, so that record is the one recordKeptPod
-		// would write.
-		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
-			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
-			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
-			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
-				Reason: podWaitHeldWords(issue, waiters, byOperator, byController, w.idlePeriod)}
-			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
-				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
-					"issue", issue, "hold", decision.Hold.String(), "error", err)
-			}
-			return decision.Hold, false
-		}
 		// This rule names one reason per pass and no kinds beside it, so its holds carry no
 		// detail, as the teardown's do not.
 		w.recordKeptPod(ctx, issue, decision.Hold, "", quiet, holding, now)
 		return decision.Hold, false
 	}
 	return workflow.IdleHoldNone, true
-}
-
-// recordHoldAndTell records hold, the hold a pass of the release of a pod no claim owns read on
-// issue's pod past the idle period, as recordIdleHold records it with no detail
-// (store.RecordPodHoldTx), and queues notice, which tells the controller of the streak that record
-// opens, in one transaction on the idle store's pool: both are written or neither. A notice queued
-// apart from its streak is told again at the next pass where the record failed, and never where
-// the notice failed and the record did not, since that pass reads the streak as told
-// (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
-// (claim.KeyOfProject, as enqueueOutbox has it), and its hold is still recorded. Each row's lane is
-// woken once the transaction commits (projectRecords, pg.OnCommit).
-func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
-	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return store.Transact(ctx, w.idleStore.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if claim.KeyOfProject(w.dispatchProject, issue) {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
-			}
-		}
-		return store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: w.projectID, Issue: issue, Reason: hold.String(), At: now})
-	})
-}
-
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
-func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
-	for _, c := range view.Claims {
-		if !c.SuspensionHolds() {
-			continue
-		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
-		if c.SuspendedBy == supervise.SuspendedByController {
-			byController = append(byController, held)
-		} else {
-			byOperator = append(byOperator, held)
-		}
-	}
-	return byOperator, byController
-}
-
-// unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
-// (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
-// (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
-// says the issue's Sandbox holds: its slot or its role, as the runtime reads them, each start
-// judged by the role of its step (the zero podPlanRoles: the release reads
-// no plan), so a start in a slot of another name than its role is marked as judged without asking
-// the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
-// role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
-// holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
-// names no cause the runtime did not read (podMadeList).
-func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
-	waiters := make([]podWaiter, 0, len(waiting))
-	for _, start := range waiting {
-		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, podPlanRoles{})
-		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack, unasked: runtime.OtherSlot(start.Slot, start.Role)})
-	}
-	return waiters
-}
-
-// podWaitHeldWords is what the controller is told of waiters, the waits whose start waits for
-// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
-// words: their roles, each once (waiterRoles), and what the pod was made without or before
-// (podMadeList). It names each claim by who suspended it: the operator (byOperator) or the
-// controller (byController).
-func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
-	roles := runtime.JoinRoles(waiterRoles(waiters))
-	held := ""
-	if len(byOperator) > 0 {
-		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
-	}
-	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
-		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
-		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
-		roles, issue, issue, podMadeList(waiters), int(idle.Minutes()), held, roles)
 }
 
 // closeLeftPods finishes the close of each pod whose issue left the workflow while its tree runs

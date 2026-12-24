@@ -804,9 +804,8 @@ filter is sent again because Oh My Pi's router has already cooled the model that
 next prompt goes to the next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
-too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
-reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
+too. A credential error uses the same retry ladder.
+A session that reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
 the next send after a person raises the cap goes through. A turn that no model the session may
 use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
@@ -898,21 +897,19 @@ for such a turn: it carried no task. The code comes from Oh My Pi's own classifi
 build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
 refusal by its status alone, so an uncoded 400 fails the claim as above.
 
-**After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
-model where the prompt's result named one, and the cause
-(`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+After six consecutive turns on one claim end in a provider error, the daemon reports the run once.
+This includes turns the daemon did not prompt. The report names the model when available and the cause.
 For a Claude Code claim, a prompt's provider error counts in no run if the daemon already holds
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim is told to the architect that owns the issue and to the project's
-controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
-child's own architect's claim to the architect above that child and the controller. Nothing is held
-and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
-ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
-nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
+For a phase worker, `provider-errors on <KEY>` goes to the architect that owns its issue.
+For a child architect, it goes to the architect above that child.
+For a root architect, look in the daemon log for `supervise: a root architect's turns keep ending in a provider error`.
+That error line contains `issue`, `tree`, `claim`, `launch` and `reason`.
+The controller receives none of these reports. The count does not hold the issue or stop the claim.
+The daemon still retries any pending task on the ladder. An unprompted turn has no task to retry,
+and reminders keep their pace. The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
 each turn's report by when the provider answered its last own step: such a turn's clean report
 ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
@@ -923,9 +920,7 @@ or skipped resets nothing, since the session is as it was), and when the claim's
 is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session` or
 `legion claims forget-session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+Only after a reset can the same claim reach six and produce another report.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the
@@ -949,16 +944,11 @@ than one probe interval (`probe_interval_seconds`).
 When reporting the daemon defect, include the claim, its two log lines, SQLSTATE, and the constraint name.
 The notice says where to find the log lines.
 
-**When the memory guard of the controller's own pod ends one of the controller's programs**, the
-controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
-`tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
-notice names the program by its executable, with none of its arguments, and its pid, the memory
-it held, the pod's reading and the pod's limit. The controller's session and the pod's other
-processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
-sends twice is still one notice. The notice's own reason tells the controller what to do: not to
-run the same program again unchanged, but to bound its output or send heavy work where the
-deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+When the controller pod reports a process stopped for memory, look in the daemon log for
+`workflow: the memory guard stopped a process in the controller's pod`.
+The daemon writes one error line per kill and sends no message to the controller.
+The line names the executable and process ID, not the command arguments.
+See [The memory guard in the controller's pod](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) for the log fields.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on) the daemon stops relaunching it and holds the issue. The daemon logs JSON
@@ -2707,10 +2697,11 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
 as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
-When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
-again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
-writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
+When an issue event fails, the daemon checks which recorded issue owns it. If none does, it
+terminates the delivery without retrying, keeping a failure record or sending a notice. A failed
+ownership read retries. If the event has an owner, JetStream delivers it again after one second.
+The delay doubles on each failure, up to five minutes, or longer if GitHub asks for it.
+Each retry writes a warning with the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
 the step that failed. Eleven name a step of the handling. A Dispatch event takes the first five
@@ -2748,8 +2739,11 @@ delivery did not end`. A record write that fails after a failed handling writes 
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 that handling's own line from the eleven above.
 
-From the first failure the daemon keeps the whole message in its database, with the error of the
-last failure.
+The daemon keeps the failed message and its last error. It drops a GitHub event without a
+record only when Dispatch's receipt for that delivery proves no issue owns it. When that answer
+is unread, the daemon keeps one `owner_unread` failure and sends no notice. It retries beyond
+the count and age bound, including after an interrupted delivery, while the stream can still
+deliver the event. A local pull-request record does not prove which issue owns the delivery.
 
 The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
@@ -2761,7 +2755,8 @@ keeps:
   crashed while it ran or because the record of its failure was not written, and the bound is
   reached. The next delivery gives the message up before its handler runs again.
 - **`retention`**: the stream would delete the message before its next delivery.
-- **`undecodable`**: the message does not decode. The daemon gives it up at its first delivery.
+- **`undecodable`**: a non-GitHub message does not decode. The daemon gives it up at its first
+  delivery. A malformed GitHub message has unread ownership and follows the unread retry path.
 - **`consumer moved past`**: the consumer moved past the message without delivering it again,
   because the consumer was made again past it or the stream deleted it. A sweep finds such a
   message within a few minutes. Its record keeps the error `the consumer moved past it without
@@ -2780,9 +2775,8 @@ as handled and moves past it. The daemon writes one error line, `intake: a messa
 with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
 start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
 in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it. While a controller is registered, the daemon also tells it: one
-`intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
-(`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
+discard closes it. For an issue event, one `event-given-up` notice names the failure record.
+It goes to the claim the event addressed, or to the issue's architect.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2899,11 +2893,8 @@ comes back at every boot and at every recovery of the root's repository, because
 the whole log from its start and Dispatch never rewrites a log.
 
 While the daemon does not record the root, a live event that still shows the root labelled and in
-`triage` reads the log too. Its preparation fails the same way, with the warning `prepare the
-issue's repository`, and the intake gives the message up at its bound
-([A message the intake gave up](#a-message-the-intake-gave-up)). A replay of that give-up fails
-the same way while the daemon does not record the root, so discard a give-up whose root stays
-unrecorded, with the reason.
+`triage` reads the log too. Its preparation fails the same way. If the daemon still has no
+record for the root, it terminates that failed delivery without retaining it for replay.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other
@@ -3126,13 +3117,10 @@ tells nothing: that completion decides the issue.
     `applied` and `older`. A settlement of a pull request no path records within the stream's
     MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
     `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
-    count `deleted`. The daemon gives up a
-    settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
-    its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
-    message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
-    controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
-    again after it applied writes no line.
+    count `deleted`. If the daemon cannot decode a settlement, it checks whether a recorded
+    pull request owns it. An owned failure is recorded as `undecodable` and sent to the issue's
+    architect. Otherwise the daemon terminates the delivery without a failure record or notice.
+    A settlement delivered again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:

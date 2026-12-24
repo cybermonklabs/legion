@@ -82,7 +82,6 @@ func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJ
 // Postgres keeps no counts, it reads the project again and judges that read. Either way the
 // answer is recorded as the pass's last judgement, so a second caller at the pass's end gets the
 // same judgement.
-//
 func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
 	stands, err := a.lastStands(ctx, tx)
 	if err != nil {

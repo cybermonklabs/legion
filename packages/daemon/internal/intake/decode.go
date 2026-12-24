@@ -1380,9 +1380,6 @@ func isStreamSubject(subject string) bool {
 // daemon hears it, its number the sixth token and its type the seventh. It refuses a subject whose
 // tokens after `stream` are not a number and a type, a type cipher does not publish, a source other
 // than the one cipher publishes the type with (streamTypeSources), and a prefix two heard
-// repositories share, which leaves the repository ambiguous; the consumer gives each such message
-// up (consumeMessage), so a contract cipher broke is told rather than passed over. A subject under
-// no heard repository is no fact, as a webhook event of a repository the daemon does not hear is.
 //
 // A merge_conflict is a PullRequestConflictSeen, a read a PullRequestStreamRead and an unwatched a
 // PullRequestUnwatched; GitHub's four other types are acknowledged with no fact. Nothing applies the

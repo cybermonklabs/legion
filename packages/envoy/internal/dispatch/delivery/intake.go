@@ -322,6 +322,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
 	case "pr":
+		ctx = withIntakeOwnerEvent(ctx, envelope)
 		handle = in.handlePullRequestEnvelope
 	case "workflow":
 		handle = in.routeWorkflowEnvelope

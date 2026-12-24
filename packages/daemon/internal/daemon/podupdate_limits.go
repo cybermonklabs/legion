@@ -44,12 +44,6 @@ type podUpdateHeld struct {
 	limit podUpdateLimit
 }
 
-// podUpdateAllowance is how much of one limit a sweep has left, whether the project sets that
-// limit at all, and the number legion.yaml sets it to (set): a legion.yaml that names neither key
-// asks for no limit, which no number says (config.Config's PodUpdateMaxOpenRounds). Only a limit
-// the project sets holds an opening back (holds), so the controller's notice of a wait the limit
-// holds back (tellLimitHeldWait) and the refusal of a request it holds back (podUpdateLimitHolds)
-// name set beside the limit.
 type podUpdateAllowance struct {
 	left    int
 	limited bool

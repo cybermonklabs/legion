@@ -93,6 +93,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchblocks",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
@@ -142,6 +143,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+    "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
@@ -149,6 +151,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
+    "//packages/daemon/internal/intake:testdata/github/checks.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep

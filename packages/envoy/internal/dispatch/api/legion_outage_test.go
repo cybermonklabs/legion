@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -56,6 +58,62 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	got := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", body))
 	if got.Code != http.StatusOK {
 		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
+	}
+}
+
+func TestLegionIntakeOwnerRequiresTheProjectDaemonAndDoesNotGuess(t *testing.T) {
+	t.Parallel()
+	project := brokerTestProject
+	var reads int
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, readIntakeOwner: func(_ context.Context, key string, seq uint64, id string) (dispatchwire.IntakeOwner, error) {
+		reads++
+		if key != project || seq != 41 || id != "missing-receipt" {
+			t.Errorf("lookup = (%q, %d, %q); want %s's exact receipt", key, seq, id, project)
+		}
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}, nil
+	}})
+	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Intake"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	path := "/api/v2/projects/" + project + "/legion-intake-owner?sequence=41&event_id=missing-receipt"
+	rig.broker.Says("intake-non-daemon", liveNamedToken(caller.jkt))
+	rig.broker.Says("intake-daemon", liveDaemonToken(caller.jkt))
+	other := liveDaemonToken(caller.jkt)
+	other.Session = "legion-daemon:OTHER"
+	other.Projects = []string{"OTHER"}
+	rig.broker.Says("intake-other-daemon", other)
+	noStatus := liveDaemonToken(caller.jkt)
+	noStatus.Scope = "dispatch.write"
+	rig.broker.Says("intake-no-status", noStatus)
+
+	for _, denied := range []struct{ token, code string }{
+		{"intake-non-daemon", "ROLE_HOLDER_FORBIDDEN"},
+		{"intake-other-daemon", "PROJECT_SCOPE"},
+		{"intake-no-status", "ROLE_HOLDER_FORBIDDEN"},
+	} {
+		got := rig.serve(caller.presenting(t, http.MethodGet, path, denied.token, nil))
+		code, _ := refusalOf(t, got)
+		if got.Code != http.StatusForbidden || code != denied.code {
+			t.Errorf("%s: status %d code %q: %s; want 403 %s", denied.token, got.Code, code, got.Body.String(), denied.code)
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("denied callers read %d receipts", reads)
+	}
+	got := rig.serve(caller.presenting(t, http.MethodGet, path, "intake-daemon", nil))
+	if got.Code != http.StatusOK {
+		t.Fatalf("receipt not visible to Dispatch: %d %s; want 200 with an unread answer", got.Code, got.Body.String())
+	}
+	var answer struct {
+		Kind  string `json:"kind"`
+		Issue string `json:"issue"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &answer); err != nil || answer.Kind != "unread" || answer.Issue != "" {
+		t.Errorf("receipt not visible to Dispatch: %+v, %v; want unread with no issue", answer, err)
+	}
+	if reads != 1 {
+		t.Errorf("the proven daemon made %d receipt reads, want 1", reads)
 	}
 }
 

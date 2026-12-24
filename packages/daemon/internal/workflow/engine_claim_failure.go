@@ -27,8 +27,6 @@ import (
 // which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-//
-//
 // A child's own architect works no phase but its child's acceptance (accepting), where no worker
 // runs: the daemon starts it with the child's first phase (StartFirstPhase). Its claim failing
 // holds nothing, even at accepting, since its branch below comes before any read of the phase, and

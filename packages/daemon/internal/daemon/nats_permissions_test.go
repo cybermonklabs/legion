@@ -26,8 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -134,10 +135,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if string(got) != "retry this notice" {
 			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
 		}
-		testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
-			return handler.calls.Load() >= 4
-		})
 		requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
+		handler.requireRetriedDispatch(t)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 		}
@@ -148,7 +147,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
 			t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
 		}
-		t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
+		t.Log("restarted daemon created the three consumers, read their lag, retried Dispatch, acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
@@ -254,8 +253,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		handler := &failFirstDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
-		testwait.Eventually(t, "the daemon applying every event kind on fresh names", func() bool { return handler.calls.Load() >= 4 })
 		requireDaemonGrantAcknowledged(t, stream, currents...)
+		handler.requireRetriedDispatch(t)
 		if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
 			t.Fatalf("the daemon logged a permission refusal on fresh names other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 		}
@@ -412,21 +411,22 @@ func daemonGrantConfig(uri string) config.Config {
 	}
 }
 
-// grantWorkflow is the workflow the grant tests connect: a record of its project names
-// sjawhar/legion, the repository the fixtures' events name, so GitHub intake hears it from the
-// boot's read of the records (heardAtBoot), and a stand-in GitHub names it, as preparing the
-// Dispatch fixture's todo issue reads it. Its Dispatch (grantDispatch) stores the event of that
-// fixture, which the daemon reads back before it applies it.
 func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("sjawhar/legion"))
-	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "sjawhar/legion@main"})
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
-		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
+		repositories: repos, log: grantLogger(logs),
 		dispatch: newGrantDispatch(t)}
-	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
+	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordtest.WriteIssue(ctx, tx, w.records, record.Issue{
+			Key: "CAPTURE-3", Tree: "CAPTURE-3", Project: "CAPTURE", Title: "Captured workflow issue",
+			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "UUU", LastDispatchSeq: 1,
+			Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		})
+	}); err != nil {
+		t.Fatalf("seed the recorded issue for the Dispatch fixture: %v", err)
+	}
 	return w
 }
 
@@ -500,13 +500,25 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	}
 }
 
-type failFirstDaemonGrantHandler struct{ calls atomic.Int32 }
+type failFirstDaemonGrantHandler struct {
+	calls         atomic.Int32
+	dispatchCalls atomic.Int32
+}
 
-func (h *failFirstDaemonGrantHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-	if h.calls.Add(1) == 1 {
+func (h *failFirstDaemonGrantHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	h.calls.Add(1)
+	if _, ok := fact.(intake.DispatchIssue); ok && h.dispatchCalls.Add(1) == 1 {
 		return intake.Result{}, errors.New("exercise the daemon consumer's NAK path")
 	}
 	return intake.Result{}, nil
+}
+
+func (h *failFirstDaemonGrantHandler) requireRetriedDispatch(t *testing.T) {
+	t.Helper()
+	dispatch, total := h.dispatchCalls.Load(), h.calls.Load()
+	if dispatch != 2 || total < 4 {
+		t.Fatalf("handled %d Dispatch deliveries and %d deliveries total, want 2 Dispatch deliveries and at least 4 total", dispatch, total)
+	}
 }
 
 func publishDaemonGrantFixture(t *testing.T, js jetstream.JetStream, path string) {

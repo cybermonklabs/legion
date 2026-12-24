@@ -478,36 +478,6 @@ func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	return notices
 }
 
-// wantToldOnce holds the controller's notices of the rig's issue to one pod-wait-held notice, of
-// the checker, naming the checker, the issue and the pod.
-func (r *lacksRoleRig) wantToldOnce(what string) {
-	r.t.Helper()
-	notices := r.podWaitNotices()
-	if len(notices) != 1 {
-		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
-	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
-	}
-	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
-		}
-	}
-}
-
-// awaitTold waits, for lacksRoleBound of sweeps, for the controller to be told of the checker's
-// wait on the rig's pod, which no round ends while what holds the round back stands, and
-// otherwise fails the test with where the checker's and the implementer's claims stand (standing).
-func (r *lacksRoleRig) awaitTold(what string) {
-	r.t.Helper()
-	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
-		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
-			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
-	}
-}
-
 // wantToldNothing holds the controller to no pod-wait-held notice of the rig's issue.
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
@@ -605,25 +575,18 @@ func (r *lacksRoleRig) wantNoChargedLaunch() {
 //
 // Across a pause and its end: the pause stops the implementer, which holds a task its agent never
 // took, so the pause owes it a launch in the pod, and the checker's start is queued while the
-// pause stands. After the resume the hold of the pod stands until the implementer is ready, the
-// checker's start waits on the pod, and the controller is told once that the checker waits, naming
-// the pod. Once the implementer is ready, the hold ends, the round opens and replaces the pod, and
-// the checker starts in a pod that runs it.
+// pause stands. After the resume, the hold stays until the implementer is ready, and the checker
+// can start once the round replaces the pod.
 //
 // After an idle release: the release read the workspace and took the pod, so the checker's start
 // launches at once in a new pod, which runs it, and waits for nothing.
 //
 // A pod whose workspace holds work that origin does not hold: the round's read finds the work, and
-// the round keeps the pod; while the decline stands, the round is held back and the controller is
-// told once that the checker waits on the pod; the pod is not replaced. Once the implementer has
-// pushed and run a turn, the decline ends, the round opens again, its read is clean, and the
-// checker starts in a pod that runs it.
+// the round keeps the pod. The decline holds the round back until the implementer pushes the
+// work and runs a turn. The round can then replace the pod and the checker can start.
 //
-// The check's two controls: with the wait of a role the pod lacks made a charged launch failure
-// again (supervise's launchTries charging runtime.ErrAwaitingPodRound), the case of an operator's
-// spawn fails, its task dropped; with the notice of a held wait taken out (tellPauseHeldWait telling
-// nothing), the case across a pause fails, since nobody is told and the wait does not end.
-func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *testing.T) {
+// A charged launch failure would fail the operator's spawn case by dropping its task.
+func TestAStartOfARoleThePodWasBuiltWithoutWaitsForReplacement(t *testing.T) {
 	t.Parallel()
 	t.Run("a start row", func(t *testing.T) {
 		t.Parallel()
@@ -704,9 +667,8 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			t.Fatal("the resume ended the pod's hold, want it standing until the implementer is ready: the pause owes it a launch in the pod")
 		}
 		r.wantStartWaits(row)
-		r.awaitTold("the hold of the ended pause keeps the pod")
 		r.awaitFullSweep()
-		r.wantToldOnce("the hold of the ended pause keeps the pod")
+		r.wantToldNothing("the hold of the ended pause keeps the pod")
 		if _, gone := r.pods.podOf(r.issue); gone {
 			t.Fatal("the pod was replaced while the hold of the ended pause stands")
 		}
@@ -721,7 +683,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.replacedAtTheBound("the start's wait after the pause")
 		r.wantCheckerStarted("the start's wait after the pause")
 		r.wantNoChargedLaunch()
-		r.wantToldOnce("the round that ended the wait")
+		r.wantToldNothing("the round that ended the wait")
 	})
 	t.Run("an idle release", func(t *testing.T) {
 		t.Parallel()
@@ -754,9 +716,8 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.await("the round to read the work and keep the pod", func() bool {
 			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
 		})
-		r.awaitTold("the decline holds back the round")
 		r.awaitFullSweep()
-		r.wantToldOnce("the decline holds back the round")
+		r.wantToldNothing("the decline holds back the round")
 		if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
 			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")
 		}

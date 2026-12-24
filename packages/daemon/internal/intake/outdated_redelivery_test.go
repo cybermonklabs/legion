@@ -33,9 +33,6 @@ import (
 // daemon runs in its order (the copy of Dispatch's issues, the workflow, admission) and one more
 // last that keeps every fact it is handed and the sequence intake marked it outdated by
 // (intake.DispatchIssue.OutdatedBy), reading each event back from a feed as Dispatch serves it. An
-// event a row holds behind another fails its read-back until that other event is applied, so the
-// consumer naks it and JetStream delivers it again once the other has applied: the order
-// dispatch://INFRA-9098 names, an older event of an issue redelivered after a newer one applied.
 
 const (
 	outdatedProject = "ACME"
@@ -43,12 +40,13 @@ const (
 	outdatedSession = "00000000-0000-7000-8000-000000000031"
 )
 
-// errOutdatedHeld is the read-back's failure while an event waits for the one it is held behind.
-var errOutdatedHeld = errors.New("the test holds this event's read back until the event it is held behind applies")
+var errOutdatedHeld = &intake.RetryLater{
+	Waiting: true,
+	Err:     errors.New("the test defers this event's read-back until the event it is held behind applies"),
+}
 
 // outdatedEvent is one event of outdatedIssue that a row stores in the feed and publishes, in the
 // row's order: its Dispatch id, its sequence in the issue's log, its type and its payload, and the
-// id of the event whose apply its read-back waits for (heldBehind, 0 for none).
 type outdatedEvent struct {
 	id, seq    int64
 	typ        string
@@ -95,13 +93,9 @@ func answerEvent(id, seq int64) outdatedEvent {
 	}}
 }
 
-// sessionLabelled stands in for the daemon's preparation of an event of an unrecorded issue
-// (workflowRuntime.prepareIssue) on the one path these rows reach: a labelled triage root is
-// applied as delivered, with the actor its Dispatch log names as having set the label, here a
-// session, whose label wakes the controller with a triage notice (admission's applyFact).
-func sessionLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+func personLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	if issue.LabelledTriageRoot() {
-		issue.LabelSetter = "session"
+		issue.LabelSetter = "user"
 	}
 	return issue, nil
 }
@@ -115,7 +109,7 @@ type outdatedRig struct {
 
 	mu     sync.Mutex
 	handed []string
-	held   map[int64]int // failed read-backs of each held event
+	held   map[int64]int
 }
 
 // Apply keeps fact, as handedAt names it: the rig's last handler.
@@ -240,7 +234,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 			t.Fatalf("the Dispatch consumer did not acknowledge every event through stream sequence %d (%+v, %v); it logged:\n%s", last, info, err, r.logs.String())
 		}
 		for _, event := range batch {
-			if event.heldBehind != 0 && r.failedReads(event.id) == 0 {
+			if event.heldBehind != 0 && r.deferredReads(event.id) == 0 {
 				t.Fatalf("event %d was never held behind event %d: the row did not deliver it again after the other applied", event.id, event.heldBehind)
 			}
 		}
@@ -248,8 +242,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	return r
 }
 
-// failedReads is how many read-backs of the held event id failed.
-func (r *outdatedRig) failedReads(id int64) int {
+func (r *outdatedRig) deferredReads(id int64) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.held[id]
@@ -316,26 +309,18 @@ func (r *outdatedRig) copied() string {
 	return fmt.Sprintf("%s applied %d claim %q", status, applied, claim)
 }
 
-// controllerNoticeQueued is whether the outbox holds a controller notice of outdatedIssue: the
-// triage notice a session's label on an unrecorded triage root queues (admission's applyFact).
-func (r *outdatedRig) controllerNoticeQueued() bool {
+func (r *outdatedRig) personHandoverPending() bool {
 	var queued bool
-	r.in("the controller notices of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
-		queued, err = r.records.OutboxQueued(ctx, tx, outdatedIssue, record.OutboxKindControllerNotice)
+	r.in("the queued handover of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
+		queued, err = r.records.PersonHandoverPending(ctx, tx, outdatedIssue)
 		return err
 	})
 	return queued
 }
 
-// An issue the daemon records nothing of is handed to Legion in todo at sequence 1, and a person
-// parks it in backlog at 2. The event at 1 fails its read-back and is naked, the event at 2
-// applies, recording nothing (an unrecorded backlog root), and JetStream then delivers the event
-// at 1 again. That event changes nothing: it reaches the handlers marked outdated by 2, so the
-// cues they take from it run, and the issue stays unrecorded, as the event at 2 left it; the copy
-// holds it in backlog at applied sequence 2; and the consumer counts it with one
-// OutdatedIssueFactLine. Before the fix, admission recorded the issue as a new todo root at
-// sequence 1 from the redelivered event, over the person's park. dispatch://INFRA-9098 R1, the
-// first check.
+// The older todo event waits until the backlog event applies without recording the root.
+// Redelivery must reach the handlers marked outdated: without the mark, admission can record
+// the root from the older todo event. The Dispatch copy must keep the backlog status at sequence 2.
 func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesNothing(t *testing.T) {
 	t.Parallel()
 	r := runOutdated(t, []outdatedEvent{issueEvent(11, 1, "issue.created", "todo").behind(12), issueEvent(12, 2, "issue.updated", "backlog")})
@@ -355,19 +340,24 @@ func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesN
 	}
 }
 
-// Check 1 in production's shape: the daemon's preparation turns an admission-bound event of an
-// unrecorded issue into Dispatch's current view, so the older event production applies as
-// delivered is one that is not admission-bound, such as a labelled triage root's. A session labels
-// the unrecorded root in triage at 1 and a person parks it in backlog at 2; the event at 1 is
-// naked and delivered again after the event at 2 applied. It queues no triage notice for the
-// controller over the park. Before the fix, admission queued one from the redelivered event.
-func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(t *testing.T) {
+// The daemon prepares a labelled triage root as delivered rather than replacing it with the
+// current view. A person's label on a current triage root queues a change to todo. If the backlog
+// event has already applied, admission must not queue that change from the older triage event.
+func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoHandover(t *testing.T) {
 	t.Parallel()
-	r := runOutdatedPrepared(t, sessionLabelled,
-		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
+	triage := issueEvent(61, 1, "issue.created", "triage")
+	t.Run("without a newer applied event", func(t *testing.T) {
+		r := runOutdatedPrepared(t, personLabelled, []outdatedEvent{triage})
+		if !r.personHandoverPending() {
+			t.Fatal("a person's label on the current triage root did not queue a change to todo")
+		}
+	})
 
-	if r.controllerNoticeQueued() {
-		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
+	r := runOutdatedPrepared(t, personLabelled,
+		[]outdatedEvent{triage.behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
+
+	if r.personHandoverPending() {
+		t.Errorf("admission queued a change to todo for %s from the triage event at 1 after the backlog event at 2 applied", outdatedIssue)
 	}
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)

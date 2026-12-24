@@ -326,63 +326,31 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}()
 }
 
-// providerErrorRunReached tells who must know that a role's turns keep ending in a provider error
-// (supervise's Deps.ProviderErrorRunReached), and it is one of the two places that say who that is,
-// with the provider-errors paragraph of docs/site/src/content/docs/legion/troubleshooting.md, which
-// changes with it:
-//
-//   - a run of a phase worker's claim tells the architect that owns the issue and the project's
-//     controller;
-//   - a run of the tree root's architect's own claim tells the controller alone (tellsArchitect);
-//   - a run of a child's own architect's claim tells the architect above that child
-//     (record.NoticeStartsAtParent) and the controller.
-//
-// The machine counts the run and decides when to tell, and this names the notice kind, since
-// supervise records nothing of internal/record. An architect is told in a notice row, which the
-// notice executor delivers, waking it where its pod was released (deliverNotice,
-// wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
-// controller is told in a row of its own, since compacting the agent's session or starting that
-// agent in a fresh session is the controller's; admission's own check stops a second controller
-// notice while one still waits in the outbox (TellController). The two rows are one transaction.
-// The machine calls it inside its own decision, so the notices are queued on a goroutine of their
-// own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
-// run goes on and the task is sent again either way.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" {
 		return
 	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	// The tree root's architect's own run tells no architect. The architect copy would reach the
-	// failing claim itself, since no architect stands above the root (OwningIssue's walk from the
-	// root ends at the root). Waking a session whose provider keeps refusing it adds one more
-	// failing turn, and compacting or refreshing that session is the controller's work, which the
-	// controller's notice already carries. A child's own architect's run does tell an architect:
-	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
-	// architect above the child hears it, which is who can narrow that child's work.
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	// The controller's notice is keyed by this claim, not by another agent of its role.
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
+	rootArchitect := claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	go func() {
-		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (pg.Worker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
-		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
+			if rootArchitect {
+				pg.OnCommit(ctx, func() {
+					w.log.Error("supervise: a root architect's turns keep ending in a provider error",
+						"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
+				})
+				return nil
 			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			row, err := record.NewOutboxRow(c.Issue, record.Notice{
+				Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason,
+			}, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("record a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
 }

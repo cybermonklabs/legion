@@ -344,17 +344,6 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 	return nil
 }
 
-// noArtifacts is the issue's documents as a fake Dispatch that keeps none: the read of an issue's
-// artifacts answers none, a document's reviews none, a version of a document Dispatch's 404, the
-// read of a document's token finds no document, an upload answers the slug Dispatch files the name
-// under, which for a message's document is its name (record.MessageArtifact) and for
-// close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
-// the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
-// either. The results read answers an issue with no Verification document, so no check, and the
-// read of an issue's children no child. It also takes every role-holder publication, every write
-// of a step record's commits and every attestation and keeps none, reads each page of an event log
-// as holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
-// every outage write (errNoOutageRoute). Fakes embed it for the routes their tests do not exercise.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -1752,7 +1741,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
@@ -2261,19 +2249,6 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
 	}
 	return rig.runner, id, architectTopic(t, "LEGION-1")
-}
-
-// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
-// ses_controller and that session the live holder of the controller's role at the listener, as
-// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
-// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
-// the controller's role topic.
-func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
 }
 
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the

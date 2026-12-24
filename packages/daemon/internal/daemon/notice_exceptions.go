@@ -107,12 +107,6 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
 // reholdNotice. The subscription stays while a deployment may run an earlier listener.
 //
-// rehold reads the report: an envelope the listener itself sent, whose payload names a reason it
-// knows and a notice of this daemon's outbox to an architect of this project (exceptionNotice). A
-// report about another daemon's publish, another project, a role that is not an architect, or
-// anything but a notice changes nothing. The exception lane has no redelivery, so a report that
-// cannot be read is logged by the caller and dropped.
-//
 // The listener also reports a publish it refused before forwarding anything, because no live
 // session held the role (`unclaimed`, `holder_lapsed`), and the executor's own notice publishes
 // are among those. Such a report queues nothing and logs nothing above debug: the publish was
@@ -189,10 +183,6 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
-// A role no session holds is held for its architect while that architect's claim can hold it
-// again, or while its claim has ended (no claim, failed or retired) and a start that brings it
-// work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. The listener's refusal of the message itself
 // (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
 // ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
@@ -276,18 +266,15 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 	}
 	if ended := architectEnded(tree, state); ended != "" {
-		// An architect whose claim has ended may still be coming: its start can be queued, as a
-		// root's first start waits behind its branch row while that row's notice runs, and a failed
-		// child architect starts again at its child's next phase start. Such a notice is held for
-		// it (errNoticeWaits), never finished as delivered to nobody. The claim is read once above
-		// and passed to both checks, so they judge one claim, and for a claim this daemon
-		// supervises none of, a start that makes its claim after that read is the second read's to
-		// see (architectComing).
-		coming, err := r.architectComing(ctx, tree, architect, state)
+		coming, err := r.noticeComing(ctx, tree, architect, state, payload)
 		if err != nil {
 			return err
 		}
 		if coming {
+			if givenUpClaim(payload) != "" {
+				return routineWaiting{err: fmt.Errorf("%w: the claim %s of %s is coming, so the notice waits: %w",
+					errNoticeWaits, architect, row.Issue, published)}
+			}
 			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published)}
 		}
@@ -770,7 +757,6 @@ func copyDueAtOnce(held supervise.Claim, resends int, recipient string) bool {
 // reportedNotice is the notice a failed publish was, as exceptionNotice reads it from a report or
 // the notice executor knows it when the listener answers: its issue, the notice as it was
 // published, the outbox row its dedupe key names and that row's created_at (the zero time for a
-// key of a release before, which names none), and the architect whose role topic it went to.
 type reportedNotice struct {
 	issue     string
 	notice    record.Notice
@@ -783,19 +769,6 @@ type reportedNotice struct {
 	claims int64
 }
 
-// exceptionNotice reads the notice a report is about: a publish of this daemon's outbox to the
-// role topic of an architect of this project, in either form of
-// the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
-// summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. The dedupe key names a row of this store where the
-// store kept it as a key it published a notice under (store.KeepPublishedNoticeKey), its row's id
-// and created_at: the row is gone by the time a listener reports, and a store made afresh,
-// restored or cloned counts its ids on from a number another store's daemon published under. A key
-// of a release before names the id alone (record.ParseOutboxKey), and is this store's. ok is false
-// for a report about anything else, a lane of another project and a key this store did not
-// publish among them.
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -806,10 +779,9 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 		return reportedNotice{}, false, nil
 	}
 	project, token, legacy := subjectforms.CanonicalRole(lane)
-	architect := claim.Token(token)
-	_, agent, _ := architect.Cut()
-	ours, _ := architect.Project()
-	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
+	recipient := claim.Token(token)
+	ours, valid := recipient.Project()
+	if !valid || (!legacy && project != r.dispatchProject) || ours != r.project {
 		return reportedNotice{}, false, nil
 	}
 	var notice record.Notice
@@ -822,13 +794,21 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
+	if exact := givenUpClaim(notice); exact != "" {
+		claimIssue, _ := recipient.IssueKey()
+		if recipient != exact || claimIssue != issue || !claim.IsRole(notice.Role) {
+			return reportedNotice{}, false, nil
+		}
+	} else if _, agent, _ := recipient.Cut(); agent != claim.Agent(claim.RoleArchitect) {
+		return reportedNotice{}, false, nil
+	}
 	if !createdAt.IsZero() {
 		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey)
 		if err != nil || !kept {
 			return reportedNotice{}, false, err
 		}
 	}
-	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect}, true, nil
+	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: recipient}, true, nil
 }
 
 // releaseWaiting makes due at once every notice waiting for a later attempt that goes to one of

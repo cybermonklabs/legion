@@ -124,7 +124,7 @@ type rigOptions struct {
 	// A second project needs its own daemon and store, but receives through the same bus.
 	shared *rig
 	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
-	listenerBinary string
+	listenerBinary        string
 	checkoutListenerGrant bool
 	// listenerEnv configures the listener process for the proof.
 	listenerEnv []string

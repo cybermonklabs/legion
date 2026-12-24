@@ -55,12 +55,6 @@ const liveRepo = "acme/widgets"
 // (takeStatusWrite), as Dispatch pages it, and the empty log of every other issue (serveEvents).
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
-// Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
-// the event log of an issue a test feeds (logAfter) and can hold document reads, status writes and
-// delivery-rank reads (holdDocument, holdWrites, holdRankReads). It can refuse an issue's next
-// unmarked status write once with 409 ISSUE_CHANGED, moving and recording nothing of it
-// (refuseNextStatusWrite, statusWriteRefused). Anything else
-// is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
 	project string
@@ -1379,8 +1373,6 @@ func issueOfDispatchPath(path string) string {
 	return key
 }
 
-// placeParked supplies the issue's status, Legion label and primary document for reads of it.
-// The issue has no parent. Its priority, rank, sequence and links stay as they were.
 func (b *liveDispatch) placeParked(key, status, primary string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

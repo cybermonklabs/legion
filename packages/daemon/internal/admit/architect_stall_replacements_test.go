@@ -38,12 +38,18 @@ func TestAnUnconfirmedArchitectEntryIsLoggedWithoutASecondTask(t *testing.T) {
 			}
 			applySweep(t, pool, a, "unconfirmed-1")
 			assertStallLog(t, &logged, f.key, "architect-took-nothing", 1, "outbox:21", "phase entry", "launch", "confirmed", "send-1")
+			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
+				t.Fatalf("the unconfirmed entry queued controller wakes: %v", wakes)
+			}
 			if !registered {
 				registerController(t, pool)
 			}
 			applySweep(t, pool, a, "unconfirmed-2")
 			applySweep(t, pool, a, "unconfirmed-3")
 			assertStallLog(t, &logged, f.key, "architect-took-nothing", 1)
+			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
+				t.Fatalf("the repeated sweeps queued controller wakes: %v", wakes)
+			}
 			assertNoStallPost(t, pool, f.key)
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 0 {
 				t.Fatalf("unconfirmed entry queued new starts: %+v", starts)
@@ -130,6 +136,9 @@ func TestARootClaimThatCannotBeRecoveredIsLoggedOnce(t *testing.T) {
 			applySweep(t, pool, a, "unreachable-2")
 			applySweep(t, pool, a, "unreachable-3")
 			assertStallLog(t, &logged, f.key, "architect-unreachable", 1, "failed", "phase entry", "launch", "runtime refused restart")
+			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
+				t.Fatalf("the unrecoverable claim queued controller wakes: %v", wakes)
+			}
 			assertNoStallPost(t, pool, f.key)
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 1 {
 				t.Fatalf("persistent failure queued %d starts; want the original retry alone", len(starts))
@@ -447,12 +456,8 @@ func TestASlowBeforeGateRootTellsItsArchitect(t *testing.T) {
 			if count != 1 || !strings.Contains(reason, "slot 0") || !strings.Contains(reason, "design gate") || !strings.Contains(reason, f.admittedAt.Format("2006-01-02T15:04:05Z07:00")) {
 				t.Fatalf("architect notice = %d, %q; want one notice naming the slot, admission time and gate absence", count, reason)
 			}
-			want := 0
-			if registered {
-				want = 1
-			}
-			if got := len(architectWakes(t, pool, f.key)); got != want {
-				t.Fatalf("legacy notices = %d, want %d", got, want)
+			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
+				t.Fatalf("the slow gate queued controller wakes: %v", wakes)
 			}
 		})
 	}

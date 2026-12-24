@@ -240,15 +240,6 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, and Slot the slot its claim runs in
-// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
-// (`implementer-2`, `implementer-3`) are two starts.
-type PodWaitingStart struct {
-	Role claim.Role
-	Slot claim.Agent
-}
-
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
@@ -627,22 +618,7 @@ type IdleView struct {
 	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
-	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
-	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role (StartWaitsForPodSQL), is no such delivery either: the pod cannot run it, so
-	// it is counted in WaitingStarts instead. The rule reads only whether there is one, so the store
-	// reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
-	// order their rows were queued (PodWaitingStart): built before the deployment defined their role
-	// or without their claim's slot (an outbox start row StartWaitsForPodSQL holds). Only the pod's
-	// update round or its release lets them start. The release of a pod no claim owns reads them for
-	// its notice of a held wait, which names what the pod lacks of each start, its role or its slot,
-	// as the runtime reads the pod, and names no one cause of a start the runtime reads no lack of
-	// (internal/daemon's unownedPodWaiters).
-	WaitingStarts []PodWaitingStart
-	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
-	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that

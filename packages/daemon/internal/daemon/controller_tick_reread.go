@@ -35,7 +35,6 @@ func (w *workflowRuntime) applyReconcileTick(ctx context.Context, at time.Time) 
 // waits on its children. It is empty on a turn where nothing waits and no such issue stands —
 // todo it reads of a closed member past that member's record carries the source the turn read for
 // it (sourceTodoReadings).
-//
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueStatus {
 	keys, parents, err := w.waitedOn(ctx)
 	if err != nil {

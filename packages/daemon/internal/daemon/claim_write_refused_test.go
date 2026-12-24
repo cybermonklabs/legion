@@ -132,8 +132,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			// A controller notice is published only to a registered controller session that holds
-			// the controller's role live (the outbox's controllerHolds), as in
-			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
 			st, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)

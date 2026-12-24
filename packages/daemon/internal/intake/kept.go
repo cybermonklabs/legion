@@ -404,15 +404,14 @@ func pointKey(repo string, number int) PullRequestLink {
 // Project is the project whose daemon records the pull request, whose kept reviews alone its
 // recording applies (record.TakeKeptPullRequestFacts takes the recording issue's project's);
 // GiveUpGoneReview gives up, in the recording's transaction, a kept review GitHub reports gone, as
-// the daemon's records do (record.Store.GiveUpGoneKeptReview, which wakes the notice that counts
-// it on commit); and Logger is the daemon's log, where a recording writes that give-up's line. A
-// recorder whose handlers hold none applies kept reviews as they were kept, as a daemon with no
-// review readers applies every review.
+// the daemon's records do (record.Store.GiveUpGoneKeptReview), and Logger is the daemon's log,
+// where the recording writes that give-up's line. A recorder with no review resolver applies
+// kept reviews as they were kept.
 type ReviewResolver interface {
 	ResolveKeptReview(ctx context.Context, review PullRequestReview) (PullRequestReview, error)
 	PullRequestNames(repo string) []string
 	Project() string
-	GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error)
+	GiveUpGoneReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string) (record.IntakeFailure, bool, error)
 	Logger() *slog.Logger
 }
 
@@ -541,6 +540,7 @@ type recording struct {
 }
 
 type newRecord struct {
+	issue  string
 	names  []string
 	number int
 	point  StreamPoint
@@ -667,14 +667,14 @@ func (e *pullRequestKeyNotHeld) repo() string {
 	return e.names[0]
 }
 
-// NoteRecorded tells the fact's transaction that its handlers recorded pull request number, under
-// names, as a new row: ApplyFact writes the row's recording point, the fact's point of that pull
+// NoteRecorded tells the transaction that its handlers recorded pull request number for issue
+// under names. ApplyFact writes the row's recording point, the fact's point of that pull
 // request under any of names (recordingPoints), and applies the pull request's kept facts after
 // its handlers (replayRecorded). A fact that did not take that pull request's identity key is
 // refused (ErrPullRequestKeyNotHeld), and the handler that recorded it must fail its transaction
 // with that refusal; the key is never taken late, since every key comes before the handlers and
 // before any leaf lock. A record written outside ApplyFact keeps no point and applies nothing.
-func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) error {
+func NoteRecorded(ctx context.Context, tx pgx.Tx, issue string, names []string, number int) error {
 	rec, ok := ctx.Value(recordingKey{}).(*recording)
 	if !ok {
 		return nil
@@ -694,7 +694,7 @@ func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) er
 			return err
 		}
 	}
-	rec.recorded = append(rec.recorded, newRecord{names: names, number: number, point: point})
+	rec.recorded = append(rec.recorded, newRecord{issue: issue, names: names, number: number, point: point})
 	return nil
 }
 
@@ -763,11 +763,6 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 
 // giveUpGoneReviews gives up, in tx, the recorder's, each review kept for pr that the recorder's
 // reads found gone (keptResolution.gone): the kept row goes whole into the intake's give-up records
-// as given up gone, counted as every give-up is, through the resolver's records
-// (ReviewResolver.GiveUpGoneReview), which wake the notice that counts it once tx commits; and the
-// review's fact mark is forgotten, as a review the consumer gives up was never marked, so a replay
-// of the record reads GitHub again and applies the review once GitHub answers. The give-up line,
-// written once tx commits, names the review's event id and GitHub's answer.
 func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution, pr newRecord) error {
 	for _, id := range slices.Sorted(maps.Keys(resolution.gone)) {
 		gone := resolution.gone[id]
@@ -776,7 +771,7 @@ func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution
 		}) {
 			continue
 		}
-		given, ok, err := resolution.resolver.GiveUpGoneReview(ctx, tx, id, gone.err.Error())
+		given, ok, err := resolution.resolver.GiveUpGoneReview(ctx, tx, pr.issue, id, gone.err.Error())
 		if err != nil {
 			return err
 		}

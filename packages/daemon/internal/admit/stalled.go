@@ -414,7 +414,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // unpromptedPhaseWorker), and idle is no work already — so the runs of the claims in the other
 // working states are never read; and a tree another claim keeps at work is at work whatever its
 // worker in ready is, so that worker is not judged either.
-//
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -1362,36 +1361,6 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
-	}
-	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
-		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed string
-		if err := row.Scan(&role, &claimed); err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
-		if err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
-	})
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	for _, start := range starts {
-		if !slices.Contains(view.WaitingStarts, start) {
-			view.WaitingStarts = append(view.WaitingStarts, start)
-		}
-	}
-	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
-		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
-		project, issue).Scan(&view.HeldFor); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the running hold streak of %s: %w", issue, err)
 	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
 		project, issue).Scan(&view.Releasing); err != nil {

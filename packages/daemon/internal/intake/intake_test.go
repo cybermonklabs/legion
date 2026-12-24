@@ -1077,6 +1077,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -1435,6 +1436,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -1461,34 +1463,32 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 }
 
-// A GitHub envelope with no payload, as an Envoy listener published every commit status on its
-// repository's comment topic (testdata/github/status-no-payload.json is such a message's stored
-// bytes, with this test's repository and ids of its own), is given up once, its give-up line at
-// ERROR, and terminated, and the GitHub durable goes on: the push stored after it is applied, and
-// nothing waits for an acknowledgement.
-func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
+// A GitHub envelope with no payload does not prove either an owner or the absence of one.
+// Keep it unread without blocking the same consumer from applying the next push.
+func TestConsumeKeepsAnUnreadGitHubEnvelopeAndAppliesTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
-	js, stream := testJetStream(t)
+	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	stop := startConsume(t, js, spec, pool, writeHandler("push", nil))
 	defer stop()
 
-	poison := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
-	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
-	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+	first := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
+	publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
+	testwait.Eventually(t, "the first message stays unread and the next push applies", func() bool {
+		open, found := intakeRecordOf(t, pool, githubConsumerName(spec.Project), first.Sequence)
+		return found && !open.GivenUp() && open.FailureClass == record.IntakeOwnerUnread && writeCount(t, pool) == 1
+	})
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"push"}) {
-		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
+		t.Fatalf("handler writes = %q, want only the push after the unread message", got)
 	}
-	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "reason=undecodable", "Envoy envelope payload is not JSON",
-		"subject=notifications.github.sjawhar.legion.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
-	time.Sleep(3 * spec.AckWait)
-	if got := strings.Count(logs.String(), "intake: a message was given up"); got != 1 {
-		t.Fatalf("give-up lines after ack wait = %d, want 1: a terminated message is not delivered again", got)
+	open, found := intakeRecordOf(t, pool, githubConsumerName(spec.Project), first.Sequence)
+	if !found || open.GivenUp() || open.FailureClass != record.IntakeOwnerUnread ||
+		strings.Contains(logs.String(), giveUpLine) || len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("malformed GitHub message record = %+v (found %t); want unread, not given up, with no notice:\n%s", open, found, logs)
 	}
-	assertNoAckPending(t, stream, githubConsumerName(spec.Project))
 }
 
 // One NATS stream carries every Dispatch project's issue events. A daemon acts only on its own
@@ -1655,6 +1655,7 @@ func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 func TestConsumeNaksRollbackAndAppliesRedeliveryOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -2539,7 +2540,7 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
-			recordPullRequest(t, pool, "LEGION-208", 42)
+			recordPullRequest(t, pool, "CAPTURE-208", 42)
 			js, _ := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)

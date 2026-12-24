@@ -45,7 +45,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		args, legacyArgs       []any
 	}{
 		{"apply fact", expression(takeApplyFact, "pg_advisory_xact_lock"), `hashtext('legion.apply_fact')`, nil, nil},
-		{"give up", expression(takeGiveUp, "pg_advisory_xact_lock"), `hashtext('legion.intake_give_up_notice:' || $1::text)`, []any{"INFRA"}, []any{"INFRA"}},
 		{"lifecycle", expression(takeLifecycle, "pg_advisory_xact_lock"), `hashtext('legion.outbox.lifecycle:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
 		{"catch up", expression(takeCatchUp, "pg_advisory_xact_lock"), `hashtext('legion.outbox.catch-up:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
 		{"hook prompts", expression(takeHookPrompts, "pg_advisory_xact_lock"), `hashtextextended($1, 0)`, []any{"LEGION-1", "implementer"}, []any{"hook-prompts-message:LEGION-1:implementer"}},
@@ -94,7 +93,6 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		probeArgs  []any
 	}{
 		{"fact", KeyApplyFact, nil, `select pg_try_advisory_xact_lock(hashtext('legion.apply_fact'))`, nil},
-		{"give up", KeyIntakeGiveUpNotice, []any{"INFRA"}, `select pg_try_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`, []any{"INFRA"}},
 		{"lifecycle", KeyOutboxLifecycle, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`, []any{"LEGION-1"}},
 		{"catch up", KeyOutboxCatchUp, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`, []any{"LEGION-1"}},
 		{"hook prompts", KeyHookPromptsMessage, []any{"LEGION-1", "implementer"}, `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`, []any{"hook-prompts-message:LEGION-1:implementer"}},

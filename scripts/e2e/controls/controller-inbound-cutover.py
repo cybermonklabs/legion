@@ -157,11 +157,11 @@ WAKE_CONTROLS = {
 
 def permit_publish(source: str, kind: str, reason: str = "") -> str:
     # Leave the shared kind list, boot cleanup, and delivery report handling alone.
-    call = "\tif isRetiredControllerNotice(payload.Kind)"
+    call = "\tif handled, err := r.convertQueuedControllerNotice(ctx, row, payload); "
     still_retired = f"payload.Kind != record.{kind}"
     if reason:
         still_retired = f'({still_retired} || payload.Reason != "{reason}")'
-    return replace_once(source, call + " {\n", call + f" && {still_retired} {{\n")
+    return replace_once(source, call + "handled || err != nil {\n", call + f"err != nil || (handled && {still_retired}) {{\n")
 
 
 def scratch_file(scratch: Path, relative: str) -> Path:

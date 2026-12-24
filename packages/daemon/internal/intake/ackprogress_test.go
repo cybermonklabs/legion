@@ -609,6 +609,7 @@ func (h *heldNak) window() (time.Time, time.Time) {
 func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	// Not parallel: it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-320")
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
 
@@ -681,6 +682,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	// Not parallel: it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-330")
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)

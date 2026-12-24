@@ -9,10 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // otherPodIssue is an issue of the project beside a path's own: its live claim's locator is one
@@ -169,37 +166,6 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
 		rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
 		requireOneIssueReads(t, "the kept pod", podUpdateIssue, claimsReads(t, trace.since(0)), true)
-	})
-	t.Run("the podless wait notice", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		runner.idleReleases = true
-		implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued := time.Now().UTC().Add(-time.Hour)
-		work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", queued.Add(-time.Minute), work, nil)); err != nil {
-			t.Fatal(err)
-		}
-		seedOtherIssue(t, runner.pool)
-		trace := &claimsTrace{}
-		sup.store = tracedStore(t, runner.pool.Config().ConnString(), trace)
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, queued)
-		row.ID, row.CreatedAt = 95, queued
-		if err := runner.execute(ctx, row); err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
-			t.Errorf("the start = %v, want a wait that begins %q", err, startWaitToldPrefix)
-		}
-		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 {
-			t.Errorf("the start queued %d pod-wait-held notices, want one", len(notices))
-		}
-		requireOneIssueReads(t, "the podless wait notice", issue.Key, claimsReads(t, trace.since(0)), false)
 	})
 }
 

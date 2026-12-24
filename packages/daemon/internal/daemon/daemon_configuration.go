@@ -42,7 +42,7 @@ import (
 type overrides struct {
 	// runtime builds the runtime over the worker stream in place of the configured one; nil is the
 	// configured runtime.
-	runtime runtimeFactory
+	runtime           runtimeFactory
 	listenerTransport http.RoundTripper
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
@@ -82,7 +82,7 @@ type overrides struct {
 	stopBudget time.Duration
 	// controllerFirstWake is how soon after the workflow runtime starts it applies its first
 	controllerFirstWake time.Duration
-	controllerTicks <-chan time.Time
+	controllerTicks     <-chan time.Time
 	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
 	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its
 	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).

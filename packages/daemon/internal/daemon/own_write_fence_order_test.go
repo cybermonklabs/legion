@@ -246,8 +246,6 @@ func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Clien
 	})
 }
 
-// enqueueFenceOrderStatus uses a triage label handover so the outbox reaches its writer even
-// though the daemon's record of the issue is closed.
 func enqueueFenceOrderStatus(t *testing.T, r *causalRig) int64 {
 	t.Helper()
 	var id int64
@@ -272,21 +270,12 @@ func fenceOrderRequests(t *testing.T, r *causalRig) []string {
 	return requests
 }
 
-// newFenceOrderRig starts with the daemon's closed, merged record for the outbox proof. Dispatch
-// shows triage, which is the status a label handover requires. The acceptance proof instead
-// accepts a real controller request through the route and its event, and answers the delivery-rank
-// read admission asked for (ranked). It then stands that change at its owner's acceptance
-// (standAtAcceptance), at a real needs_review reading, with the request still carried. A
-// todo there reasserts status; it must not invent a second request (the causal matrix's same
-// oracle).
 func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
 	d.patch(mnwChild, map[string]any{"labels": []string{"legion"}})
 	r := newCausalRig(t, d, client, rootSeq, isolatedOutboxPool(t))
 	if !accepting {
-		// Leave the local record closed: the race still has to recover the controller's
-		// next-change request from its real status write and event.
 		d.patch(mnwChild, map[string]any{"status": "triage"})
 		return r
 	}

@@ -132,20 +132,17 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	return claims
 }
 
-// The first passes after the upgrade send no architect its first task and wake the project's
-// controller for no root. Three roots stand as the release before this one left them — a tree
-// whose work is under way under a phase worker, a root at admitted with no gate rows whose
-// architect is working, and a root at admitted whose architect holds nothing — and the fill
+// The first sweeps after the upgrade send no architect its first task and wake no controller.
+// The fixtures are a tree under a phase worker, an admitted root whose architect is working,
+// and an admitted root whose architect holds nothing. The fill
 // settles all three at entry 1 on the row and on the claim, which is a claim owed nothing
 // (workflow.OwedEntry). Without it each of them would be read as owed an entry it was never
 // given, and an architect in the middle of writing its tree's spec would be told to take the tree
 // up again.
 //
-// The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
-// registered, which is what two of these three roots are, and the mark the fill wrote is what
-// keeps that reading from waking anybody.
-func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
+// Beyond the gate bound, the admitted roots can still tell their own architects.
+// The migration's legacy controller marks are left intact.
+func TestTheArchitectUpgradeSendsNoFirstTaskAndNoControllerWake(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
@@ -189,9 +186,11 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 		if starts := convergeStarts(t, pool, root); len(starts) != 0 {
 			t.Fatalf("the starts written for %s = %+v, want none: the fill settled every role of it at the entry its row names", root, starts)
 		}
-		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-			t.Fatalf("the architect wakes of %s = %q, want none: the release wakes the controller for no root it does not repair", root, reasons)
+		var want []record.ArchitectStallArm
+		if root != working {
+			want = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}
 		}
+		assertArchitectStallEffects(t, pool, nil, root, want, "the migration preserves the architect entry and does not wake a controller")
 		marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
 		if !slices.Equal(marks, upgradeMarks) {
 			t.Fatalf("the arms %s is marked told for = %v, want the first and the third the fill wrote", root, marks)
@@ -216,12 +215,9 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one that is retired, each wake the project's
-// controller once. The fill marks the first and the third arm and leaves the second unmarked,
-// because the second reports a claim that is failed or retired with no start of its run queued to
-// relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
-// fill stands on does not cover it.
-func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+// A failed or retired architect claim is logged once after the upgrade.
+// The historical marks written by the migration do not stand in for a recovery action.
+func TestTheArchitectUpgradeStillLogsAClaimThatFailsOrIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -231,12 +227,12 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 		{name: "a claim that failed", state: supervise.StateFailed,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
 		{name: "a claim that is retired", state: supervise.StateRetired,
-			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
+			why: "the sweep sends a retired claim nothing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerController(t, pool)
-			admission := quiet(t, 1)
+			admission, logged := stallRecordingAdmission(t, 1)
 			const root = "LEGION-833"
 			seedArchitectWakeRoot(t, pool, upgradedRoot(root, supervise.StateIdle))
 			applyArchitectUpgrade(t, pool)
@@ -244,12 +240,14 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 
 			for _, pass := range []string{"failed-1", "failed-2", "failed-3"} {
 				applySweep(t, pool, admission, pass)
+				if pass == "failed-1" && tc.state == supervise.StateFailed {
+					ageUnattemptedArchitectStarts(t, pool, root)
+				}
 			}
 
-			assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
-			marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
-			if len(marks) != 3 {
-				t.Fatalf("the arms %s is marked told for = %v, want the fill's two and this arm: %s", root, marks, tc.why)
+			assertArchitectStallEffects(t, pool, logged, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
+				t.Fatalf("legacy marks for %s = %v, want only the migration's %v", root, marks, upgradeMarks)
 			}
 		})
 	}
@@ -348,11 +346,8 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	}
 }
 
-// A root the fill settled and a person then hands back is admitted again, and that re-admission
-// raises its architect's entry from the 1 the fill wrote to 2 and carries this run's own work on
-// the start. The run it is admitted at is a run of its own, so its bounds start again: the marks
-// the fill wrote are of the run before it, and the gate arm wakes the controller once the new run
-// has stood its own ninety minutes.
+// Re-admission raises the architect's entry from 1 to 2 and carries the new run's work.
+// That run tells its architect only after its own ninety minutes have passed without a gate.
 func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -386,15 +381,13 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	}
 
 	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
-	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-		t.Fatalf("the architect wakes of the re-admitted %s = %q, want none inside its own bound", root, reasons)
-	}
+	assertArchitectStallEffects(t, pool, nil, root, nil, "the new run is inside its own gate bound")
 	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
 
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the run after the re-admission has stood its own ninety minutes at admitted with no design gate registered")
-	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
+	assertArchitectStallEffects(t, pool, nil, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
+		"the re-admitted run exceeded its own gate bound")
+	if marks := architectActionMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
+		t.Fatalf("stall action marks for the new run of %s = %v, want the gate arm once", root, marks)
 	}
 	if marks := architectWakeMarks(t, pool, root, 1); len(marks) != 2 {
 		t.Fatalf("the arms the run before is marked told for = %v, want the fill's two, left where they are", marks)

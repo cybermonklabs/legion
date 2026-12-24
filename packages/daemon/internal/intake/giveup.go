@@ -2,11 +2,14 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,13 +17,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -207,6 +213,167 @@ type consumerRun struct {
 	applied      *appliedEvents
 }
 
+type failedEventOwner struct {
+	Issue          string
+	Claim          claim.Token
+	Role           claim.Role
+	RetainedReport bool
+	unread         bool
+}
+
+func (r consumerRun) readGitHubFailureOwner(ctx context.Context, failing record.IntakeMessage, decoded decodedMessage) dispatchwire.IntakeOwner {
+	if r.spec.ReadGitHubFailureOwner == nil || !strings.HasPrefix(failing.Subject, githubSubjectPrefix) ||
+		decoded.Source != "github" || decoded.EnvelopeID == "" {
+		return dispatchwire.IntakeOwner{}
+	}
+	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
+	defer cancel()
+	answer, err := r.spec.ReadGitHubFailureOwner(read, failing.StreamSeq, decoded.EnvelopeID)
+	if err != nil {
+		r.spec.Logger.WarnContext(ctx, "intake: the failed event's ownership is unread",
+			"event_id", decoded.EnvelopeID, "stream_seq", failing.StreamSeq, "error", err)
+		return dispatchwire.IntakeOwner{}
+	}
+	return answer
+}
+
+func (o failedEventOwner) canDrop(failing record.IntakeMessage, decoded decodedMessage) bool {
+	return !o.unread && o.Issue == "" && !o.RetainedReport && failureNeedsOwner(failing, decoded)
+}
+
+func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage, answer dispatchwire.IntakeOwner) (failedEventOwner, error) {
+	if strings.HasPrefix(failing.Subject, githubSubjectPrefix) {
+		switch {
+		case answer.Kind == dispatchwire.IntakeOwnerUnowned && answer.Valid():
+			return failedEventOwner{}, nil
+		case answer.Kind == dispatchwire.IntakeOwnerIssue && projectIssueKey(answer.Issue, failing.Project):
+			return failedEventOwner{Issue: answer.Issue, Role: claim.RoleArchitect}, nil
+		default:
+			return failedEventOwner{unread: true}, nil
+		}
+	}
+	token, err := claim.ProjectToken(failing.Project)
+	if err != nil {
+		return failedEventOwner{}, err
+	}
+	if letter, ok := decoded.Fact.(ControllerNoticeDeadLetter); ok {
+		id, _, valid := record.ParseOutboxKey(letter.Key)
+		if !valid {
+			return failedEventOwner{}, nil
+		}
+		matched, err := store.HasControllerNoticeForReport(ctx, tx, failing.Project, id, letter.Key)
+		return failedEventOwner{RetainedReport: matched}, err
+	}
+	records := record.NewStore()
+	owner := failedEventOwner{Issue: decoded.IssueKey, Role: claim.RoleArchitect}
+	if failing.Subject == legionWakeSubject || failing.Consumer == handoffConsumerName(token) {
+		var session, role string
+		if failing.Subject == legionWakeSubject {
+			wake, ok := decoded.Fact.(ListenerWake)
+			if !ok {
+				var envelope envoyEnvelope
+				if json.Unmarshal(failing.Payload, &envelope) == nil && envelope.Source == "envoy" {
+					fact, _ := decodeListenerWake(envelope.EventID, failing.Project, envelope.Payload)
+					wake, _ = fact.(ListenerWake)
+				}
+			}
+			switch wake.Kind {
+			case ListenerWakeRole:
+				role = wake.Role
+			case ListenerWakeAgent, ListenerWakeFollowed:
+				session = wake.Session
+			}
+		} else if handoff, err := handoffOn(failing.Subject, token, failing.Payload); err == nil {
+			session = handoff.TargetSession
+		}
+		if session == "" && role == "" {
+			return failedEventOwner{}, nil
+		}
+		pods, err := new(store.Store).PodRecordsOf(failing.Project)
+		if err != nil {
+			return failedEventOwner{}, err
+		}
+		var named supervise.Claim
+		var found bool
+		if role != "" {
+			named, found, err = pods.ClaimByToken(ctx, tx, role)
+		} else {
+			named, found, err = pods.ClaimBySession(ctx, tx, session)
+		}
+		if err != nil || !found {
+			return failedEventOwner{}, err
+		}
+		owner = failedEventOwner{Issue: named.Issue, Claim: named.Token, Role: named.Role}
+	} else if key, _, ok := subjectforms.IssueEventKey(failing.Subject); ok && owner.Issue == "" {
+		owner.Issue = key
+	}
+
+	if !projectIssueKey(owner.Issue, failing.Project) {
+		return failedEventOwner{}, nil
+	}
+	issue, err := records.Issue(ctx, tx, owner.Issue)
+	if err != nil || issue == nil || issue.Project != failing.Project {
+		return failedEventOwner{}, err
+	}
+	return owner, nil
+}
+
+// QueueGivenUpNotice addresses a retained give-up only when its own record proves a destination.
+func QueueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, now time.Time) error {
+	return QueueGivenUpNoticeThrough(ctx, tx, given, now, nil)
+}
+
+// QueueGivenUpNoticeThrough queues a retained give-up through the caller's commit-scoped outbox.
+func QueueGivenUpNoticeThrough(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, now time.Time,
+	enqueue func(context.Context, pgx.Tx, record.OutboxRow) error) error {
+	owner, err := ownerOfFailedEvent(ctx, tx, given.IntakeMessage, decodedMessage{}, dispatchwire.IntakeOwner{})
+	if err != nil {
+		return err
+	}
+	return queueGivenUpNotice(ctx, tx, given, owner, now, enqueue)
+}
+
+// QueueGoneReviewNotice uses the issue of the pull request just recorded. The review's original
+// envelope is kept for replay, but its repository name is not the recording's identity.
+func QueueGoneReviewNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, issue string, now time.Time,
+	enqueue func(context.Context, pgx.Tx, record.OutboxRow) error) error {
+	if !projectIssueKey(issue, given.Project) {
+		return fmt.Errorf("give-up %d's issue %q is not in project %s", given.ID, issue, given.Project)
+	}
+	return queueGivenUpNotice(ctx, tx, given, failedEventOwner{Issue: issue, Role: claim.RoleArchitect}, now, enqueue)
+}
+
+func queueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, owner failedEventOwner, now time.Time,
+	enqueue func(context.Context, pgx.Tx, record.OutboxRow) error) error {
+	if owner.Issue == "" {
+		return nil
+	}
+	records := record.NewStore()
+	marked, err := records.MarkProcessed(ctx, tx, "intake-given-up-notice", given.Project+":"+strconv.FormatInt(given.ID, 10))
+	if err != nil || !marked {
+		return err
+	}
+	if enqueue == nil {
+		enqueue = records.Enqueue
+	}
+	reason := fmt.Sprintf("Legion could not process this event and stopped retrying it. Read the record with `legion intake` and act on the event yourself if it matters.\n\n"+
+		"Record %d; consumer %s; subject %s; stream sequence %d; event ID %q; deliveries %d; reason %s.",
+		given.ID, given.Consumer, storetext.Text(given.Subject), given.StreamSeq, given.EventID, given.Deliveries, given.GiveUpReason)
+	row, err := record.NewOutboxRow(owner.Issue, record.Notice{
+		Kind: record.EventGivenUpNotice, Role: owner.Role, Claim: owner.Claim, Reason: reason,
+	}, now)
+	if err != nil {
+		return err
+	}
+	return enqueue(ctx, tx, row)
+}
+
+func failureNeedsOwner(failing record.IntakeMessage, decoded decodedMessage) bool {
+	token, err := claim.ProjectToken(failing.Project)
+	return (err != nil || failing.Consumer != handoffConsumerName(token)) &&
+		(decoded.Fact != nil || decoded.Source != "github")
+}
+
 // streamMessage is what the keep and the recording read of a delivery (kept.go): its stream
 // position on the stream the consumer opened, the consumer's clock as it handles it, and the
 // message as a give-up record holds it, built only where a fact is kept. Metadata that did not
@@ -232,8 +399,14 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
 // the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
+	failing := r.messageIdentity(message, metadata, source, eventID)
+	failing.Headers = record.IntakeHeaders(message.Headers())
+	return failing
+}
+
+func (r consumerRun) messageIdentity(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp,
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
 
@@ -270,24 +443,19 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 	r.remade.forget(consumer, metadata.Sequence.Stream)
 }
 
-// undecodable records message, which did not decode with decodeErr, as given up at its delivery
-// (RecordUndecodable) and then terminates it, answering whether the termination was sent. A
-// record of the same message given up already is a termination that was lost: it is terminated
-// with no second record, no second notice count and no second line. A failed write naks it at
-// the delay, and a later delivery records and terminates it.
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
 	spec := r.spec
-	var attributes []any
-	if errors.Is(decodeErr, errIssueNameInNeitherForm) {
-		attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
-	}
 	delivered := deliveredCount(metadata)
 	if metadata == nil {
 		nakResolve(spec, message, delivered, "", nakOutcome("a message that does not decode has no metadata to record it under",
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
-	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
+	if strings.HasPrefix(message.Subject(), githubSubjectPrefix) {
+		return r.failed(ctx, message, metadata, decodedMessage{}, nakOutcome("decode the GitHub event",
+			"nak the GitHub event whose ownership is unread", decodeErr))
+	}
+	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr)
 	if terminate {
 		return termMessage(spec.Logger, message)
 	}
@@ -300,11 +468,24 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 // answers whether the message is to be terminated, recorded now or given up already. The
 // termination follows the transaction's end. A record given up already writes nothing, so its
 // message is terminated however its transaction ends.
-func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error, attributes []any) (bool, error) {
+func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) (bool, error) {
 	now := r.spec.Clock.Now()
 	givenUp := false
+	failing := r.messageIdentity(message, metadata, "", "")
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, r.intakeMessage(message, metadata, "", ""), int(metadata.NumDelivered), decodeErr.Error(), now)
+		var owner failedEventOwner
+		if failureNeedsOwner(failing, decodedMessage{}) {
+			var err error
+			owner, err = ownerOfFailedEvent(ctx, tx, failing, decodedMessage{}, dispatchwire.IntakeOwner{})
+			if err != nil {
+				return err
+			}
+			if owner.Issue == "" {
+				return nil
+			}
+		}
+		failing.Headers = record.IntakeHeaders(message.Headers())
+		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, failing, int(metadata.NumDelivered), decodeErr.Error(), now)
 		if err != nil {
 			return err
 		}
@@ -312,7 +493,7 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 			givenUp = true
 			return nil
 		}
-		return r.recordGiveUp(ctx, tx, metadata, given, decodeErr.Error(), attributes...)
+		return r.recordGiveUp(ctx, tx, metadata, given, owner, now, decodeErr.Error())
 	})
 	if givenUp {
 		return true, nil
@@ -335,9 +516,14 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	delivered := metadata.NumDelivered
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Clock.Now()
-	var givenUp, givingUp bool
+	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	var answer dispatchwire.IntakeOwner
+	if delivered-1 >= uint64(spec.GiveUpDeliveries) {
+		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
+	}
+	var givenUp, givingUp, retryUnread bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
+		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
 			return err
 		}
@@ -353,7 +539,27 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			}
 			if !held {
 				givingUp = true
-				return r.giveUpOpen(ctx, tx, metadata, failure.ID, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+				owner, err := ownerOfFailedEvent(ctx, tx, failing, decoded, answer)
+				if err != nil {
+					return err
+				}
+				if owner.canDrop(failing, decoded) {
+					return record.NewStore().ClearInterruptedIntakeFailure(ctx, tx, spec.Project, failure.ID)
+				}
+				class := ""
+				if owner.unread {
+					class = record.IntakeOwnerUnread
+					retryUnread = !retentionEnds(metadata.Timestamp, now.Add(nakDelay(delivered, spec)), r.maxAge, spec.RetentionMargin)
+				}
+				if class != failure.FailureClass {
+					if err := record.NewStore().SetOpenIntakeFailureClass(ctx, tx, spec.Project, failure.ID, class); err != nil {
+						return err
+					}
+				}
+				if retryUnread {
+					return nil
+				}
+				return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
 			}
 		}
 		return nil
@@ -364,6 +570,10 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	case givingUp && err != nil:
 		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
+		return true, false
+	case retryUnread:
+		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("retry a crashed delivery whose ownership is unread",
+			"nak the crashed delivery whose ownership is unread", nil))
 		return true, false
 	case givingUp:
 		return true, termMessage(spec.Logger, message)
@@ -388,7 +598,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		return false
 	}
 	now := spec.Clock.Now()
-	wait, _ := retryDelay(delivered, spec, outcome.err)
+	wait, deferred := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
 	var held *KeptReviewHold
@@ -403,7 +613,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		ctx = detached
 	}
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, held, now, retention, stopping)
+	terminate, err := r.recordFailure(ctx, message, metadata, decoded, outcome, held, now, retention, stopping, deferred)
 	if err != nil {
 		r.noteFailed(message, decoded, "record a failed delivery", err)
 	}
@@ -433,15 +643,41 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 // bound, only at the retention: its record says only that the delivery ended, so the next delivery
 // does not read it as one that did not end.
 func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage,
-	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping bool) (bool, error) {
+	outcome messageOutcome, held *KeptReviewHold, now time.Time, retention, stopping, deferred bool) (bool, error) {
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
-	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	heldBack := held != nil || waitsForRecording(outcome.err)
+	failing := r.messageIdentity(message, metadata, decoded.Source, decoded.EventID)
+	heldBack := held != nil || waitsForRecording(outcome.err) || deferred
 	readFailed := held != nil && held.readFailed()
-	var givenUp, givingUp bool
+	waiting := heldBack && !readFailed
+	var answer dispatchwire.IntakeOwner
+	if !waiting || retention {
+		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
+	}
+	var givenUp, givingUp, unowned bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var owner failedEventOwner
+		if !waiting || retention {
+			var err error
+			owner, err = ownerOfFailedEvent(ctx, tx, failing, decoded, answer)
+			if err != nil {
+				return err
+			}
+			if !waiting && owner.canDrop(failing, decoded) {
+				if r.mayHaveFailed(metadata) {
+					if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, spec.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
+						return err
+					}
+				}
+				unowned = true
+				return nil
+			}
+		}
+		if owner.unread || (waiting && strings.HasPrefix(failing.Subject, githubSubjectPrefix)) {
+			failing.FailureClass = record.IntakeOwnerUnread
+		}
+		failing.Headers = record.IntakeHeaders(message.Headers())
 		if readFailed {
 			if err := record.LockHeldReview(ctx, tx, held.rowID, spec.Project); err != nil {
 				return err
@@ -461,7 +697,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !owner.unread && !stopping && !heldBack && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention
@@ -469,13 +705,13 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
-		return r.giveUpOpen(ctx, tx, metadata, failure.ID, reason, lastError, now)
+		return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, reason, lastError, now)
 	})
 	switch {
 	case givenUp:
 		return true, nil
 	case err == nil:
-		return givingUp, nil
+		return givingUp || unowned, nil
 	case givingUp && !stopping:
 		return false, errors.Join(err, r.noteFailureAlone(ctx, failing, int(delivered), lastError, now))
 	}
@@ -495,7 +731,7 @@ func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.Intake
 // (GiveUpIntakeMessage), and records the give-up with it (recordGiveUp), which commits with tx. A
 // record that is no open failure any more is an error, which rolls tx back, and the caller naks
 // the message.
-func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
+func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, owner failedEventOwner, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
 	given, gaveUp, err := record.NewStore().GiveUpIntakeMessage(ctx, tx, r.spec.Project, id, reason, lastError, now)
 	if err != nil {
 		return err
@@ -503,7 +739,7 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 	if !gaveUp {
 		return fmt.Errorf("intake record %d was no open failure to give up", id)
 	}
-	return r.recordGiveUp(ctx, tx, metadata, given, lastError)
+	return r.recordGiveUp(ctx, tx, metadata, given, owner, now, lastError)
 }
 
 // noteFailed logs that step, a write of the give-up record of a delivery, failed, which leaves the
@@ -513,30 +749,20 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-// recordGiveUp records in tx, in which given was given up, the stream position of its delivery,
-// and registers the hooks its commit runs: the wakes the give-up asks (wakeOnGiveUps), then the
-// line that logs the give-up with JetStream's delivery count (logGiveUp). whole is the error
-// before the record cut it.
-func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
+func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, owner failedEventOwner, now time.Time, whole string) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
+		return err
+	}
+	if err := queueGivenUpNotice(ctx, tx, given, owner, now, r.spec.EnqueueGivenUpNotice); err != nil {
 		return err
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
-	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
+	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole) })
 	return nil
 }
 
-// wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
-// hooks that wake the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile the key of
-// each issue a message of the Dispatch consumer among them was about, once each
-// (ConsumerSpec.DispatchGivenUp): the event given up may have moved that issue's status, label or
-// parent, which no other event then carries.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
-		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
-	}
 	if spec.DispatchGivenUp == nil {
 		return
 	}
@@ -721,6 +947,11 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, listedAt, now)
 		if err != nil {
 			return err
+		}
+		for _, failure := range given {
+			if err := QueueGivenUpNoticeThrough(ctx, tx, failure, now, spec.EnqueueGivenUpNotice); err != nil {
+				return err
+			}
 		}
 		wakeOnGiveUps(ctx, spec, given)
 		pg.OnCommit(ctx, func() {

@@ -285,7 +285,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			})
 			want := passed
 			want.GivenUpAt, want.GiveUpReason, want.LastError, want.UpdatedAt = later, GiveUpConsumerMovedPast, ConsumerMovedPastError, later
-			if !reflect.DeepEqual(got, []IntakeFailure{asAnswered(want)}) {
+			if !reflect.DeepEqual(got, []IntakeFailure{want}) {
 				t.Fatalf("SweepPassedFailures answered %#v, want the one record no statement touched since the listing, %#v", got, want)
 			}
 			holds(t, st, "SweepPassedFailures", want)
@@ -392,21 +392,26 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
-		{"countIntakeGiveUp", func(t *testing.T, st *store.Store) {
-			giveUp := NoticeGiveUp{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}
-			var id int64
+		{"IntakeGiveUpByID", func(t *testing.T, st *store.Store) {
+			given := givenUp(t, st, wholeMessage("LEGION", 41))
+			open := opened(t, st, failingMessage("LEGION", 42), 1, at)
 			inTx(t, st, func(tx pgx.Tx) {
-				var err error
-				id, err = records.countIntakeGiveUp(ctx, tx, "LEGION", giveUp, at)
+				_, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", IntakeSelector{ID: given.ID}, "operator", "already fixed", time.Minute, later)
 				must(t, err)
+				got, err := records.IntakeGiveUpByID(ctx, tx, "LEGION", given.ID)
+				must(t, err)
+				if got.ID != given.ID || got.ClosedHow != IntakeDiscarded || !reflect.DeepEqual(got.IntakeMessage, given.IntakeMessage) {
+					t.Fatalf("retained give-up = %#v, want the closed record with full message %#v", got, given.IntakeMessage)
+				}
+				for _, probe := range []struct {
+					project string
+					id      int64
+				}{{"OTHER", given.ID}, {"LEGION", open.ID}} {
+					if _, err := records.IntakeGiveUpByID(ctx, tx, probe.project, probe.id); !errors.Is(err, ErrIntakeGiveUpNotFound) {
+						t.Errorf("read %s's give-up %d = %v, want not found", probe.project, probe.id, err)
+					}
+				}
 			})
-			notices := intakeNotices(t, st)
-			if len(notices) != 1 || notices[0].row.ID != id {
-				t.Fatalf("countIntakeGiveUp answered row %d and the outbox holds %#v, want that one row", id, notices)
-			}
-			if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}); !reflect.DeepEqual(notices[0].notice, want) {
-				t.Fatalf("the notice reads %#v, want %#v", notices[0].notice, want)
-			}
 		}},
 	} {
 		t.Run(row.statement, func(t *testing.T) {

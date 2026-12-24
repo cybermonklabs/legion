@@ -245,7 +245,7 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 //     That release has the pod's launcher read the disk first, so the pod is made quiet only once
 //     its launcher is connected to the restarted daemon: a read made before then fails, and a
 //     failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
-//  3. An operator's suspension keeps the pod past the idle period and is told once.
+//  3. An operator's suspension keeps the pod past the idle period without a controller copy.
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()
 	waiting := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
@@ -307,7 +307,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		})
 	})
 
-	t.Run("AnOperatorsSuspensionKeepsThePodAndIsToldOnce", func(t *testing.T) {
+	t.Run("AnOperatorsSuspensionKeepsThePodWithoutACopy", func(t *testing.T) {
 		rig := newIdleWakeRig(t, nil, "a")
 		issue := rig.issue("a")
 		token := rig.token(issue)
@@ -324,9 +324,13 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		rig.startChecker(issue)
 		waiting(t, rig, issue)
 		rig.quiet()
-		idleRigEventually(t, "the controller told of "+issue.key+"'s pod, which an operator's suspension holds", func() bool {
+		idleRigEventually(t, "the operator's suspension to record the pod hold", func() bool {
 			rig.quiet()
-			return told() >= 1
+			var holds int
+			if err := rig.pool.QueryRow(t.Context(), `select count(*) from pod_holds where issue = $1 and not ended and reason = 'unowned_operator_suspended'`, issue.key).Scan(&holds); err != nil {
+				t.Fatal(err)
+			}
+			return holds == 1
 		})
 		for tick := range 3 {
 			rig.quiet()
@@ -338,8 +342,8 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 				t.Errorf("tick %d: a release of %s's pod is marked, want none while an operator holds a claim of it", tick, issue.key)
 			}
 		}
-		if n := told(); n != 1 {
-			t.Errorf("the controller was told %d times of %s's pod, want once", n, issue.key)
+		if n := told(); n != 0 {
+			t.Errorf("the controller was told %d times of %s's pod, want none", n, issue.key)
 		}
 	})
 }

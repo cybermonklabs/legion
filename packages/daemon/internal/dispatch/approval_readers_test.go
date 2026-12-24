@@ -30,8 +30,6 @@ var updateApprovalReads = flag.Bool("update", false, "rewrite packages/contracts
 // captures, and what this client sent for them and read of them.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers")
 
-// carriedReason is the reason Dispatch wrote on the approval it carried to version 3 of the
-// captured notes. Dispatch identifies the carry by carries_version, never by these words.
 const carriedReason = "Carried forward from the approval of version 1: this version's text is that version's, unchanged."
 
 // approvalReaderAnswers is one captured fixture's answers, by scenario, each the bytes Dispatch

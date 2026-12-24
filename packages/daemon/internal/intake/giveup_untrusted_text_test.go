@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,12 +17,12 @@ import (
 // daemon before the record terminated it then, and a decoded message whose handling always fails
 // is recorded at its first failure and given up at the bound. The record keeps the subject's bytes
 // exactly as sent, so a replay decodes the subject the delivery decoded, and the event id as the
-// store keeps text; the controller's notice names the subject as the store keeps text, since its
-// jsonb row refuses the escape a NUL becomes. A Dispatch envelope whose event id holds a NUL names
+// store keeps text; the owner's notice also shows the subject as the store keeps text, since a
+// JSONB row cannot hold a NUL. A Dispatch envelope whose event id holds a NUL names
 // no event Dispatch stores (dispatch-<n>), so it is dropped before any handler, with the line that
-// says so, acknowledged and recorded nowhere; a GitHub envelope's event id keeps the NUL to its
-// record.
-func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *testing.T) {
+// says so, acknowledged and recorded nowhere. A GitHub envelope keeps the NUL in its
+// payload and stays unread, even after the usual failure bound.
+func TestIntakePreservesMessagesThatContainUnstorableText(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
@@ -58,6 +59,10 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			seedFailureRecipientIssue(t, pool)
+			if row.consumer == github {
+				recordPullRequest(t, pool, "CAPTURE-208", 42)
+			}
 			registerCaptureController(t, pool)
 			clock := clocktest.New(base)
 			logs := &lockedBuffer{}
@@ -81,8 +86,8 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				if got, found := intakeRecordOf(t, pool, row.consumer, seq); found {
 					t.Fatalf("the record = %+v, want none: a Dispatch envelope whose event id names no Dispatch event is recorded nowhere", got)
 				}
-				if notices, _ := giveUpNotices(t, pool); notices != 0 {
-					t.Fatalf("the outbox holds %d intake-gave-up notices, want none", notices)
+				if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
+					t.Fatalf("the outbox holds %+v, want no notices", notices)
 				}
 				return
 			}
@@ -97,6 +102,17 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				delivery = first.deliveredAgain(21)
 				consumeDelivery(context.Background(), delivery, run, failingHandler(&calls))
 			}
+			if row.consumer == github {
+				acks, terms, naks := delivery.asked()
+				open, found := intakeRecordOf(t, pool, row.consumer, seq)
+				if acks != 0 || terms != 0 || len(naks) != 1 || !found || open.GivenUp() ||
+					open.FailureClass != record.IntakeOwnerUnread || open.Subject != row.subject ||
+					open.EventID != storetext.Text(row.eventID) || string(open.Payload) != string(row.data) ||
+					len(readFailureRecipientNotices(t, pool)) != 0 {
+					t.Fatalf("GitHub failure = %+v (found %t), %d acks, %d terms, naks %v; want the original payload kept unread with no notice", open, found, acks, terms, naks)
+				}
+				return
+			}
 			if acks, terms, naks := delivery.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("the deciding delivery asked %d acks, %d terms and naks %v of JetStream, want the message terminated", acks, terms, naks)
 			}
@@ -109,15 +125,10 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				t.Fatalf("the record = %+v (found %t), want it given up for %q with the subject %q byte for byte and event id %q",
 					given, found, want, row.subject, storetext.Text(row.eventID))
 			}
-			var notices int
-			var named string
-			if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max(payload->'giveUps'->0->>'subject'), '') from outbox
-				where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
-				Scan(&notices, &named); err != nil {
-				t.Fatalf("read the intake-gave-up notice: %v", err)
-			}
-			if notices != 1 || named != storetext.Text(row.subject) {
-				t.Fatalf("the outbox holds %d intake-gave-up notices naming %q, want one naming %q", notices, named, storetext.Text(row.subject))
+			notices := readFailureRecipientNotices(t, pool)
+			if len(notices) != 1 || notices[0].kind != failureRecipientNotice || notices[0].lane != "notice" ||
+				!strings.Contains(notices[0].reason, storetext.Text(row.subject)) {
+				t.Fatalf("the outbox holds notices %+v, want one naming %q", notices, storetext.Text(row.subject))
 			}
 		})
 	}

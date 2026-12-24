@@ -521,9 +521,6 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		// Reviews and other facts that need no live preparation also mark their Dispatch id,
-		// so later live delivery skips read-back. Issue facts need repository and status
-		// preparation and must not receive that mark from an unprepared catch-up.
 		apply := ctx
 		if !preparedLive(fact) {
 			apply = intake.WithDispatchMark(ctx, event.dispatchID)
@@ -569,7 +566,6 @@ func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact
 	return nil
 }
 
-// preparedLive reports which facts need PrepareRepository before the live consumer applies them.
 func preparedLive(fact intake.Fact) bool {
 	_, issue := fact.(intake.DispatchIssue)
 	return issue

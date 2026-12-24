@@ -326,7 +326,7 @@ type Config struct {
 	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	ControllerWakeInterval time.Duration
+	ControllerWakeInterval   time.Duration
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch

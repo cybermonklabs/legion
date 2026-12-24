@@ -277,7 +277,7 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		}
 	})
 
-	t.Run("the round and the fence agree with the release, and an owed role the pod has keeps all three used", func(t *testing.T) {
+	t.Run("an owed role the pod has keeps the pause hold standing", func(t *testing.T) {
 		t.Parallel()
 		rig := newIdleRig(t)
 		pause, ended := pausedOwedLackedPod(t, rig, checker)
@@ -291,12 +291,6 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 			t.Errorf("podPauseHolds for lacked role alone = %+v (held=%t, unused=%t), want unused since %s",
 				of, of.held(), of.unused(), ended)
 		}
-		rig.runner.idleReleases = false
-		notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the deployment defined "+string(checker))
-		if err != nil || notice == nil || notice.Kind != record.PodWaitHeldNotice {
-			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %v; want a %s notice", notice, err, record.PodWaitHeldNotice)
-		}
-
 		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
 			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(claim.RoleImplementer)); err != nil {
 			t.Fatalf("owe implementer a launch: %v", err)
@@ -308,9 +302,6 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		if of := holds[rig.issue.Key]; !of.held() || of.unused() {
 			t.Errorf("podPauseHolds with implementer owed = %+v (held=%t, unused=%t), want held and not unused",
 				of, of.held(), of.unused())
-		}
-		if notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the deployment defined "+string(checker)); err != nil || notice != nil {
-			t.Errorf("podlessWaitNotice with implementer owed = %+v, %v; want nil while the hold stays used", notice, err)
 		}
 		rig.w.releaseUnownedPods(ctx)
 		if rig.marked(t) {

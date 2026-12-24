@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
@@ -48,23 +49,22 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// Each of the 25 distinct fact types in this inventory, from this project's issue events, GitHub
-// events, cipher's GitHub Event Streams messages and listener wakes, and one undecodable message,
-// is terminated at the bound once its given-up record has committed. Each fact fails in the
-// handler; a review and a checks settlement name a recorded pull request, since one of any other is
-// acknowledged with no transaction.
+// The inventory covers 25 fact types and one undecodable Dispatch delivery. Addressed events
+// that fail at the bound have a committed give-up before termination. The listener-ready
+// report needs no action. GitHub deliveries without a receipt stay open even at the bound.
 // The count checks this table, not decode.go; new fact types need an entry and an updated count.
 // Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
 // and are not part of this inventory.
-func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
+func TestEveryFactTypeTheDecoderReturnsHasAFailureDisposition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordPullRequest(t, pool, "LEGION-208", 42)
+	seedFailureRecipientIssue(t, pool)
+	recordPullRequest(t, pool, "CAPTURE-208", 42)
 	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), WakeConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
-		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
+		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/CAPTURE-208", "head_repo": "sjawhar/legion",
 			"head_sha": "head-2", "base_ref": "main"}
 		for key, value := range extra {
 			fields[key] = value
@@ -113,8 +113,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
 		{github, repo + "push.branch.main", githubEventEnvelope(t, "base-push", map[string]any{"kind": "push", "ref": "refs/heads/main",
 			"before": "base-1", "after": "base-2"}), "intake.BasePush"},
-		{github, repo + "push.branch.legion_LEGION-208", githubEventEnvelope(t, "push", map[string]any{"kind": "push",
-			"ref": "refs/heads/legion/LEGION-208", "before": "head-2", "after": "head-3", "pusher": "someone"}), "intake.Push"},
+		{github, repo + "push.branch.legion_CAPTURE-208", githubEventEnvelope(t, "push", map[string]any{"kind": "push",
+			"ref": "refs/heads/legion/CAPTURE-208", "before": "head-2", "after": "head-3", "pusher": "someone"}), "intake.Push"},
 		{github, repo + "pr.42.checks", githubEventEnvelope(t, "checks", map[string]any{"kind": "checks", "number": 42, "sha": "head-2",
 			"check_runs": []map[string]any{{"name": "ci", "id": 1}}, "generation": 1, "snapshot": "snapshot-1",
 			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
@@ -172,11 +172,25 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 			consumeDelivery(context.Background(), delivery, run, failing)
 			acks, terms, naks := delivery.asked()
+			if envelope.consumer == github {
+				open, found := intakeRecordOf(t, pool, github, seq)
+				if acks != 0 || terms != 0 || len(naks) != 1 || !found || open.GivenUp() ||
+					open.FailureClass != record.IntakeOwnerUnread || open.EndedDelivery != 1 {
+					t.Fatalf("GitHub settlement = %d acks, %d terms, naks %v; failure %+v (found %t); want one open unread failure", acks, terms, naks, open, found)
+				}
+				return
+			}
 			if terms != 1 || acks != 0 || len(naks) != 0 {
 				t.Fatalf("asked %d acks, %d terms and naks %v of JetStream, want the message terminated at the bound:\n%s", acks, terms, naks, logs)
 			}
-			if readErr != nil || !committed {
-				t.Fatalf("at the termination a committed give-up record was there: %t (%v), want one before the message is terminated", committed, readErr)
+			owned := envelope.fact != "intake.ListenerWake"
+			if readErr != nil || committed != owned {
+				t.Fatalf("termination saw a committed give-up: %t (%v), want %t for %s", committed, readErr, owned, name)
+			}
+			if !owned {
+				if f, found := intakeRecordOf(t, pool, envelope.consumer, seq); found {
+					t.Fatalf("the unowned delivery left intake record %+v", f)
+				}
 			}
 		})
 	}

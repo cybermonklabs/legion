@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The gated root and its document.
 const (
 	whoRoot = "LEGION-900"
 	whoDoc  = "artifact-900"

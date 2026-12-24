@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  When Legion cannot process an event, the claim it was for or the owning architect receives
+  the failure. An event is dropped only when its ingress proves it has no owner. Unread ownership
+  keeps the failure open while the event can still be retried. Pod waits no longer copy the
+  controller, and completed runs from watched workflows no longer send deployment alerts.
+  Existing configurations with watched_workflows still load. Root architect recovery failures
+  and controller pod memory kills are logged instead of sent to the controller.
+time: 2026-12-22T20:43:52Z
+custom:
+  Issue: INFRA-9487

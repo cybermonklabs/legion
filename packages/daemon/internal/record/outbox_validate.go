@@ -145,6 +145,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
 			return fmt.Errorf("an architect-stalled notice requires a reason")
 		}
+		if value.Kind == EventGivenUpNotice && value.Reason == "" {
+			return fmt.Errorf("an event-given-up notice requires a reason")
+		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
@@ -795,11 +798,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	return nil
 }
 
-// validateNoticeGiveUps holds a notice's count and named give-ups to the intake-gave-up notice,
-// which counts one give-up or more, names between one and min(Count, giveUpNoticeNames) of them,
-// each by its record's positive id, and carries no role, since it is the controller's alone.
-// Every other kind carries neither. Both arms of the switch above call it, as they call
-// validateNoticeFailure: a Notice can never be of this kind, so there it refuses any count.
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
 	if kind != IntakeGaveUpNotice {
 		if count != 0 || len(giveUps) > 0 {
@@ -810,7 +808,7 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
 	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
+	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
 		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {

@@ -1,12 +1,10 @@
 package workflow
 
-// A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
-// ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
-
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -14,13 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // memoryGuardKillReport is a kill whose sizes print as 812.40 MiB, 3.13 GiB and 4.00 GiB.
@@ -227,48 +226,76 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 	}
 }
 
-// A kill of one of the controller's own processes is told to the project's controller as one
-// controller notice of kind memory-guard-kill, filed under the project key as a tick is. Its
-// reason names the process by its executable alone, with none of its arguments, its pid, its size,
-// the pod's reading and its limit, says that the controller's session goes on and that the same
-// program is not to be run again unchanged, and points to no skill of the controller's, which has
-// no section for this notice (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
-// Nothing else is queued. A second kill is a second notice, though the first is still unsent: each
-// is a program the controller lost.
-func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
+func TestMemoryGuardControllerKillsAreLoggedSeparatelyWithoutNotices(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	var logs bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logs, nil)))
 	token := claim.ControllerToken("legion")
 	first := memoryGuardKillReport()
-
-	applyControllerKill(t, pool, engine, token, first)
-
-	reason := "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"Your session and the pod's other processes go on. " +
-		"Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-	told := record.ControllerNotice{Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Reason: reason}
-	if got := noticeRows(t, pool); !reflect.DeepEqual(got, []record.OutboxPayload{told}) {
-		t.Fatalf("notice rows = %+v, want the one controller notice %+v", got, told)
-	}
-	if rows, all := outboxRowsOf(t, pool, "LEGION"), outboxRows(t, pool); rows != 1 || all != 1 {
-		t.Fatalf("the outbox holds %d rows under the project key LEGION and %d in all, want the one notice under it and nothing else", rows, all)
-	}
-
 	second := first
 	second.Sequence, second.PID, second.Executable = 4, 5151, "node"
+	rollback := errors.New("roll back the first report")
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := engine.controllerMemoryGuardKill(ctx, tx, intake.ControllerMemoryGuardKill{
+			Token: token, PodUID: "pod-controller", Report: first,
+		}); err != nil {
+			return err
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("controller kill logged before commit: %s", &logs)
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("roll back kill report: %v, want %v", err, rollback)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("rolled-back kill was logged: %s", &logs)
+	}
+	applyControllerKill(t, pool, engine, token, first)
 	applyControllerKill(t, pool, engine, token, second)
-	got := noticeRows(t, pool)
-	nextTold := told
-	nextTold.Reason = strings.Replace(reason, "`python3` (pid 4242)", "`node` (pid 5151)", 1)
-	if !reflect.DeepEqual(got, []record.OutboxPayload{told, nextTold}) {
-		t.Fatalf("notice rows after the second kill = %+v, want the first notice and a second one naming `node` (pid 5151): %+v", got, nextTold)
+
+	want := []controllerKillLog{
+		{"ERROR", "legion-legion-controller", "pod-controller", "guard-7f3a", 3, "python3", 4242, 851862979, 4294967296, ""},
+		{"ERROR", "legion-legion-controller", "pod-controller", "guard-7f3a", 4, "node", 5151, 851862979, 4294967296, ""},
 	}
-	if rows := outboxRowsOf(t, pool, "LEGION"); rows != 2 {
-		t.Fatalf("the outbox holds %d rows under the project key after two kills, want two", rows)
+	if got := controllerKillLogs(t, &logs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("controller kill logs = %+v, want %+v", got, want)
 	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("the two controller kills queued %d rows, want none", rows)
+	}
+}
+
+type controllerKillLog struct {
+	Level      string `json:"level"`
+	Claim      string `json:"claim"`
+	Pod        string `json:"pod"`
+	Guard      string `json:"guard"`
+	Sequence   uint64 `json:"sequence"`
+	Executable string `json:"executable"`
+	PID        int    `json:"pid"`
+	SizeBytes  uint64 `json:"sizeBytes"`
+	LimitBytes uint64 `json:"limitBytes"`
+	Cause      string `json:"cause"`
+}
+
+func controllerKillLogs(t *testing.T, logs *bytes.Buffer) []controllerKillLog {
+	t.Helper()
+	var kills []controllerKillLog
+	for line := range strings.Lines(logs.String()) {
+		var entry struct {
+			Message string `json:"msg"`
+			controllerKillLog
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Message == "workflow: the memory guard stopped a process in the controller's pod" {
+			kills = append(kills, entry.controllerKillLog)
+		}
+	}
+	return kills
 }
 
 // A kill whose token is not this project's controller's is no kill of this controller's program:
@@ -297,67 +324,34 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 	}
 }
 
-// A process the controller's microVM pod's own kernel stopped is told to the controller with the
-// kernel's note and not the guard's, as a role's is
-// (TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess,
-// TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped), each in the controller
-// notice a guard's kill is told in. One of a command (cause kernel) names the process, escaped as
-// the guard's note names it, its size, the pod's memory counter and its limit, says the
-// controller's session goes on and the same program is not to be run again unchanged. One of the
-// processes that run the controller's session (cause kernel-protected) says it was no command the
-// controller ran, that were it the agent its turn and every command it was running ended with it,
-// and that the daemon starts the same session again; it never says the session goes on. No note
-// points to the controller's skill, which has no section for this notice. A report of no cause,
-// the guard's of a gVisor controller pod, is still told in the guard's words, and the line logged
-// for each kill names what stopped the process and its cause.
-func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *testing.T) {
+func TestAKernelKillInTheControllersPodIsLoggedWithItsCause(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logs, nil)))
 	token := claim.ControllerToken("legion")
-	const kernelLead = "The pod's kernel stopped one of your processes because the pod ran out of memory: "
-	const runAgain = "Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-
-	var told []record.OutboxPayload
 	for i, tc := range []struct {
 		cause      shimwire.MemoryKillCause
 		executable string
-		reason     string
-		logged     string
 	}{
-		{shimwire.MemoryKillCauseKernel, "x`y", kernelLead +
-			"``x`y`` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-			"Your session and the pod's other processes go on. " + runAgain,
-			`msg="workflow: the controller whose program the pod's kernel stopped is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=1 pid=4242 cause=kernel`},
-		{shimwire.MemoryKillCauseKernelProtected, "omp", kernelLead +
-			"`omp` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-			"It was one of the processes that run your session, not a command you ran. " +
-			"If it was your agent, your turn ended with it, and so did every command it was running. " +
-			"The daemon then starts the same session again, as it does after any exit of your session's process. " +
-			"Bound the output of what you run (a page, a limit, a stream), and send heavy work where your deployment's instructions say.",
-			`msg="workflow: the controller is told why the pod's kernel stopped one of the processes that run its session" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=2 pid=4242 cause=kernel-protected`},
-		{shimwire.MemoryKillCauseGuard, "python3",
-			"The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-				"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-				"Your session and the pod's other processes go on. " + runAgain,
-			`msg="workflow: the controller whose program the memory guard ended is told why" role=legion-legion-controller pod=pod-controller guard=guard-7f3a sequence=3 pid=4242 cause=""`},
+		{shimwire.MemoryKillCauseKernel, "x`y"},
+		{shimwire.MemoryKillCauseKernelProtected, "omp"},
+		{shimwire.MemoryKillCauseGuard, "python3"},
 	} {
 		report := memoryGuardKillReport()
 		report.Sequence, report.Cause, report.Executable = uint64(i+1), tc.cause, tc.executable
 		applyControllerKill(t, pool, engine, token, report)
-
-		told = append(told, record.ControllerNotice{Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Reason: tc.reason})
-		if got := noticeRows(t, pool); !reflect.DeepEqual(got, told) {
-			t.Fatalf("notice rows after the kill of cause %q = %+v\nwant %+v", tc.cause, got, told)
-		}
-		if text := logs.String(); !strings.Contains(text, tc.logged) {
-			t.Fatalf("log = %q, want a line holding %q", text, tc.logged)
-		}
 	}
-	if rows, all := outboxRowsOf(t, pool, "LEGION"), outboxRows(t, pool); rows != 3 || all != 3 {
-		t.Fatalf("the outbox holds %d rows under the project key LEGION and %d in all, want the three notices under it and nothing else", rows, all)
+	want := []controllerKillLog{
+		{"ERROR", "legion-legion-controller", "pod-controller", "guard-7f3a", 1, "x`y", 4242, 851862979, 4294967296, "kernel"},
+		{"ERROR", "legion-legion-controller", "pod-controller", "guard-7f3a", 2, "omp", 4242, 851862979, 4294967296, "kernel-protected"},
+		{"ERROR", "legion-legion-controller", "pod-controller", "guard-7f3a", 3, "python3", 4242, 851862979, 4294967296, ""},
+	}
+	if got := controllerKillLogs(t, &logs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("controller kill logs = %+v, want %+v", got, want)
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("controller kills queued %d rows, want none", rows)
 	}
 }
 

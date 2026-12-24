@@ -59,7 +59,6 @@ type feedRead struct {
 
 func (r feedRead) String() string { return fmt.Sprintf("%s/%d", r.key, r.id) }
 
-// feedStep is one call a handling made of the rig: an event read or a repository preparation.
 type feedStep struct {
 	read       *feedRead
 	repository *DispatchIssue
@@ -181,7 +180,6 @@ func (f *dispatchFeed) reads() []feedRead {
 	return reads
 }
 
-// prepared is every issue handed to repository preparation so far, in order.
 func (f *dispatchFeed) prepared() []DispatchIssue {
 	var prepared []DispatchIssue
 	for _, step := range f.log() {
@@ -192,8 +190,6 @@ func (f *dispatchFeed) prepared() []DispatchIssue {
 	return prepared
 }
 
-// spec sets up the consumers of project ACME with a one-second NakDelay (the production bound),
-// the feed's reader and repository preparer, and JSON logging at readBackNow.
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
@@ -520,7 +516,6 @@ func (r *readBack) requireApplied(t *testing.T, want Fact) {
 	}
 }
 
-// requireNothingPrepared fails t when repository preparation ran.
 func (r *readBack) requireNothingPrepared(t *testing.T) {
 	t.Helper()
 	if prepared := r.feed.prepared(); len(prepared) != 0 {
@@ -545,7 +540,6 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 	}
 }
 
-// requirePreparedWith checks that only a Dispatch issue fact goes to repository preparation.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
 	var want []DispatchIssue

@@ -657,9 +657,6 @@ func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.Decline
 	return noReaderUnasked
 }
 
-// noReaderRules is the last sentence of each notice of a pod no path can read, and of the
-// controller's pod-wait-held notice of such a pod (podWaitDeclinedWords): where the operator's
-// full rules of such a pod are.
 const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes/a-pod-no-reader-can-read.md."
 
 // noReaderCarryWork names the runbook that carries the work a decline keeps out of the pod by hand.

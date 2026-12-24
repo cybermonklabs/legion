@@ -17,9 +17,8 @@ import (
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
-	Kind NoticeKind `json:"kind"`
-	Role claim.Role `json:"role,omitempty"`
-	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
+	Kind       NoticeKind     `json:"kind"`
+	Role       claim.Role     `json:"role,omitempty"`
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
@@ -122,7 +121,7 @@ type Notice struct {
 	// bookkeeping: the executor publishes the notice without it.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
-	CatchUp *CatchUp `json:"catch_up,omitempty"`
+	CatchUp          *CatchUp `json:"catch_up,omitempty"`
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Question is an agent-question notice's account of the question the answer loop passed on,
 	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
@@ -131,10 +130,10 @@ type Notice struct {
 	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
 	// passed on, and absent from every other kind; the notice's Role is the agent's.
 	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
-	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	Held []HeldIssue `json:"held,omitempty"`
-	Silent []SilentIssue `json:"silent,omitempty"`
-	Slots *SlotsReading `json:"slots,omitempty"`
+	Blocked       []BlockedIssue `json:"blocked,omitempty"`
+	Held          []HeldIssue    `json:"held,omitempty"`
+	Silent        []SilentIssue  `json:"silent,omitempty"`
+	Slots         *SlotsReading  `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
@@ -174,12 +173,9 @@ type Notice struct {
 	Pause *ProjectPause `json:"pause,omitempty"`
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
-	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and
-	// GiveUps names the first of them, at most giveUpNoticeNames (Postgres.countIntakeGiveUp). Only
-	// that kind carries either: the controller reads the rest in the state.
-	Count   int            `json:"count,omitempty"`
-	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
+	Volume  *VolumeNearFull `json:"volume,omitempty"`
+	Count   int             `json:"count,omitempty"`
+	GiveUps []NoticeGiveUp  `json:"giveUps,omitempty"`
 	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
 	// the count of starts that began its run. Every owner-step carries it, and no other kind does
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
@@ -187,16 +183,27 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
-// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
-// owner notice without its obligation or without a recipient claim of issue's project, and a claim
-// on any other kind.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
+	if n.Kind == EventGivenUpNotice {
+		if n.Claim == "" {
+			if n.Role != claim.RoleArchitect {
+				return fmt.Errorf("an issue-wide event-given-up notice requires the architect role")
+			}
+		} else {
+			key, valid := n.Claim.Issue()
+			project, known := n.Claim.Project()
+			if !valid || !known || !claim.KeyOfProject(project, issue) || !strings.EqualFold(key, issue) || !claim.IsRole(n.Role) {
+				return fmt.Errorf("an event-given-up notice requires a recipient claim of its issue and project")
+			}
+		}
+		return nil
+	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+			return fmt.Errorf("a %s notice names a claim; only an event-given-up or core obligation owner notice does", n.Kind)
 		}
 		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
 			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")

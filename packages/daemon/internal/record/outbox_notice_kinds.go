@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 // NoticeKind identifies one persisted notice delivery.
@@ -15,6 +14,9 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // ParentEscalationNotice begins above the architect that requested help.
 const ParentEscalationNotice NoticeKind = "parent-escalation"
+
+// EventGivenUpNotice tells the owner of an event that intake could not process it.
+const EventGivenUpNotice NoticeKind = "event-given-up"
 
 // RoutedEscalationReceiptPrefix plus the target is the processed-events source for a legacy
 // controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
@@ -134,18 +136,8 @@ func (n ControllerNotice) validateObligation() error {
 // Of the three architect-stall arms, only slow-before-gate goes to the architect: that
 // architect can register the missing gate.
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait: the
-// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
-// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
-// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
-// a decline of it or a limit of the project on its update rounds holds that round back (the last
-// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
-// Reason what the controller is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// A retained pod-wait-held notice identifies an older controller copy of a pod wait.
+// The outbox settles it without sending it to the controller.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -162,14 +154,9 @@ func (n ControllerNotice) validateObligation() error {
 // the pause the resume ended (ProjectPause). Each is queued in the pause's or the resume's own
 // transaction (store's Pause and Resume); the controller's own pause or resume tells it nothing.
 //
-// An intake-gave-up notice counts the messages the intake gave up while it waited for its
-// publish, and names the first giveUpNoticeNames of them by their records' ids (Count, GiveUps).
-// It carries no role, and its issue is the project key, as a tick's is. The give-up writes it,
-// and only while a controller is registered (Postgres.GiveUpIntakeMessage, countIntakeGiveUp):
-// the first give-up of a burst opens it, due giveUpNoticeDelay later, each later give-up joins it
-// while no publish has taken it, and one that finds it leased or given back to retry opens the
-// next. Nobody inside a tree is told: the message is the intake's, of no issue an architect runs,
-// and the controller replays or discards it.
+// An intake-gave-up notice is a retained controller batch. Its Count is the total it counted,
+// and GiveUps names up to the first hundred records. The outbox reads those records to route each
+// owned event separately instead of publishing the batch.
 //
 // A closed-check-failed notice names an issue that this release closed by its checks
 // (issues.closed_on_checks_at), the check, and the result that recorded a fail after that close.
@@ -227,37 +214,7 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
-// ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
-// mark that keeps one wake to one root, one run and one arm (ArchitectStall,
-// Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that
-// reads two wakes of one root reads two different facts:
-//
-//   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
-//     to its claim, no turn of that claim confirmed it, and more than
-//     workflow.StrandedReleaseWake has passed since the later of the first queueing of that entry,
-//     which the claim's handshake keeps (supervise.Claim.Handshake) however many times the daemon
-//     queued that entry's task again, and the last ready of the claim's agent. The task is counted
-//     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
-//     nothing; a task no let-go took back, held by a claim that is suspended, failed or retired, is
-//     counted from that first queueing. The daemon writes no second start of that entry while
-//     its task stands (workflow.OwedEntry), so the wake is the one thing left. A task the root's
-//     own record has superseded — one that carries an entry, of a run before its generation or of
-//     an entry the row has moved past — is no such task: the sweep writes the start of the row's
-//     entry and that start's task takes its place (workflow.ArchitectStartPending,
-//     supervise.Delivery.SupersededBy). Nor is a task of no entry, such as a wake's: no start takes
-//     its place, and the sweep holds the entry's start back until a turn takes it.
-//   - ArchitectClaimUnreachable: the architect's claim is failed or retired, or the root has no
-//     architect claim at all and the work of its entry has stood that same bound, and in either
-//     case no start of the root's run is the daemon's next move for it, which
-//     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,
-//     since the daemon queues the next start of its architect only when that wait is answered.
-//   - ArchitectSlowBeforeGate: the root stands at phase.Admitted with no design-gate step
-//     registered 90 minutes after it was admitted, or after its architect's entry was last
-//     raised, whichever is later, counted from no earlier than the moment the wake pacing let
-//     out the launch of the architect that the latest pause held, and, once a turn of the
-//     architect has confirmed a task of that entry, than the moment it first did. While no turn
-//     has confirmed one, the pacing's queue counts against the bound, and a healthy architect
-//     confirms its entry's task long before the bound.
+// ArchitectStallArm identifies the observation that prompted an architect stall action.
 type ArchitectStallArm string
 
 const (
@@ -266,10 +223,7 @@ const (
 	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
 )
 
-// Words is the arm in the words an architect-stalled notice's reason begins with, before what
-// the record says (admit's architectStalls). The words and the mark's arm are written from
-// one value, so the wake a controller reads and the row that keeps it to one cannot name two
-// different readings. An arm nothing here names reads as its own value, which no caller writes.
+// Words identifies the arm at the start of the notice's reason.
 func (a ArchitectStallArm) Words() string {
 	switch a {
 	case ArchitectTookNothing:
@@ -280,18 +234,6 @@ func (a ArchitectStallArm) Words() string {
 		return "the root is slow before its gate"
 	}
 	return string(a)
-}
-
-// ArchitectStall is one arm an admission pass read over one root's own architect: the root, the
-// tree it stands in, the generation of that tree's run, the arm, and the moment the pass read it.
-// The first four are the key of the mark that keeps one wake to one root, one run and one arm
-// (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
 }
 
 // AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to

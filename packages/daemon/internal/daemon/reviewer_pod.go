@@ -27,20 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// reviewRolePods holds the tasks and held messages of a review role the deployment or the issue's
-// plan defines whose issue's live pod lacks the role-init that prepares its recorded review
-// commits. For each issue it records the pod its review roles await and, for each delivery held
-// there, the claim it is held for and when that hold began: a claim's machine names its pending
-// task by its one source (supervise.PendingTaskHold), and the outbox names each row by its own id
-// (outboxHoldSource), so one held thing is one hold. It logs the pod when a delivery of the issue
-// is first held on it, and again only after every hold there has ended; the pod-update walk dates
-// and names the wait of a review role whose process runs in the pod from its oldest hold
-// (held, waitBegan, waitingRoles), which records no wait of its own. A hold ends with the thing it
-// was taken for: the delivery gets through (waits), the machine retires its held task
-// (supervise.Deps.DeliveryHoldEnds), the held row ends undelivered (outbox.releaseReviewHold), or
-// the claim fails or retires (keepOnly). This map is memory-only: a restarted daemon checks and
-// records each hold again, as a claim's machine begins its own wait on a pod again
-// (supervise.Claim.AwaitsPodSince).
 type reviewRolePods struct {
 	// pods is the runtime's reading of whether an issue's live pod lacks a role's recorded review
 	// commits (runtime.IssuePodReviewCommits), the one the pod-update walk reads too
@@ -151,10 +137,6 @@ func (p *reviewRolePods) release(issue string, token claim.Token, source string)
 	}
 }
 
-// held is, for each claim a delivery is held for on pod, issue's pod, the moment its oldest hold
-// began, and nil where none is held on that pod: what dates and names the wait of a review role
-// whose process runs in the pod (waitBegan, waitingRoles), which records no wait of its own. The
-// walk reads it once for each issue in each sweep, so the date and the names agree.
 func (p *reviewRolePods) held(issue, pod string) reviewHolds {
 	if p == nil {
 		return nil

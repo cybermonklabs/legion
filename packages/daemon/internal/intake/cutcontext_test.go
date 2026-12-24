@@ -145,6 +145,7 @@ func (s *ignoredContextStep) firstReturn() (deadline time.Time, hadDeadline bool
 func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-350")
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)

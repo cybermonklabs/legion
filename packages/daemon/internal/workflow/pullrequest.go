@@ -150,7 +150,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 // noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
 // (intake.NoteRecorded), so the facts kept for it apply after this fact's handlers.
 func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
+	return intake.NoteRecorded(ctx, tx, pr.Issue, e.PullRequestNames(pr.Repo), pr.Number)
 }
 
 // PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
@@ -167,11 +167,10 @@ func (e *Engine) Logger() *slog.Logger { return e.log }
 // kept reviews alone a recording reads before it applies them.
 func (e *Engine) Project() string { return e.cfg.Project }
 
-// GiveUpGoneReview is intake's ReviewResolver's: it gives up the kept review id GitHub reports gone
-// through the engine's records (record.Store.GiveUpGoneKeptReview), in the recording's transaction
-// tx, at the engine's clock, so the daemon's records wake the notice that counts it on commit.
-func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, lastError string) (record.IntakeFailure, bool, error) {
-	return e.store.GiveUpGoneKeptReview(ctx, tx, id, lastError, e.now())
+// GiveUpGoneReview gives up a kept review GitHub reports gone in its pull request's recording
+// transaction. The daemon can route the notice using the issue that recorded the pull request.
+func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string) (record.IntakeFailure, bool, error) {
+	return e.store.GiveUpGoneKeptReview(ctx, tx, issue, id, lastError, e.now())
 }
 
 // ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not

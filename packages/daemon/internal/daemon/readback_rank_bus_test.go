@@ -1,18 +1,14 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -20,9 +16,8 @@ import (
 
 // Each row starts the whole daemon and lets its rank reader accept Dispatch's decision. The
 // read set watches both a project and a foreign issue. Subsequent rank reads stay held, so the
-// persisted read-to-unread transition cannot be hidden by a replacement decision. The future
-// project's give-up uses hold_release_test.go's controlled consumers on the same durable and
-// database, with real NATS deliveries and the real HTTP client, not a production timing switch.
+// persisted read-to-unread transition cannot be hidden by a replacement decision. The real
+// HTTP log and JetStream settlement show whether the future project cue fails before applying.
 func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Parallel()
 	t.Run("a forged future project update", func(t *testing.T) {
@@ -33,24 +28,23 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		// not simply return the next stored event and misclassify this future id as a gap.
 		higher := r.issueUpdated("ELSE-1", "todo", 2)
 		r.store(higher)
+		settlements := subscribeDispatchSettlements(t, r.js, r.cfg.Project)
 		seq := r.publishProjectUpdate(id, r.projectUpdate(id, 50))
 		marker := rankCueMarker(r, id)
-		// The exemption control commits a marker instead of reading HTTP. Either that effect
-		// or a second lookup ends the barrier, so the control fails on state, not a timeout.
-		testwait.Eventually(t, "the future cue to retry or commit a forged marker", func() bool {
-			return r.processedAs("dispatch", marker) || len(r.board.logReadsAfter(id-1)) >= 2
+		testwait.Eventually(t, "the future cue to read Dispatch or commit a forged marker", func() bool {
+			return r.processedAs("dispatch", marker) || len(r.board.logReadsAfter(id-1)) > 0
 		})
 		requireRankCueAbsent(t, r, id, read)
-		for _, page := range r.board.logReadsAfter(id - 1) {
-			if page.Through != id-1 || page.Limit != 1 || len(page.IDs) != 0 {
-				t.Fatalf("future project lookup = %+v, want an empty one-event page through %d", page, id-1)
-			}
+		requireDroppedDispatchDelivery(t, settlements, r.st.Pool(), r.cfg.Project, seq)
+		requireRankCueAbsent(t, r, id, read)
+		pages := r.board.logReadsAfter(id - 1)
+		if len(pages) != 1 || pages[0].Through != id-1 || pages[0].Limit != 1 || len(pages[0].IDs) != 0 {
+			t.Fatalf("future project lookups = %+v, want one empty one-event page through %d", pages, id-1)
 		}
 		if lines := r.notStoredLines(projectCueSubject(r), id); len(lines) != 0 {
 			t.Fatalf("an inconclusive empty log page was logged as not stored: %v", lines)
 		}
 
-		giveUpFutureRankCue(t, r, seq, id, read)
 		// Boot the whole daemon again, with the event still absent, and let its own reader
 		// restore the accepted decision and in-memory foreign watch after the restart.
 		beforeRestart := r.board.rankReadCount()
@@ -183,48 +177,5 @@ func requireRealRankCue(t *testing.T, r *busRig, id int64, read record.RankState
 	}
 	if count != 1 || r.processed(id) {
 		t.Fatalf("real cue dispatch-%d left %d scoped applications or an unscoped marker, want exactly one scoped application", id, count)
-	}
-}
-
-// The existing controlled-consumer give-up harness shortens only ConsumerSpec's test bounds.
-// It takes over the stopped daemon's durable and failed delivery, retaining the actual bus,
-// HTTP project-event reader and database failure journal. The whole daemon is restarted by
-// the caller before the real event is stored and delivered.
-func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read record.RankState) {
-	t.Helper()
-	r.d.stop()
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	client := dispatch.New(r.board.url, transport)
-	consumers, err := intake.OpenConsumers(t.Context(), r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
-		AckWait: time.Second, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)),
-		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
-		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,
-		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run) }()
-	defer func() {
-		cancel()
-		if err := testwait.Receive(t, "the controlled consumers to stop", done); err != nil {
-			t.Errorf("controlled consumers: %v", err)
-		}
-	}()
-	r.handled(seq)
-	requireRankCueAbsent(t, r, id, read)
-	var reason, lastError string
-	var deliveries int
-	if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(give_up_reason, ''), last_error, deliveries from intake_failures
-		where consumer = $1 and stream_seq = $2 and given_up_at is not null`,
-		"legion-go-"+r.cfg.Project+"-dispatch", int64(seq)).Scan(&reason, &lastError, &deliveries); err != nil {
-		t.Fatalf("read the future cue's give-up after its acknowledgement floor moved: %v", err)
-	}
-	if reason != string(record.GiveUpBound) || deliveries < 3 || !strings.Contains(lastError, dispatch.ErrEventBeyondHorizon.Error()) {
-		t.Fatalf("future cue's give-up = %q after %d deliveries, %q; want bound, at least 3 deliveries and the inconclusive HTTP read", reason, deliveries, lastError)
 	}
 }

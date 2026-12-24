@@ -59,9 +59,7 @@ type workflowRuntime struct {
 	// startFailures retries observations that could not be stored while leaving the launch free
 	// to continue; the store checks the original live episode again on every attempt.
 	startFailures *startFailureQueue
-	// alerts is the route shared by the outbox and watched-workflow intake. Alerts go to this
-	// route, never to the controller; without a topic they are logged as undelivered.
-	alerts *alertline.Route
+	alerts        *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
@@ -226,8 +224,8 @@ type workflowRuntime struct {
 	catchUpRetryDelay time.Duration
 	// holdPollInterval is pollHoldRelease's ticker period; zero means the production default. A
 	// test shortens it to bound how long a release takes to observe.
-	holdPollInterval time.Duration
-	controllerWake time.Duration
+	holdPollInterval      time.Duration
+	controllerWake        time.Duration
 	controllerFirstWake   time.Duration
 	controllerTicks       <-chan time.Time
 	reconcileCapabilities func()
@@ -742,7 +740,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log, records: w.records}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

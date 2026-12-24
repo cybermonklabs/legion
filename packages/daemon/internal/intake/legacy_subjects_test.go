@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -96,14 +95,8 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 // Through the Dispatch durable: an issue event named in the new form is applied; one named in the
 // old form is applied too, and logged at INFO with its subject and the running count of old-form
 // names the consumer has read, the first at once and then at most one line a minute, since every
-// daemon hears every project's events; and one whose name is in neither form is given up as a
-// message that does not decode: its give-up line at ERROR names its subject, its stream sequence
-// and the running count of such names, one given-up record holds it, and it is terminated. It
-// leaves the stream as a give-up does, never acknowledged in silence.
-//
-// Negative control, run when this was written: make decodeMessage answer a name in neither
-// form with no fact and no error, as the merge base did for a key it could not read; the wait for
-// the ERROR line times out, the name acknowledged with nothing logged.
+// daemon hears every project's events. A name in neither form names no issue; the daemon
+// terminates it without recording a give-up.
 func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -146,17 +139,10 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
 
 	neither := publish(t, js, "notifications.dispatch.issue.CAPTURE.issue.updated", capturedIssueUpdatedEnvelope(t))
-	testwait.Eventually(t, "the name in neither form given up at ERROR", func() bool {
-		return logLine(logs.String(), "level=ERROR", "intake: a message was given up", "subject=notifications.dispatch.issue.CAPTURE.issue.updated") != ""
-	})
-	requireLogLine(t, logs, "intake: a message was given up", "reason=undecodable", "neither_form_count=1", "stream_seq="+strconv.FormatUint(neither.Sequence, 10))
-	if given := waitGivenUp(t, pool, dispatch, neither.Sequence); given.GiveUpReason != record.GiveUpUndecodable {
-		t.Fatalf("the record of the name in neither form = %+v, want it given up as undecodable", given)
+	assertAcknowledgedThrough(t, stream, dispatch, neither)
+	if records := intakeRecords(t, pool); len(records) != 0 || strings.Contains(logs.String(), giveUpLine) {
+		t.Fatalf("the unowned malformed subject left intake records %+v or a give-up line:\n%s", records, logs)
 	}
-	if records := intakeRecords(t, pool); len(records) != 1 {
-		t.Fatalf("intake_failures holds %d rows, want the one give-up of the name in neither form", len(records))
-	}
-	assertNoAckPending(t, stream, dispatch)
 	if got := writeCount(t, pool); got != 2 {
 		t.Fatalf("%d facts applied in all, want 2: a name in neither form applies nothing", got)
 	}

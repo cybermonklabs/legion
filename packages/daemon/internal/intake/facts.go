@@ -541,14 +541,7 @@ type DispatchArtifact struct {
 	Reason              string
 	Mark                record.EventMark
 	RequestWaitsOnAgent bool
-	// Actor is who Dispatch names as having made the review: the event's own actor, decoded from an
-	// artifact.approved or artifact.changes_requested event wherever one is decoded (the live
-	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
-	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
-	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
-	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind). A review by a session, an App or
-	// Dispatch itself, or a plan review, does not open a gate.
-	Actor dispatch.Actor
+	Actor               dispatch.Actor
 	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
 	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
 	// Kind, CarriesVersion and CarryKnown: the review's kind (nil only where the payload holds no
@@ -2855,9 +2848,7 @@ func (f MemoryGuardKill) namedIssue() (string, bool) { return f.Issue, true }
 //
 // Token and PodUID are the launcher session's own (the claim the connection authenticated for and
 // its pod), never anything the report says. The controller's pod is of no issue, so the fact names
-// none. The workflow tells the project's controller, in a controller notice of its own for each
-// kill, which of its programs was ended and why, in the note the report's Cause chooses
-// (workflow's controllerMemoryGuardKill).
+// none. The workflow logs the process and cause once, after the fact commits.
 type ControllerMemoryGuardKill struct {
 	Token  claim.Token
 	PodUID string

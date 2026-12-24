@@ -77,6 +77,18 @@ func PublishedControllerNotice(ctx context.Context, pool TxPool, project string,
 	return read.notice, read.ok, err
 }
 
+// HasControllerNoticeForReport checks that an Envoy report names this project's exact retained
+// publication. The time-bearing key distinguishes reused outbox IDs after a store restore.
+func HasControllerNoticeForReport(ctx context.Context, tx pgx.Tx, project string, id int64, key string) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from published_controller_notices
+		where project = $1 and id = $2 and payload->>'key' = $3)`, project, id, key).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("read the retained controller publication %s for %s: %w", key, project, err)
+	}
+	return found, nil
+}
+
 // PendingControllerWithdrawals returns at most limit distinct publication keys in key order.
 // It reads retained notices of the project's retired kinds unless the listener already confirmed
 // their withdrawal. The published payload stores kind and key at its top level.

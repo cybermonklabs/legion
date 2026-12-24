@@ -168,7 +168,7 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 				return Result{}, err
 			}
 			// The handler fails its transaction with the refusal, as putPullRequest does.
-			a.refused = NoteRecorded(ctx, tx, []string{"sjawhar/legion"}, 999)
+			a.refused = NoteRecorded(ctx, tx, "CAPTURE-3", []string{"sjawhar/legion"}, 999)
 			attempts = append(attempts, a)
 			return Result{}, a.refused
 		})
