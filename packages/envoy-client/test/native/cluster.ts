@@ -38,9 +38,12 @@ import {
 } from "@legion/contracts/envoy-native";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
+import { timeLeft, until } from "@legion/test-fixtures/wait";
 import {
+  JetStreamApiCodes,
+  JetStreamApiError,
   type JetStreamManager,
+  type JetStreamPublishOptions,
   jetstream,
   jetstreamManager,
   type MsgRequest,
@@ -54,6 +57,7 @@ import {
   headers,
   type MsgHdrs,
   type NatsConnection,
+  type Payload,
 } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
@@ -512,8 +516,8 @@ let fenceWrites: Promise<unknown> = Promise.resolve();
  * mailbox fence's last sequence, through `connection`, a store-account connection, once every
  * fence write the process asked for before it is acknowledged or refused. Fan-out is one writer
  * per partition, and so is the rig: a test's copies and the catch-up stand-in's markers all go
- * through here, so no two writes conditional on the fence are in flight at once (a clustered
- * stream's leader refuses the second with `wrong last sequence` while the first is proposed).
+ * through here, stored in the order they were asked for, and a write that meets the one before it
+ * still being applied goes again (`publishExpecting`).
  */
 export function publishFanout(
   connection: NatsConnection,
@@ -522,10 +526,42 @@ export function publishFanout(
   headers: NativeHeaders
 ): Promise<PubAck> {
   const write = fenceWrites.then(() =>
-    jetstream(connection).publish(subject, payload, { headers: msgHeaders(headers) })
+    publishExpecting(connection, subject, payload, { headers: msgHeaders(headers) })
   );
   fenceWrites = write.catch(() => undefined);
   return write;
+}
+
+/**
+ * Publishes `payload` on `subject` through `connection` with `options`, which make the write
+ * conditional on a subject's last sequence. A replicated stream's leader refuses such a write with
+ * error 10164 while another write that names the same subject, as its own or in its expectation,
+ * is proposed and not yet applied (nats-server v2.15.4 server/jetstream_batching.go 821-833), and
+ * it acknowledges a write before it clears the write from those (server/stream.go 7619, then
+ * server/jetstream_cluster.go 6288-6336): a write sent on another's acknowledgement, or beside
+ * another writer's, can meet that refusal. The refused write stored nothing, so it goes again
+ * until the leader answers otherwise, by the row's deadline (`until`); a refusal that names the
+ * subject's last sequence (10071) throws, as every other refusal does.
+ */
+export async function publishExpecting(
+  connection: NatsConnection,
+  subject: string,
+  payload: Payload,
+  options: Partial<JetStreamPublishOptions>
+): Promise<PubAck> {
+  return until(`a write on ${subject} past every write of its subject being applied`, async () => {
+    try {
+      return await jetstream(connection).publish(subject, payload, options);
+    } catch (error) {
+      if (
+        error instanceof JetStreamApiError &&
+        error.code === JetStreamApiCodes.StreamWrongLastSequenceUnknown
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  });
 }
 
 /** A copy of the plan's stream `name`. */

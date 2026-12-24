@@ -31,11 +31,11 @@ import {
   type StoredCopy,
   sessionLiveSubject,
 } from "@legion/contracts/envoy-native";
-import { type JetStreamManager, jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { type JetStreamManager, jetstreamManager } from "@nats-io/jetstream";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import type { RoleGapKind } from "../../src/native/host";
 import { headerEntries } from "../../src/native/session";
-import { mailboxesState, msgHeaders } from "./cluster";
+import { mailboxesState, msgHeaders, publishExpecting } from "./cluster";
 import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
 
 export type RoleCatchupGap =
@@ -295,7 +295,6 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   const now = options.now ?? Date.now;
   const mailbox = roleMailboxSubject(project, role);
   const jsm: JetStreamManager = await jetstreamManager(connection, { checkAPI: false });
-  const js = jetstream(connection);
   const receipts: RoleReceiptRecord[] = [];
   const deadLetters = new Map<string, StoredRoleDeadLetter>();
   const leaseReads: RoleRequestRecord[] = [];
@@ -339,7 +338,9 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     payload: Uint8Array,
     copy?: MailboxItem["copy"]
   ): Promise<StoredRoleItem> {
-    const ack = await js.publish(mailbox, payload, { headers: msgHeaders(headers) });
+    const ack = await publishExpecting(connection, mailbox, payload, {
+      headers: msgHeaders(headers),
+    });
     const sequence = BigInt(ack.seq);
     items.push({ sequence, ...(copy === undefined ? {} : { copy }) });
     return { sequence, predecessor };

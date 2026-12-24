@@ -9,11 +9,17 @@ import {
   NATS_TTL_HEADER,
 } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
-import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { jetstreamManager } from "@nats-io/jetstream";
 import { headers, type NatsConnection } from "@nats-io/nats-core";
 import { randomId128 } from "../../src/native/ids";
 import type { CatchupPlan } from "./catchup-service";
-import { kvStream, type NativeSessionUser, NOTIFICATIONS_STREAM, readStream } from "./cluster";
+import {
+  kvStream,
+  type NativeSessionUser,
+  NOTIFICATIONS_STREAM,
+  publishExpecting,
+  readStream,
+} from "./cluster";
 import { recordsGeneration } from "./generation-key";
 
 /**
@@ -130,11 +136,9 @@ export async function writeHead(
   value: string | Uint8Array,
   revision: number
 ): Promise<number> {
-  const ack = await jetstream(connection).publish(
-    contextHeadKeySubject(user.sid, user.ctx),
-    value,
-    { expect: { lastSubjectSequence: revision } }
-  );
+  const ack = await publishExpecting(connection, contextHeadKeySubject(user.sid, user.ctx), value, {
+    expect: { lastSubjectSequence: revision },
+  });
   await landed(connection, user, ack.seq);
   return ack.seq;
 }
@@ -218,7 +222,7 @@ export async function collectHead(
   const marker = headers();
   marker.set(KV_OPERATION_HEADER, "DEL");
   marker.set(NATS_TTL_HEADER, ttl);
-  await jetstream(connection).publish(contextHeadKeySubject(user.sid, user.ctx), new Uint8Array(), {
+  await publishExpecting(connection, contextHeadKeySubject(user.sid, user.ctx), new Uint8Array(), {
     headers: marker,
     expect: { lastSubjectSequence: revision },
   });

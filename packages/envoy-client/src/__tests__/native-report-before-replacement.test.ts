@@ -57,6 +57,7 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
+  publishExpecting,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -1142,7 +1143,8 @@ interface BeginOptions {
       const marker = headers();
       marker.set("KV-Operation", "DEL");
       marker.set(NATS_TTL_HEADER, ttl);
-      const ack = await jetstream(harness).publish(
+      const ack = await publishExpecting(
+        harness,
         contextHeadKeySubject(user.sid, user.ctx),
         new Uint8Array(),
         { headers: marker, expect: { lastSubjectSequence: revision } }
@@ -1770,7 +1772,6 @@ interface BeginOptions {
         expect.objectContaining({ kind: "context_unknown", ctx: UNAVAIL_LOST.ctx }),
       ]);
 
-      const js = jetstream(harness);
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       for (const [label, user] of [
         ["missing-identity", UNAVAIL_MISSING_ID],
@@ -1790,7 +1791,8 @@ interface BeginOptions {
         if (head === undefined) throw new Error(`${label} has no head`);
         let restoreSource: (() => Promise<unknown>) | undefined;
         if (label === "missing-identity") {
-          const ack = await js.publish(
+          const ack = await publishExpecting(
+            harness,
             contextHeadKeySubject(user.sid, user.ctx),
             '{"v":2,"status":"registered"}',
             { expect: { lastSubjectSequence: revision } }
@@ -1912,7 +1914,8 @@ interface BeginOptions {
           );
           const ownSeq = (await headRecords(harness, user)).find((r) => r.revision === ownRev)?.seq;
           if (ownSeq === undefined) throw new Error("own unconfirmed record missing");
-          const corruptAck = await js.publish(
+          const corruptAck = await publishExpecting(
+            harness,
             contextHeadKeySubject(user.sid, user.ctx),
             '{"v":2,"status":"registered"}',
             { expect: { lastSubjectSequence: ownRev } }

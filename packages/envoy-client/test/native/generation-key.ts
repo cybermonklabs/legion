@@ -1,7 +1,7 @@
 import { catchupGenerationKey, ENVOY_CONTEXT_RECORDS_BUCKET } from "@legion/contracts/envoy-native";
-import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { kvStream } from "./cluster";
+import { kvStream, publishExpecting } from "./cluster";
 import { START_MS } from "./session-harness";
 
 /**
@@ -39,7 +39,8 @@ export async function recordsGeneration(connection: NatsConnection): Promise<str
  */
 export async function writeGenerationKey(connection: NatsConnection): Promise<number> {
   const generation = await recordsGeneration(connection);
-  const ack = await jetstream(connection).publish(
+  const ack = await publishExpecting(
+    connection,
     `$KV.${ENVOY_CONTEXT_RECORDS_BUCKET}.${catchupGenerationKey(generation)}`,
     new Uint8Array(),
     { expect: { lastSubjectSequence: 0 } }

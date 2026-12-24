@@ -3150,18 +3150,12 @@ func reuseRevisionsFrom(t *testing.T, r *rig, archive testnats.StreamSnapshot, f
 	if _, err := r.js.UpdateStream(ctx, notifications); err != nil {
 		t.Fatalf("take the source off %s: %v", bus.Stream, err)
 	}
-	for attempt := 1; ; attempt++ {
-		if err := r.js.DeleteStream(ctx, catchuptest.ContextRecordsStream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Fatalf("delete %s: %v", catchuptest.ContextRecordsStream, err)
-		}
-		r.cluster.AwaitMetaApplied(t)
-		err := testnats.RestoreStream(ctx, r.operator, catchuptest.ContextRecordsStream, archive)
-		if err == nil {
-			break
-		}
-		if attempt == 5 {
-			t.Fatalf("restore %s, attempt %d: %v", catchuptest.ContextRecordsStream, attempt, err)
-		}
+	if err := r.js.DeleteStream(ctx, catchuptest.ContextRecordsStream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("delete %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(ctx, r.operator, catchuptest.ContextRecordsStream, archive); err != nil {
+		t.Fatalf("restore %s: %v", catchuptest.ContextRecordsStream, err)
 	}
 	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
 	if last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; last != from-1 {
@@ -4308,18 +4302,12 @@ func restoreNotificationsFrom(t *testing.T, r *rig, archive testnats.StreamSnaps
 	ctx := testnats.Context(t)
 	previous := r.writer.NotificationsIdentity()
 	epoch := nextHeadEpoch(t, r.streamInfo(bus.Stream).Config.Sources)
-	for attempt := 1; ; attempt++ {
-		if err := r.js.DeleteStream(ctx, bus.Stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Fatal(err)
-		}
-		r.cluster.AwaitMetaApplied(t)
-		err := testnats.RestoreStream(ctx, r.operator, bus.Stream, archive)
-		if err == nil {
-			break
-		}
-		if attempt == 5 {
-			t.Fatalf("restore %s, attempt %d: %v", bus.Stream, attempt, err)
-		}
+	if err := r.js.DeleteStream(ctx, bus.Stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(ctx, r.operator, bus.Stream, archive); err != nil {
+		t.Fatalf("restore %s: %v", bus.Stream, err)
 	}
 	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, bus.Stream)
 	admin, err := r.operator.JetStream(testnats.MaxWait(t))
