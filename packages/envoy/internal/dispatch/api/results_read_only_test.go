@@ -1802,13 +1802,16 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	}
 }
 
-func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
+// storeParityParentHead stores the parent's pull request number under the parent with read_via the
+// fork, and headRepo and headRepoID as head_repo and head_repo_id ("" and 0: null, as the release
+// before writes it).
+func storeParityParentHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time, headRepo string, headRepoID int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, read_via,
-			attribution_whole_read_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6, clock_timestamp())
-	`, parityParentRepo, number, sha, issueKey, learned, parityRepo); err != nil {
+			attribution_whole_read_at, head_repo, head_repo_id)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, $6, clock_timestamp(), nullif($7, ''), nullif($8::bigint, 0))
+	`, parityParentRepo, number, sha, issueKey, learned, parityRepo, headRepo, headRepoID); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityParentRepo, number, err)
 	}
 }

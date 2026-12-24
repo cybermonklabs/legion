@@ -40,7 +40,7 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		issue := pair.issue(t, "RPA", parityBeforeMergeCheck)
 		learned := pair.clock.now().Add(-time.Hour)
 		pair.each(func(stack *parityStack) {
-			storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+			storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, parityRepo, 4242)
 		})
 		pair.record(t, issue, "k1", headCommit)
 		pair.each(func(stack *parityStack) {
@@ -93,13 +93,13 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 		if answer := checkOf(t, read.writer, "k1").PassStands.Answer; answer != model.PassStandsYes {
 			t.Errorf("the writer's k1 pass_stands answer = %q, want %q", answer, model.PassStandsYes)
 		}
-		var readVia *string
+		var readVia, headRepo *string
 		if err := pair.writer.rig.database.Pool.QueryRow(context.Background(),
-			`select read_via from pull_request_heads where repo = $1 and number = 22415`, parityParentRepo).Scan(&readVia); err != nil {
+			`select read_via, head_repo from pull_request_heads where repo = $1 and number = 22415`, parityParentRepo).Scan(&readVia, &headRepo); err != nil {
 			t.Fatalf("read the writer's row of %s#22415: %v", parityParentRepo, err)
 		}
-		if readVia == nil || *readVia != parityRepo {
-			t.Fatalf("the writer stored %s#22415 read via %v, want %s: its head is the fork's", parityParentRepo, readVia, parityRepo)
+		if readVia != nil || headRepo == nil || *headRepo != parityRepo {
+			t.Fatalf("the writer stored %s#22415 read via %v, head %v; want no read_via and head %s: the parent is installed, its head is the fork's", parityParentRepo, readVia, headRepo, parityRepo)
 		}
 		read.calls(t, parityPulls, 1)
 	})
@@ -182,7 +182,7 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands(t *testi
 	learned := pair.clock.now().Add(-time.Hour)
 	atParent := fmt.Sprintf("pull request 22415 at %.7s of %s", headCommit, parityParentRepo)
 	pair.each(func(stack *parityStack) {
-		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, "", 0)
 	})
 	pair.record(t, issue, "k1", headCommit)
 
@@ -227,7 +227,7 @@ func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t 
 	learned := pair.clock.now().Add(-time.Hour)
 	const movedHead = "5151515151515151515151515151515151515151"
 	pair.each(func(stack *parityStack) {
-		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned)
+		storeParityParentHead(t, stack.rig.database, 22415, headCommit, issue, learned, "", 0)
 	})
 	pair.record(t, issue, "k1", headCommit)
 	pair.each(func(stack *parityStack) {

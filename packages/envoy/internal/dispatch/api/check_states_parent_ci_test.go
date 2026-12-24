@@ -1,9 +1,10 @@
-// A parent's pull request is keyed under the parent and read via the fork its head commit is of.
+// A parent's pull request is keyed under the parent, and its head commit is the fork's (head_repo).
 // GitHub runs a fork pull request's pull_request workflows in the parent, so the parent's CI record
 // holds them. These tests read such a head through the results route and the check states settler.
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -11,21 +12,32 @@ import (
 const parentCIFork, parentCIParent = "acme/widgets", "acme-upstream/widgets"
 
 // parentCIRig is an issue of ciJobRepository, neither the fork nor the parent, that links the
-// parent's pull request #70: a row keyed under the parent, read via the fork, at H1.
+// parent's pull request #70: a row keyed under the parent whose head repository is the fork, at H1,
+// as a writer of this build stores it for a parent the App is installed on.
 func parentCIRig(t *testing.T, verification string) (*checkStatesRig, http.Handler) {
+	t.Helper()
+	return parentCIRigShaped(t, verification, false)
+}
+
+// parentCIRigShaped is parentCIRig, with read_via the fork too where readVia: a parent the App is
+// not installed on.
+func parentCIRigShaped(t *testing.T, verification string, readVia bool) (*checkStatesRig, http.Handler) {
 	t.Helper()
 	rig := newCheckStatesRig(t, verification)
 	route := newRouteServer(t, rig)
 	rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 		rig.issue, "https://github.com/"+parentCIParent+"/pull/70")
 	writeHead(t, rig.database, parentCIParent, 70, eachHeadH1, "open", "")
-	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, parentCIFork, parentCIParent)
+	rig.exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, parentCIFork, parentCIParent)
+	if readVia {
+		rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, parentCIFork, parentCIParent)
+	}
 	return rig, route
 }
 
 // wantAtParentHead holds the results route's subject of check at the parent's pull request's head
-// (its basis names the parent) and the state the settler publishes there (under the fork, the
-// repository of the commit) to want. A miss in the route still reads the settler's state, so one
+// (its basis names the parent) and the state the settler publishes there (under the parent, the
+// pull request's repository) to want. A miss in the route still reads the settler's state, so one
 // run names both readers.
 func wantAtParentHead(t *testing.T, what string, rig *checkStatesRig, route http.Handler, check string, want stateAt) {
 	t.Helper()
@@ -36,7 +48,7 @@ func wantAtParentHead(t *testing.T, what string, rig *checkStatesRig, route http
 	case !subject.same(want):
 		t.Errorf("%s: the results route answers %s at %s@%.7s %s, want %s", what, check, parentCIParent, eachHeadH1, subject, want)
 	}
-	wantPublished(t, what, rig, check, parentCIFork, eachHeadH1, want)
+	wantPublished(t, what, rig, check, parentCIParent, eachHeadH1, want)
 }
 
 var (
@@ -61,19 +73,21 @@ func TestAParentPullRequestsHeadReadsTheParentsCIRecordWhereItHoldsAny(t *testin
 		{"the parent's record holds a failure, the fork's a success", "failure", "success", parentCIFail},
 		{"no record of the parent, the fork's holds a success", "", "success", parentCIPass},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig, route := parentCIRig(t, checkStatesWithCI)
-			if tc.parent != "" {
-				rig.ci.webhook(parentCIParent, eachHeadH1, checkStatesJob, 901, "completed", tc.parent, ciRunCompletedAt)
-			}
-			if tc.fork != "" {
-				rig.ci.webhook(parentCIFork, eachHeadH1, checkStatesJob, 902, "completed", tc.fork, ciRunCompletedAt)
-			}
-			rig.owe(t, rig.issue)
-			settleOwed(t, rig)
-			wantAtParentHead(t, tc.name, rig, route, "k3", tc.want)
-		})
+		for _, readVia := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, read_via %v", tc.name, readVia), func(t *testing.T) {
+				t.Parallel()
+				rig, route := parentCIRigShaped(t, checkStatesWithCI, readVia)
+				if tc.parent != "" {
+					rig.ci.webhook(parentCIParent, eachHeadH1, checkStatesJob, 901, "completed", tc.parent, ciRunCompletedAt)
+				}
+				if tc.fork != "" {
+					rig.ci.webhook(parentCIFork, eachHeadH1, checkStatesJob, 902, "completed", tc.fork, ciRunCompletedAt)
+				}
+				rig.owe(t, rig.issue)
+				settleOwed(t, rig)
+				wantAtParentHead(t, tc.name, rig, route, "k3", tc.want)
+			})
+		}
 	}
 }
 

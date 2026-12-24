@@ -234,24 +234,35 @@ func TestTheSettlerPlacesAResultByTheBasesInItsChecksScopeAlone(t *testing.T) {
 	}
 }
 
-func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *testing.T) {
+// The fork's #70 and the parent's #70 at one commit are two subjects, each published under its own
+// pull request's repository: the fork's own head on its part branch takes p, and the parent's,
+// whose head is the fork's (in_repo false), takes w, the check no branch rule keeps off it.
+func TestTheSettlerPublishesTheChecksOfParentAndForkPullRequestsOfOneCommitUnderEachRepository(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
 	rig := newCheckStatesRig(t, settlerApplicabilityChecks)
 	writeSettlerBranchHead(t, rig, ciJobRepository, 70, settlerPartBranch, "", formerA, formerSecond(0))
 	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", formerA, formerSecond(10))
-	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+	rig.exec(t, `update pull_request_heads set read_via = $1, head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, ciJobRepository, parent)
 
 	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(heads) != 2 || heads[0].RowRepo() != parent || heads[1].RowRepo() != ciJobRepository ||
-		heads[0].ApplicabilityBranch() != settlerWholeBranch || heads[1].ApplicabilityBranch() != settlerPartBranch {
-		t.Fatalf("attributed heads = %+v, want the newer parent row followed by the fork row, with different branches", heads)
+	if len(heads) != 2 || heads[0].Repo != parent || heads[0].HeadRepo != ciJobRepository || heads[1].Repo != ciJobRepository ||
+		heads[0].ApplicabilityBranch() != "" || heads[1].ApplicabilityBranch() != settlerPartBranch {
+		t.Fatalf("attributed heads = %+v, want the newer parent row (its head the fork's, no branch of its own) followed by the fork row", heads)
 	}
 	settleOwed(t, rig)
-	requireSettlerCheckSet(t, rig, formerA, "p", "w")
+	requireSettlerCheckSet(t, rig, formerA, "p")
+	var parentChecks []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select checks from check_state_sets
+		where issue_key = $1 and repo = $2 and head_sha = $3`, rig.issue, parent, formerA).Scan(&parentChecks); err != nil {
+		t.Fatalf("read checks at the parent's key: %v", err)
+	}
+	if !slices.Equal(parentChecks, []string{"w"}) {
+		t.Fatalf("checks at (%s, %.7s) = %v, want [w]", parent, formerA, parentChecks)
+	}
 }
 
 func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
