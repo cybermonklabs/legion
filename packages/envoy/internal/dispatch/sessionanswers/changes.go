@@ -370,11 +370,14 @@ func renderStatement(commandOutcomes bool) string {
 // words alone (itemRows), and each touched comment or message with a delivery intent to the
 // session that its own write committed (ownWrite), whatever its attempt's state, since while that
 // attempt was pending the intent listed it and once the attempt failed it no longer does - but no
-// command a person sent to the session itself, which no intent lists (noDirectCommand). A Retry's
-// or an adoption's intent listed no item (pendingIntents). Answers and declines are a person's
-// already (a row of a person's words); a comment or a message is read by its id through
-// comments_id_text or messages_id_text for its author. A reached item the caller may read, but the
-// list does not render, is one it no longer holds.
+// command a person sent to the session itself, which no intent lists (noDirectCommand). Each
+// touched message of which the session holds an attempt, in any state, is reached too, read by
+// message_deliveries' primary key: a command is listed once an attempt of it is taken, and once the
+// session fails that attempt no other source names it. A Retry's or an adoption's intent listed no
+// item (pendingIntents). Answers and declines are a person's already (a row of a person's words); a
+// comment or a message is read by its id through comments_id_text or messages_id_text for its
+// author. A reached item the caller may read, but the list does not render, is one it no longer
+// holds.
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
 	select x.kind, x.id
@@ -404,6 +407,9 @@ func reachStatement(commandOutcomes bool) string {
 		select i.post_id::text from delivery_intents i
 		where i.target = 'session:' || $1 and i.post_kind in ('` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
 		  and i.post_id = any($7::uuid[]) and i.created_at >= $2 - interval '1 hour'` + ownWrite + noDirectCommand + `
+		union all
+		select md.message_id::text from message_deliveries md
+		where md.message_id = any($7::uuid[]) and md.session_id = $1 and md.created_at >= $2 - interval '1 hour'
 	) x join messages m on m.id::text = x.id
 	left join issues i on i.key = m.issue_key
 	where m.author->>'kind' = 'user' and ` + readableMessage("$8", false)

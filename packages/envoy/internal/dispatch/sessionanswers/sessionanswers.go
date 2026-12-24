@@ -132,10 +132,10 @@ const messageAttempt = `select message_attempt.state from message_deliveries mes
 			where message_attempt.message_id = i.post_id and message_attempt.attempt = i.attempt`
 
 // noDirectCommand holds the message arm's pending intents i to those of no command a person sent
-// to the session itself (itemRows' cmd): such a command is listed only once an attempt of it is
-// taken or accepted, with its outcome (itemRows' accepted and taken arms), and before then its
-// pending intent is no source of the list. At a cut, messages is the message's shadow. The offset
-// keeps the test a lookup of each intent's message by messages_pkey.
+// to the session itself (itemRows' cmd): such a command is listed only once the session takes an
+// attempt of it, with the outcome of its accepted attempt (itemRows' accepted and taken arms), and
+// before then its pending intent is no source of the list. At a cut, messages is the message's
+// shadow. The offset keeps the test a lookup of each intent's message by messages_pkey.
 var noDirectCommand = `
 		  and not exists (
 			select from messages direct_command
