@@ -5,7 +5,8 @@ body: |-
   written before the launch, names another role or a release. Before, that older record won: the
   pod's session claimed the other role softly, or nothing, and the launch's role stayed
   unclaimed. A tree branch whose newest record is such a release no longer ends the launch role's
-  notice subscriptions either. A claim of another role that the session the launch named makes in
+  notice subscriptions either, whichever spelling of the role the session holds. A claim of
+  another role that the session the launch named makes in
   the pod (`envoy_role_set`) now records the launch's role as `launch_role`, so a restart, or a
   relaunch of the same session under the same role, keeps the role it moved to. A fork launched
   into the role does not inherit its parent's such move, and a record another process wrote on

@@ -5378,21 +5378,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       record.session_id === id &&
       record.launch_role !== undefined &&
       listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
-    return movedUnderLaunch ? undefined : sessionRole;
+    if (movedUnderLaunch) return undefined;
+    const held = registrationState.heldRole();
+    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
+      ? held
+      : sessionRole;
   };
 
   const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
     const record = transcriptRoleRecord(branch);
     if (record === undefined) return undefined;
-    const launch = launchRoleOver(id, record);
-    if (launch !== undefined) return launch;
-    return mayActOnRoleRecord(
+    const mayAct = mayActOnRoleRecord(
       record.client_instance_id,
       registrationState.clientInstanceID,
       registrationState.heldRole() !== undefined
-    )
-      ? record.role
-      : undefined;
+    );
+    if (!mayAct) return undefined;
+    return launchRoleOver(id, record) ?? record.role;
   };
 
   const ROLE_READ_FAILED = Symbol("the role read failed");
@@ -5408,11 +5410,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? undefined
         : role;
     const record = transcriptRoleRecord(branch);
-    const launch = launchRoleOver(id, record);
-    if (launch !== undefined) return launch;
     const recorded = recordedRole(id, branch);
     if (recorded === null) return undefined;
-    if (recorded !== undefined) return want(recorded);
+    if (recorded !== undefined) {
+      return launchRoleOver(id, record) === recorded ? recorded : want(recorded);
+    }
     const held = registrationState.heldRole();
     const holdID = registrationState.holdSessionID();
     const lineage = continuedBy(id);

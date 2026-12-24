@@ -14031,6 +14031,50 @@ describe("envoy OMP extension", () => {
     expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
   });
 
+  test("another process's record of another role, with no launch_role, leaves this process's own move standing", async () => {
+    const session = "ses_pod_shared_legacy";
+    const listener = sessionPodListener();
+    const pod = await bootSessionPod("session-role-shared-legacy", session, listener, {
+      role: "fan-cloud",
+      session,
+    });
+    const roleTool = pod.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    pod.fixture.pi.appendEntry("envoy-role-claim", {
+      role: "release-captain",
+      session_id: session,
+      client_instance_id: "a".repeat(32),
+    });
+    await pod.heartbeat();
+    const released = [...listener.released];
+    await pod.shutdown();
+    expect({ claims: listener.claims(session), released }).toEqual({
+      claims: [roleClaimBody(session, "fan-cloud"), roleClaimBody(session, "librarian")],
+      released: [`fan-cloud@${session}`],
+    });
+  });
+
+  test("a tree branch whose newest record is a release keeps the notices of the launch role held in its other spelling", async () => {
+    const session = "ses_pod_tree_alias";
+    const role = "fan-cloud";
+    const notice = "notifications.slack.*.C4267.mention";
+    process.env.ENVOY_SESSION_ROLE = `_.${role}`;
+    process.env.ENVOY_SESSION_ROLE_SESSION = session;
+    const h = await gatedRoleFixture("session-role-tree-alias", session, {
+      claimAtStart: false,
+      transcriptRole: role,
+    });
+    expect(h.claimSessions).toEqual([`${role}@${session}`]);
+    await subscribeLegionNotice(session, notice, h.context, role);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+    h.manager.branch = () => [
+      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
+    ];
+    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+  });
+
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
     const { lines, stop } = sessionRoleLines();
     try {
