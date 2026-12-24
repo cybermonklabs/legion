@@ -814,6 +814,19 @@
       "head_worker_image": true
     },
     {
+      "script": "own-worktree-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "OWN_WORKTREE_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "An amd64 Linux runner with Docker, Go, a C compiler, Python 3, kubectl, curl, jq and zstd runs this proof with no secrets. It creates a kind cluster with Agent Sandbox and gVisor, and exercises only the worker image of the dispatched head.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "gateway-class-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

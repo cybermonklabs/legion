@@ -1,0 +1,762 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle/credential"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+const ownPodDir = "/legion/.own-worktree"
+const ownTraceFile = "/legion/.own-worktree-trace.jsonl"
+const ownArchitect = "00000000-0000-4000-8000-000000000051"
+
+var ownRepo = ghrepo.MustParse("fixture/app")
+var ownOtherRepo = ghrepo.MustParse("fixture/other")
+
+type ownProof struct {
+	t                *testing.T
+	ctx              context.Context
+	root, work, out  string
+	kubeconfig, kube string
+	client           *kubernetes.Clientset
+	rt               *sandbox.Runtime
+	stream           *stream.Listener
+	dispatch         *scratchDispatch
+	db               *pgx.Conn
+	bus              *nats.Conn
+	author           func(*http.Request)
+	facts            *dispatch.HTTPClient
+	origin           *upgradeOrigin
+	main, unrelated  string
+	mu               sync.Mutex
+	boots            map[string]ownBoot
+	wire             []ownFrame
+}
+
+type ownBoot struct {
+	token      claim.Token
+	generation uint64
+}
+
+type ownFrame struct {
+	Type       string `json:"type"`
+	ID         string `json:"id,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	OK         bool   `json:"ok"`
+	Pod        string `json:"pod"`
+	Role       string `json:"role"`
+	Error      string `json:"error,omitempty"`
+}
+
+type ownAttach struct {
+	Wire []ownFrame `json:"wire"`
+	Git  string     `json:"git"`
+}
+
+type ownObservation struct {
+	Pod    string `json:"pod"`
+	Cwd    string `json:"cwd"`
+	Head   string `json:"head"`
+	Branch string `json:"branch"`
+	File   string `json:"file"`
+	Alive  bool   `json:"alive"`
+}
+
+func TestOwnWorktreeInKindLive(t *testing.T) {
+	for _, name := range []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_WORK", "LEGION_E2E_CHECKOUT_ROOT", "OWN_WORKTREE_KIND_EVIDENCE_DIR"} {
+		if os.Getenv(name) == "" {
+			t.Fatalf("UNKNOWN: %s is unset; use own-worktree-kind.sh", name)
+		}
+	}
+	r := &ownProof{t: t, ctx: t.Context(), root: os.Getenv("LEGION_E2E_CHECKOUT_ROOT"), work: os.Getenv("LEGION_E2E_WORK"),
+		out: os.Getenv("OWN_WORKTREE_KIND_EVIDENCE_DIR"), kubeconfig: os.Getenv("LEGION_E2E_KUBECONFIG"), kube: os.Getenv("LEGION_E2E_KUBE_CONTEXT"), boots: map[string]ownBoot{}}
+	if !strings.HasPrefix(r.kube, "kind-legion-own-worktree-") {
+		t.Fatal("UNKNOWN: this proof requires its own kind context")
+	}
+	r.start()
+	for _, arm := range []string{"force-tester-copy", "wait-for-implementer", "wait-for-background", "reset-file", "switch-branch", "ignore-copy-key", "ignore-pod-key", "launcher-checkout", "sandbox-status", "workspace"} {
+		t.Run(arm, func(t *testing.T) {
+			parent := r.t
+			r.t = t
+			defer func() { r.t = parent }()
+			r.workspace(arm)
+		})
+	}
+	r.mismatch()
+	r.drift()
+}
+
+func (r *ownProof) start() {
+	t := r.t
+	host := os.Getenv("LEGION_E2E_STREAM_HOST")
+	r.origin = serveUpgradeOrigin(t, t.TempDir(), r.out, host, host, ownRepo)
+	seed := filepath.Join(filepath.Dir(r.origin.root), "origin-seed")
+	writeProofFile(t, filepath.Join(seed, "README.md"), "pristine\n")
+	writeProofFile(t, filepath.Join(seed, "clean.txt"), "untouched\n")
+	r.origin.must(seed, "add", "README.md", "clean.txt")
+	r.origin.must(seed, "commit", "-m", "Files for the workspace proof")
+	r.origin.must(seed, "push", r.origin.bare, "main")
+	r.main = r.origin.head("main")
+	r.origin.must(seed, "checkout", "--orphan", "unrelated")
+	writeProofFile(t, filepath.Join(seed, "README.md"), "elsewhere\n")
+	r.origin.must(seed, "add", "README.md")
+	r.origin.must(seed, "commit", "-m", "Commit outside the named ref")
+	r.origin.must(seed, "push", r.origin.bare, "unrelated")
+	r.unrelated = r.origin.head("unrelated")
+	other := filepath.Join(r.origin.root, ownOtherRepo.String())
+	r.origin.must("", "clone", "--bare", r.origin.bare, other)
+
+	t.Setenv(rigNATSBinEnv, filepath.Join(r.work, "nats-server"))
+	natsURL := (&roleProfileRun{t: t, bind: "127.0.0.1", host: "127.0.0.1", evidence: r.out, work: r.work}).startNATS()
+	var err error
+	r.bus, err = nats.Connect(natsURL)
+	r.must(err)
+	t.Cleanup(r.bus.Close)
+	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: r.root, binary: filepath.Join(r.work, "dispatch"), natsURL: natsURL,
+		log: evidenceFile(t, filepath.Join(r.out, "dispatch.log")), env: []string{"DISPATCH_WEB_DIST=" + t.TempDir()}})
+	dispatchCall(t, r.dispatch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "Kind workspace proof"}, nil)
+	r.db, err = pgx.Connect(r.ctx, r.dispatch.database)
+	r.must(err)
+	t.Cleanup(func() { _ = r.db.Close(context.Background()) })
+	credentials := rankCredentials{t: t}
+	_, r.author = credentials.mint(ciphertest.Introspection{Session: ownArchitect, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{"LEGION"}})
+	r.facts = dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), credential.Transport(r.credential("legion-daemon:LEGION", "legion-status")))
+	resolver := handle.New(r.dispatch.base, r.credential("legion-runtime:LEGION", "legion-runtime"))
+
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	configPath := writeBurstableLiveConfig(t, filepath.Join(r.work, "legion"), "LEGION", host, os.Getenv("LEGION_E2E_IMAGE"), r.kubeconfig, r.kube,
+		"    resources:\n      issue: {cpu: 2, cpu_request: 100m, memory: 3Gi, memory_request: 384Mi, ephemeral_storage: 4Gi, ephemeral_storage_request: 256Mi}\n")
+	cfg, err := config.LoadForValidation(configPath, nil)
+	r.must(err)
+	rc, err := kubeClient(*cfg.Runtime.Kubernetes)
+	r.must(err)
+	r.client, err = kubernetes.NewForConfig(rc)
+	r.must(err)
+	r.must(sandbox.CheckInstalled(r.ctx, rc, agentSandbox))
+	putLiveProvidersSecret(r.ctx, t, cfg, log)
+	worker, err := os.ReadFile(filepath.Join(r.root, "scripts/e2e/lib/own-worktree-worker.sh"))
+	r.must(err)
+	hook, err := os.ReadFile(filepath.Join(r.work, "git-hook"))
+	r.must(err)
+	_, err = r.client.CoreV1().ConfigMaps("legion").Create(r.ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "own-worktree-fixture", Namespace: "legion"},
+		BinaryData: map[string][]byte{"worker": worker, "git": hook},
+	}, metav1.CreateOptions{})
+	r.must(err)
+	cfg.Runtime.Kubernetes.Pod.Volumes = append(cfg.Runtime.Kubernetes.Pod.Volumes, corev1.Volume{Name: "own-worktree-fixture", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "own-worktree-fixture"}, DefaultMode: new(int32(0555)),
+	}}})
+	cfg.Runtime.Kubernetes.Pod.VolumeMounts = append(cfg.Runtime.Kubernetes.Pod.VolumeMounts,
+		corev1.VolumeMount{Name: "own-worktree-fixture", MountPath: "/etc/own-worktree-worker", SubPath: "worker", ReadOnly: true},
+		corev1.VolumeMount{Name: "own-worktree-fixture", MountPath: "/usr/local/bin/git", SubPath: "git", ReadOnly: true})
+	r.stream, err = stream.Listen(r.ctx, "tcp://"+host+":0", func(presented string) (claim.Token, uint64, bool, bool, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		boot, ok := r.boots[presented]
+		return boot.token, boot.generation, false, ok, nil
+	}, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log})
+	r.must(err)
+	go func() {
+		for range r.stream.Events() {
+		}
+	}()
+	front := r.traceListener(host, strings.TrimPrefix(r.stream.Addr(), "tcp://"))
+	composer, err := prompts.New(filepath.Join(r.work, "prompt"))
+	r.must(err)
+	ca, err := os.ReadFile(r.origin.caFile)
+	r.must(err)
+	r.rt, _, err = burstableLiveRuntime(r.ctx, cfg, rc, r.stream, serveLiveLeakCheck(t), log, ownRepo, func(o *sandbox.Options) {
+		o.StreamURL = front
+		o.Agent = []string{"/bin/sh", "/etc/own-worktree-worker"}
+		o.GitBaseURL, o.GitCA = r.origin.base, ca
+		o.CacheRepositories = nil
+		o.SessionWork = handle.SessionWork{Resolver: resolver, Prompts: composer}
+	})
+	r.must(err)
+}
+
+func (r *ownProof) credential(session, scope string) string {
+	c := rankCredentials{t: r.t}
+	token, key, _ := c.mintWithKey(ciphertest.Introspection{Session: session, Scope: scope, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{"LEGION"}})
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	r.must(err)
+	path := filepath.Join(r.t.TempDir(), "credential")
+	wire, err := json.Marshal(map[string]string{"access_token": token, "dpop_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))})
+	r.must(err)
+	r.must(os.WriteFile(path, wire, 0600))
+	return path
+}
+
+func (r *ownProof) must(err error) {
+	r.t.Helper()
+	if err != nil {
+		r.t.Fatalf("UNKNOWN: %v", err)
+	}
+}
+
+func (r *ownProof) save(name string, value any) {
+	r.t.Helper()
+	wire, err := json.MarshalIndent(value, "", "  ")
+	r.must(err)
+	r.must(os.WriteFile(filepath.Join(r.out, name+".json"), append(wire, '\n'), 0600))
+}
+
+func (r *ownProof) issue(arm string) string {
+	r.t.Helper()
+	var created struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(r.t, r.dispatch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": arm}, &created)
+	if created.Key == "" {
+		r.t.Fatal("UNKNOWN: Dispatch did not create the issue")
+	}
+	_, err := r.db.Exec(r.ctx, `update issues set mode='a2',status='in_progress' where key=$1`, created.Key)
+	r.must(err)
+	r.post(created.Key, "/claim", http.MethodPut, map[string]any{"actor": map[string]string{"kind": "session", "id": ownArchitect, "title": "Kind proof architect"}}, nil)
+	return created.Key
+}
+
+func (r *ownProof) post(issue, path, method string, body, into any) {
+	r.t.Helper()
+	status, answer := dispatchAnswerWith(r.t, r.dispatch.base, method, "/api/v2/issues/"+issue+path, body, r.author)
+	if status != http.StatusOK {
+		r.t.Fatalf("UNKNOWN: %s %s: HTTP %d: %s", method, path, status, answer)
+	}
+	if into != nil {
+		r.must(json.Unmarshal(answer, into))
+	}
+}
+
+func (r *ownProof) launchSpec(issue, task, worker string, role claim.Role, generation uint64, repo ghrepo.Repository, copyKey, podKey, commit string) runtime.SpawnSpec {
+	r.t.Helper()
+	var revision int64
+	r.must(r.db.QueryRow(r.ctx, `select last_seq from issues where key=$1`, issue).Scan(&revision))
+	checkout := engineevent.EngineCheckout{Repo: repo.String(), Ref: "refs/heads/main"}
+	if copyKey != "" {
+		checkout.CopyKey = &copyKey
+	}
+	if podKey != "" {
+		checkout.PodKey = &podKey
+	}
+	if commit != "" {
+		checkout.Commit = &commit
+	}
+	wire, err := json.Marshal(engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request", TaskID: task, Role: string(role),
+		WorkLabel: task, Brief: "Observe the working directory.", Checkout: checkout, Inputs: []string{}})
+	r.must(err)
+	var answer engineevent.EngineHTTPAnswer
+	r.post(issue, "/work-record/decisions", http.MethodPost, engineevent.EngineWorkDecisionRequest{RequestID: uuid.NewString(),
+		RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)), ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{},
+		Actions: []json.RawMessage{wire}}, &answer)
+	var result engineevent.EngineRequestWorkDecisionResult
+	r.must(json.Unmarshal(answer.Result, &result))
+	if len(result.Actions) != 1 || result.Actions[0].RuntimeHandle == nil || result.Actions[0].RequestID == nil {
+		r.t.Fatalf("UNKNOWN: Dispatch did not return one launch: %+v", answer)
+	}
+	start := runtime.SessionStart{Issue: issue, Mode: "a2", RunEpoch: 1, ModeEpoch: 1, Role: string(role),
+		RuntimeHandle: *result.Actions[0].RuntimeHandle, RequestID: *result.Actions[0].RequestID, AttemptID: uuid.NewString(), SessionID: uuid.NewString()}
+	token, err := claim.NewToken("legion", issue, role)
+	r.must(err)
+	boot := uuid.NewString()
+	r.mu.Lock()
+	r.boots[boot] = ownBoot{token, generation}
+	r.mu.Unlock()
+	spec := liveRootSpec("legion", issue, token, boot, "", ownRepo, "main")
+	spec.Role, spec.Generation, spec.Session = role, generation, start
+	spec.Env = map[string]string{"OWN_WORKTREE_WORKER": worker, runtime.GitBaseURLVariable: r.origin.base, "GIT_TRACE2_EVENT": ownTraceFile}
+	return spec
+}
+
+func (r *ownProof) spawn(spec runtime.SpawnSpec) *corev1.Pod {
+	r.t.Helper()
+	loc, err := r.rt.Spawn(r.ctx, spec)
+	r.must(err)
+	if loc.Sandbox == nil {
+		r.t.Fatal("UNKNOWN: spawn gave no pod locator")
+	}
+	pods, err := r.client.CoreV1().Pods("legion").List(r.ctx, metav1.ListOptions{})
+	r.must(err)
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if string(p.UID) == loc.Sandbox.PodUID {
+			if liveString(p.Spec.RuntimeClassName) != "gvisor" {
+				r.t.Fatal("UNKNOWN: worker did not run under gVisor")
+			}
+			return p
+		}
+	}
+	r.t.Fatalf("UNKNOWN: no pod has launcher UID %s", loc.Sandbox.PodUID)
+	return nil
+}
+
+func (r *ownProof) release(issue string) {
+	r.t.Helper()
+	ok, err := r.rt.ReleaseIssue(r.ctx, issue, issue, func(context.Context) (bool, error) { return true, nil }, nil)
+	r.must(err)
+	if !ok {
+		r.t.Fatalf("UNKNOWN: %s was not released", issue)
+	}
+}
+
+func (r *ownProof) podTry(pod *corev1.Pod, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+	defer cancel()
+	argv := append([]string{"--kubeconfig", r.kubeconfig, "--context", r.kube, "-n", pod.Namespace, "exec", pod.Name, "-c", "roles", "--"}, args...)
+	out, err := exec.CommandContext(ctx, "kubectl", argv...).Output()
+	if exit, ok := err.(*exec.ExitError); ok {
+		err = fmt.Errorf("%v: %s", err, exit.Stderr)
+	}
+	return string(out), err
+}
+
+func (r *ownProof) podExec(pod *corev1.Pod, args ...string) string {
+	r.t.Helper()
+	out, err := r.podTry(pod, args...)
+	if err != nil {
+		r.t.Fatalf("UNKNOWN: exec %s %q: %v", pod.Name, args, err)
+	}
+	return out
+}
+
+func (r *ownProof) snapshot(pod *corev1.Pod, name string) ownObservation {
+	r.t.Helper()
+	var out string
+	testwait.WithinPolling(r.t, 30*time.Second, 200*time.Millisecond, name+"'s actual working directory", func() bool {
+		var err error
+		out, err = r.podTry(pod, "cat", ownPodDir+"/"+name+".snapshot")
+		return err == nil
+	})
+	fields := strings.Split(strings.TrimSuffix(out, "\n"), "\t")
+	if len(fields) != 5 || fields[0] != string(pod.UID) {
+		r.t.Fatalf("UNKNOWN: %s snapshot %q is not from pod %s", name, out, pod.UID)
+	}
+	return ownObservation{Pod: fields[0], Cwd: fields[1], Head: fields[2], Branch: fields[3], File: fields[4]}
+}
+
+func (r *ownProof) state(pod *corev1.Pod, o ownObservation) ownObservation {
+	r.t.Helper()
+	out := r.podExec(pod, "sh", "-eu", "-c", `cd "$1"; /usr/bin/git rev-parse HEAD; /usr/bin/git symbolic-ref -q HEAD || echo detached; cat README.md`, "snapshot", o.Cwd)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 3 {
+		r.t.Fatalf("UNKNOWN: invalid working-copy snapshot %q", out)
+	}
+	o.Head, o.Branch, o.File = lines[0], lines[1], lines[2]
+	return o
+}
+
+func (r *ownProof) ticks(pod *corev1.Pod, name string) int {
+	r.t.Helper()
+	out := r.podExec(pod, "cat", ownPodDir+"/"+name+".ticks")
+	return strings.Count(out, "\n")
+}
+
+func (r *ownProof) waitTick(pod *corev1.Pod, name string, after int) int {
+	r.t.Helper()
+	var count int
+	testwait.WithinPolling(r.t, 30*time.Second, 200*time.Millisecond, name+" to write again", func() bool {
+		out, err := r.podTry(pod, "cat", ownPodDir+"/"+name+".ticks")
+		count = strings.Count(out, "\n")
+		return err == nil && count > after
+	})
+	return count
+}
+
+func (r *ownProof) mark(pod *corev1.Pod, name, ack string) {
+	r.podExec(pod, "touch", ownPodDir+"/"+name)
+	if ack == "" {
+		return
+	}
+	testwait.WithinPolling(r.t, 30*time.Second, 200*time.Millisecond, ack, func() bool {
+		_, err := r.podTry(pod, "test", "-f", ownPodDir+"/"+ack)
+		return err == nil
+	})
+}
+
+func (r *ownProof) provision(pod *corev1.Pod) ([]string, int) {
+	r.t.Helper()
+	argv := liveContainer(r.t, &corev1.Pod{Spec: corev1.PodSpec{Containers: pod.Spec.InitContainers}}, "workspace-init").Command
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name == "workspace-init" && status.State.Terminated != nil {
+			if len(argv) > 0 {
+				return argv[1:], int(status.State.Terminated.ExitCode)
+			}
+		}
+	}
+	r.t.Fatal("UNKNOWN: pod has no workspace-init argv and exit status")
+	return nil, 0
+}
+
+func (r *ownProof) traceListener(host, target string) string {
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	r.must(err)
+	r.t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			peer, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go r.traceConnection(peer, target)
+		}
+	}()
+	return "tcp://" + ln.Addr().String()
+}
+
+func (r *ownProof) traceConnection(peer net.Conn, target string) {
+	defer peer.Close()
+	server, err := net.DialTimeout("tcp", target, 10*time.Second)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	read := bufio.NewReader(peer)
+	first, err := read.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var hello shimwire.LauncherHello
+	frame, err := shimwire.Decode(first)
+	if h, ok := frame.(shimwire.LauncherHello); err == nil && ok {
+		hello = h
+	}
+	if _, err := server.Write(first); err != nil {
+		return
+	}
+	forward := func(to net.Conn, from *bufio.Reader) {
+		defer to.Close()
+		for {
+			line, err := from.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			if hello.PodUID != "" {
+				r.traceFrame(hello, line)
+			}
+			if _, err := to.Write(line); err != nil {
+				return
+			}
+		}
+	}
+	go forward(server, read)
+	forward(peer, bufio.NewReader(server))
+}
+
+func (r *ownProof) traceFrame(hello shimwire.LauncherHello, line []byte) {
+	var wire ownFrame
+	if json.Unmarshal(line, &wire) != nil {
+		return
+	}
+	switch wire.Type {
+	case "launcher_start", "launcher_start_result", "workspace-work", "workspace-work-result", "read-unpushed", "read-unpushed-result":
+		wire.Pod, wire.Role = hello.PodUID, hello.Role
+		r.mu.Lock()
+		r.wire = append(r.wire, wire)
+		r.mu.Unlock()
+	}
+}
+
+func (r *ownProof) wireFrom(start int, pod string) []ownFrame {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(r.wire[start:]), func(w ownFrame) bool { return w.Pod != pod })
+}
+
+func (r *ownProof) wireOffset() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.wire)
+}
+
+func (r *ownProof) attach(pod *corev1.Pod, spec runtime.SpawnSpec, arm string) (*corev1.Pod, ownAttach) {
+	r.t.Helper()
+	before := r.podExec(pod, "sh", "-c", `if [ -e "$1" ]; then cat "$1"; fi`, "trace", ownTraceFile)
+	at := r.wireOffset()
+	if arm == "sandbox-status" {
+		_, err := r.rt.PodWorkspaceWork(r.ctx, spec.Issue, false, nil)
+		r.must(err)
+		r.podExec(pod, "sh", "-ceu", `cd "$1"; GIT_TRACE2_EVENT="$2" /usr/bin/git status --porcelain=v1`, "sandbox-status",
+			r.snapshot(pod, "writer").Cwd, ownTraceFile)
+	}
+	where := r.spawn(spec)
+	r.snapshot(where, spec.Env["OWN_WORKTREE_WORKER"])
+	after := r.podExec(pod, "cat", ownTraceFile)
+	cut, ok := strings.CutPrefix(after, before)
+	if !ok {
+		r.t.Fatal("UNKNOWN: Git trace lost its prefix during attach")
+	}
+	return where, ownAttach{Wire: r.wireFrom(at, string(pod.UID)), Git: cut}
+}
+
+func (r *ownProof) workspace(arm string) {
+	issue := r.issue(arm)
+	writerSpec := r.launchSpec(issue, "A", "writer", claim.RoleImplementer, 1, ownRepo, "", "", "")
+	pod := r.spawn(writerSpec)
+	defer r.release(issue)
+	provision, exit := r.provision(pod)
+	writer := r.snapshot(pod, "writer")
+	first := r.waitTick(pod, "foreground", 0)
+	writer.Alive = true
+	if arm == "wait-for-implementer" {
+		r.mark(pod, "stop-front", "foreground.stopped")
+		first = r.ticks(pod, "foreground")
+	}
+	if arm == "reset-file" {
+		r.podExec(pod, "/usr/bin/git", "-C", writer.Cwd, "checkout", "--", "README.md")
+	}
+	if arm == "switch-branch" {
+		r.podExec(pod, "/usr/bin/git", "-C", writer.Cwd, "update-ref", "refs/heads/proof-switched", writer.Head)
+		r.podExec(pod, "/usr/bin/git", "-C", writer.Cwd, "symbolic-ref", "HEAD", "refs/heads/proof-switched")
+	}
+	testerCopy := ""
+	if arm == "force-tester-copy" {
+		testerCopy = "forced"
+	}
+	testSpec := r.launchSpec(issue, "A", "tester", claim.RoleTester, 1, ownRepo, testerCopy, "", r.main)
+	if arm == "launcher-checkout" {
+		testSpec.Env["OWN_WORKTREE_LAUNCHER_CHECKOUT"] = "1"
+	}
+	testerPod, testTrace := r.attach(pod, testSpec, arm)
+	reviewerPod, reviewTrace := r.attach(pod, r.launchSpec(issue, "A", "reviewer", claim.RoleReviewer, 1, ownRepo, "", "", r.main), "")
+	tester, reviewer := r.snapshot(testerPod, "tester"), r.snapshot(reviewerPod, "reviewer")
+	joined := r.ticks(pod, "foreground")
+	testCount, reviewCount := r.ticks(testerPod, "tester"), r.ticks(reviewerPod, "reviewer")
+	r.waitTick(testerPod, "tester", testCount)
+	r.waitTick(reviewerPod, "reviewer", reviewCount)
+	tester.Alive, reviewer.Alive = true, true
+	last := r.ticks(pod, "foreground")
+	after := r.state(pod, writer)
+	after.Alive = last > joined
+
+	r.mark(pod, "start-background", "foreground.stopped")
+	bgFirst := r.waitTick(pod, "background", 0)
+	bgBefore := r.state(pod, writer)
+	bgBefore.Alive = true
+	if arm == "wait-for-background" {
+		r.mark(pod, "stop-background", "background.stopped")
+		bgFirst = r.ticks(pod, "background")
+	}
+	backgroundPod, bgTrace := r.attach(pod, r.launchSpec(issue, "A", "background-tester", claim.RoleTester, 2, ownRepo, "", "", r.main), "")
+	bgTester := r.snapshot(backgroundPod, "background-tester")
+	bgJoined := r.ticks(pod, "background")
+	r.waitTick(backgroundPod, "background-tester", r.waitTick(backgroundPod, "background-tester", 0))
+	bgTester.Alive = true
+	bgLast := r.ticks(pod, "background")
+	bgAfter := r.state(pod, writer)
+	bgAfter.Alive = bgLast > bgJoined
+
+	copyKey, podKey := "B", "D"
+	if arm == "ignore-copy-key" {
+		copyKey = ""
+	}
+	if arm == "ignore-pod-key" {
+		podKey = ""
+	}
+	bpod := r.spawn(r.launchSpec(issue, "B", "b", claim.RoleTester, 3, ownRepo, copyKey, "", r.main))
+	b := r.snapshot(bpod, "b")
+	r.waitTick(bpod, "b", 0)
+	b.Alive = true
+	dpod := r.spawn(r.launchSpec(issue, "D", "d", claim.RoleReviewer, 2, ownRepo, "", podKey, r.main))
+	d := r.snapshot(dpod, "d")
+	if dpod.UID != pod.UID {
+		defer r.deleteKeyed(dpod)
+	}
+	r.waitTick(dpod, "d", 0)
+	d.Alive = true
+	r.save(arm, map[string]any{"before": writer, "after": after, "tester": tester, "reviewer": reviewer, "b": b, "d": d,
+		"ticks_before": first, "ticks_joined": joined, "ticks_after": last,
+		"background": map[string]any{"before": bgBefore, "after": bgAfter, "tester": bgTester, "ticks_before": bgFirst, "ticks_joined": bgJoined, "ticks_after": bgLast},
+		"attaches":   []ownAttach{testTrace, reviewTrace, bgTrace}, "provision": provision, "provision_request": writerSpec.Session.RequestID, "provision_exit": exit})
+	r.save(arm+"-pods", []*corev1.Pod{pod, bpod, dpod})
+}
+
+func (r *ownProof) drift() {
+	issue := r.issue("repository-drift")
+	old := r.spawn(r.launchSpec(issue, "A", "old", claim.RoleImplementer, 1, ownOtherRepo, "", "", ""))
+	defer r.release(issue)
+	before := r.snapshot(old, "old")
+	r.waitTick(old, "old", 0)
+	oldOrigin := r.podExec(old, "/usr/bin/git", "-C", before.Cwd, "remote", "get-url", "origin")
+	newPod := r.spawn(r.launchSpec(issue, "B", "replacement", claim.RoleTester, 1, ownRepo, "", "", r.main))
+	after := r.snapshot(newPod, "replacement")
+	newOrigin := r.podExec(newPod, "/usr/bin/git", "-C", after.Cwd, "remote", "get-url", "origin")
+	current, err := r.client.CoreV1().Pods("legion").Get(r.ctx, old.Name, metav1.GetOptions{})
+	gone := apierrors.IsNotFound(err)
+	if err == nil {
+		gone = current.UID != old.UID
+	} else if !gone {
+		r.must(err)
+	}
+	_, exit := r.provision(newPod)
+	r.save("repository-drift", map[string]any{"old_pod": old.UID, "new_pod": newPod.UID, "old_live": true, "old_gone": gone,
+		"old_origin": strings.TrimSpace(oldOrigin), "old_repo": ownOtherRepo.String(), "new_origin": strings.TrimSpace(newOrigin),
+		"requested_repo": ownRepo.String(), "worker_pod": after.Pod, "provision_exit": exit})
+	r.save("drift-pods", []*corev1.Pod{old, newPod})
+}
+
+func (r *ownProof) deleteKeyed(pod *corev1.Pod) {
+	r.t.Helper()
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "Sandbox" {
+		r.t.Error("UNKNOWN: keyed pod has no Sandbox owner")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kube,
+		"-n", pod.Namespace, "delete", "sandbox", owner.Name, "--wait=true", "--timeout=110s").CombinedOutput()
+	if err != nil {
+		r.t.Errorf("UNKNOWN: delete keyed Sandbox %s: %v: %s", owner.Name, err, out)
+	}
+}
+
+type ownEngineSpecs struct{ spec runtime.SpawnSpec }
+
+func (s ownEngineSpecs) EngineSpawnSpec(_ context.Context, _ supervise.Claim, start runtime.SessionStart) (runtime.SpawnSpec, error) {
+	s.spec.Session = start
+	return s.spec, nil
+}
+
+type ownSupervisedRuntime struct {
+	*sandbox.Runtime
+	proof *ownProof
+}
+
+func (r ownSupervisedRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	r.proof.mu.Lock()
+	r.proof.boots[spec.BootToken] = ownBoot{spec.Claim, spec.Generation}
+	r.proof.mu.Unlock()
+	return r.Runtime.Spawn(ctx, spec)
+}
+
+func (r *ownProof) mismatch() {
+	issue := r.issue("reused-pod-mismatch")
+	pod := r.spawn(r.launchSpec(issue, "A", "present", claim.RoleImplementer, 1, ownRepo, "", "", ""))
+	defer r.release(issue)
+	cwd := r.snapshot(pod, "present").Cwd
+	r.waitTick(pod, "present", 0)
+	clone := "/legion/repos/github.com/" + ownRepo.String()
+	r.podExec(pod, "test", "-s", clone+"/.git/legion-origin-ca.pem")
+	spec := r.launchSpec(issue, "B", "bad", claim.RoleTester, 1, ownRepo, "", "", r.unrelated)
+	bad := spec.Session
+	r.podExec(pod, "/usr/bin/git", "-C", clone, "-c", "http.sslCAInfo="+clone+"/.git/legion-origin-ca.pem", "fetch", "--no-tags", "origin", "refs/heads/unrelated:refs/heads/unrelated")
+	object := strings.TrimSpace(r.podExec(pod, "/usr/bin/git", "-C", clone, "rev-parse", "--verify", r.unrelated+"^{commit}"))
+	refs := strings.Fields(r.podExec(pod, "/usr/bin/git", "-C", clone, "for-each-ref", "--contains", object, "--format=%(refname)"))
+	ancestor := strings.TrimSpace(r.podExec(pod, "sh", "-c", `/usr/bin/git -C "$1" merge-base --is-ancestor "$2" refs/remotes/origin/main; echo $?`, "ancestry", clone, object))
+	if ancestor != "1" || len(refs) != 1 || refs[0] != "refs/heads/unrelated" {
+		r.t.Fatalf("UNKNOWN: unrelated control is not isolated: %s %v", ancestor, refs)
+	}
+	subject := "notifications.dispatch.issue.LEGION." + issue + "." + engineevent.EngineEventSessionFactRecorded
+	sub, err := r.bus.SubscribeSync(subject)
+	r.must(err)
+	defer sub.Unsubscribe()
+	r.must(r.bus.Flush())
+
+	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup.deps.Runtime, sup.deps.Conns = ownSupervisedRuntime{r.rt, r}, r.stream
+	sup.deps.Timeouts.Boot = 2 * time.Minute
+	sup.deps.EngineSpecs = ownEngineSpecs{spec}
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	pool := isolatedOutboxPool(r.t)
+	var revision int64
+	r.must(r.db.QueryRow(r.ctx, `select last_seq from issues where key=$1`, issue).Scan(&revision))
+	attempt := record.SessionAttempt{ID: bad.AttemptID, Issue: issue, Role: bad.Role, RequestID: bad.RequestID, RuntimeHandle: bad.RuntimeHandle,
+		Claim: string(spec.Claim), Revision: revision, RunEpoch: 1, ModeEpoch: 1, IntentAt: time.Now()}
+	r.must(store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION", Status: "in_progress",
+			Revision: revision, RunEpoch: 1, Mode: "a2", ModeEpoch: 1, Legion: true}); err != nil {
+			return err
+		}
+		_, _, err := record.WantSessionAttempt(ctx, tx, attempt)
+		return err
+	}))
+	workflow := &workflowRuntime{pool: pool, dispatch: r.facts, engineFacts: r.facts, now: time.Now}
+	sup.deps.PrepareEngineLaunch = workflow.prepareEngineLaunch
+	sup.deps.RecordEngineEnd = workflow.recordEngineEnd
+	sup.deps.EngineOwnsIssue = func(context.Context, string) (bool, error) { return true, nil }
+	machine, err := supervise.NewMachine(ctx, sup.deps, supervise.Claim{Token: spec.Claim, Project: "legion", Tree: issue, Issue: issue, Role: spec.Role, State: supervise.StateQueued})
+	r.must(err)
+	defer func() { cancel(); machine.Wait() }()
+	err = machine.Handle(ctx, supervise.RequestSpawn{Claim: spec.Claim})
+	if err != nil && !errors.Is(err, runtime.ErrCheckoutMismatch) {
+		r.must(err)
+	}
+	var events []map[string]string
+	deadline, stop := context.WithTimeout(ctx, 45*time.Second)
+	defer stop()
+	for {
+		message, err := sub.NextMsgWithContext(deadline)
+		r.must(err)
+		var env struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		r.must(json.Unmarshal(message.Data, &env))
+		var event struct {
+			Payload engineevent.SessionFactRecordedArchitect `json:"payload"`
+		}
+		r.must(json.Unmarshal([]byte(env.Payload), &event))
+		fact := event.Payload.Payload
+		if fact.RequestID == nil || *fact.RequestID != bad.RequestID {
+			continue
+		}
+		row := map[string]string{"subject": message.Subject, "request": *fact.RequestID, "attempt": fact.SessionAttempt, "state": string(fact.State), "cause": fact.Cause, "event_id": env.EventID}
+		events = append(events, row)
+		if fact.State == "failed" {
+			break
+		}
+	}
+	after, err := r.client.CoreV1().Pods("legion").Get(r.ctx, pod.Name, metav1.GetOptions{})
+	r.must(err)
+	started, err := r.podTry(after, "sh", "-c", `if [ -e "$1/bad.snapshot" ]; then echo yes; else echo no; fi`, "worker", ownPodDir)
+	r.must(err)
+	if started != "yes\n" && started != "no\n" {
+		r.t.Fatalf("UNKNOWN: checking worker in %s from %s returned %q", after.Name, cwd, started)
+	}
+	r.save("reused-pod-mismatch", map[string]any{"before_pod": pod.UID, "after_pod": after.UID, "git_object": object, "requested_commit": r.unrelated,
+		"containing_refs": refs, "requested_ref": "refs/heads/main", "ancestor_exit": 1, "worker_started": started == "yes\n", "request": bad.RequestID,
+		"attempt": bad.AttemptID, "architect_subject": subject, "events": events})
+}

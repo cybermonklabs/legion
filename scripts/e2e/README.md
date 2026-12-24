@@ -7,3 +7,4 @@ See the [overview](docs/overview.md) for local runtime requirements and the [hos
 The entry scripts [`lib/proofs.bzl`](lib/proofs.bzl) lists also run as Bazel tests on declared inputs; see [its page](docs/lib/proofs.md).
 
 - [`architect-a2-e3`](docs/architect-a2-e3.md): two architect-directed tasks on the single-node rig.
+- [`own-worktree-kind`](docs/own-worktree-kind.md): issue-pod placement, concurrent attaches, and exact checkout refusals in Agent Sandbox.
