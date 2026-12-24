@@ -579,7 +579,11 @@ test("the project List, the Board and the Agents page open the rows their parame
       .toEqual(expected);
   };
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
-  await listed("/projects/CORE/issues?sort=-key", "?sort= orders by a column", [...every].reverse());
+  await listed(
+    "/projects/CORE/issues?sort=-key",
+    "?sort= orders by a column",
+    [...every].reverse()
+  );
   await listed("/projects/CORE/issues?q=Rollout", "?q= searches the rows", ["CORE-1", "CORE-2"]);
   await listed("/projects/CORE/issues?label=frontend", "?label= picks a label", [
     "CORE-1",
@@ -617,7 +621,9 @@ test("the project List, the Board and the Agents page open the rows their parame
         () =>
           page
             .locator("[data-board-card]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")),
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
+            ),
         { message }
       )
       .toEqual(expected);
