@@ -96,6 +96,7 @@ go_test(
 # keep
 go_test_part(
     name = "driver_replay_fuzz_test",
+    size = "small",
     of = "driver_test",
     args = [
         "-test.run",
@@ -105,9 +106,8 @@ go_test_part(
         "-test.fuzztime=10s",
         "-test.parallel=2",
     ],
-    gc_goopts = ["-d=libfuzzer"],
     deadline = 60,
-    size = "small",
+    gc_goopts = ["-d=libfuzzer"],
 )
 
 # keep

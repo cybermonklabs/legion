@@ -30,9 +30,11 @@ go_test(
     size = "small",
     srcs = [
         "directory_linux_test.go",
+        "mask_fuzz_main_test.go",
         "mask_test.go",
     ],
     embed = [":toolwrap"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
 
 # Run a short coverage-guided fuzz pass in addition to the seed corpus above.
