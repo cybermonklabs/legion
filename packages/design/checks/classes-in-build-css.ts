@@ -9,20 +9,10 @@ import {
   themeTokenDeclarations,
 } from "./built-css-tokens";
 
-/** The branches of each function export of a module of classes: the argument that gives each, as
- *  written, and the class string it returns there. */
 export type FunctionBranches = Readonly<
   Record<string, readonly (readonly [label: string, value: string])[]>
 >;
 
-/**
- * Each class string an export of the module of classes `mod` holds, by the path a reader writes
- * it at: a class string, a plain record of them at any depth (`pageComposer.chipOff.ask`), and
- * each branch `functionBranches` gives a function export (`inputClasses(true)`). An array (the
- * contrast checks, the tints, a list of other exports), a colour pair (`PAGE_COLORS` and
- * `THEME_COLORS` hold nothing else), a swatch and a function export with no branches given hold
- * none.
- */
 export function classStringsOf(
   mod: Readonly<Record<string, unknown>>,
   functionBranches: FunctionBranches = {}
@@ -55,7 +45,6 @@ export function classStringsOf(
   return found;
 }
 
-/** Every class token produced by the supplied module exports and function branches. */
 export function collectClassTokens(
   ...modules: readonly (readonly [
     exports: Readonly<Record<string, unknown>>,
@@ -73,18 +62,10 @@ export function collectClassTokens(
   return tokens;
 }
 
-/**
- * A class name as the stylesheet spells it: a CSS identifier escapes every character outside
- * `[A-Za-z0-9_-]`, which for Tailwind's output is the colon of a variant, the slash of an
- * opacity, and every bracket, paren, comma, hash and percent an arbitrary property carries.
- * Escaping only `:` and `/` would look for `[mask-image:linear-gradient(...)]` verbatim and never
- * find the rule Tailwind emits.
- */
 function escapeClassName(token: string): string {
   return token.replace(/[^A-Za-z0-9_-]/g, "\\$&");
 }
 
-/** Colour tokens from the consuming app's source sheet, by scheme. */
 export function sourceTokenNames(css: string): SchemeTokenNames {
   const light = new Set<string>();
   const dark = new Set<string>();

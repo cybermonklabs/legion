@@ -134,8 +134,8 @@ What the two processes share, and what each keeps to itself:
   A row that is gone is taken whatever the standby read, since only a release deletes one, and a holder whose start the next must read lapses rather than releases.
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  The delivery intake's holder also runs the CI record watch under that hold, and each of its take-overs first marks the check states of every issue that holds an open pull request owed ([Background loops](/legion/dispatch/server/background-loops/)).
-  A process with no GitHub App key runs the watch alone under a hold of its own, `dispatch-ci-record-watch`, taken on the delivery intake's reservation of the lease pool, so it adds no connection and never keeps a process with the key from the durable's hold.
+  Each take-over of the delivery intake's durable first marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`).
+  The settler re-reads each affected head from the listener's CI bucket in legacy serving and Dispatch's CI record in event serving.
 
 - A delivery a process left behind is sent by another.
   No request of this build sends a delivery itself:
@@ -191,10 +191,12 @@ What the two processes share, and what each keeps to itself:
   For the same reason a REST call's primary limit under `installation:<id>` holds that installation's REST calls and not its GraphQL queries: each row keeps beside its end (`until`) the end that holds every transport (`shared_until`, migration `20261222194400`), and a query waits for that one alone.
   A secondary limit moves both ends by its own wait.
   A write by a release before that migration sets only `until`, and the migration's trigger then makes the whole hold hold every transport, since nothing says which limit it is.
+  Where a REST call's primary limit holds past the hold of every transport, the row's cause, process and start are the REST hold's, and the hold of every transport, a secondary limit (the one limit that moves it on such a row), keeps its own start (`shared_started_at`, migration `20261223003600`), since a `github_rate` message names a hold by its scope and its start: the messages report such a secondary limit as a hold of its own, and the REST primary limit as a hold of each REST resource it stops (`core`, `search` and `code_search` of an installation, `core` of an App or a user), each named `<scope>/<resource>@<start>`.
   When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`, which is sent past a REST call's primary limit alone and held by the part of a hold that holds every transport.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
-  A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
+  When a rate limit or a permission refusal prevents intake from storing a merge or deploy run, intake saves the accepted envelope before acknowledging it.
+  A delivery reconcile pass retries the saved pull request or run by ID, without searching for merges or listing deploy runs.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
   Installation tokens stay in each process:
@@ -504,6 +506,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   and a test hook (below).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
+  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  The attested task's pull request and its `read_head` identify where a pass counts; a client that does not know the pull request uses the unnamed route.
+  The attestation read keeps each source's pull request but can show a failure or a reviewer's read from another source whose attempt, then entry, is equal to or greater than the record's.
+  Only a correction of that run withdraws its failure from other sources; a pass on a newer run does not.
+  Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
@@ -515,6 +522,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  Two routes refuse every member they do not declare, by name, rather than ignore it, because a person's Rewrite that dropped what the body said would be applied with nothing to say so (`api/ask_rewrite_request.go`):
+  `POST /asks/{id}/rewrites` takes no body, and refuses one that holds anything, naming `POST /asks/{id}/instructed-rewrites` where it holds `instructions`;
+  `POST /asks/{id}/instructed-rewrites` takes `instructions` alone, and refuses any other member, and instructions of `null`.
+  So a member either route takes later ships as a new route, whatever its loss would change.
   `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
   That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
@@ -802,6 +813,9 @@ Through the previous build it adds a decision, a reading and an ask's `shaped` t
 On a database the previous build alone migrated, at its schema, it records what the previous build answers for every version it wrote through each route that returns version text, at the present and at a past time, and holds this build, once its migrations have run there, and the previous build beside it to the same answers; then each build writes versions, the CLI of each reads them, and each build reads every version the other wrote (`twobuild_versions_test.go`).
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
+Beside the previous release it holds that this tree's delete writes no mark (`TestTwoBuildsS1WritesNoDeleteMark` in `twobuild_documents_test.go`): at `/api/v1` and `/api/v2`, a delete of a written document, and of one a release of the marked delete deleted and restored before, answers 409 `ARTIFACT_NOT_UNTOUCHED` for a person who names no page, for a page that holds the document-delete capability and for an earlier page, adds no row of `artifact_deletions`, and leaves the count of deletes and the document as they stand.
+The delete-mark test hook stands in for that earlier delete and restore, since this tree serves no delete that marks.
+The row sends the table through the previous build too where that build answers a restore of a live document 409 `RESTORE_NOT_AVAILABLE`, and through this tree alone beside a release that serves the marked delete (200) or a build before the restore route (404 `NOT_FOUND`, no route); any other answer fails the row.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
 Beside the previous release, [`TestTwoBuildsKeepADependencyBothWays`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_dependencies_test.go) checks the dependency list on issues of one project.
 Its `current_server_to_previous_server` case writes the same list under `needs` and `blocked_by` on this server and reads it back under `blocked_by` on the previous server.
@@ -833,7 +847,6 @@ This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spa
 A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which a stamped binary also carries as its `-X` stamp, and the same-source control's binary does not), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
 It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
 A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` in the test spawn's environment, which Bazel's execution log records.
-The newest-release target inherits `GITHUB_SHA`, the commit CI checked out, into that environment only so that the log records it (`env_inherit` in `packages/envoy/cmd/dispatch/BUILD.bazel`): no test reads it.
 A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
 Neither link shows which sources the compiler read.
 
@@ -842,9 +855,10 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-The release route's newest-release target (`dispatch_twobuild_newest_release_test`) declares nothing of this tree's side, so its receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
+The release route uses `dispatch_twobuild_previous_test`.
+It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
-With no such variable, a row builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines, as the newest-release target does.
+With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.

@@ -24,31 +24,74 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
-// BrowserUpdate is one update an append stores (appendWrites): its bytes, whether it changes the
-// document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
-// when the room's observer took it, which gateAppend judges against the document's issue close in
-// a browser's append (appendBrowser, observedBeforeClose). Observed is zero for an update that
-// carries no observed time, such as the parked bytes AppendParkedUpdate stores; once the issue has
-// closed, gateAppend does not admit such an update to a browser's append. Its fields are exported
-// so a test store in another package can hand a batch on.
 type BrowserUpdate struct {
 	Update         []byte
 	ContentChanged bool
 	Credit         *UpdateCredit
 	Observed       time.Time
+	admission      *schemaAdmission
+	instance       *roomInstance
 	guarded        []guardedRange
 	landed         []guardedRange
+	refusedCut     *[][2]uint64
 }
 
-// AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
-// lock, that stores the run of flush's room instance through `through` read off the room's queue
-// (Service.flushRun), or the prefix of it the gate admits (gateAppend). The update bytes are not
-// passed: the queue holds them. It returns the last version the transaction appended, and zero
-// when it appended none or failed, with appendRoomTx's error. StoreUpdateStored calls it, and
-// credit is the calling update's credit: appendRoomTx lands it once holdRoom has succeeded, and
-// StoreUpdateStored lands it as it returns. A refusal of the run for the delete or the closed
-// issue, or a cut of the calling update from it, marks flush's instance under the lock
-// (roomCursor.refusalDropped).
+var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
+
+type parkedWriteAdmissionKey struct{}
+
+func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
+	var scratch [4]*schemaAdmission
+	checked := scratch[:0]
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	check := func(admission *schemaAdmission) error {
+		if admission == nil || admission.canWrite == nil || slices.Contains(checked, admission) {
+			return nil
+		}
+		allowed, err := admission.canWrite(ctx, q, room)
+		if err != nil || !allowed {
+			cursor.dropRefused()
+			if err != nil {
+				return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
+			}
+			return errSocketProjectAccess
+		}
+		checked = append(checked, admission)
+		return nil
+	}
+	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
+		return check(parked)
+	}
+	var instance *roomInstance
+	for _, update := range updates {
+		if err := check(update.admission); err != nil {
+			return err
+		}
+		if instance == nil {
+			instance = update.instance
+		}
+	}
+	if instance != nil {
+		instance.unstoredMu.Lock()
+		var pending []*schemaAdmission
+		for _, admission := range instance.delivery.parkedChecks {
+			if !slices.Contains(checked, admission) && !slices.Contains(pending, admission) {
+				pending = append(pending, admission)
+			}
+		}
+		instance.unstoredMu.Unlock()
+		for _, admission := range pending {
+			if err := check(admission); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error) {
 	_, err := p.appendRoomTx(ctx, room, flush, through, credit, nil, true)
 	if err != nil || len(flush.versions) == 0 {
@@ -57,11 +100,6 @@ func (p *PgVersioned) AppendRoomFlush(ctx context.Context, room string, flush *R
 	return flush.versions[len(flush.versions)-1], nil
 }
 
-// AppendUpdatesWithCredit validates each of updates on its own (validateUpdate), stores them, or
-// the prefix the gate admits (gateAppend), in one appendRoomTx transaction gated on the room
-// cursor ctx carries, if any, and returns the version the first was stored at. It returns an
-// error before any transaction when updates is empty or one does not validate.
-// StoreUpdateStored calls it for an update no class holds.
 func (p *PgVersioned) AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, updates, true)
 }
@@ -79,6 +117,10 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 }
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	if flush != nil {
+		flush.service.awaitStoreDelay(ctx)
+	}
+	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
@@ -153,6 +195,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	opened := time.Now()
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -198,6 +241,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+		return 0, err
+	}
 	updates, err = cutRefusedGuards(ctx, conn, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
@@ -220,6 +266,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("commit document update: %w", err)
 	}
 	last := plan.last
+	if flush != nil {
+		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
+	}
 	open, stored = false, int64(last)
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
@@ -347,4 +396,17 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
+}
+
+func (s *Service) awaitStoreDelay(ctx context.Context) {
+	delay := s.safeDeleteHooks.StoreDelay()
+	if delay <= 0 {
+		return
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

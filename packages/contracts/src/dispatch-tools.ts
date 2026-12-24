@@ -1,10 +1,3 @@
-// The constants of this contract that a reader may need without the tool schemas live beside
-// this module, in `dispatch-tools-constants.ts`, and are re-exported here whole: a reader that
-// needs one of them must not be given the tool schemas below with it, which is what any import of
-// this module costs. The constants this module keeps,
-// `DISPATCH_ITEM_BLOCKS` and `SEARCH_KIND_DEPTH` among them, have no reader that does not take
-// the schemas anyway. This module and the package index answer every name of
-// `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
 import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
@@ -22,6 +15,7 @@ import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
+  ARTIFACT_ATTRIBUTE_SPELLING_RULE,
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
@@ -51,21 +45,14 @@ export interface DispatchToolSpec {
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
     readonly check: (value: unknown) => boolean;
-    /** The whole rule, as the tool's reference states it. */
     readonly message: string;
     readonly refusal?: (value: unknown) => string;
   };
-  /** Tool has no extensible arguments; reject unknown keys in every host. */
   readonly strict?: boolean;
-  /** A schema-valid call shown after this tool rejects malformed arguments. */
   readonly example: Readonly<Record<string, unknown>>;
-  /** What the command's `--dry-run` flag does, as its help says, for a command whose dry run asks
-   *  Dispatch something past the argument check every dry run runs. A command without one says
-   *  that its dry run checks the arguments, prints them and sends nothing. */
   readonly dryRunHelp?: string;
 }
 
-/** Builds a host-owned schema and applies any tool-level cross-field validation. */
 export function dispatchToolSchema<E extends SchemaNode<E>>(
   spec: DispatchToolSpec,
   z: SchemaApi<E>,
@@ -153,16 +140,9 @@ const RELEASE_ASK_OPTIONS = [
   },
 ];
 
-/** Who an ask is for, written once for the tool descriptions and Dispatch skill.
- *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
 export const ASK_IS_FOR_A_PERSON =
   "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
 
-/** Whom an open ask waits on, and who may move it: the companion of ASK_IS_FOR_A_PERSON, carried
- *  by the same texts. The person it waits on is the server's `waiting_on_person`, which every ask
- *  read carries, resolved in three steps (`askedOfPersonExpression` in
- *  `packages/envoy/internal/dispatch/api/ask_rows.go`). Every project names a default assignee,
- *  so the third step always names a person and no ask reaches nobody. */
 export const ASK_WAITS_ON_THE_ASSIGNEE =
   "An ask waits on its asked-of person, else the issue's assignee, else the project's default assignee; no agent hands one on.";
 
@@ -170,7 +150,6 @@ const HUMAN_AGREED_TO_DOCUMENT = "the human has agreed to every point in the doc
 
 const DOCUMENT_OWNER_RULE =
   "Exactly one of issue and project is required; with project, artifact names the document.";
-/** The owner rule of a document tool that always names its document, by artifact or ref. */
 const NAMED_DOCUMENT_OWNER_RULE =
   "Exactly one of issue and project is required; artifact or ref must name the document.";
 
@@ -209,14 +188,6 @@ function brokenParts(parts: ReadonlyArray<readonly [boolean, string]>): string |
   return broken.length === 0 ? undefined : broken.join(" ");
 }
 
-/**
- * `refusal` without the owner rule that opens it: `refusal` unchanged when no owner rule opens it,
- * undefined when it is that rule alone, and otherwise the parts after the rule. `brokenParts` joins
- * the parts a call broke with one space, and every refusal names its owner part first, so cutting
- * the rule and the space after it keeps every other part: a host that has already said the call
- * names no owner, in words of its own, still names the rest of what the call broke
- * (`checkDispatchCall` in packages/envoy-client/src/dispatch-commands/check.ts).
- */
 export function withoutOwnerRule(refusal: string): string | undefined {
   const rule = DISPATCH_OWNER_RULES.find(
     (owner) => refusal === owner || refusal.startsWith(`${owner} `)
@@ -233,50 +204,49 @@ const DOCUMENT_IS_MARKDOWN =
 
 const ARTIFACT_CONTENT_NAME_RULE = `${CONTENT_IS_MARKDOWN}, so a document's name has the extension .md or .markdown or none, under content and under neither flag alike; upload any other file (.jsonl, .tsv, .json, .txt) with ${PATH_KEEPS_BYTES}.`;
 
-/**
- * The order in which `dispatch artifact` refuses a Markdown document's text before it asks
- * Dispatch anything, read from content-file, from stdin or from a Markdown path file: the order its
- * upload refuses a Markdown file in, the size first, then the first NUL character or byte that is
- * not UTF-8. The description and the dry run's help each say in their own words when the command
- * refuses such a text, and then this one clause, so the two state one order.
- */
 const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdown file in: past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB with CAP_EXCEEDED, and otherwise at the first NUL character or byte that is not UTF-8, with NUL_CHARACTER or INVALID_UTF8, Dispatch's own refusal of it, naming the field (content, or file for path), the character and where it stands.`;
 
-/** The guard dispatch_doc_edit takes: exactly one of a document token and a set of block
- *  tokens. An upload takes the document token alone and has a shape of its own
- *  (uploadPreconditionArgument). */
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe("Token for the exact canonical document returned by dispatch doc-read.")
-        .optional(),
-      blocks: z
-        .array(
-          z.object({
-            id: z.string({ min: 1 }).describe("Stable block id dispatch doc-read --blocks lists."),
-            token: z
-              .string({ min: 1 })
-              .describe("That block's full-state token, including inline marks."),
-          }),
-          { min: 1 }
-        )
-        .describe(
-          "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
-        )
-        .optional(),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe("Token for the exact canonical document returned by dispatch doc-read.")
+          .optional(),
+        blocks: z
+          .array(
+            z.object({
+              id: z
+                .string({ min: 1 })
+                .describe("Stable block id dispatch doc-read --blocks lists."),
+              token: z
+                .string({ min: 1 })
+                .describe("That block's full-state token, including inline marks."),
+            }),
+            { min: 1 }
+          )
+          .describe(
+            "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
+          )
+          .optional(),
+      },
+      { strict: true }
+    )
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
     .optional();
 }
 
-/**
- * The `as_of` argument of the seven read tools (dispatch://INFRA-4620, R3), which derives
- * `--as-of`, `--as-of-file` and their help. `parts` says what the tool leaves out at a past time.
- * `json` is set for a tool that also takes `json`, whose output with it is the JSON alone: the
- * `Left out at` line then goes to standard error.
- */
+function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+    )
+    .optional();
+}
+
 function asOfArgument<E extends SchemaNode<E>>(
   z: SchemaApi<E>,
   parts: string,
@@ -296,20 +266,18 @@ function asOfArgument<E extends SchemaNode<E>>(
     .optional();
 }
 
-/** The guard dispatch_artifact takes. An upload rewrites the whole document or file, so only the
- *  token of the version it replaces says what it replaces: the server refuses a blocks guard on
- *  an upload (400 INVALID_PRECONDITION), and a writer is offered no shape it would refuse. A
- *  file's or a picture's version has a token too, which dispatch doc-read prints in the same
- *  line, so the one shape serves both. */
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe(
-          "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
-        ),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe(
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+          ),
+      },
+      { strict: true }
+    )
     .describe(
       "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
     )
@@ -318,7 +286,6 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
 
 const artifactOwner = documentOwnerValidation(false);
 
-/** What dispatch_spec_form says of root beside any argument of a read of one document. */
 const SPEC_FORM_ROOT_RULE =
   "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
 
@@ -336,15 +303,6 @@ const SPEC_FORM_DOCUMENT_ARGUMENTS = [
 
 const specFormDocumentOwner = documentOwnerValidation(true);
 
-/**
- * The refusal of the part of dispatch_spec_form's rule that `value` breaks, or undefined when it
- * keeps the rule. It reads one document, or the spec and the Verification document of one issue,
- * under the document-owner rule, and a version only of a document that artifact names. The check
- * of a call reads the arguments after a ref has named its owner and its document, so a ref of a
- * document gives artifact, and a ref of an issue gives none. With root, it walks the issues under
- * that root, which names them all, so no argument of a read of one document (terms among them)
- * goes beside it. The schema hands each callback the parsed arguments object.
- */
 function specFormRefusal(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
     readonly root?: unknown;
@@ -362,7 +320,6 @@ function specFormRefusal(value: unknown): string | undefined {
   ]);
 }
 
-/** The whole rule of dispatch_spec_form's arguments. */
 const SPEC_FORM_RULE = `${specFormDocumentOwner.message} ${SPEC_FORM_VERSION_RULE} ${SPEC_FORM_ROOT_RULE}`;
 
 const specFormValidation: NonNullable<DispatchToolSpec["validation"]> = {
@@ -371,13 +328,6 @@ const specFormValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => specFormRefusal(value) ?? SPEC_FORM_RULE,
 };
 
-/** The refusal of the parts of dispatch_artifact's rule `value` breaks, or undefined when it keeps
- *  the rule. It names every part the call broke, the owner and the source before the name, joined
- *  in one refusal, so its caller fixes them all and calls once. A call without path writes a
- *  document, whose text is always Markdown, so it goes only under a name that says Markdown or
- *  says nothing: a .jsonl stored that way reads back with its lines joined. The name alone makes
- *  an empty document and is held to the same rule, since what the writer types into it
- *  afterwards is Markdown too. */
 function artifactProblem(value: unknown): string | undefined {
   const input = value as {
     readonly name?: unknown;
@@ -411,8 +361,6 @@ function preconditionKept(value: unknown): boolean {
   return (typeof precondition.document === "string") !== Array.isArray(precondition.blocks);
 }
 
-/** The keys a replace operation takes. Every other key an operation may carry is another
- *  operation's, so a replace that carries one sends text that replace never writes. */
 const REPLACE_OP_KEYS: Readonly<Record<string, true>> = {
   op: true,
   find: true,
@@ -470,8 +418,6 @@ const COMMENT_TURN_RULE =
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
-/** Match the role and session routes in model.ParseRoute and the canonical person login in
- *  packages/envoy/internal/dispatch/text/refs.go (personLoginPattern). */
 const MENTION_TARGET_PATTERNS = [
   /^role:[a-z0-9-]+$/,
   /^session:[A-Za-z0-9_-]+$/,
@@ -480,12 +426,8 @@ const MENTION_TARGET_PATTERNS = [
 const COMMENT_MENTION_TARGET_RULE =
   "mention target must be role:<name>, session:<id>, or person:<login>";
 
-/** The refusal of a target named twice in one comment's mentions, as Dispatch states it
- *  (`validateCommentMentions`). */
 const COMMENT_MENTION_REPEAT_RULE = "mentions must not repeat a target";
 
-/** As in commentPartiesOf and validateCommentMentions, check each target's form before checking
- *  for duplicates. The whole array must be unique, but only roles and sessions count as deliveries. */
 function mentionProblem(mentions: unknown): string | undefined {
   if (!Array.isArray(mentions)) return undefined;
   const seen = new Set<string>();
@@ -539,10 +481,6 @@ const ISSUE_UPDATE_REMOVE_LINK_RULE =
   "remove_external_link goes without external_links, reason and status done";
 const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own.`;
 
-/** The options of dispatch_issue_update that say what happens to the open issues under the issue
- *  when its status changes. A call that sets one to true sends the status change route
- *  (`POST /api/v1/issues/{key}/status-change`) in place of the PATCH, and that route takes the
- *  status and expected_sequence and no other field of the PATCH. */
 export const ISSUE_STATUS_OPTIONS = ["include_children", "unlink_children"] as const;
 
 export function issueStatusOptionsOf(
@@ -551,8 +489,6 @@ export function issueStatusOptionsOf(
   return ISSUE_STATUS_OPTIONS.filter((option) => input[option] === true);
 }
 
-/** The fields of dispatch_issue_update the status change route does not take, so no option goes
- *  with one of them. */
 export const ISSUE_UPDATE_PATCH_FIELDS = [
   "title",
   "labels",
@@ -576,8 +512,6 @@ const ISSUE_UPDATE_OPTIONS_RULE =
   "include_children and unlink_children go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
-/** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
- *  sets no option to true. An option set to false asks for nothing, so the rule does not read it. */
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
   const optionInput = input as {
@@ -604,9 +538,6 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
   ]);
 }
 
-/** The refusal of the reason's part of dispatch_issue_update's rule `input` breaks, or undefined
- *  when it keeps it: reason is the close's note, so status done requires it and every other call
- *  goes without it. */
 function issueReasonProblem(input: {
   readonly status?: unknown;
   readonly reason?: unknown;
@@ -622,19 +553,6 @@ function issueReasonProblem(input: {
   return `${ISSUE_UPDATE_REASON_RULE}: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 }
 
-/** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
- *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
- *  expected_sequence goes without reason and without status done, since a close posts its reason
- *  as a message, which moves the sequence, before the close is sent; labels replaces every label
- *  and labels_add adds to them, so a call names one of the two, as the route refuses both;
- *  remove_external_link computes the remaining links from a fenced read, so it goes without
- *  external_links and without a close that changes the sequence first; an option of the status
- *  change goes with status, with reason when the status is done and with expected_sequence when
- *  it is not, and with no other field; and the update names at least one field to change.
- *  It names every broken rule in one refusal, so its caller fixes them all and calls once.
- *  The field part is read only when the call keeps those rules: a call refused for its reason
- *  is never told it names no field. `check` and `refusal` both read this one function, so the
- *  refusal never names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
@@ -703,11 +621,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
 const MESSAGE_OWNER_RULE =
   "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
 
-/**
- * dispatch_message: `issue` is required for every message except the one kind that cannot have
- * one - the answer to a human's direct message to this session, which Dispatch keeps in an
- * issue-less conversation and threads by `in_reply_to` alone.
- */
 const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const input = value as { readonly issue?: unknown; readonly in_reply_to?: unknown };
@@ -716,13 +629,6 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: MESSAGE_OWNER_RULE,
 };
 
-/**
- * dispatch_read: an issue, a project (alone, its documents; with artifact, one of them), or a ref,
- * exactly as every owned read - or a `message` alone, which addresses a conversation by any
- * message in it. A human's direct message to this session and the replies to it belong to no
- * issue or document, so the id is all there is. `history` reads one post's replaced bodies, and
- * a post is named by `ref` alone.
- */
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
@@ -731,10 +637,6 @@ const READ_MESSAGE_RULE =
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
 
-/**
- * Every owner rule a tool's validation refuses a call with: a document tool's two, dispatch_read's
- * and dispatch_message's, which `withoutOwnerRule` cuts off the front of a refusal.
- */
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
@@ -776,7 +678,6 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
     readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
-/** The rule of a `components` argument's parts, which the server holds every issue write to. */
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
 function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
@@ -808,7 +709,6 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
           readonly reason?: unknown;
         };
         if (input.mode === "explicit") return Array.isArray(input.ids) && input.ids.length > 0;
-        // The route trims the reason as Go's strings.TrimSpace does, which is not trim.
         if (input.mode === "none")
           return typeof input.reason === "string" && !goBlankPattern.test(input.reason);
         return true;
@@ -822,10 +722,6 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
-/** The CI-check and repository-applicability rules, shared by the three tools that write a
- *  document. The server holds every document write to them (`docs.CICheckRuleIn`,
- *  `docs.refuseCICheckText` and `docs`' `ciRepoRule`), for each check block the write adds or
- *  whose ci_check, ci_repo, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
   "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
@@ -850,13 +746,10 @@ const CHECK_BRANCHES_RULE =
   "If a write adds or changes branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
-/** How a plan defines a role that its tasks' steps name, written into PLAN_TASK_WRITE_RULES. */
 const PLAN_ROLE_WRITE_RULE =
   'A plan_role block defines a role: write :::plan_role{#<name> type="<type>" model="<model>"}, then the role\'s prompt in markdown, then :::. ' +
   "Its id is the role's name, type and model are the role's type and model, and its body is the role's prompt; a plan_task's steps may name it. ";
 
-/** The rules a plan_task block's values and the plan_role blocks its steps name keep, written once
- *  for the three tools that write a document. */
 const PLAN_TASK_WRITE_RULES =
   "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
   "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
@@ -866,18 +759,10 @@ const PLAN_TASK_WRITE_RULES =
   "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
-/** Which check CI proves, written once for the two tools that record and read results, each
- *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
   "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
   "no recorded result, is proved by CI";
 
-/**
- * The `images` argument of the three tools that write text a person reads: local picture files,
- * each uploaded to `owner` and shown inline in the text as one appended
- * `![<file name>](dispatch://<owner>/artifact/<slug>@v<N>)` line. The lines count toward the
- * bound Dispatch holds the text to, which Dispatch names when it refuses a longer text.
- */
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z
     .array(z.string({ min: 1 }), { min: 1 })
@@ -887,16 +772,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
     .optional();
 }
 
-/**
- * Most blocks one body may hold: a body splits into paragraphs, lists, quotes, tables and code
- * blocks, and the Dispatch server refuses one holding more. Generated into Go as
- * `contracts.DispatchItemBlocks`, which the server enforces and names in its refusal, and which
- * it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
- */
 export const DISPATCH_ITEM_BLOCKS = 32768;
 
-/** What a tool that writes a body says about the two bounds the server holds it to and about the
- *  ask block it refuses in one, written once so every such tool says it the same way. */
 const BODY_BLOCK_RULE =
   `Each block (a paragraph, list, quote, table or code block) holds at most ${DISPATCH_BLOCK_UNITS} ` +
   `characters and a body at most ${DISPATCH_ITEM_BLOCKS} blocks; Dispatch refuses a longer one and ` +
@@ -905,17 +782,11 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as an ask block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_reopen_comment, dispatch_accept_suggestion,
- *  dispatch_reject_suggestion, dispatch_edit_comment, dispatch_delete_comment, dispatch_follow,
- *  dispatch_unfollow and dispatch_followers each name the comment they act on, written once so the
- *  nine say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
- *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
 const SUGGESTION_DECISION_RULE =
   "Any session or human may decide any suggestion on an open issue or project document, once: " +
   "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
@@ -926,8 +797,6 @@ const SUGGESTION_DECISION_RULE =
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
 
-/** The `comment` argument of a tool that names a comment thread by any comment of it:
- *  dispatch_follow, dispatch_unfollow and dispatch_followers. */
 function threadCommentArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .string()
@@ -949,8 +818,6 @@ function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolAr
   };
 }
 
-/** The validation of a tool that takes exactly one of the arguments `first` and `second`, `rule`
- *  saying which and what each is for. */
 function oneOfTwoValidation(
   first: string,
   second: string,
@@ -972,14 +839,10 @@ const FOLLOWERS_TARGET_RULE =
 
 const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWERS_TARGET_RULE);
 
-/** How dispatch_edit_message and dispatch_delete_message each name the message they act on. Both
- *  act on an issue message alone, which is the one kind a dispatch:// reference addresses. */
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** What dispatch_ask and dispatch_edit_ask say about the bound on a question. It carries no
- *  number: the server owns the bound and `dispatch limits` prints it. */
 const ASK_BOUND_RULE =
   "Dispatch bounds an ask's question and its options together, refuses a longer one and names " +
   "the bound, and `dispatch limits` prints it. An ask is short and asks one thing; its reasoning " +
@@ -990,34 +853,17 @@ const CLI_ASK_QUESTION_BOUND =
   `The dispatch ask command accepts at most ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 units ` +
   "in the submitted question, not counting options or references and images the command appends.";
 
-/**
- * Longest phase handoff body the Dispatch server accepts on
- * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
- * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
- * back byte for byte as stored. Generated into Go as
- * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
- */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
 
-/** The most models a step record's `answers` names, each with its count of calls. Generated into
- *  Go as `contracts.StepAnswersMax`: Dispatch refuses a step write that names more, and the
- *  Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
 export const STEP_ANSWERS_MAX = 16;
 
-/** A handoff's phase, the `{phase}` segment of the handoff routes: a lowercase slug. Legion writes
- *  `plan`, `implement`, `test` and `review`. Generated into Go as `contracts.HandoffPhasePattern`,
- *  which the server compiles; the `handoffs.phase` check constraint holds the same rule. */
 export const HANDOFF_PHASE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** HANDOFF_PHASE_PATTERN's rule in words. Every refusal of a phase that is not a handoff phase
- *  gives it, the tool's and the server's alike: generated into Go as `contracts.HandoffPhaseRule`. */
 export const HANDOFF_PHASE_RULE_WORDS =
   "a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement";
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
- *  the Legion daemon's completion `report` refuse any other text. */
 export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -1027,10 +873,6 @@ export function isJsonObjectText(text: string): boolean {
   }
 }
 
-/** The refusal of the first rule a handoff call breaks, or undefined when it keeps them: the
- *  phase slug, then (on a write) the body's being one JSON object. No length is among them: the
- *  server owns every bound and names what passed it, so a body over
- *  `DISPATCH_HANDOFF_BODY_MAX` bytes is refused there, with `413 CAP_EXCEEDED`, and not here. */
 function handoffProblem(value: unknown): string | undefined {
   const { phase, body } = value as { readonly phase?: unknown; readonly body?: unknown };
   if (typeof phase === "string" && !HANDOFF_PHASE_PATTERN.test(phase)) return HANDOFF_PHASE_RULE;
@@ -1049,10 +891,6 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => handoffProblem(value) ?? HANDOFF_RULE,
 };
 
-/** What a request for changes must carry. Dispatch requires it too (`recordArtifactReview` in
- *  packages/envoy/internal/dispatch/api/reviews.go, which both review routes share, answers 400
- *  REASON_REQUIRED without one), and `dispatch review` refuses such a call before it sends
- *  anything. */
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
@@ -1067,10 +905,6 @@ const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: REVIEW_REASON_RULE,
 };
 
-/** What an answer must carry. Dispatch requires it too (`answerTransition` in
- *  packages/envoy/internal/dispatch/api/ask_transitions.go answers 400 INVALID_ANSWER for an
- *  answer of a question with no option and no text that is not blank), and `dispatch answer`
- *  refuses such a call before it sends anything. */
 const ANSWER_RULE =
   "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.";
 
@@ -1085,16 +919,8 @@ const answerValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: ANSWER_RULE,
 };
 
-/** The four arguments a record of a result must carry. They are named here rather than taken as
- *  the head of the list below, because reading them by position makes a field inserted in the
- *  wrong place change what a record requires, with nothing to say so. */
 const RESULT_REQUIRED_FIELDS = ["issue", "check", "verdict", "commit"] as const;
 
-/** Every argument a record of a result carries, the required ones above first. A retraction
- *  takes none of them: it names the stored result and says why that result is wrong, and
- *  nothing of a fresh run belongs in it. `role` is taken for one release and never sent:
- *  Dispatch records the role that the recording session holds on the issue, and the role prompts
- *  and skills already deployed tell agents to pass `--role`. */
 const RESULT_RECORD_FIELDS = [
   ...RESULT_REQUIRED_FIELDS,
   "role",
@@ -1108,34 +934,24 @@ const RESULT_RECORD_FIELDS = [
   "screenshots",
 ] as const;
 
-/** The arguments a CI job's record of a check of the spec files carries beside project. */
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
-/** The three of them the record cannot do without. */
 const RESULT_PROJECT_REQUIRED = ["check", "verdict", "commit"] as const;
 
-/** What retract does, written once: the tool's description gives it, and so does the refusal of
- *  a call that mixes a retraction with a record. */
 const RESULT_RETRACT_RULE =
   "Pass retract with the id of a result recorded before, and reason with why that result is " +
   "wrong, to retract it.";
 
-/** What a CI job's record of a check of the spec files takes, written once: the refusal of a
- *  call that breaks it gives it whole. */
 const RESULT_PROJECT_RULE =
   "With project, the call records a CI job's result of a check of the spec files. It takes " +
   "project, check, verdict, commit and observed, and no other argument.";
 
-/** The arguments the project form refuses: a role's record and a retraction. Dispatch reads who
- *  ran the check and how from the job's token, from GitHub and from the spec files, so none of
- *  them belongs in a CI job's record. */
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
   "retract",
   "reason",
 ] as const;
 
-/** The whole rule a call of this tool keeps: one shape records a result, the other retracts one. */
 const RESULT_SHAPE_RULE =
   `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
   "without retract records a result, and it takes issue, check, verdict and commit. " +
@@ -1155,7 +971,6 @@ function deployRepoProblem(value: unknown): string | undefined {
 
 const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** What is wrong with `dispatch merge-bot-shadow`'s repo and day, or undefined where both hold. */
 function mergeBotDayProblem(value: unknown): string | undefined {
   const repo = deployRepoProblem(value);
   if (repo !== undefined) return repo;
@@ -1192,17 +1007,11 @@ function deployProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The refusal of the first rule a result call breaks, or undefined when it keeps them. The two
- *  shapes are one command because a retraction answers for one recorded result: the reader of
- *  `dispatch results` sees the result and its retraction together. A CI job's record is the
- *  third shape, named by project. */
 function resultProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown> & {
     readonly retract?: unknown;
     readonly reason?: unknown;
   };
-  // Destructured, not read as `input.project`: claude-envoy compiles this file under
-  // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
   const { project, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
@@ -1245,8 +1054,6 @@ const RESULTS_OWNER_RULE =
   "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
   "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
 
-/** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
- *  them: one owner, and each form's own arguments alone. */
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
   const { issue, project, commit } = input;
@@ -1272,47 +1079,17 @@ function resultsProblem(value: unknown): string | undefined {
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
-/** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
- *  as `contracts.SearchQueryHint`, so the tool and the server word it once. */
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
-/**
- * How many of its best matches each kind of content (issues, documents, asks, comments and
- * messages) lists before `GET /api/v1/search` merges the kinds into one order. A kind's later
- * matches count in the answer's `total` and no offset returns them. Generated into Go as
- * `contracts.SearchKindDepth`, where the server cuts each kind's list.
- */
 export const SEARCH_KIND_DEPTH = 100;
 
-/**
- * How many items a search of the present (`GET /api/v1/search`) counts at most. It counts the items
- * that match the query under every narrowing of the search and the reader's visibility: those that
- * hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word
- * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
- * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
- * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
- * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
- * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
- * where the server stops its count.
- */
 export const SEARCH_TOTAL_CAP = 1000;
 
-/** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
- *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 
-/** How many finished issues `dispatch plans` lists when it is given no `since`: the newest of
- *  those with a plan or a rating. An owner reads the earlier plans to learn from plans, and a busy
- *  project closes hundreds of issues a day that Legion never ran, so the read with no window lists
- *  only these; an explicit `since` lists every finished issue of its window. */
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
-/** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
- *  `dispatch_plans` and `dispatch_config`, which send it in the request path, and
- *  `dispatch_search` past an empty one.
- *  A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -1325,16 +1102,14 @@ const DELIVERY_RANK_INPUT_RULE =
   "With project (a valid project key), body requires returned and starting and forbids issues; " +
   "without project, body requires issues and forbids returned, starting, holding and waiting.";
 
-/** A GitHub repository as `owner/name`, as architecture-sync and config send it in a request
- *  path. A name of `.` or `..` would resolve away as a path segment. The server holds the rest
- *  of GitHub's rule (`parseSourceRepo`) for both kinds of source. The owner takes an underscore,
- *  since a managed user's login ends in `_<shortcode>` (`mona-cat_octo`). */
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
-/** The characters a URL parser percent-encodes in a path and no rule above refuses: Bun's `URL`
- *  writes each as its `%XX`, so a route holding one would be sent as another spelling of it. */
+export function isSessionMoveAPIPath(path: string): boolean {
+  return path === "/api/v2/session-moves";
+}
+
 const API_ROUTE_REWRITTEN = /["<>^`{}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
@@ -1342,27 +1117,20 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path is a route under /api/v1: it begins /api/v1 and names no scheme or host, every character is printable ASCII other than a space, a backslash and #, no character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
 
 const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE}`;
 
-/**
- * Why `path` is no route `dispatch api` may send, naming the path, or undefined for one it may.
- * Beginning `/api/v1` keeps the request on the client's own server and under the API. The rest
- * keeps it there once a URL parser has read it: the parser drops a tab or a newline, reads `\` as
- * `/` and resolves a `.` or `..` segment, spelled plainly or percent-encoded (`%2e`), and each of
- * those could move the request outside `/api/v1`; it also percent-encodes `"`, `<`, `>`, `^`,
- * `` ` ``, `{` and `}` in a path, so a route holding one is refused rather than sent spelled as
- * the caller did not write it. The rule leaves the query alone, and the URL parser writes it
- * (percent-encoding `"`, `'`, `<` and `>`).
- */
 function apiPathProblem(value: unknown): string | undefined {
-  const { path } = value as { readonly path?: unknown };
+  const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
+  if (isSessionMoveAPIPath(path)) {
+    return method === "POST" ? undefined : `path ${named} requires method POST.`;
+  }
   if (!API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
   }
@@ -1386,13 +1154,6 @@ function apiCallProblem(value: unknown): string | undefined {
   return body !== undefined && method === undefined ? API_BODY_RULE : undefined;
 }
 
-/**
- * Whether an issue's route reaches a running session (`model.RouteLive` and siblings).
- * `holder_unresponsive` is a route whose session - the routed session, or the role's holder -
- * has missed its heartbeats without ending: the route still reaches it, since the listener
- * stores its messages, so it is told apart from `no_holder` rather than folded into it
- * (dispatch://INFRA-392).
- */
 export const ISSUE_ROUTE_STATUSES = [
   "live",
   "holder_unresponsive",
@@ -1416,7 +1177,6 @@ const RELATED_CHECK_RESULT =
   "which items it found and how it searched, that it searched and found nothing, or that no " +
   "check was made, why, and the dispatch search to run instead.";
 
-/** The document-block refusal shared by reasoning tools and unpinned document-block reads. */
 const BLOCK_INDEX_OWED_RULE =
   "Document visibility and issue-scope checks run first. " +
   "A block address in a visible document whose newest markdown version is not indexed returns " +
@@ -1427,14 +1187,6 @@ const BLOCK_INDEX_OWED_RULE =
   "its Retry-After, as a new call: a write sent again under the same Idempotency-Key gets this " +
   "refusal back";
 
-/** The node a reasoning tool names under an issue, written once for the tools that name one: the
- *  node a lens looks at and the node a pointer goes out of. Dispatch finds it under the issue
- *  (`FindNodeUnderIssue` in packages/envoy/internal/dispatch/api/node_address.go) and answers one
- *  it does not hold there, or one the caller may not see, as a node that does not exist. A block
- *  of a visible document of the issue whose block index is owed is 409 BLOCK_INDEX_OWED instead,
- *  but for a decision or a reading the caller may see, which resolves through its node
- *  (`owedBlock`). The text names that refusal alone: each tool's description states its rule once
- *  (`BLOCK_INDEX_OWED_RULE`). */
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
   "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
@@ -1444,21 +1196,15 @@ const NODE_UNDER_ISSUE =
   "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
   "index is owed is 409 BLOCK_INDEX_OWED";
 
-/** How a lens names its kind, written once for dispatch_lens's description and its argument. */
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
   "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
-/** What every write of a reasoning node (a lens, a finding, a risk, a constraint, a pointer)
- *  sends and stores: Dispatch writes these at no event (`writeReasoningNodes` in
- *  packages/envoy/internal/dispatch/api/reasoning_write.go). */
 const REASONING_WRITE_RULE =
   "The write appends no event and notifies nobody: a reader finds what it wrote by reading it. " +
   "A refused write stores nothing.";
 
-/** The pointer tuples dispatch_pointer writes out of a node, each held to its type rule by
- *  graphstore's pointerRules. */
 export const POINTER_KINDS = [
   "has_kind",
   "triggered_by",
@@ -1466,14 +1212,12 @@ export const POINTER_KINDS = [
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
 
-/** What dispatch_pointer does with one pointer tuple. */
 export const POINTER_ACTIONS = [
   "append",
   "retract",
   "retarget",
 ] as const satisfies readonly PointerInput["action"][];
 
-/** The node states dispatch_state writes; settled is dispatch_settle's alone. */
 export const WRITABLE_NODE_STATES = [
   "proposed",
   "overtaken",
@@ -1481,7 +1225,6 @@ export const WRITABLE_NODE_STATES = [
   "gone",
 ] as const satisfies readonly NodeStateInput["state"][];
 
-/** The `visibility` argument of the tools that write a reasoning node, `what` naming the node. */
 function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
   return z
     .enum(NODE_VISIBILITIES)
@@ -1491,8 +1234,6 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
     .optional();
 }
 
-/** dispatch_pointer's one cross-field rule: a retarget names the far end it moves from, and
- *  nothing else does. Dispatch holds the same rule (`writePointer`, 400 POINTER_INPUT). */
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
@@ -1549,8 +1290,6 @@ function configProblem(value: unknown): string | undefined {
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       return "Expected a JSON object.";
-    // Compare exactly: Dispatch's decoder folds case, so Actor must not name the writer.
-    // Read-only response fields are accepted for read-to-write, but never sent to Dispatch.
     const fields: readonly string[] = entry.fields;
     const strays = Object.keys(parsed).filter(
       (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
@@ -1706,6 +1445,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z),
     }),
     validation: {
       check: (value) => {
@@ -2235,7 +1975,7 @@ export const dispatchToolSpecs = [
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
+      "The result carries the document token this edit produced and the delete count it was made at, so a chain of guarded edits passes each result's token as the next edit's precondition and its delete count as that edit's delete_count, with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
       "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
@@ -2254,9 +1994,6 @@ export const dispatchToolSpecs = [
       ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
       ops: z
         .array(
-          // Strict: every key but `op` is optional, so a misspelled one (`replace` for `with`)
-          // would otherwise be stripped and the operation would run without it - a `replace`
-          // left with no `with` deletes the text it was meant to rewrite.
           z.object(
             {
               op: z.enum(DOC_EDIT_OPS).describe("Edit operation."),
@@ -2327,6 +2064,7 @@ export const dispatchToolSpecs = [
           `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
@@ -2338,7 +2076,7 @@ export const dispatchToolSpecs = [
       "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read returns its document token for an optional dispatch doc-edit precondition, and on the line under it `Delete count: <n>`, the document's count of deletes, which a write made from this read names as its delete_count (a Dispatch older than the count prints none). With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
       "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
@@ -2593,6 +2331,9 @@ export const dispatchToolSpecs = [
       "name it by its canonical reference (dispatch://KEY/artifact/verification-md#b-<id>). " +
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
+      "A canonical reference with a version (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that " +
+      "version does not hold the check's current words. If the words match but the index still " +
+      "cannot stamp them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
       "Dispatch reads its result from that run, so a record for it is 409 " +
       "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
@@ -2624,11 +2365,10 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check states a negative_control that breaks the behaviour proved: " +
+      "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
       "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
-      "A pass with no negative_control, or one of " +
-      "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
-      "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
+      "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
+      "which names the field and the check. A pass of an after_merge or default_branch check and any fail may omit it. " +
       "A check a document version rewords while the result is being written is 409 " +
       "CHECK_CONTENDED, with nothing recorded: run the same command again. " +
       RESULT_RETRACT_RULE +
@@ -2668,7 +2408,7 @@ export const dispatchToolSpecs = [
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
       `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
       "under, and no round starts in its " +
-      "last 9 s; a call turned away until then ends with the last answer, its code named, and " +
+      "last 14 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -2707,7 +2447,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check."
         )
         .optional(),
       failed: z
@@ -2859,9 +2599,10 @@ export const dispatchToolSpecs = [
       "on those branches, and a check that names none to each pull request on a branch that no " +
       "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
       "it compares only with that repository's heads. Its answer here also decides when the issue " +
-      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
-      "compared branch. A default_branch check names the default branch alone. " +
-      "With no known merge, an after_merge check compares with nothing and says so. " +
+      "is done. An after_merge result counts only on the repository's default branch at a commit " +
+      "that contains the newest merge of the work into that branch. Work merged into another " +
+      "branch counts only after a pull request lands it on the default branch. " +
+      "With no eligible merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
       "Production and graph checks count only results recorded for the current deploy of the " +
@@ -2893,23 +2634,81 @@ export const dispatchToolSpecs = [
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
-      "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
-      "request the check does not apply to. Where the issue has no open or merged pull request " +
-      "in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
+      "no role records its result. Dispatch reads its own CI record at the heads where the " +
+      "check's pass must stand, each in that pull request's own repository, and derives one " +
+      "result from the run that its ci_check names at each head it reads. Only the CI lane writes " +
+      "that record, from GitHub's check_run, check_suite, workflow_run and workflow_job events, " +
+      "Dispatch's repairs of them and the backfill, and the read asks GitHub nothing for CI. It " +
+      "reads none at the head of a pull request the check does not apply to. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that check reads no_head. One selection decides each check at " +
+      "each head, as the check-state settler and the merge bot's gate decide it from the same " +
+      "record. A run " +
+      "Dispatch writes itself proves no check: the merge window's own runs (merge-window, Legion " +
+      "merge order and merge-bot), legion-verdict by the verdict App where the server names one, " +
+      "and the merge window's approval check, such as Legion verification, by its App where the " +
+      "server names both its check and its App. A name whose only runs are those " +
+      "reads absent, and the reading says that a run Dispatch writes proves no check. A name that " +
+      "a gap of the record touches reads no result with the case read_failed, whatever its runs " +
+      "say, and the reading names the gap: two completed states of a run that no read of GitHub " +
+      "settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 " +
+      "to, a read the CI repair gave up a day after it fell due, a check suite whose completion, workflow run, attempts or runs the record lacks, a " +
+      "fact made before the CI lane's latest activation that no backfill read since covered, or no activation " +
+      "of the lane, or its suspension, which touches every name. " +
+      "A gap of a suite the record knows touches only a name whose CI App is that suite's App. " +
+      "Every name at a head that the record holds no row of, or only commit statuses of, reads " +
+      "read_failed too, and so does a name the record holds a commit status of and no check run of, " +
+      "since a commit status proves no check: a status never decides a check, and no gap a status " +
+      "alone holds keeps a check run from deciding one. No read " +
+      "answers the case github_unreadable, which only events stored by older releases hold. " +
+      "A run of a name counts only by the CI App of that name: " +
+      "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
+      "the file's app_id, else GitHub Actions (App 15368); a run of that name by any other App " +
+      "proves nothing. The run of the check's own name decides where the head holds one; else each " +
+      "name that the file's checks member maps the check's name to must pass at that head, and a " +
+      "mapped name with no run there reads absent, never not_completed; else the check reads " +
+      "absent. The file's version is the one that the newest import of the repository's default " +
+      "branch found, and Dispatch keeps each version, so a check resolves the same at a head " +
+      "before and after a rename. An entry of checks names only check runs that each prove the old " +
+      "name, never a roll-up of other jobs and never a packed leg whose tests move from run to " +
+      "run. Of the runs of GitHub Actions, only those that GitHub counts for the pull request " +
+      "count: a run of a suite whose workflow event is push, pull_request, pull_request_review, " +
+      "pull_request_target, deployment or deployment_status, or is not known. A run of another " +
+      "event, such as workflow_dispatch, decides nothing, unless the file's workflows member names " +
+      "its workflow file for the name: then only the runs of that workflow count for the name, at " +
+      "every head and whatever their event. A skipped run counts for nothing, so it never replaces " +
+      "a run of its name. Within one suite, a run whose start, end and conclusion equal those of a " +
+      "run of its name with a lower id (GitHub's copy of a job that a partial re-run did not run) " +
+      "counts for nothing, where the suite's recorded attempts allow it: c such runs, the first " +
+      "in attempt s, are one job's run and its copies only where no other run of the name, " +
+      "skipped or not, starts in attempts s+1 to s+c-1, else they are two jobs and none is " +
+      "dropped; runs that all concluded alike decide; else, where the suite holds one " +
+      "job of the name, its newest recorded attempt decides. Runs of an App other than GitHub " +
+      "Actions have no workflow run, so the name's latest counting run across its suites decides " +
+      "them. Where the counting runs stand in " +
+      "suites of one workflow file, the newest suite by id and the suite of the name's latest run " +
+      "that did not conclude skipped, a copy included, are read, and one outcome of the two decides. " +
+      "Else the " +
+      "check has no result, with the case ambiguous, and the reading names each run and the " +
+      "recovery: for runs of two or more workflow files, a workflows entry for the name in a pull " +
+      "request of that repository; for two or more runs of the name in one attempt of one suite, " +
+      "distinct job names or a new head; where earlier attempts of the suite are not recorded, a " +
+      "new head; for two suites of one workflow file that give two outcomes, a re-run of the job in " +
+      "the newest workflow run or a new head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
       "head, each followed by `    Pull request line:` and the line Dispatch wrote for that " +
       "head, then the reading: the " +
-      "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
+      "conclusion, the run's output title and summary, and its URL. With json, a derived " +
+      "result's actor is {kind: github_app, id: <the slug of the App that wrote the run>}. A run " +
+      "that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
       "line:`, such as `- Check <id> " +
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
-      "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
-      "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
+      "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, runs " +
+      "that read ambiguous, an issue with no pull request head, or a name the CI record cannot " +
+      "decide (read_failed). An issue " +
       "with no pull request head prints no `Pull request line:`, since it has no pull request. " +
       "Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
@@ -2961,7 +2760,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except, for a check CI proves where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads. That check's runs come from Dispatch's CI record, read at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
         )
         .optional(),
       brief: z
@@ -2991,7 +2790,7 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_artifact",
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
-    dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). Then, for text given inline, read from --content-file or from stdin, it asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip), and refuses, with the call's own refusal and exit code, a text that Dispatch would store under another spelling, but for typed blocks' attributes in another order, which the call uploads in Dispatch's order, or that the call refuses for the text alone: one past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB of UTF-8, which it refuses without asking, or one Dispatch refuses as its upload would, such as one making more elements than one write may, or holding markdown the parser refuses. For a Markdown --path file, it then sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip), as the call does before it uploads them, and refuses, with the call's own refusal and exit code, what Dispatch refuses of them as their upload would, but never their spelling. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
+    dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). For inline text, text from --content-file, or text from stdin, the dry run asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip). If the upload would refuse that text for the text alone, for example because Dispatch would store it under another spelling, because it makes more elements than one write may, or because it holds markdown the parser refuses, the dry run reports the same refusal and exit code. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} For a Markdown file passed with --path, the dry run sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip). The upload makes the same request before sending the file. If Dispatch refuses the file, the dry run reports the same refusal and exit code as the upload. The dry run does not refuse a --path file just because Dispatch would change its Markdown. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
     description:
       "Attach a local file or inline text as an issue artifact or project document, or make an empty document from its name alone. Do not use it to edit a live document; use " +
       "dispatch doc-edit instead. Never upload a document's own name to change it (spec.md replaces the spec whole); edit it with dispatch doc-edit. " +
@@ -3018,7 +2817,7 @@ export const dispatchToolSpecs = [
       content: z
         .string()
         .describe(
-          "Inline text to store as a Markdown document, under a name whose extension is .md or .markdown or with none (trailing extensions of the digits 0 to 9 alone do not count). The command refuses a text the store would write under another spelling, a CR LF or a lone carriage return among them, which Dispatch stores as a line feed. A missing line feed at the end is not such a text: Dispatch adds one, and the upload goes on. Nor is a typed block whose attributes differ only in their order: the upload puts them in Dispatch's order. The refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. It prints the text Dispatch stores, which is the text to send."
+          `Inline text to store as a Markdown document, under a name whose extension is .md or .markdown or with none (trailing extensions of the digits 0 to 9 alone do not count). The command refuses a text the store would write under another spelling, a CR LF or a lone carriage return among them, which Dispatch stores as a line feed. A missing line feed at the end is not such a text: Dispatch adds one, and the upload goes on. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} The refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. It prints the text Dispatch stores, which is the text to send.`
         )
         .optional(),
       force: z
@@ -3028,6 +2827,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {
@@ -3048,6 +2848,9 @@ export const dispatchToolSpecs = [
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
       "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
+      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
+      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
+      "Sending the delete again after either is safe: a second delete changes nothing. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3275,8 +3078,6 @@ export const dispatchToolSpecs = [
         "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
-    // An empty project searches every project, as the server reads it; any other value is held
-    // to the project-key rule.
     validation: {
       check: (value) => {
         const { project } = value as { readonly project?: unknown };
@@ -3752,12 +3553,12 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. The one route outside /api/v1 it sends is POST /api/v2/session-moves, with no query, which reserves a session move. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })
         .describe(
-          'The route, beginning /api/v1, with its query after ?, such as /api/v1/issues/ACME-12/events?limit=200. No scheme or host, no . or .. segment, and no ", <, >, ^, `, { or } before the query: percent-encode them.'
+          'A route under /api/v1, with an optional query, such as /api/v1/issues/ACME-12/events?limit=200, or /api/v2/session-moves with POST and no query. Give no scheme or host or . or .. segment. Percent-encode ", <, >, ^, `, { or } before the query.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)

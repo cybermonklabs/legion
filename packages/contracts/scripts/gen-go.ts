@@ -1,5 +1,6 @@
-import { mkdirSync, rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -148,7 +149,10 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -258,6 +262,7 @@ import {
 } from "./gen-go-dispatch-frame";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
@@ -265,10 +270,6 @@ import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
-// The slice of JSON Schema that schemas/envelope.schema.json uses. A property with no `type` is
-// one whose values are not of a single JSON type, such as a mixed literal set; it names the Go
-// type holding it through `x-go-type`, which is hand-written beside the generated file and
-// validates itself.
 type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
@@ -290,8 +291,6 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
-// The dashboard's pages file: packages/dispatch's web/src/features/refs/dashboard-pages-file.ts
-// writes it from the dashboard's route table, and src/dispatch-href.ts imports it.
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
@@ -300,8 +299,6 @@ const map = {
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
 
-// A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
-// this sentinel is, so both builders below accept it.
 const projectSentinel = "zzprojectzz";
 const [legionNoticeTopicPrefix, controllerNoticeSuffix] = splitAtSentinels(
   legionControllerNoticeSubject(projectSentinel),
@@ -311,8 +308,6 @@ const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
   ["project"]
 );
-// The warning interpolates a topic and a session id, reading neither, so any text that appears
-// nowhere else in the sentence stands in for them.
 const topicSentinel = "zztopiczz";
 const sessionSentinel = "zzsessionzz";
 const uncapturedTopicWarningText = goConcat(
@@ -324,9 +319,6 @@ const uncapturedTopicWarningText = goConcat(
   ["topic", "sessionID"]
 );
 
-// Each builder of a project's message names is read at sentinels for its values, so the Go twin
-// writes the very text the builder writes: a project token, an issue key and a type, a session
-// and a role each stand in for one value. Any text that appears nowhere else in the name will do.
 const issueSentinel = "zzissuezz";
 const typeSentinel = "zztypezz";
 const roleSentinel = "zzrolezz";
@@ -393,10 +385,6 @@ const mergeBotRunSubjectText = goConcat(
   ["token", "event"]
 );
 
-// job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
-// is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
-// table (Conclusion.Ended), the one list of GitHub's conclusions in the Envoy module. A list that
-// loses it stops the generator here rather than generating Go whose ended cases miss it.
 const checkCICaseJobRecorded = CHECK_CI_CASES_ENDED.find((ciCase) => ciCase === "job_recorded");
 if (checkCICaseJobRecorded === undefined) {
   throw new Error(
@@ -1017,13 +1005,15 @@ const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
 const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
 
-// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
-// of the document its page read: the page carries a lower count of deletes than the document's
-// own, so it read the document before a delete that has committed since, or the room it joined is
-// stale, loaded before such a delete or holding an update the gate refused. The server sends them
-// in place of any sync when the socket's admission finds the count lower, and on a socket that
-// has joined a room when its token arrives. The page stops the provider, drops its copy of the
-// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket of a page with
+// the document-delete capability that is not of the document its page read: the page carries a
+// lower count of deletes than the document's own, or none at a count above 0, so it read the
+// document before a delete that has committed since, or the room it joined is stale, loaded before
+// such a delete or holding an update the gate refused. The server sends them in place of any sync
+// when the socket's admission finds the count lower, before any answer to the socket's token when
+// the count has moved since its admission, and where a delete closes the socket's room; an earlier
+// page is sent DocumentAdmissionRevokedCloseCode there instead. The page stops the provider, drops
+// its copy of the document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
 // DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
 // reading of it cannot drift apart.
 const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
@@ -1081,8 +1071,11 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
+// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// expired, every document socket of a room whose store failed, or did not hold within the
+// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
+// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
+// reconnect is admitted again and reads the document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
@@ -1113,6 +1106,17 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
+// every request, and WebCapabilitiesParam the query parameter its document socket names it in:
+// tokens separated by commas, each trimmed of spaces and matched exactly, every value counted. A
+// page that names its build and not WebCapabilityDocumentDelete is an earlier page
+// (internal/dispatch/webcaps). Generated from DISPATCH_WEB_CAPABILITIES_HEADER,
+// WEB_CAPABILITIES_PARAM and WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server
+// and the pages name them once.
+const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
+const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
+const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
@@ -1598,8 +1602,6 @@ function mapValues(prop: Prop): Prop | undefined {
 }
 
 function envelopeKind(prop: Prop, req: Set<string>, key: string) {
-  // A property whose Go type is hand-written beside the generated file holds it whole: the type
-  // decides what the field reads off the wire and writes back, and validates itself.
   const goType = prop["x-go-type"];
   if (goType) return goType;
   if (prop.type === "object") {
@@ -1648,9 +1650,6 @@ function valueChecks(key: string, prop: Prop, optional: boolean) {
   if (!prop.enum?.length) return "";
   const n = name(key);
   const indent = optional ? "\t\t" : "\t";
-  // The switch below reads a Go string, and the optional case leans on `""` being its zero
-  // value, so a set holding anything else needs a Go type of its own to read and validate it
-  // (`x-go-type`, answered above). Refuse such a set rather than emit Go that does not compile.
   const list = prop.enum
     .map((item) => {
       if (typeof item !== "string") {
@@ -1768,11 +1767,6 @@ function envelopeObjects(schema: Schema) {
   );
 }
 
-// The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
-// key names and codes its Dispatch client reads a keyed write's answer by, and the cap of the
-// handoff body its completion route holds a report to, are written into its dispatch package as
-// well (packages/daemon/internal/dispatch/keyed_generated.go), from the same constants, so the
-// daemon's reading of Dispatch's keyed layer and its handoff cap cannot drift from the server's.
 function renderDaemonKeyed() {
   return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
@@ -1809,11 +1803,6 @@ const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
 `;
 }
 
-// The api package's tests hold the Go types that write the issue tree at a stored version
-// (displaymodel.HistoricalIssueTreeRead) to HISTORICAL_TREE_SHAPES, so the inventory is written into a
-// test file of that package
-// (packages/envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go), which no
-// server binary carries.
 function renderHistoricalTreeShapes() {
   const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
   const rows = Object.entries(shapes).map(([shape, rule]) => {
@@ -1847,10 +1836,6 @@ ${rows.join("\n")}
 `;
 }
 
-// The envelope's Go mirror is the Envoy listener's wire package's, packages/envoy/listenerwire,
-// which the listener and its clients import and which imports the standard library and
-// httpoutage alone, and so is the one sentence of a registration's answer that a plugin reads by
-// its words; the generated file imports the standard library alone.
 function renderListenerwireEnvelope(envelope: Schema) {
   return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
@@ -1884,8 +1869,6 @@ func UncapturedTopicWarning(topic, sessionID string) string {
 `;
 }
 
-// internal/contracts names each envelope type listenerwire declares, so the code of the envoy
-// module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
   const aliases = [
     "Envelope",
@@ -1920,11 +1903,6 @@ ${keep}
 `;
 }
 
-// The slice of JSON Schema that schemas/block-schema.schema.json uses, which the block schema
-// renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
-// `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
-// map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum. `default` is the value a field holds where the manifest names none.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
@@ -1977,7 +1955,6 @@ function blockDoc(text: string) {
 
 function blockGoType(prop: BlockProp): string {
   if (prop.$ref) return blockRefName(prop.$ref);
-  // A value of several scalar shapes (an attribute's default) is held as it comes off the wire.
   if (prop.anyOf) return "any";
   switch (prop.type) {
     case "string":
@@ -1985,8 +1962,6 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      // A flag true by default is held as a pointer: an absent one then reads as its default,
-      // and a false one is written back rather than dropped as the zero value `omitempty` drops.
       return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
@@ -2020,8 +1995,6 @@ function blockTypeScriptType(prop: BlockProp): string {
     case "object": {
       const values = prop.additionalProperties;
       if (!values) throw new Error("a block schema object property needs additionalProperties");
-      // A JavaScript object keeps the insertion order of its string keys, so an ordered object
-      // the server sends carries the declaration order the Go decoder keeps.
       return `Readonly<Record<string, ${blockTypeScriptType(values)}>>`;
     }
     default:
@@ -2042,7 +2015,6 @@ function blockFields(typeName: string, prop: BlockProp) {
 function renderBlockGoStruct(typeName: string, prop: BlockProp) {
   const fields = blockFields(typeName, prop).map(({ key, field, required }) => {
     const tag = required ? key : `${key},omitempty`;
-    // A $ref carries its description on the definition it names, which is rendered there.
     const doc = field.$ref
       ? []
       : blockComment(blockDescription(field, `${typeName}.${key}`), "\t// ");
@@ -2103,10 +2075,6 @@ function renderBlockUnion(typeName: string, prop: BlockProp) {
   return [...blockDoc(blockDescription(prop, typeName)), body].join("\n");
 }
 
-// The Go the server reads its own block schema with: the types blocks.json is decoded into, and
-// the attribute order every renderer of a typed block follows. The BlockAttributes type that
-// `x-go-type` names is hand-written beside the generated file, in pmdoc/block_attributes.go: the
-// schema shapes the field, not the ordered decoding behind it.
 function renderBlockSchemaGo(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -2124,7 +2092,6 @@ ${definitions.join("\n\n")}
 `;
 }
 
-// The same shape for every TypeScript client: the browser editor, the SPA and the tools.
 function renderBlockSchemaTypes(document: BlockSchemaDocument) {
   const definitions = Object.entries(document.$defs).map(([typeName, definition]) =>
     definition.enum
@@ -2143,6 +2110,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const renderedTools = renderDispatchTools();
 
 const outputs = [
   {
@@ -2170,7 +2138,7 @@ const outputs = [
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
+  ...Object.entries(renderedTools).map(([name, rendered]) => ({
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
@@ -2180,9 +2148,6 @@ const outputs = [
     rendered: renderBlockSchemaTypes(blockSchema),
     language: "ts",
   },
-  // The server's reader of a dashboard address embeds the pages file
-  // (internal/dispatch/text/dashboard_pages.go), and go:embed names no file outside its package's
-  // directory, so the copy there is this file's, byte for byte.
   {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/text/dashboard-pages.json"),
     rendered: await Bun.file(dashboardPagesFile).text(),
@@ -2236,49 +2201,59 @@ const outputs = [
     rendered: renderEnvoyNativeFramesGo(),
     language: "go",
   },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
+    rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
-// Removed tools and the old aggregate must not survive a regeneration.
+function formatGo(gofmt: string, files: readonly string[]): void {
+  const formatted = Bun.spawnSync({
+    cmd: [gofmt, "-w", ...files],
+    stderr: "inherit",
+    stdout: "inherit",
+  });
+  if (formatted.exitCode !== 0) throw new Error("gofmt failed");
+}
+
+const checkOnly = process.argv.includes("--check");
+
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
-// The web image starts without Go output directories.
-// Check mode must remain read-only.
-if (!process.argv.includes("--check")) {
+if (!checkOnly) {
   mkdirSync(toolDirectory, { recursive: true });
 }
 const expectedTools = new Set(
-  Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
+  Object.keys(renderedTools).map((name) => resolve(toolDirectory, name))
 );
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolDirectory)) {
   const path = resolve(toolDirectory, name);
   if (expectedTools.has(path)) continue;
-  if (process.argv.includes("--check")) {
+  if (checkOnly) {
     throw new Error(`${path} is stale: remove it with bun run gen:go`);
   }
   rmSync(path);
 }
 const fmt = Bun.which("gofmt");
 
-// `--check` pipes each Go render through gofmt and compares every render with the committed
-// file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
-if (process.argv.includes("--check")) {
+if (checkOnly) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
   }
-  for (const { path, rendered, language } of outputs) {
-    let expected = rendered;
-    if (language === "go") {
-      const gofmt = Bun.spawnSync({
-        cmd: [fmt],
-        stdin: new TextEncoder().encode(rendered),
-        stderr: "inherit",
-      });
-      if (gofmt.exitCode !== 0) {
-        throw new Error("gofmt failed");
-      }
-      expected = gofmt.stdout.toString();
+  const scratch = mkdtempSync(resolve(tmpdir(), "contracts-gofmt-"));
+  try {
+    const goFiles = new Map<string, string>();
+    for (const [index, { path, rendered, language }] of outputs.entries()) {
+      if (language !== "go") continue;
+      const file = resolve(scratch, `${index}-${basename(path)}`);
+      await Bun.write(file, rendered);
+      goFiles.set(path, file);
     }
-    if (expected !== (await Bun.file(path).text())) {
+    formatGo(fmt, [...goFiles.values()]);
+    for (const { path, rendered } of outputs) {
+      const file = goFiles.get(path);
+      const expected = file === undefined ? rendered : await Bun.file(file).text();
+      if (expected === (await Bun.file(path).text())) continue;
       Bun.spawnSync({
         cmd: ["diff", "-u", path, "-"],
         stdin: new TextEncoder().encode(expected),
@@ -2288,29 +2263,22 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      process.exitCode = 1;
+      break;
     }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(0);
-}
+} else {
+  for (const { path, rendered } of outputs) {
+    mkdirSync(dirname(path), { recursive: true });
+    await Bun.write(path, rendered);
+  }
 
-for (const { path, rendered } of outputs) {
-  mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, rendered);
-}
-
-if (fmt) {
-  const gofmt = Bun.spawnSync({
-    cmd: [
+  if (fmt) {
+    formatGo(
       fmt,
-      "-w",
-      ...outputs.filter(({ language }) => language === "go").map(({ path }) => path),
-    ],
-    stderr: "inherit",
-    stdout: "inherit",
-  });
-
-  if (gofmt.exitCode !== 0) {
-    throw new Error("gofmt failed");
+      outputs.filter(({ language }) => language === "go").map(({ path }) => path)
+    );
   }
 }

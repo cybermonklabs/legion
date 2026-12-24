@@ -67,21 +67,21 @@ go_test(
 [
     go_test_part(
         name = name,
-        deadline = 120,
+        size = "medium",
+        timeout = "moderate",
         of = "event-jobs_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
+        deadline = 120,
         services = [
             "clickhouse",
             "nats_event_store",
         ],
-        size = "medium",
         tags = [
             "resources:memory:1500",
         ],
-        timeout = "moderate",
         tools = ["git"],
     )
     for name, cases in CONTAINER_PARTS.items()

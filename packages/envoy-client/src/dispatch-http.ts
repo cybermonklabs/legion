@@ -154,6 +154,8 @@ import {
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
   MeInbox,
@@ -209,6 +211,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"];
 };
 
 export class DispatchServiceError extends Error {
@@ -220,6 +223,7 @@ export class DispatchServiceError extends Error {
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -241,6 +245,7 @@ export class DispatchServiceError extends Error {
     this.issues = details.issues;
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
+    this.deleteCount = details.deleteCount;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -341,15 +346,36 @@ export class DispatchWriteUnsettledError extends Error {
         ? ": check whether it did before retrying it."
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
+    const bound =
+      last instanceof DispatchServiceError && last.fromDispatch
+        ? boundEnding(last.code, attempts, key)
+        : undefined;
     super(
-      running === undefined
-        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
-        : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
+      bound !== undefined
+        ? `${answer} (${tried}): ${bound}`
+        : running === undefined
+          ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+          : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
             `this side does, and the same request sent again under Idempotency-Key ${key} ` +
             "returns its outcome once Dispatch's run ends.",
       { cause: last }
     );
     this.answer = answer;
+  }
+}
+
+function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
+  const again =
+    key === undefined
+      ? "sending it again is safe"
+      : `sending it again under Idempotency-Key ${key} is safe`;
+  switch (code) {
+    case TRANSACTION_TIMEOUT:
+      return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
+    case TRANSACTION_OUTCOME_UNKNOWN:
+      return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
+    default:
+      return undefined;
   }
 }
 
@@ -848,6 +874,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     issues: shape.issues,
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
+    deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
   };
 }
 
@@ -948,6 +975,10 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
     (status === 503 && code === CHECK_STATES_UNSETTLED)
   );
+}
+
+function storedNothing(status: number, code: string | undefined): boolean {
+  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -1230,7 +1261,7 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchServiceError) {
     return (
       error.status >= 500 &&
-      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !(error.fromDispatch && storedNothing(error.status, error.code)) &&
       !tokenNotChecked(error)
     );
   }
@@ -2152,7 +2183,6 @@ export class DispatchClient {
     );
   }
 
-  /** A delayed acceptance sends the first-handling proof and uses its key for every retry. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
@@ -2987,6 +3017,7 @@ export class DispatchClient {
     if (input.summary !== undefined) form.set("summary", input.summary);
     if (input.precondition !== undefined)
       form.set("precondition", JSON.stringify(input.precondition));
+    if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
@@ -3024,8 +3055,31 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
-    const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
+    const target = new URL(path.slice(1), `${this.#baseUrl}/`);
+    const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
+    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+      let response: Response;
+      try {
+        ({ answer: response } = await this.#sendOnce(
+          method,
+          url,
+          encoded,
+          "application/json",
+          undefined,
+          undefined,
+          false
+        ));
+      } catch {
+        throw new Error(
+          "Dispatch session move reservation got no HTTP response; it may have taken effect"
+        );
+      }
+      void response.body?.cancel().catch(() => undefined);
+      const message = "Dispatch session move reservation response body omitted";
+      if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
+      return { status: response.status, payload: { message, status: response.status } };
+    }
     const {
       answer: response,
       presented,
@@ -3172,7 +3226,7 @@ export class DispatchClient {
     if (
       refusal instanceof DispatchServiceError &&
       refusal.fromDispatch &&
-      !isStoredKeyAnswer(refusal.status, refusal.code) &&
+      !storedNothing(refusal.status, refusal.code) &&
       !tokenNotChecked(refusal)
     ) {
       throw new DispatchWriteUnsettledError(refusal, 1, undefined);

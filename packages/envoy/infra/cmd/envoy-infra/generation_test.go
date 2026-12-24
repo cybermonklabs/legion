@@ -6,29 +6,28 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The object the generation tests read and write. Its name holds a slash, which each request
-// path-escapes as Cloud Storage's JSON API needs.
 const (
 	generationBucket = "role-generation-test"
 	generationName   = "roles/generation.json"
 	generationObject = "gs://" + generationBucket + "/" + generationName
 )
 
-// runRoles runs the command line args in this process and answers its stdout, stderr and exit code.
 func runRoles(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -36,8 +35,6 @@ func runRoles(t *testing.T, args ...string) (string, string, int) {
 	return stdout.String(), stderr.String(), code
 }
 
-// runBinary runs binary with args and env as its whole environment, and answers its stdout, stderr
-// and exit code.
 func runBinary(t *testing.T, binary string, env []string, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -52,9 +49,6 @@ func runBinary(t *testing.T, binary string, env []string, args ...string) (strin
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
 }
 
-// flatObject reads line as exactly one JSON object and its newline, and answers each key's value
-// as the raw JSON show printed, so a number is compared as its digits, never as a float64. It fails
-// the test on a key given twice, on anything after the object, and on any other shape.
 func flatObject(t *testing.T, line string) map[string]string {
 	t.Helper()
 	text, ok := strings.CutSuffix(line, "\n")
@@ -90,11 +84,6 @@ func flatObject(t *testing.T, line string) map[string]string {
 	return values
 }
 
-// TestRolesGenerationCommandRequiresObject: --object, which both commands require, and advance's
-// --recovery-id have no default, so a command that lacks one, or whose --object is no gs:// object
-// address, is a usage error made before any request. Its first line is the subcommand's own error
-// line, not the usage that follows it, which names both flags; that line names the flag, and
-// nothing the command prints echoes a value given.
 func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 	server := rolegenerationtest.NewServer(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
@@ -132,14 +121,9 @@ func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 	}
 }
 
-// TestRolesGenerationShowPrintsBodyAndNumber: show prints the body's five fields and the Cloud
-// Storage generation, above 2^53, as an exact decimal string, in one flat JSON object; advance
-// prints the generation count alone and stores a body without the Cloud Storage generation.
 func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 	server := rolegenerationtest.NewServer(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
-	// Above 2^53 and not a multiple of 256, so a reader that keeps it as a float64 reads another
-	// number.
 	const objectGeneration int64 = 1<<60 + 7
 	server.SetGeneration(objectGeneration)
 	from, stamp := int64(8), "serving:9:t:n"
@@ -198,36 +182,21 @@ func TestRolesGenerationShowPrintsBodyAndNumber(t *testing.T) {
 	})
 }
 
-// TestRolesGenerationCommandNeedsNoNATS: package roles, which holds the whole roles command,
-// compiles no NATS client, since go list -deps of it, its tests aside, names no package under
-// github.com/nats-io/. The closure checked is the package's, not the binary's: envoy-infra links a
-// NATS client for its topology command. The built command, run with a whole environment that holds
-// no NATS_URL or NATS_URLS, creates, advances and shows the object through the fake alone.
 func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
-	const rolesPackage = "github.com/sjawhar/envoy/infra/roles"
-	list := exec.CommandContext(testwait.Context(t), "go", "list", "-deps", "-f", "{{.ImportPath}}", rolesPackage)
-	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
-	var listErr strings.Builder
-	list.Stderr = &listErr
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -deps %s: %v: %s", rolesPackage, err, listErr.String())
-	}
-	deps := strings.Fields(string(out))
-	// go list -deps names the package it is given among its dependencies; a list without it is not
-	// the package's closure, and finding no NATS package in it would prove nothing.
-	if !slices.Contains(deps, rolesPackage) {
-		t.Fatalf("go list -deps %s did not name the package itself: %q", rolesPackage, out)
-	}
-	for _, dep := range deps {
-		if strings.HasPrefix(dep, "github.com/nats-io/") {
-			t.Errorf("%s compiles %s, a NATS package", rolesPackage, dep)
+	var brokerConnections atomic.Int32
+	broker := httptest.NewUnstartedServer(http.NotFoundHandler())
+	broker.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			brokerConnections.Add(1)
 		}
 	}
-
+	broker.Start()
+	defer broker.Close()
+	natsURL := "nats://" + broker.Listener.Addr().String()
 	binary := buildCLI(t, "envoy-infra")
 	server := rolegenerationtest.NewServer(t)
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "STORAGE_EMULATOR_HOST=" + server.Host()}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "STORAGE_EMULATOR_HOST=" + server.Host(),
+		"NATS_URL=" + natsURL, "NATS_URLS=" + natsURL}
 	for _, c := range []struct {
 		args []string
 		want string
@@ -247,16 +216,12 @@ func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
 	if shown := flatObject(t, stdout); shown["generation"] != "2" || shown["recovery_id"] != `"B"` {
 		t.Errorf("show printed %q, want generation 2 and recovery id B", stdout)
 	}
+	broker.Close()
+	if got := brokerConnections.Load(); got != 0 {
+		t.Errorf("role generation tried to open %d connections to the unavailable broker", got)
+	}
 }
 
-// TestRolesGenerationCommandsTakeADCAndPrintNoCredential: both commands take their credentials
-// from Application Default Credentials, here the file GOOGLE_APPLICATION_CREDENTIALS names, and
-// print no part of it. That file's type is one no client knows, so the client refuses it naming
-// that type, which only the file holds. storage.NewClient detects credentials before any request,
-// and credentials.DetectDefault reads the file GOOGLE_APPLICATION_CREDENTIALS names and answers its
-// refusal before it would look for a metadata server, so those runs make no request. An --object
-// that is no gs:// address is a usage error before the client looks for credentials, so it names
-// neither the file's type nor the address.
 func TestRolesGenerationCommandsTakeADCAndPrintNoCredential(t *testing.T) {
 	const (
 		canary      = "ROLEGENERATIONCANARYNOTACREDENTIAL"

@@ -8,9 +8,7 @@ export const RelayHeader = {
   storedAt: "Envoy-Stored-At",
   gap: "Envoy-Gap",
   probe: "Envoy-Probe",
-  /** The registered receiver epoch that may claim the first handling of this publication. */
   firstHandling: "Envoy-First-Handling",
-  /** The publication's proof-only reply subject, independent of the frame's acknowledgement. */
   firstHandlingReply: "Envoy-First-Handling-Reply",
 } as const;
 

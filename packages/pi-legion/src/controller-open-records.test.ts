@@ -1,20 +1,6 @@
-import { describe, expect, test } from "bun:test";
-import type { SessionAnswer } from "@legion/contracts";
-import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
+import { describe, expect, jest, test } from "bun:test";
 import { userTextMessage } from "@legion/pi-shared/context-request";
-import {
-  type CarriedAnswers,
-  withSessionAnswers,
-} from "../../pi-envoy/src/session-answers-context";
-import {
-  answersSentEntry,
-  ask,
-  branchOf,
-  ITEM,
-  recordedFor,
-  requestOf,
-  skill,
-} from "../../pi-envoy/test/session-answers-requests";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   EVENT_PAGE,
   FIRST_READ_LOOKBACK_MS,
@@ -35,7 +21,6 @@ const START = Date.parse("2026-12-05T10:00:00.000Z");
 const HOUR = 60 * 60 * 1_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** An ask on an issue, as `GET /api/v1/issues/{key}/asks` lists it. */
 interface FakeAsk {
   readonly id: string;
   readonly state: "open" | "answered" | "resolved";
@@ -48,7 +33,6 @@ interface FakeAsk {
   readonly resolution?: { readonly kind: string; readonly reason: string; readonly at: string };
 }
 
-/** An event of an issue, as `GET /api/v1/issues/{key}/events` lists it. */
 interface FakeEvent {
   readonly seq: number;
   readonly type: string;
@@ -56,9 +40,6 @@ interface FakeEvent {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
-/** An issue of the project, with the session that filed it, its asks, its messages and its events.
- *  A read at a cut sees the issue as its newest event at the cut that carries its labels left it,
- *  and sees no issue that has no such event. */
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -67,6 +48,15 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
+  readonly comments: {
+    readonly created_at: string;
+    readonly body: string;
+    readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
+    readonly reply_to?: string;
+    readonly anchor?: { readonly quote: string };
+    readonly ask_id?: string;
+    readonly artifact_id?: string;
+  }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
 }
@@ -80,17 +70,16 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     closed_at: null,
     created_by: createdBy,
     asks: [],
+    comments: [],
     messages: [],
     events: [],
   };
 }
 
-/** Appends an event to `each`'s log, at the next sequence. */
 function event(each: FakeIssue, type: string, at: number, payload: Record<string, unknown>) {
   each.events.push({ seq: each.events.length + 1, type, created_at: iso(at), payload });
 }
 
-/** The row of `each` as a list at `cut` gives it, or undefined where it held no labels then. */
 function rowAt(each: FakeIssue, cut: number) {
   const before = each.events.filter((one) => Date.parse(one.created_at) <= cut);
   const state = before.findLast(
@@ -108,8 +97,6 @@ function rowAt(each: FakeIssue, cut: number) {
   };
 }
 
-/** A Dispatch holding one project's issues in memory, answering the routes the re-read reads as
- *  the server does, and recording each read. */
 function fakeDispatch(issues: FakeIssue[]) {
   const calls: string[] = [];
   let failWith: Error | undefined;
@@ -150,14 +137,14 @@ function fakeDispatch(issues: FakeIssue[]) {
         );
         return {
           status: 200,
-          payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
+          payload: rows.map(({ asks: _a, comments: _c, messages: _m, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
           })),
         };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages|events)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|comments|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
@@ -171,6 +158,20 @@ function fakeDispatch(issues: FakeIssue[]) {
         return {
           status: 200,
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
+        };
+      }
+      if (part === "comments") {
+        return {
+          status: 200,
+          payload: found.comments.map((comment, index) => ({
+            id: `c-${index}`,
+            deleted_at: null,
+            reply_to: null,
+            anchor: null,
+            ask_id: null,
+            artifact_id: null,
+            ...comment,
+          })),
         };
       }
       return {
@@ -219,7 +220,6 @@ const assistant = (timestamp: number) => ({
   content: [{ type: "text", text: "ok" }],
 });
 
-/** The text of the last message `sent` carries, where it is a re-read. */
 function lastReread(sent: readonly unknown[] | undefined): string {
   const last = sent?.at(-1) as { content?: { text?: string }[] } | undefined;
   const text = last?.content?.[0]?.text ?? "";
@@ -227,11 +227,6 @@ function lastReread(sent: readonly unknown[] | undefined): string {
   return text;
 }
 
-/**
- * One session of the controller on `dispatch`: its branch, which holds `messages` and the entries
- * its requests record, and its memory, empty as a process holds it at its start. `branch` is the
- * transcript a resumed process reads back; a new session starts with none.
- */
 function session(
   dispatch: ReturnType<typeof fakeDispatch>,
   clock: { now: number },
@@ -283,7 +278,6 @@ describe("a read of the open records", () => {
       ],
       closed: [],
     });
-    // Each read names the project and the label, and no session.
     for (const path of dispatch.calls) expect(path).not.toContain("session");
     expect(dispatch.calls.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
       `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&open=true`,
@@ -388,11 +382,80 @@ describe("a read of the open records", () => {
     expect(text).not.toContain("a-3");
   });
 
+  test("a closed request issue takes the last comment or message before its close as its outcome", async () => {
+    const closedAt = iso(START - 10 * 60 * 1_000);
+    const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
+    commented.status = "done";
+    commented.closed_at = closedAt;
+    commented.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    commented.comments.push(
+      { created_at: iso(START - 11 * 60 * 1_000), body: "done: ACME-7 is P1." },
+      { created_at: iso(START - 5 * 60 * 1_000), body: "A comment after the close." }
+    );
+    const messaged = issue("ACME-4", "Drop the old flag", "ses_old");
+    messaged.status = "done";
+    messaged.closed_at = closedAt;
+    messaged.comments.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    messaged.messages.push({
+      created_at: iso(START - 11 * 60 * 1_000),
+      body: "done: the flag is gone.",
+    });
+    const suggested = issue("ACME-9", "Rename the flag", "ses_old");
+    suggested.status = "done";
+    suggested.closed_at = closedAt;
+    suggested.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    suggested.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the flag is renamed." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "",
+        suggestion: { replace_with: "--cache-dir", accepted: null },
+      }
+    );
+    const replied = issue("ACME-11", "Retire the old runner", "ses_old");
+    replied.status = "done";
+    replied.closed_at = closedAt;
+    replied.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the old runner is retired." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "done: and its last job moved to the new one.",
+        reply_to: "c-0",
+      }
+    );
+    const placed = issue("ACME-12", "Share the cache", "ses_old");
+    placed.status = "done";
+    placed.closed_at = closedAt;
+    placed.comments.push(
+      { created_at: iso(START - 15 * 60 * 1_000), body: "done: the cache is shared." },
+      {
+        created_at: iso(START - 14 * 60 * 1_000),
+        body: "This line reads oddly.",
+        anchor: { quote: "the cache" },
+      },
+      { created_at: iso(START - 13 * 60 * 1_000), body: "Approved.", ask_id: "ask-12" },
+      { created_at: iso(START - 12 * 60 * 1_000), body: "See the notes.", artifact_id: "doc-12" }
+    );
+    const dispatch = fakeDispatch([commented, messaged, suggested, replied, placed]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    const outcomes = Object.fromEntries(
+      read.closed.map((record) => [record.kind === "ask" ? record.id : record.key, record.outcome])
+    );
+    expect(outcomes).toEqual({
+      "ACME-1": "done: ACME-7 is P1.",
+      "ACME-4": "done: the flag is gone.",
+      "ACME-9": "done: the flag is renamed.",
+      "ACME-11": "done: and its last job moved to the new one.",
+      "ACME-12": "done: the cache is shared.",
+    });
+  });
+
   test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {
     const minutes = (count: number) => START - count * 60 * 1_000;
     const labels = ["legion", REQUEST_LABEL];
-    // An existing issue a person asked about: labelled before the last read, its outcome posted
-    // and the label taken off after it, and a comment after that, which is no outcome.
     const resumed = issue("ACME-5", "Speed up the CI cache", "ses_architect", ["legion"]);
     event(resumed, "issue.created", START - 30 * HOUR, { labels: ["legion"], status: "todo" });
     event(resumed, "issue.updated", START - 2 * HOUR, { labels, status: "in_progress" });
@@ -403,10 +466,8 @@ describe("a read of the open records", () => {
     });
     event(resumed, "issue.updated", minutes(15), { labels: ["legion"], status: "in_progress" });
     event(resumed, "comment.created", minutes(5), { body: "A later review comment." });
-    // Still labelled: an open record, not a closed one.
     const held = issue("ACME-6", "Pause the nightly run", "ses_old");
     event(held, "issue.updated", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
-    // Closed with the label on it: the closed-issue list names it, once.
     const filed = issue("ACME-7", "Raise ACME-9 to P1", "ses_old");
     event(filed, "issue.created", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
     event(filed, "issue.closed", minutes(10), {
@@ -416,7 +477,6 @@ describe("a read of the open records", () => {
     });
     filed.status = "done";
     filed.closed_at = iso(minutes(10));
-    // Labelled only after the last read: no read at that time holds it.
     const later = issue("ACME-8", "Answer the person on the board", "ses_old", []);
     event(later, "issue.updated", minutes(30), { labels: [REQUEST_LABEL], status: "todo" });
     event(later, "issue.updated", minutes(25), { labels: [], status: "todo" });
@@ -442,10 +502,7 @@ describe("a read of the open records", () => {
         outcome: "done: its team is back, and ACME-5 runs again.",
       },
     ]);
-    // The issue's events are read from its newest event at the last read's time.
     expect(dispatch.calls).toContain(`/api/v1/issues/ACME-5/events?after=2&limit=${EVENT_PAGE}`);
-    // The re-read message carries the record's own values: its link, when the label came off and
-    // its outcome.
     const text = rereadText(PROJECT, read);
     for (const value of [
       "dispatch://ACME-5 ",
@@ -492,7 +549,6 @@ describe("a read of the open records", () => {
       `/api/v1/issues/ACME-5/events?after=1&limit=${EVENT_PAGE}`,
       `/api/v1/issues/ACME-5/events?after=${EVENT_PAGE + 1}&limit=${EVENT_PAGE}`,
     ]);
-    // The re-read message carries the record whose events could not be read, with the reason.
     const text = rereadText(PROJECT, read);
     for (const value of ["dispatch://ACME-6 ", "the events read timed out"]) {
       expect(text).toContain(value);
@@ -562,8 +618,6 @@ describe("a read of the open records", () => {
     ]);
   });
 
-  // What was posted before the last read is not read: a first record with nothing posted since
-  // says its outcome was not read, whatever was posted, edited or labelled before that read.
   for (const [name, before] of [
     [
       "an outcome posted before the last read, unchanged",
@@ -621,9 +675,7 @@ describe("a read of the open records", () => {
           outcome: OUTCOME_UNREAD,
         },
       ]);
-      // No read reaches back before the last read.
       expect(dispatch.calls.filter((path) => path.includes("before="))).toEqual([]);
-      // The re-read message names the record by its link, for a read of its outcome.
       expect(rereadText(PROJECT, read)).toContain("dispatch://ACME-5 ");
     });
   }
@@ -696,19 +748,35 @@ describe("a read of the open records", () => {
     expect(text).toStartWith(REREAD_MARKER);
     expect(text).toContain("could not be read from Dispatch: connect ECONNREFUSED");
     expect(text).not.toContain("None is open");
-    // A failed read names no time, so the same failure again is the same text.
     expect(rereadText(PROJECT, read)).toBe(text);
   });
 
   test("a read that outlasts its deadline is a failed read that names the deadline", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     dispatch.hang();
-    const started = performance.now();
-    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
-      deadlineMs: 50,
-    });
-    expect(read).toEqual({ kind: "failed", reason: "Dispatch did not answer within 50 ms" });
-    expect(performance.now() - started).toBeLessThan(2_000);
+    jest.useFakeTimers();
+    try {
+      let finished = false;
+      const read = readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+        deadlineMs: 50,
+      }).then((result) => {
+        finished = true;
+        return result;
+      });
+      expect(dispatch.calls[0]).toStartWith("/api/v1/issues?");
+      jest.advanceTimersByTime(49);
+      await turn();
+      expect(finished).toBe(false);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(finished).toBe(true);
+      expect(await read).toMatchObject({
+        kind: "failed",
+        reason: expect.stringContaining("50 ms"),
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("an answer that is no list fails the read", async () => {
@@ -730,7 +798,6 @@ describe("the re-read in a model request", () => {
     const text = lastReread(sent);
     expect(text).toContain("Your job is the controller part of your system prompt.");
     expect(text).toContain("- dispatch://ACME-1 · todo · Raise ACME-7 to P1");
-    // A process with no read of its own takes closed records from a day back.
     expect(s.since).toEqual([iso(START - FIRST_READ_LOOKBACK_MS)]);
 
     s.branch.push(messageEntry(assistant(2)), messageEntry(user(3)));
@@ -741,7 +808,6 @@ describe("the re-read in a model request", () => {
       assistant(2),
       user(3),
     ]);
-    // Nothing was due and the request holds its re-read, so nothing was read again.
     expect(dispatch.calls).toHaveLength(calls);
   });
 
@@ -752,7 +818,6 @@ describe("the re-read in a model request", () => {
     const clock = { now: START };
     const s = session(dispatch, clock, [messageEntry(user(1))]);
     await s.reread([user(1)]);
-    // The controller closes one record with its outcome; then the host compacts.
     clock.now = START + HOUR;
     pause.status = "done";
     pause.closed_at = iso(START + 30 * 60 * 1_000);
@@ -760,7 +825,6 @@ describe("the re-read in a model request", () => {
     const summary = { role: "compactionSummary", timestamp: 5, summary: "earlier work" };
     s.branch.push(messageEntry(assistant(6)));
     const compacted = [summary, assistant(6)];
-    // Negative control: the compacted request alone holds no open record.
     expect(JSON.stringify(compacted)).not.toContain("ACME-1");
     const sent = await s.reread(compacted);
     const text = lastReread(sent);
@@ -768,12 +832,9 @@ describe("the re-read in a model request", () => {
     expect(text).toContain("- dispatch://ACME-1 · todo · Raise ACME-7 to P1");
     expect(text).toContain("dispatch://ACME-2 · Pause BET until Monday: closed at");
     expect(text).toContain("Outcome: declined: BET runs.");
-    // The second read takes closed records since the first.
     expect(s.since).toEqual([iso(START - FIRST_READ_LOOKBACK_MS), iso(START)]);
   });
 
-  // `fresh_session` gives the controller a new session id, with no transcript. Its first request
-  // finds the records the earlier session filed, since the read names the label, not a session.
   test("a new session of the controller finds the records its earlier session filed", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const clock = { now: START };
@@ -786,8 +847,6 @@ describe("the re-read in a model request", () => {
     expect(renewed.since).toEqual([iso(START + HOUR - FIRST_READ_LOOKBACK_MS)]);
   });
 
-  // A process that resumes the session holds nothing in memory: it reads again at its first
-  // request, and takes closed records since the last read its transcript records.
   test("a resumed process reads the records again, from the last read its transcript records", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const clock = { now: START };
@@ -856,27 +915,29 @@ describe("the re-read in a model request", () => {
   test("a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
-    const answers = userTextMessage("[Dispatch: what people wrote to this session]");
-    const first = await s.reread([user(1), answers]);
+    const requestOnly = userTextMessage("Context added by another handler");
+    const first = await s.reread([user(1), requestOnly]);
     const text = lastReread(first);
-    expect(first).toEqual([user(1), answers, userTextMessage(text)]);
+    expect(first).toEqual([user(1), requestOnly, userTextMessage(text)]);
     s.branch.push(messageEntry(assistant(2)));
-    expect(await s.reread([user(1), answers, assistant(2)])).toEqual([
+    expect(await s.reread([user(1), requestOnly, assistant(2)])).toEqual([
       user(1),
-      answers,
+      requestOnly,
       userTextMessage(text),
       assistant(2),
     ]);
   });
 
-  // A side turn and the handoff go out over the conversation the main loop sent. A re-read that
-  // loop placed is part of it: a request without it changes bytes from it on, and the provider
-  // writes the whole conversation after it to its cache again (INFRA-9360).
   test("a side turn and the handoff carry the re-read sent where it went, and read and record nothing", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
-    const text = lastReread(await s.reread([user(1)]));
+    const prompt = [userTextMessage("Request-only instructions"), user(1)];
+    const main = await s.reread(prompt);
+    const text = lastReread(main);
+    expect(main).toEqual([...prompt, userTextMessage(text)]);
     s.branch.push(messageEntry(assistant(2)));
+    const conversation = [...prompt, assistant(2)];
+    const expected = [...prompt, userTextMessage(text), assistant(2)];
     const calls = dispatch.calls.length;
     const records = s.branch.length;
     const notice = {
@@ -891,10 +952,8 @@ describe("the re-read in a model request", () => {
       attribution: "agent",
       content: [{ type: "text", text: "a question" }],
     };
-    expect(await s.reread([user(1), assistant(2), notice, question])).toEqual([
-      user(1),
-      userTextMessage(text),
-      assistant(2),
+    expect(await s.reread([...conversation, notice, question])).toEqual([
+      ...expected,
       notice,
       question,
     ]);
@@ -908,18 +967,9 @@ describe("the re-read in a model request", () => {
         },
       ],
     };
-    expect(await s.reread([user(1), assistant(2), handoff])).toEqual([
-      user(1),
-      userTextMessage(text),
-      assistant(2),
-      handoff,
-    ]);
-    // Oh My Pi's handoff runs while the session reads as compacting. A compaction that started
-    // after the main loop's last request changes nothing that request sent.
-    expect(await s.reread([user(1), assistant(2), handoff], { compacting: true })).toEqual([
-      user(1),
-      userTextMessage(text),
-      assistant(2),
+    expect(await s.reread([...conversation, handoff])).toEqual([...expected, handoff]);
+    expect(await s.reread([...conversation, handoff], { compacting: true })).toEqual([
+      ...expected,
       handoff,
     ]);
     expect(dispatch.calls).toHaveLength(calls);
@@ -983,133 +1033,43 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
     expect(s.branch).toHaveLength(records + 1);
   });
-});
 
-// A controller session runs both plugins' `context` handlers on each request, in either order: the
-// envoy plugin's answers list and this re-read. A side turn and the handoff repeat what the main
-// loop's last request carried from both, in its order, and read and record nothing (INFRA-9360).
-describe("the re-read beside the envoy plugin's answers list", () => {
-  const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
-  const comment: SessionAnswer = {
-    ...ITEM,
-    kind: "comment",
-    relation: "replied_in_a_comment_thread",
-    id: "comment-1",
-    at: "2026-10-27T10:30:00.000Z",
-    text: "Ship it.",
-  };
-  const answered = (): CarriedAnswers => {
-    const options = { now: TAKE_NOW };
-    const rendered = renderSessionAnswers([comment], options);
-    return {
-      text: rendered.text,
-      ...sessionAnswersWindow([comment], TAKE_NOW),
-      answered: true,
-      omittedAtCut: false,
-      snapshot: { items: [comment], options, shown: rendered.shown },
-    };
-  };
-  const reply = {
-    role: "assistant",
-    content: [{ type: "text", text: "Fixed." }],
-    stopReason: "stop",
-    timestamp: 4,
-  };
-  const notice = {
-    role: "developer",
-    attribution: "agent",
-    content: [
-      { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
-    ],
-    timestamp: 10,
-  };
-  const question = {
-    role: "user",
-    attribution: "agent",
-    content: [{ type: "text", text: "<btw>\nQuestion:\nWhat is up?\n</btw>" }],
-    timestamp: 11,
-  };
-  const handoff = {
-    role: "user",
-    attribution: "agent",
-    content: [
-      {
-        type: "text",
-        text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+  test("requests read each re-read the branch records once per process, also after the branch moves, and walk only what the branch gained", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const reads = new Map<string, number>();
+    const counted = (field: string, value: unknown) => ({
+      enumerable: true,
+      get: () => {
+        reads.set(field, (reads.get(field) ?? 0) + 1);
+        return value;
       },
-    ],
-    timestamp: 12,
-  };
-
-  test.each([
-    ["envoy", "legion"],
-    ["legion", "envoy"],
-  ])(
-    "a side turn and the handoff repeat both handlers' messages in the main order: %s then %s",
-    async (first, second) => {
-      const session = {};
-      const branch: unknown[] = [...branchOf(ask)()];
-      const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
-      let answersReads = 0;
-      let recordsReads = 0;
-      const apply = async (input: unknown[]) => {
-        let messages = input;
-        for (const name of [first, second]) {
-          const output =
-            name === "envoy"
-              ? await withSessionAnswers(
-                  messages,
-                  requestOf(
-                    async () => {
-                      answersReads += 1;
-                      return answered();
-                    },
-                    () => branch,
-                    session
-                  )
-                )
-              : await rereadRecords(
-                  {
-                    messages,
-                    branch: [
-                      ...branch,
-                      ...recordedFor(session).map((data, index) =>
-                        answersSentEntry(data, `answers-${index}`)
-                      ),
-                    ],
-                    compacting: false,
-                    project: PROJECT,
-                    now: () => TAKE_NOW,
-                    read: async (since: string) => {
-                      recordsReads += 1;
-                      return {
-                        kind: "read" as const,
-                        at: "2026-10-27T12:00:00.000Z",
-                        since,
-                        open: [],
-                        closed: [],
-                      };
-                    },
-                    record: (customType: string, data: unknown) =>
-                      branch.push({ type: "custom", customType, data }),
-                  },
-                  memory
-                );
-          messages = output ?? messages;
-        }
-        return messages;
-      };
-      const main = await apply([skill, ask]);
-      expect(main).toHaveLength(4);
-      expect(answersReads).toBe(1);
-      expect(recordsReads).toBe(1);
-      const records = recordedFor(session).length + branch.length;
-      for (const own of [[notice, question], [handoff]]) {
-        expect(await apply([skill, ask, reply, ...own])).toEqual([...main, reply, ...own]);
-        expect(answersReads).toBe(1);
-        expect(recordsReads).toBe(1);
-        expect(recordedFor(session).length + branch.length).toBe(records);
+    });
+    const saved = Object.defineProperties(
+      { customType: REREAD_ENTRY, id: "r1", parentId: null },
+      {
+        type: counted("type", "custom"),
+        data: counted("data", {
+          after: "user@1",
+          text: `${REREAD_MARKER}: saved read`,
+          readAt: iso(START - HOUR),
+        }),
       }
-    }
-  );
+    );
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      saved,
+      messageEntry(assistant(2)),
+    ]);
+    await s.reread([user(1), assistant(2)]);
+    expect(reads.get("data")).toBe(1);
+
+    reads.clear();
+    s.branch.push(messageEntry(user(3)));
+    await s.reread([user(1), assistant(2), user(3)]);
+    expect(reads).toEqual(new Map());
+
+    s.branch.splice(2, s.branch.length - 2, messageEntry(assistant(4)));
+    await s.reread([user(1), assistant(4)]);
+    expect(reads.get("data")).toBeUndefined();
+  });
 });

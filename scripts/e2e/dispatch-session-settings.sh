@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Pass late-direct-send to run the browser delivery check and the late model-switch control
-# using a local model fixture instead of provider credentials.
 set -euo pipefail
 for variable in $(compgen -e); do
   case $variable in

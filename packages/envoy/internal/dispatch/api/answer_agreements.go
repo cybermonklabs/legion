@@ -18,45 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A person's Agree on an answer is their word that the answer was right: the owner proxy of
-// dispatch://INFRA-2897, which answers asks for the person through their personal token, reads
-// the marks as agreement, and a changed answer as disagreement. A mark endorses one answer, the
-// one its ask holds when the person marks it, named by the id of that answer's ask.answered event
-// (answerEventsQuery's one event of the answer, which GET /api/v1/me/answers carries as event_id),
-// and is a row of answer_agreements (store/migrations/20261206012053_answer_agreements.up.sql). A
-// later answer to the ask carries no mark, so GET /api/v1/me/agreements answers the old mark on
-// the old answer followed by the change.
-//
-// Each person reads and writes their own marks alone: the row is keyed on the caller's canonical
-// login (model.CanonicalLogin), as user_ask_snooze is, so a second person's write on the same
-// answer is a row of their own and reveals nothing of the first's. A mark is the person's own
-// state, like a snooze, so its route needs the `person` scope and is classed as the caller's own
-// write (scopeSession), and a personal token acting for the person reads and writes the person's
-// marks.
-//
-// A mark records who made it, as an answer event's act records who gave the answer: the personal
-// token the write presented and the session its act named (actingPerson's model.ActorAct), and
-// neither for a mark the person made in the browser. Both reads name the agent of a mark a
-// personal token or a signed-in session made (through_token), so the owner proxy, which writes
-// through the person's token, cannot pass its own mark off as the person's agreement: only a mark
-// with no through_token, made in the browser, is the person's own word. And the person's own
-// word is never lost to an agent: an agent's mark or unmark over the person's browser mark changes
-// nothing, while the person's browser mark over an agent's, and their unmark, take the agent's off.
-
-// answerAgreementInput is the body of PUT /api/v1/asks/{id}/agreement: the answer, by the id of
-// its ask.answered event, and whether the caller agrees with it.
 type answerAgreementInput struct {
-	// AnswerEventID is the event_id GET /api/v1/me/answers carries on the answer's row.
 	AnswerEventID *int64 `json:"answer_event_id" required:"true"`
-	// Agreed true marks the answer, and false takes the caller's mark off it.
-	Agreed *bool `json:"agreed" required:"true"`
+	Agreed        *bool  `json:"agreed" required:"true"`
 }
 
-// answerAgreement is the caller's mark on one answer as PUT /api/v1/asks/{id}/agreement leaves
-// it: agreed_at is when its maker first marked it, and null once the mark is off, and
-// through_token names the personal token or signed-in session that made it, absent on a mark made
-// in the browser and once the mark is off. An agent's write over the person's browser mark answers
-// that mark, which it leaves as it was.
 type answerAgreement struct {
 	AskID         string                  `json:"ask_id"`
 	AnswerEventID int64                   `json:"answer_event_id"`
@@ -65,7 +31,6 @@ type answerAgreement struct {
 	ThroughToken  *model.MyAgreementToken `json:"through_token,omitempty"`
 }
 
-// PUT /api/v1/asks/{id}/agreement
 func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -98,22 +63,6 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, agreement)
 }
 
-// writeAnswerAgreement marks, or with agreed false unmarks, login's agreement with the answer of
-// the ask askID that the event eventID records, in one transaction, and answers the mark as the
-// write leaves it. act is the act of the request that writes it (actingPerson), whose personal
-// token and session the mark records as its maker (agreementMaker). An agent's mark or unmark
-// (act names a personal token or a session) over login's own browser mark writes nothing, and
-// answers that mark. An ask that does not exist, or that the request's caller does not read
-// (hidesID), is 404 NOT_FOUND; an event that records none of the ask's answers
-// (answerEventsQuery) is 409 ANSWER_NOT_FOUND; an answer the ask no longer holds
-// (answerIsCurrent, the rule GET /api/v1/me/answers decides `current` by) is 409
-// ANSWER_NOT_CURRENT. Each writes nothing.
-//
-// The ask's answer is read under the ask's owner lock, the lock every writer of an ask takes
-// before it reads the ask (transitionAskTx), so no change of the answer commits between the read
-// that finds it current and the write that marks it: a change that comes first is read, and one
-// that comes after waits for this transaction. The lock is taken by the ask's owner as its row
-// names it, read before the lock, as transitionAskTx reads it.
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
 	if hidesID(ctx, askID) {
 		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
@@ -134,9 +83,6 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	if owner == nil {
 		return answerAgreement{}, ownerInvalid()
 	}
-	// The answer the event records, if it is one of the ask's (its `at` as text, which the mark
-	// stores and the read compares as timestamptz), and the ask's state and answer as its node
-	// holds them.
 	var askState string
 	var markedAt *string
 	var markedAnswer, askAnswer, nodeAnswer []byte
@@ -173,13 +119,6 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
 	tokenID, session := agreementMaker(act)
 	if agreed {
-		// The person's own mark, made in the browser (a row with no maker), is never lost to an
-		// agent's: an agent's mark over it writes nothing, and the statement answers the person's
-		// mark. Any other row takes its newest maker: the person's mark over an agent's is a new
-		// mark, so it takes the new moment too, and an agent's mark over another agent's keeps the
-		// first moment. A mark whose maker is the row's already writes nothing. Where the insert
-		// writes nothing, the statement reads the row it found, which the insert's own snapshot
-		// holds.
 		var agreedAt time.Time
 		var storedToken, storedSession, tokenName *string
 		if err := tx.QueryRow(ctx, `
@@ -209,10 +148,6 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		result.AgreedAt = new(timestampValue(agreedAt))
 		result.ThroughToken = agreementToken(storedToken, storedSession, tokenName)
 	} else {
-		// The person's unmark in the browser takes any mark off. An agent's takes off only an
-		// agent's mark: the person's own browser mark stands, and the route answers it. The read
-		// keeps only a browser mark, which an agent's delete never touches, so the statement's
-		// snapshot, taken before the delete, holds it as the delete leaves it.
 		var kept time.Time
 		err := tx.QueryRow(ctx, `
 			with removed as (
@@ -238,9 +173,6 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	return result, nil
 }
 
-// agreementMaker is the maker a mark's row records of act, the act of the request that writes it
-// (actingPerson): the personal token it presented and the session it named, each nil where it has
-// none, and both nil for the person in the browser, whose request carries no act.
 func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
 	if act == nil {
 		return nil, nil
@@ -254,12 +186,6 @@ func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
 	return tokenID, session
 }
 
-// agreementToken is the through_token of a mark whose row records tokenID and session, with
-// tokenName the name the token's row of agent_tokens holds, nil where no row holds it. A mark
-// that records either was made by an agent acting for the person - through a personal token, or
-// through a session the person signed in (`dispatch login`), which records a session and no token
-// - and carries one; only a mark that records neither, made by the person in the browser, is the
-// person's own agreement and carries none.
 func agreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken {
 	if tokenID == nil && session == nil {
 		return nil
@@ -274,13 +200,8 @@ func agreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken
 	return token
 }
 
-// myAgreementsMaxAsks is how many asks GET /api/v1/me/agreements's ?ask= names at most: a page of
-// GET /api/v1/me/answers, whose rows the list is read beside.
 const myAgreementsMaxAsks = myAnswersMaxLimit
 
-// parseMyAgreementsAsks reads GET /api/v1/me/agreements's ?ask=, one comma list of ask ids, each
-// once and in its canonical spelling, and nil where the request names none. A list given twice,
-// past myAgreementsMaxAsks ids, or holding an item that is no ask id is 400 INVALID_QUERY.
 func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 	values, named := r.URL.Query()["ask"]
 	if !named {
@@ -308,7 +229,6 @@ func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 	return askIDs, nil
 }
 
-// GET /api/v1/me/agreements
 func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -332,13 +252,6 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// readMyAgreements reads limit of login's marks from offset, newest mark first, on the asks
-// askIDs names (every ask where it is nil). Each row says whether its answer is still its ask's
-// current one (answerIsCurrent), carries the first answer the ask took after it: of the ask's
-// answers (answerEventsQuery), the earliest whose `at` is after the marked one's, and names the
-// personal token or signed-in session that made the mark (agreementToken), with the name the
-// token's row of agent_tokens holds. Total counts every mark the filter keeps, which the page is
-// cut from before each row's ask is read.
 func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with page as (
@@ -385,8 +298,6 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreementToken(tokenID, session, tokenName)
-		// The marked answer's own `at`, as its event records it, where the event is read; the
-		// stored copy of it otherwise.
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer

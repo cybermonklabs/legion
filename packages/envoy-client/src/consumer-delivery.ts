@@ -95,7 +95,6 @@ export interface ConsumerFrame extends RelayFrame {
   done(): void;
   nak(refusal?: RefusalClass): void;
   release(): void;
-  /** Claim this frame once, immediately before the reserved attempt asks Dispatch to accept. */
   claimFirstHandling?(): FirstHandling | undefined;
 }
 
@@ -108,10 +107,6 @@ export interface ConsumerDeliveryHost {
 export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
   readonly host: ConsumerDeliveryHost;
-  /**
-   * Publishes a core NATS reply. A frame's reply takes receipt words and refusal details.
-   * The publication's proof subject takes only a claim of first handling.
-   */
   readonly publish: (
     reply: string,
     body: RelayReply | RefusedReply | RefusalSummary | FirstHandlingReply
@@ -181,7 +176,6 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
-  /** The current frame reply to send `received` on after claiming the publication. */
   firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
@@ -211,7 +205,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const ownSubject = legacyAgentSubject(sessionID);
   const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
 
-  // Keep the receiver prefix across reconnections without inheriting it on restart.
   const receiver = `receipt-v1-${crypto.randomUUID()}.`;
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
@@ -523,8 +516,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         first.frame.subject === frame.subject &&
         first.frame.data === frame.data
       ) {
-        // A rewind can retire a token before the host reaches an unwritten entry. Use the
-        // replacement for the same publication, never an older reply seen out of order.
         if (!first.replies.includes(frame.reply)) {
           first.firstPending = frame.reply;
           first.replies.push(frame.reply);
@@ -573,7 +564,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     };
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;
-      // A progress reply can retire a paused probe's token just as received can.
       if (entry.firstPending !== undefined) return;
       for (const reply of entry.replies) send(reply, "progress");
     });

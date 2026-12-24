@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// openUnderListenerGrant opens a CI store on a server that admits the webhook listener's hub grant
-// (natsgrant.WebhookListener) and Dispatch's, as a listener with the GitHub webhook route opens it:
-// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts, and the
-// store connects as the listener's user. name names the two grants.
 func openUnderListenerGrant(t *testing.T, name string) *Store {
 	t.Helper()
 	storeSeed, storePublic := testnats.User(t)
@@ -33,8 +29,6 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 	), []string{"-js"}, false)
 
-	// Each connect tries until the server answers, within the binary's deadline
-	// (testnats.AwaitConnectSeed).
 	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
 	if err != nil {
 		t.Fatalf("connect as Dispatch's user: %v", err)
@@ -61,13 +55,9 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 	return s
 }
 
-// A listener with the GitHub webhook route opens the CI store under its hub grant
-// (natsgrant.WebhookListener), and the held line of a stuck head names what holds it, read whole:
-// every read the line makes is one that grant holds. A read the grant refuses waits out its request
-// and leaves a WARN from the row with record_unread, which this row fails.
+// If this test fails because it is brittle, delete it.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
 	s := openUnderListenerGrant(t, "cistore-grant")
-	// The expiry sweep's read of the bucket's MaxAge is a STREAM.INFO the grant holds.
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
 	}
@@ -110,11 +100,6 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	}
 }
 
-// A CI delivery that names no pull request goes onto the records of its commit under the webhook
-// listener's own grant, which nothing new is granted for: the held write's reads and its
-// compare-and-swap are the attributed write's, and its read of a missing record from the stream's
-// leader (bus.KeyValue.GetFromLeader), which a copy behind the leader makes it take here, is a
-// stream message get the grant holds. A refused call would fail the write within its wait.
 func TestAHeldWriteUnderTheWebhookListenersGrantReachesTheRecordOfItsCommit(t *testing.T) {
 	s := openUnderListenerGrant(t, "cistore-held-grant")
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {

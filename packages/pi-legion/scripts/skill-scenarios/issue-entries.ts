@@ -1,23 +1,10 @@
-/**
- * The comment, the message and the approval ask a write of the Dispatch replay stand-in stores on
- * an issue, as the write's answer and the run's later reads give each: `postedComment`
- * (comment-routes.ts `postComment`), `postedMessage` (`postMessage`) and `openedApprovalAsk`
- * (approval-request.ts `requestApproval`), with the documents an approval ask names
- * (`approvalDocuments`). Each builds its entry from what it is given alone.
- */
 import { isJson, type Json } from "./replay-values";
 
-/** The two options of every approval ask, as Dispatch opens one (api/reviews.go
- *  approvalAskOptions; docs ApprovalOptionApprove and ApprovalOptionRequestChanges). An option's
- *  `id` is the block id of the part Dispatch indexes it as, which no write's answer carries and a
- *  read gives once the index reaches the ask (model.AskOption, attachAskPartIDs); the stand-in
- *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. */
 const APPROVAL_ASK_OPTIONS: readonly Json[] = [
   { label: "Approve", description: "Approve this version of the document." },
   { label: "Request changes", description: "Say what must change before it can be approved." },
 ];
 
-/** The documents an approval ask names (model.AskApproval's `documents`); none for no ask. */
 export function approvalDocuments(ask: Json | undefined): Json[] {
   const approval = ask?.approval;
   return isJson(approval) && Array.isArray(approval.documents)
@@ -25,7 +12,6 @@ export function approvalDocuments(ask: Json | undefined): Json[] {
     : [];
 }
 
-/** Whether an open approval ask names a document of any of `artifactIds`. */
 export function openApprovalNames(ask: Json, artifactIds: readonly unknown[]): boolean {
   return (
     ask.kind === "approval" &&
@@ -34,11 +20,6 @@ export function openApprovalNames(ask: Json, artifactIds: readonly unknown[]): b
   );
 }
 
-/** The comment `POST /api/v1/issues/{key}/comments` stores of `input`, its body
- *  (comment-routes.ts `postComment`), as its answer and the run's later reads give it: `id`, by
- *  `actor` at `created`, on issue `key`, with its `body`, its `anchor` (null for none), the
- *  comment it replies to (`replyTo`), the ask it replies under (`askId`) and whose `turn` it
- *  leaves. */
 export function postedComment(
   input: Json,
   {
@@ -66,8 +47,6 @@ export function postedComment(
   return {
     anchor,
     answers: null,
-    // The route of an issue's comments stores the comment under its issue alone: its
-    // artifact_id is the owning artifact's (owner.ArtifactID), which that route names none of.
     artifact_id: null,
     ask_id: askId,
     author: actor,
@@ -96,9 +75,6 @@ export function postedComment(
   };
 }
 
-/** The message `POST /api/v1/issues/{key}/messages` stores (comment-routes.ts `postMessage`), as
- *  its answer and the run's later reads give it: `id`, by `actor` at `created`, on issue `key`,
- *  with its `body`. */
 export function postedMessage({
   actor,
   body,
@@ -129,9 +105,6 @@ export function postedMessage({
   };
 }
 
-/** The approval ask `POST /api/v1/artifacts/{id}/approval-requests` opens on issue `key`
- *  (approval-request.ts `requestApproval`), before the request names its documents and words its
- *  question: `id`, by `actor` at `created`, with the two options of every approval ask. */
 export function openedApprovalAsk({
   actor,
   created,

@@ -44,10 +44,6 @@
       "uncached_seconds": 59.8,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/actions/setup-bazel:test_docker_test": {
-      "uncached_seconds": 14.2,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/actions:gofmt": {
       "uncached_seconds": 0.9,
       "uncached_runs": ["50592398535"]
@@ -1658,14 +1654,6 @@
     },
     "//packages/daemon:rig_binaries_guard_test_takes_binary_test": {
       "uncached_seconds": 0.5,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/daemon:worker_image": {
-      "uncached_seconds": 433.2,
-      "uncached_runs": ["50601219288"]
-    },
-    "//packages/daemon:worker_image_test": {
-      "uncached_seconds": 2.2,
       "uncached_runs": ["50592398535"]
     },
     "//packages/design:bun_test": {
@@ -4176,10 +4164,6 @@
       "uncached_seconds": 2.1,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/scripts:forced_order_daemon_test": {
-      "uncached_seconds": 94.9,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 490.2,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -4411,18 +4395,6 @@
     "//packages/pi-legion:bun_test_replay": {
       "uncached_seconds": 94.1,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:bun_test_score": {
-      "uncached_seconds": 43.8,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:bun_test_skills_guard": {
-      "uncached_seconds": 3.2,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:dispatch_stack_rows_check_test": {
-      "uncached_seconds": 5.7,
-      "uncached_runs": ["50592398535"]
     },
     "//packages/pi-legion:gofmt_skill_scenarios": {
       "uncached_seconds": 0.4,
