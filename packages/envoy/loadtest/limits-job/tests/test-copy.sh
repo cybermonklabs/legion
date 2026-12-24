@@ -47,7 +47,8 @@ job_env() {
   BUCKET=theorem-build-io OUT_OBJECTS=out/infra/infra-7290/test/pod/ PHASE_DIR=$ROOT/out/02-template PGBIN=$ROOT/pgbin
   FAILED_CHECKS=() FILE_STORE_BUCKET=loadtest-files RUN_ID=test POD_NAME=test-pod
   export TMPDIR
-  eval "$(functions_of "$JOB/lib.sh" say fail urlenc get_object object_meta put_object upload verdict file_store_env)"
+  eval "$(functions_of "$JOB/lib.sh" say fail urlenc get_object object_meta put_object upload verdict file_store_env drains one_source_settle)"
+  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
   # The file store's environment lines as start_file_store writes them, read from lib.sh itself.
   DISPATCH_ENV_BASE=$ROOT/dispatch-base.env
   grep -E '^(AWS_REGION|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY)=' "$JOB/lib.sh" > "$DISPATCH_ENV_BASE"
@@ -318,6 +319,7 @@ case_restore_ok() {
   stack_answer() { [ "$1 $2" != "loadgen issue-reads-copy-gate" ] || cp "$COPY_ROOT/restore/copy/copy-gate.json" "$PHASE_DIR/copy-gate.json"; }
   out=$( (copy_restore_writes) 2>&1) || { echo "$out"; return 1; }
   want "$out" "V1SAME-SUBIDS PRJA-1: message m-1, implement handoff h-1" && want "$out" "KEPT-SETTLED server=base-template-copy" &&
+    want "$out" "ONE-SOURCE-SETTLED build=base-template at=restored db=dispatch_seed: dispatch_seed holds none, so nothing to wait for" &&
     want "$out" "VERDICT copy-gate PASS" && want "$out" "LARGEST-WALK a1 versions=3" &&
     want "$out" "COPY-GATE-SOURCE equal: each of the 2 counts reads as the producing run read it" || return 1
   cmp -s "$TARGETS" "$ROOT/out/03-writes/targets.json" && grep -q PRJA-1 "$TARGETS" || { echo "targets.json not restored"; return 1; }

@@ -650,8 +650,10 @@ copy_gate_compare() {
 }
 
 # copy_restore_writes: the writes phase of a restoring run: targets.json, c-v1-same's message and
-# handoff ids, the copy's kept count read on dispatch_seed (settled, at once), then the copy's gate and
-# the largest walk again (template_gates), whose counts are set beside the producing run's.
+# handoff ids, the copy's kept count read on dispatch_seed (settled, at once), the one source rule's
+# queues read on it (none owed, at once: no server runs here, and head-load's fill window starts its
+# load as its server starts), then the copy's gate and the largest walk again (template_gates), whose
+# counts are set beside the producing run's.
 copy_restore_writes() {
   local copy=$COPY_ROOT/restore/copy
   cp -f "$copy/targets.json" "$TARGETS" && cp -f "$TARGETS" "$PHASE_DIR/targets.json" || fail "restore targets.json"
@@ -661,6 +663,7 @@ copy_restore_writes() {
   fi
   PATH="$PGBIN:$PATH" kept_settle base-template-copy 0 -h 127.0.0.1 -p "$(pg_port)" -U postgres -d dispatch_seed ||
     fail "the copy's ask kept count does not read settled (KEPT-SETTLE lines above)"
+  one_source_settle base-template restored 0 dispatch_seed
   say "TEMPLATE dispatch_seed bytes=$(q postgres "select pg_database_size('dispatch_seed')") artifacts=$(jq '.artifacts | length' "$TARGETS") issues=$(jq '.issues | length' "$TARGETS") (restored)"
   template_gates
   [ ! -s "$copy/copy-gate.json" ] || copy_gate_compare "$copy/copy-gate.json" "$PHASE_DIR/copy-gate.json"

@@ -485,6 +485,20 @@ What run.sh does that the plan leaves to the Job
   skip it (KEPT_SETTLE_AT_RESET=0). Each wait prints KEPT-SETTLED with the counts,
   count(distinct definition) and the seconds waited, KEPT-SETTLE each 60 s while it waits, and
   fails the run at its bound; each window prints KEPT-WINDOW as its clock starts.
+- Main's drain tables past 5b70d2ad, read through to_regclass (a table a database lacks is named
+  absent and adds nothing): the one source rule's live and bootstrap queues (refs_one_source_owed,
+  refs_one_source_seed_owed, with the seed's kinds still unread in refs_one_source_seed_cursor),
+  which the forms duty of every server drains once over the whole database after a deploy, and
+  delivery_owed_envelopes and merge_window_base_moves_owed, whose drains no server here runs.
+  one_source_settle (lib.sh) waits until the one source queues and the unread kinds read 0 three
+  times 5 s apart (bound ONE_SOURCE_SETTLE_SECONDS, 7,200 s): the template before its swap (bound
+  TEMPLATE_READINESS_SECONDS), each side's settle before its c-v1-same capture, and the base's and
+  the control's windows after their reset; the restored copy must read 0 at once (bound 0). The
+  head's window waits for none: its fill window's load starts as its server starts, on a clone of a
+  template that owes none. Each wait prints DRAIN lines for the four tables at its start and end, its
+  rows or absent and whether it is waited on or why not, and ONE-SOURCE-SETTLED; each window and
+  each capture prints DRAIN lines after its runs too (<phase>-after-runs), so a row a run adds to a
+  table not waited on is that side's own write cost.
 - Readings beside the checks, none of which changes a read, its order, width, rate, window or bound
   (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
   - Each side's c-v1-same capture, its warm reads included, resets pg_stat_statements before it
@@ -627,13 +641,14 @@ What run.sh does that the plan leaves to the Job
   recorded read that answers 503 while warm still fails the comparison.
   Each side's capture starts after its settle (v1same_settle; the architect, Envoy c0b5a6c5): P1's
   fill wait on that side's server, after its reset and before the block index wait, so no backlink
-  count fill reads beside one side's capture alone. The base's server holds no
-  issue_backlink_count_definitions, so it has no fill, and its settle stays reset_on's kept count
-  wait and the block index wait. One line per side:
-    V1SAME-SETTLE head waited <s> s for the backlink count fill: definition <id> fill_started_at=<time> fill_ended_at=<time>
-    V1SAME-SETTLE base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait
-  and the c-v1-same verdict (c-v1-same-6916 in L-6916) ends with both: "settled before each
-  capture: <the base's>; <the head's>". A fill not ended within the wait's 2 h stops the run (P1).
+  count fill reads beside one side's capture alone, then the one source wait (one_source_settle).
+  The base's server holds no issue_backlink_count_definitions, so it has no fill, and its settle stays
+  reset_on's kept count wait, the one source wait and the block index wait. One line per side:
+    V1SAME-SETTLE head waited <s> s for the backlink count fill: definition <id> fill_started_at=<time> fill_ended_at=<time>; one source queues: read 0 after <s> s
+    V1SAME-SETTLE base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait; one source queues: read 0 after <s> s
+  ("dispatch holds none, so nothing to wait for" in place of "read 0 after <s> s" where the tables
+  are absent), and the c-v1-same verdict (c-v1-same-6916 in L-6916) ends with both: "settled before
+  each capture: <the base's>; <the head's>". A fill not ended within the wait's 2 h stops the run (P1).
   Right before its first references target (GET /api/v1/issues/{key}/references), after the drain
   before that target and before its first warm read, each side's capture reads the files of the
   comments loader's relations, comments, comments_id_text, graph_nodes and graph_nodes_pkey, into
@@ -842,7 +857,8 @@ binary's newest migration. It takes the physical reading and compares it with th
 (a file whose sha256 is not its manifest's, or a bucket that then differs from the manifest, stops
 the run), and writes the credentials. The writes phase restores targets.json, prints V1SAME-SUBIDS
 from the copy's answers, reads the copy's kept count on dispatch_seed (KEPT-SETTLED at once, or the
-run stops), prints TEMPLATE, runs the copy gate and the largest walk again, and sets the gate's
+run stops) and its one source queues (ONE-SOURCE-SETTLED at once, or the run stops: no server drains
+them here), prints TEMPLATE, runs the copy gate and the largest walk again, and sets the gate's
 counts beside the producing run's (COPY-GATE-SOURCE equal, or each count that differs). Every later
 phase is unchanged, in H9's order, on clones of the restored template. A failed gate stops the run
 before its first window, with no reading.

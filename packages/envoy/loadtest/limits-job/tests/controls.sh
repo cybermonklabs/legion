@@ -109,6 +109,13 @@ control v1same-warm-stops-on-answer $V run.sh 's/\[ "\$warm_reads" -lt 10 \] && 
 control v1same-warm-counts-in-order $V run.sh 's/        per_target\[int(k)\] += 1/        per_target[k] += 1/' order warm_tsv
 control v1same-settle-waits $V run.sh 's/^    \[ -z "\$FILL_ENDED" \] || break$/    break/' settle_waits_for_fill settle_fill_never_ends
 control v1same-settle-dropped $S run.sh '/^v1same_settle head /d' v1same_settles
+control v1same-settle-one-source $V run.sh '/^  one_source_settle "\$side" v1same$/d' settle_waits_for_fill
+control one-source-three-calm-reads $V lib.sh 's/^    \[ "\$calm" -lt 3 \] || break$/    [ "$calm" -lt 1 ] || break/' settle_waits_for_fill one_source_waits
+control one-source-absent-waits-nothing $V lib.sh 's/^  if \[ -z "\$term" \]; then$/  if false; then/' one_source_absent
+control one-source-bound $V lib.sh 's/ -lt "\$bound" \] ||$/ -lt "$((bound * 2))" ] ||/' one_source_never_drains
+control one-source-bound-owed-only $V lib.sh 's/^    \[ "\$n" = 0 \] || \[ \$((SECONDS/    [ $((SECONDS/' one_source_restored_copy
+control drain-reasons $V lib.sh 's/\${DRAIN_UNWAITED\[\$t\]:-waited on}/waited on/' one_source_waits
+control restore-reads-one-source $T copy.sh '/^  one_source_settle base-template restored 0 dispatch_seed$/d' restore_ok
 control v1same-page-cache-head-only $V run.sh 's/if \[ -z "\$page_cache_read" \] && /if [ "$PHASE" = v1same-head ] \&\& [ -z "$page_cache_read" ] \&\& /' page_cache_order page_cache_both_sides
 control v1same-page-cache-after-first-references $V run.sh '/^        if \[ -z "\$page_cache_read" \]/,/^        fi$/{H;d;};/^        to=\$(stat -Lc %s "\$log") || to=-$/{x;s/^\n//;p;x;}' page_cache_order page_cache_both_sides
 control v1same-page-cache-first-budgeted $V run.sh 's/ && \[ "\$entry" = .GET \/api\/v1\/issues\/{key}\/references. \]; then/; then/' page_cache_order

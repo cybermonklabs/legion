@@ -2,8 +2,9 @@
 # test-v1same.sh [CASE...]: script tests of c-v1-same's capture (run.sh's v1same_capture with
 # v1same_read, v1same_warm and the page cache read of the comments loader's relations, as run.sh
 # defines them) against fake-dispatch.py on 127.0.0.1, in the issue pod with no database, of two such
-# captures compared by v1same_pair.py, and of each side's settle before its capture (v1same_settle
-# and the fill wait it calls). The buffer cache reading is a stub that records its points, q answers
+# captures compared by v1same_pair.py, and of each side's settle before its capture (v1same_settle,
+# the fill wait it calls and lib.sh's one source wait, one_source_settle, with its DRAIN lines). The
+# buffer cache reading is a stub that records its points, q answers
 # as the database does and the data directory is a fake one. Each case prints PASS or FAIL; the run
 # exits 1 if any fails. JOB_DIR (default the parent) points it at a copy of the scripts, which
 # controls.sh breaks.
@@ -362,20 +363,28 @@ case_page_cache_relation_missing() {
     [[ $out != *'the caller went on'* ]] && [ ! -s "$ROOT/base.events" ] || { echo "$out"; cat "$ROOT/base.events"; return 1; }
 }
 
-# settle_env NAME: run.sh's v1same_settle and the fill wait it calls, under $WORK/NAME: LOG, the
-# reset's log, registers definition DEF; q answers COUNT_TABLE (t or f) to the read of the count's
-# table and FILL_ROWS' nth (its last for every later read) to the nth read of DEF's row, keeping
-# each statement in q.log; sleep keeps the seconds asked for in sleeps and moves SECONDS on by them,
-# or by SLEEP_STEP where a case sets it, in place of waiting.
+# settle_env NAME: run.sh's v1same_settle, the fill wait and lib.sh's one source wait it calls, under
+# $WORK/NAME: LOG, the reset's log, registers definition DEF; q answers COUNT_TABLE (t or f) to the
+# read of the count's table, FILL_ROWS' nth (its last for every later read) to the nth read of DEF's
+# row, each drain table's name to its to_regclass while ONE_SOURCE is present (the default), none
+# where it is absent, DRAIN_ROWS (0) to a drain table's count and ONE_SOURCE_READS' nth (its last for
+# every later read; 0) to the nth read of the one source queues, keeping each statement in q.log;
+# sleep keeps the seconds asked for in sleeps and moves SECONDS on by them, or by SLEEP_STEP where a
+# case sets it, in place of waiting.
 settle_env() {
   local f
   ROOT=$WORK/$1
   P=IR LOG=$WORK/$1/dispatch.log V1SAME_SETTLED='' STARTED='2026-12-24 02:43:41.5+00' ENDED='2026-12-24 02:51:20.25+00'
   DEF=$(printf definition | sha256sum | cut -d' ' -f1)
+  ONE_SOURCE=present DRAIN_ROWS=0 ONE_SOURCE_READS=(0)
   mkdir -p "$ROOT"
   printf 'time=2026-12-24T02:43:41.000Z level=INFO msg="dispatch: backlink count definition registered" definition=%s\n' "$DEF" > "$LOG"
   eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
   eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
+  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
+  for f in drains one_source_settle; do
+    eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/lib.sh")"
+  done
   for f in backlink_count_table backlink_fill_read wait_backlink_fill v1same_settle; do
     eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/run.sh")"
   done
@@ -388,6 +397,12 @@ settle_env() {
         n=$(grep -c "where id = '$DEF'" "$ROOT/q.log")
         echo "${FILL_ROWS[$((n < ${#FILL_ROWS[@]} ? n - 1 : ${#FILL_ROWS[@]} - 1))]}"
         ;;
+      *"to_regclass('public."*) [ "$ONE_SOURCE" = absent ] || sed -n "s/.*to_regclass('\(public\.[a-z_]*\)').*/\1/p" <<< "$2" ;;
+      "select (select count(*) from public.refs_one_source_owed)"*)
+        n=$(grep -c '^select (select count(\*) from public.refs_one_source_owed)' "$ROOT/q.log")
+        echo "${ONE_SOURCE_READS[$((n < ${#ONE_SOURCE_READS[@]} ? n - 1 : ${#ONE_SOURCE_READS[@]} - 1))]}"
+        ;;
+      "select count(*) from public."*) echo "$DRAIN_ROWS" ;;
       *) return 1 ;;
     esac
   }
@@ -395,21 +410,23 @@ settle_env() {
 }
 
 # The base, whose database holds no backlink count, waits for no fill; the head reads its
-# definition's row each 10 s until it has fill_ended_at. Each side's line, and V1SAME_SETTLED, which
-# the verdict gives, name what it waited for: the head's its definition, both times and its seconds.
+# definition's row each 10 s until it has fill_ended_at. Then each side reads the one source queues
+# 5 s apart until three reads give 0. Each side's line, and V1SAME_SETTLED, which the verdict gives,
+# name what it waited for: the head's its definition, both times and its seconds, and each side's
+# one source wait.
 case_settle_waits_for_fill() {
-  local base_line="base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait" rest
+  local base_line="base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait; one source queues: read 0 after " rest
   settle_env waits
-  rest=" s for the backlink count fill: definition $DEF fill_started_at=$STARTED fill_ended_at=$ENDED"
+  rest=" s for the backlink count fill: definition $DEF fill_started_at=$STARTED fill_ended_at=$ENDED; one source queues: read 0 after "
   COUNT_TABLE=f
   v1same_settle base "$LOG" > "$ROOT/base.out" || return 1
   ! grep -q 'where id' "$ROOT/q.log" || { cat "$ROOT/q.log"; echo "the base read a fill"; return 1; }
   COUNT_TABLE=t FILL_ROWS=("$STARTED|" "$STARTED|" "$STARTED|$ENDED")
   v1same_settle head "$LOG" > "$ROOT/head.out" || return 1
-  [ "$(grep -c "where id = '$DEF'" "$ROOT/q.log")" = 3 ] && [ "$(tr '\n' ' ' < "$ROOT/sleeps")" = '10 10 ' ] &&
-    want "$(cat "$ROOT/base.out")" "IR-V1SAME-SETTLE $base_line" &&
-    [[ $(grep '^IR-V1SAME-SETTLE' "$ROOT/head.out") == "IR-V1SAME-SETTLE head waited "2[0-2]"$rest" ]] &&
-    [[ $V1SAME_SETTLED == "$base_line; head waited "2[0-2]"$rest" ]] ||
+  [ "$(grep -c "where id = '$DEF'" "$ROOT/q.log")" = 3 ] && [ "$(tr '\n' ' ' < "$ROOT/sleeps")" = '5 5 10 10 5 5 ' ] &&
+    [[ $(grep '^IR-V1SAME-SETTLE' "$ROOT/base.out") == "IR-V1SAME-SETTLE $base_line"1[0-2]" s" ]] &&
+    [[ $(grep '^IR-V1SAME-SETTLE' "$ROOT/head.out") == "IR-V1SAME-SETTLE head waited "2[0-2]"$rest"1[0-2]" s" ]] &&
+    [[ $V1SAME_SETTLED == "$base_line"1[0-2]" s; head waited "2[0-2]"$rest"1[0-2]" s" ]] ||
     { cat "$ROOT/base.out" "$ROOT/head.out" "$ROOT/q.log"; echo "V1SAME_SETTLED=$V1SAME_SETTLED"; return 1; }
 }
 
@@ -427,8 +444,68 @@ case_settle_fill_never_ends() {
     { echo "$out" | tail -n 5; cat "$ROOT/sleeps"; grep -c "where id = '$DEF'" "$ROOT/q.log"; return 1; }
 }
 
+# The one source wait reads the two queues and the seed's unread kinds until three reads in a row
+# give 0: a queue that empties and fills again (3, 0, 2, then 0) starts the count of calm reads
+# again. DRAIN lines name each of the four tables at the wait's start and end, the two it waits on
+# and the two it only counts, each with its reason.
+case_one_source_waits() {
+  local out
+  settle_env waits-one-source
+  ONE_SOURCE_READS=(3 0 2 0) DRAIN_ROWS=4
+  out=$(one_source_settle head v1same) || { echo "$out"; return 1; }
+  [ "$(grep -c '^select (select count' "$ROOT/q.log")" = 6 ] && [ "$(tr '\n' ' ' < "$ROOT/sleeps")" = '5 5 5 5 5 ' ] &&
+    want "$out" "IR-DRAIN v1same-start build=head db=dispatch refs_one_source_owed=4 waited on" &&
+    want "$out" "IR-DRAIN v1same-start build=head db=dispatch refs_one_source_seed_owed=4 seed_kinds_unread=4 waited on" &&
+    want "$out" "IR-DRAIN v1same-start build=head db=dispatch delivery_owed_envelopes=4 not waited on: its drain, the delivery reconcile, idles without a GitHub App key" &&
+    want "$out" "IR-DRAIN v1same-end build=head db=dispatch merge_window_base_moves_owed=4 not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS" &&
+    grep -qE '^IR-ONE-SOURCE-SETTLED build=head at=v1same db=dispatch read 0 after 2[5-7] s$' <<< "$out" &&
+    want "$(grep -m1 '^select (select count' "$ROOT/q.log")" "select (select count(*) from public.refs_one_source_owed) + (select count(*) from public.refs_one_source_seed_owed) + (select count(*) from public.refs_one_source_seed_cursor where done_at is null)" ||
+    { echo "$out"; cat "$ROOT/sleeps"; return 1; }
+}
+
+# A database that holds none of the tables (a base older than main's one source rule) waits for
+# nothing and says so; each DRAIN line names its table absent.
+case_one_source_absent() {
+  local out
+  settle_env absent
+  ONE_SOURCE=absent
+  out=$(one_source_settle base v1same) || { echo "$out"; return 1; }
+  [ ! -e "$ROOT/sleeps" ] && ! grep -q '^select (select count' "$ROOT/q.log" &&
+    want "$out" "IR-DRAIN v1same-start build=base db=dispatch refs_one_source_owed absent" &&
+    want "$out" "IR-DRAIN v1same-start build=base db=dispatch merge_window_base_moves_owed absent" &&
+    want "$out" "IR-ONE-SOURCE-SETTLED build=base at=v1same db=dispatch: dispatch holds none, so nothing to wait for" ||
+    { echo "$out"; return 1; }
+}
+
+# Queues that never drain stop the caller once the bound (7,200 s) has passed, with the count still
+# owed; each sleep moves the clock 600 s on here.
+case_one_source_never_drains() {
+  local out
+  settle_env never-drains
+  ONE_SOURCE_READS=(2) SLEEP_STEP=600
+  out=$(one_source_settle base base-load; echo "the caller went on")
+  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base at=base-load: dispatch's one source queues and the seed's unread kinds owe 2 after 720[0-2] s \(bound 7200 s\)$" <<< "$out" &&
+    [[ $out != *ONE-SOURCE-SETTLED* && $out != *'the caller went on'* ]] && [ "$(wc -l < "$ROOT/sleeps")" = 12 ] ||
+    { echo "$out" | tail -n 5; cat "$ROOT/sleeps"; return 1; }
+}
+
+# The restored copy's read (bound 0, database dispatch_seed): a copy that owes the drain stops the run
+# at its first read, and one that owes none passes after three reads.
+case_one_source_restored_copy() {
+  local out
+  settle_env restored
+  ONE_SOURCE_READS=(7)
+  out=$(one_source_settle base-template restored 0 dispatch_seed; echo "the caller went on")
+  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base-template at=restored: dispatch_seed's one source queues and the seed's unread kinds owe 7 after [0-2] s \(bound 0 s\)$" <<< "$out" &&
+    [[ $out != *'the caller went on'* ]] && [ ! -e "$ROOT/sleeps" ] || { echo "$out"; return 1; }
+  ONE_SOURCE_READS=(0)
+  out=$(one_source_settle base-template restored 0 dispatch_seed) &&
+    grep -qE '^IR-ONE-SOURCE-SETTLED build=base-template at=restored db=dispatch_seed read 0 after 1[0-2] s$' <<< "$out" || { echo "$out"; return 1; }
+}
+
 CASES=(two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
-  page_cache_order page_cache_both_sides page_cache_relation_missing settle_waits_for_fill settle_fill_never_ends)
+  page_cache_order page_cache_both_sides page_cache_relation_missing settle_waits_for_fill settle_fill_never_ends
+  one_source_waits one_source_absent one_source_never_drains one_source_restored_copy)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

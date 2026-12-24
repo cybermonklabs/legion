@@ -624,8 +624,10 @@ buffercache_read() {
 }
 
 # v1same_settle SIDE LOG: P1's fill wait on a side's server (LOG, its reset's log) before its capture,
-# so no fill reads beside one side's capture alone (the architect, Envoy c0b5a6c5). The base's server
-# holds no count. Prints V1SAME-SETTLE and adds it to V1SAME_SETTLED, which the verdict gives.
+# so no fill reads beside one side's capture alone (the architect, Envoy c0b5a6c5), then the wait for
+# the one source rule's drain (one_source_settle), which every side's server runs once after a
+# deploy. The base's server holds no count. Prints V1SAME-SETTLE and adds it to V1SAME_SETTLED,
+# which the verdict gives.
 v1same_settle() {
   local side=$1 log=$2 started=$SECONDS line
   wait_backlink_fill "$log"
@@ -634,6 +636,8 @@ v1same_settle() {
   else
     line="$side holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait"
   fi
+  one_source_settle "$side" v1same
+  line+="; one source queues: $ONE_SOURCE_SETTLED"
   say "V1SAME-SETTLE $line"
   V1SAME_SETTLED+="${V1SAME_SETTLED:+; }$line"
 }
@@ -2020,8 +2024,10 @@ wait_store_block_index base-template "$PHASE_DIR/block-window-readiness.txt" "$T
 [ -z "${DRAIN_TUNE:-}" ] || drain_tune_reset
 # The seed and the writes ran with #10660's triggers in place, so the template owes its worker its
 # pending rows, marks and a count of every ask; every clone holds what the swap leaves. Its
-# KEPT-SETTLED line is kept for the copy's meta.json too.
+# KEPT-SETTLED line is kept for the copy's meta.json too. The one source rule's drain, which the base
+# server runs once over the seeded texts, ends before the swap too, so no clone owes it.
 kept_settle_dispatch base-template "$TEMPLATE_READINESS_SECONDS" > >(tee "$PHASE_DIR/kept-settle.txt")
+one_source_settle base-template template "$TEMPLATE_READINESS_SECONDS"
 swap_template
 say "TEMPLATE dispatch_seed bytes=$(q postgres "select pg_database_size('dispatch_seed')") artifacts=$(jq '.artifacts | length' "$TARGETS") issues=$(jq '.issues | length' "$TARGETS")"
 template_gates
@@ -2107,6 +2113,7 @@ else
   v1same_readings_begin base
   v1same_capture "$BASE_CAPTURE" "$V1SAME/requests.tsv" "$PHASE_DIR/dispatch.log"
   v1same_readings_end base
+  drains v1same-after-runs base
 fi
 cp -f "$V1SAME"/*.tsv "$V1SAME"/*.txt "$V1SAME/roster.json" "$PHASE_DIR/"
 phase_end
@@ -2116,7 +2123,11 @@ if part_runs base-load; then
 phase_begin base-load
 mkdir -p "$PHASE_DIR/step"
 PREWARM=1 reset_on base real "$PHASE_DIR/step/dispatch.log"
-if load_window base "$FORMS"; then
+one_source_settle base base-load
+load_window base "$FORMS"
+window_status=$?
+drains base-load-after-runs base
+if [ "$window_status" = 0 ]; then
   report_step base "$PHASE_DIR/step" "$PHASE_DIR/report"
   say "BASE report exit=$REPORT_STATUS (informational: reported beside the head, not judged)"
 fi
@@ -2208,6 +2219,7 @@ check_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 v1same_readings_begin head
 v1same_capture "$PHASE_DIR/capture" "$V1SAME/requests.tsv" "$PHASE_DIR/dispatch.log"
 v1same_readings_end head
+drains v1same-after-runs head
 if [ "${LIMITS_PART:-}" = L-6916 ]; then
 # #6916's sentence: the same status, Content-Type and body on both servers for every read, the
 # routes neither server serves among them (v1same_pair.py).
@@ -2377,7 +2389,9 @@ mkdir -p "$PHASE_DIR/step"
 PREWARM=1 reset_on head real "$PHASE_DIR/step/dispatch.log"
 # At a head that holds the backlink count, its fill window first: the load starts at once, on this
 # clone, which holds no stored count, and the window ends with the fill; the 30 minutes start after
-# it, on the same server.
+# it, on the same server. So nothing waits here for the one source rule's drain: the template's
+# wait, or the restored copy's, left none for the clone to owe, which the DRAIN lines show.
+drains head-load-start head
 backlink_count_table
 FILL_REPORT=none
 if [ "$BACKLINK_COUNT" = t ]; then
@@ -2391,7 +2405,10 @@ else
   say "FILL-WINDOW none: the head holds no issue_backlink_count_definitions, so it has no fill window"
 fi
 HEAD_WINDOW_RAN=false
-if load_window head "$FORMS_HEAD"; then
+load_window head "$FORMS_HEAD"
+window_status=$?
+drains head-load-after-runs head
+if [ "$window_status" = 0 ]; then
   HEAD_WINDOW_RAN=true
   report_step head "$PHASE_DIR/step" "$PHASE_DIR/report"
   case $FILL_REPORT in
@@ -2425,7 +2442,11 @@ phase_begin control-load
 mkdir -p "$PHASE_DIR/step"
 PREWARM=1 reset_on control real "$PHASE_DIR/step/dispatch.log"
 wait_backlink_fill "$PHASE_DIR/step/dispatch.log"
-if load_window control "$FORMS_HEAD"; then
+one_source_settle control control-load
+load_window control "$FORMS_HEAD"
+window_status=$?
+drains control-load-after-runs control
+if [ "$window_status" = 0 ]; then
   report_step control "$PHASE_DIR/step" "$PHASE_DIR/report"
   head_report=-
   [ -z "${HEAD_STEP:-}" ] || head_report=$HEAD_STEP/issue-reads-report.json
