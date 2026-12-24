@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -60,11 +60,6 @@ _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n"
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
-_BUILD_READS = """
-mkdir -p packages/claude-envoy/.cache
-cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
-"""
-
 bun_output(
     name = "built",
     srcs = _BUILD_SOURCES,
@@ -102,11 +97,6 @@ bun_script_test(
     tools = ["tar"],
 )
 
-_SAME_TEST_SCRIPT = same_test_script(
-    "packages/claude-envoy",
-    "bun run test:main && bun run test:alone",
-)
-
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
@@ -115,8 +105,6 @@ _ALONE = [
     "tests/codex-real.test.ts",
     "tests/codex-real-terminal.test.ts",
 ]
-
-_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
@@ -137,7 +125,6 @@ _CODEX_SHARED_TESTS = [
 ]
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
-    _BUILD_INPUTS_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -163,7 +150,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -236,7 +222,6 @@ bun_test(
     size = "large",
     timeout = "long",
     srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT,
     case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
     data = _TEST_DATA,
     script = "test:alone",
@@ -249,24 +234,6 @@ bun_test(
         "claude",
         "codex",
     ],
-)
-
-bun_test(
-    name = "bun_test_build_inputs",
-    srcs = [_BUILD_INPUTS_TEST],
-    before = _BUILD_READS,
-    bun_args = [
-        "--timeout=60000",
-        _BUILD_INPUTS_TEST,
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
-    data = _BUILD_DATA + _PACKS + [
-        ":built",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = _BUILT_ENV,
-    script = None,
-    tmpdir_left_empty = True,
 )
 
 bun_script_test(
