@@ -14,7 +14,7 @@ func newInterestCopy(r *Registry) kvwatch.Copy[storedRow] {
 	return kvwatch.NewCopy(kvwatch.Rows[storedRow]{Decode: r.decodeStoredLocked, Stored: r.indexInterestLocked, Removed: r.unindexInterestLocked})
 }
 
-func (r *Registry) indexInterestLocked(sessionID string, item storedRow) {
+func (r *Registry) indexInterestLocked(sessionID string, item, _ storedRow, _ bool) {
 	if r.index == nil {
 		r.index = newSubjectIndex()
 	}
