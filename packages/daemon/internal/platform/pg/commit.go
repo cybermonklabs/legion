@@ -160,6 +160,15 @@ func OnCommitFirst(ctx context.Context, fn func()) {
 	scope.first = append(scope.first, fn)
 }
 
+func TryOnCommitFirst(ctx context.Context, limit int, fn func()) bool {
+	scope := writingScope(ctx, "pg.TryOnCommitFirst")
+	if len(scope.first) >= limit {
+		return false
+	}
+	scope.first = append(scope.first, fn)
+	return true
+}
+
 func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitOutcomeUnknown")
 	scope.unknown = append(scope.unknown, fn)
