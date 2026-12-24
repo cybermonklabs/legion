@@ -10,14 +10,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -607,7 +606,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream()
+	js, err := replacement.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
@@ -798,50 +797,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
-
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
-}
-
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
-	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
-}
-
 type historyFailSessionKeyValue struct {
 	natsgo.KeyValue
 
@@ -866,7 +821,4 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
-// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
-// test's buckets.
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

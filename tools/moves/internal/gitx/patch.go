@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// PatchApplyFailure is a native apply rejection with no unmerged stages. A caller that has
-// validated a deletion against its declared base may use Git's tree merge to represent its
-// modify/delete conflict; Git applies deletion entries directly even with --3way.
 type PatchApplyFailure struct{ Cause error }
 
 func (e *PatchApplyFailure) Error() string { return e.Cause.Error() }
@@ -25,10 +22,6 @@ var gitHeaderLines = [][]byte{
 	[]byte("similarity index "), []byte("dissimilarity index "), []byte("index "),
 }
 
-// PatchRenames lists each rename a patch's diff --git sections declare, source then destination,
-// in patch order. git apply follows a declared rename at any similarity, so this reads the
-// section headers' "rename from" and "rename to" paths, which git apply takes as written at its
-// default -p1. It reads nothing else of the patch.
 func PatchRenames(patch []byte) ([][2]string, error) {
 	var renames [][2]string
 	var from, to string
@@ -126,10 +119,6 @@ func headerPath(s []byte) (string, error) {
 	return "", fmt.Errorf("%+q is not a path Git quoted", s)
 }
 
-// ApplyPatch applies a full-index diff with Git's native three-way application in a temporary
-// index. On a conflict, Stages holds Git's unmerged entries and Tree is a marker-free probe
-// view that favors input conflict hunks while retaining clean hunks. Neither the checkout nor
-// its index is read or written.
 func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (MergeResult, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-patch-")
 	if err != nil {
@@ -220,9 +209,6 @@ func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	return probe, nil
 }
 
-// MergeFile returns the blob from a clean native file merge, or an empty ID for a text
-// conflict or a binary blob. favor is empty, "--ours" or "--theirs"; a favored intermediate
-// is not a conflict stage. Every other native failure is returned to the caller.
 func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) (string, error) {
 	args := make([]string, 0, 6)
 	args = append(args, "merge-file", "--object-id")
