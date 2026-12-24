@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -17,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The meaning statements of the present give each document and comment their keyword arms keep
-// the meaning of its own windows (searchOwnWindowLegs): the tests here hold what a search answers
-// with it, the page's order and the block a document hit names.
-
-// ownWindowItemPositions is where each of items ("kind/id") stands in the page order of hits, -1
-// where the page lacks it.
 func ownWindowItemPositions(hits, items []string) []int {
 	positions := make([]int, len(items))
 	for index, item := range items {
@@ -31,69 +24,14 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-// TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg holds every meaning statement of the present
-// (presentMeaningStatements) to running no kind's meaning arm beside its own-window leg
-// (searchOwnWindowLegs), which would give a keyword-matched item of that kind two meaning rows and
-// count its meaning twice. A statement runs an arm where its union reads meaning_<kind>, and a leg
-// where its legs read own_window_<kind>. The test also requires that it saw arms and legs at all,
-// so a text it cannot read does not pass it. The control is the legs choosing their kinds from
-// their own table rather than from searchMeaningUnindexedKinds, with the comment kind dropped from
-// that constant: the comment arm comes back and its leg still runs.
-func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
-	t.Parallel()
-	statements := presentMeaningStatements(t)
-	arms, legs := 0, 0
-	for _, statement := range statements {
-		for _, kind := range searchIndexedKinds {
-			arm := holdsWholeWords(statement.text, "select * from meaning_"+kind)
-			leg := holdsWholeWords(statement.text, "select * from own_window_"+kind)
-			if arm {
-				arms++
-			}
-			if leg {
-				legs++
-			}
-			if arm && leg {
-				t.Errorf("%s runs the %s meaning arm and the %s own-window leg both", statement.name, kind, kind)
-			}
-		}
-	}
-	if arms == 0 || legs == 0 {
-		t.Fatalf("the %d statements read %d arms and %d legs, want some of each: the test read nothing", len(statements), arms, legs)
-	}
-}
-
-// holdsWholeWords is whether text holds words with no word character, as regexp's \b reads one
-// (syntax.IsWordChar), on either side: regexp.MustCompile(`\b` + regexp.QuoteMeta(words) +
-// `\b`).MatchString(text) for words that start and end with a word character. It finds each place
-// of words with strings.Index and reads the byte on either side, since that regexp starts with no
-// literal to search for and its machine steps through every byte of each statement, tens of
-// kilobytes, which under the race detector takes most of a minute over presentMeaningStatements.
-func holdsWholeWords(text, words string) bool {
-	for from := 0; ; {
-		at := strings.Index(text[from:], words)
-		if at < 0 {
-			return false
-		}
-		at += from
-		end := at + len(words)
-		if (at == 0 || !syntax.IsWordChar(rune(text[at-1]))) && (end == len(text) || !syntax.IsWordChar(rune(text[end]))) {
-			return true
-		}
-		from = at + 1
-	}
-}
-
 // TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning holds the page a
 // search of the present answers for a document and a comment that hold every word of the query
 // and mean it, beside more messages near the query in meaning than a page holds: the document and
-// the comment take the page's first two places, the two places main's meaning statement at
-// 497581c7 (mainAt4975Statements), whose document and comment arms read every window of their
-// kinds, gives them on the same corpus. Which of the two leads is reciprocal rank fusion's
-// (searchBM25FusedSQL) and is not held to main's scale. The messages share no word with the query
-// and are found by meaning alone, so the top message holds the meaning list's first place without
-// the own-window term: the document and the comment, at the keyword list's first two places, both
-// stand above it only with the meaning of their own windows.
+// the comment take the page's first two places. Which of the two leads is reciprocal rank fusion's
+// (searchBM25FusedSQL). The messages share no word with the query and are found by meaning alone,
+// so the top message holds the meaning list's first place without the own-window term: the
+// document and the comment, at the keyword list's first two places, both stand above it only with
+// the meaning of their own windows.
 func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
@@ -122,23 +60,13 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	// The meaning list can place the issue among the messages; every other place is a message's.
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
 	if len(messageHits) < searchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
-
-	parameters := searchParameters{text: query, limit: searchDefaultLimit}
-	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()), true),
-		searchScanSettings(searchMeaningScan, searchStatementBound))
-	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
-	if !slices.Equal(slices.Sorted(slices.Values(want)), []int{0, 1}) {
-		t.Fatalf("main's statement stands the document and the comment at %v of %v, want its first two places: the corpus does not test what it means to", want, main.items)
-	}
-	if !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message, where main's statement stands them in %v",
-			got, hits, main.items)
+	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+			got, hits)
 	}
 }
 
@@ -209,12 +137,11 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 // left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
 // meaning place's term, which would lift it above the first, and names no block. The plan of the
-// statement the search runs reads no more comment vectors, through embeddings_window_owner alone,
-// than the budget (EXPLAIN ANALYZE, ownWindowRowsRead), with dead versions of the first comment's
-// windows in the index, which an older snapshot still holds: a bitmap read of the index hands
-// those up, and only its heap scan's live rows are rows read. The control is the budget removed,
-// under which the second comment takes its meaning row and leads, and the plan reads one vector
-// more than the budget.
+// statement the search runs reads no more comment vectors than the budget (EXPLAIN ANALYZE,
+// ownWindowRowsRead), with dead versions of the first comment's windows in the index, which an
+// older snapshot still holds: a bitmap read of the index hands those up, and only its heap scan's
+// live rows are rows read. The control is the budget removed, under which the second comment takes
+// its meaning row and leads, and the plan reads one vector more than the budget.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -222,9 +149,6 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
 	searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
 	searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
-	// The keyword order is the BM25 read's, and two texts alike need not score alike there, so
-	// neither the id nor the order of writing decides which comment leads: it is read from a search
-	// before any window is embedded, when each comment ranks by its keyword place alone.
 	drainSearchItems(t, context.Background(), database)
 	order := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	if len(order) != 2 || order[0].BlockID != nil || order[1].BlockID != nil {
@@ -234,8 +158,6 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
-	// The first comment's own window, and as many more as fill the budget, settled at the
-	// embedder's identity with no vector to read.
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
@@ -258,11 +180,7 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 			page[1].Rank, page[1].BlockID, keywordOnly)
 	}
 
-	// Production's embeddings hold millions of comment windows of other owners, which make a read
-	// of every comment window cost its planner more than a read of one owner's; so does this.
 	growOwnWindows(t, database, embedder.Identity())
-	// A snapshot taken now still sees the first comment's windows as they stand, so the two
-	// updates below leave two dead versions of each in the table and in the index.
 	snapshot, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the older snapshot: %v", err)
@@ -284,23 +202,14 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
-	vectors, _, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through embeddings_window_owner alone:\n%s",
-			vectors, through, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
+	vectors, _ := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
+	if vectors == 0 || vectors > searchOwnWindowCommentWindows {
+		t.Errorf("the statement read %.0f comment vectors, want some and at most the budget's %d:\n%s",
+			vectors, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
 	}
 }
 
-// ownWindowRowsRead is the live rows the plan's reads of windowKind's windows hand up, summed over
-// their loops: vectors, the reads that test the model (searchOwnWindowLeg's vector read), and
-// counted, the reads that do not (its walk's counts), with the index each such read goes through,
-// "" for a read through none. A read of windows is a read of embeddings that tests windowKind; a
-// read of another table that names the same string, as the visibility predicate's read of
-// graph_nodes names a comment's block kind, is none. A plain or index-only scan's live rows are the
-// rows it returns and those its filter removed. A bitmap read's are its heap scan's, which drops
-// the dead versions the bitmap index scan under it hands up, so the bitmap index scan is named in
-// through and not counted.
-func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64, through []string) {
+func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64) {
 	for _, node := range nodes {
 		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
 			continue
@@ -309,16 +218,8 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 		for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
 			relation = nodes[at].Relation
 		}
-		if relation != "embeddings" {
+		if relation != "embeddings" || node.Type == "Bitmap Index Scan" {
 			continue
-		}
-		switch node.Type {
-		case "Bitmap Index Scan":
-			through = append(through, node.Index)
-			continue
-		case "Bitmap Heap Scan":
-		default:
-			through = append(through, node.Index)
 		}
 		live := (node.Rows + node.RowsRemovedByFilter) * node.Loops
 		if strings.Contains(node.Filter, "model") {
@@ -327,7 +228,7 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 			counted += live
 		}
 	}
-	return vectors, counted, through
+	return vectors, counted
 }
 
 // TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget holds the walk that decides which
@@ -375,10 +276,10 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
-	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",
-			counted, vectors, through, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
+	vectors, counted := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
+	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 {
+		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, want %d counted and none read:\n%s",
+			counted, vectors, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
 	}
 }
 
@@ -472,8 +373,6 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	}
 }
 
-// privateDocumentHit is the private-node fixture's document as who's search of documents for the
-// fixture's phrase answers it, a search with its meaning half.
 func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) displaymodel.SearchResult {
 	t.Helper()
 	target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)

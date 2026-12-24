@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/infra/provider"
 )
 
-// Registration is one resource the mock engine was asked to register or read. A registration has
-// RPC; a read has ReadRPC instead, and ID, the id it asked for.
 type Registration struct {
 	Type, Name, ID string
 	Inputs         resource.PropertyMap
@@ -27,37 +25,17 @@ type Registration struct {
 	ReadRPC        *pulumirpc.ReadResourceRequest
 }
 
-// Mocks is a mock engine, for pulumi.WithMocks and integration.WithMocks, that records every
-// registration. A resource's state is its inputs, less any that is unknown, plus what Computed
-// adds. Preview reads a missing output as unknown, and the SDK fails to unmarshal a secret-wrapped
-// unknown in a mock's state ("malformed RPC secret: missing value for ...").
-//
-// A provider's state also holds version, as the engine records it: the plugin version its
-// registration requests, or ProviderVersions's for its package.
 type Mocks struct {
-	// Computed, when not nil, returns what a resource's provider would compute: its id, "" for
-	// <name>-id, and the outputs it adds to the resource's state.
-	Computed func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
-	// RegistrationError refuses a recorded registration before the mock returns its state.
+	Computed          func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
 	RegistrationError func(args pulumi.MockResourceArgs) error
-	// CallResult, when not nil, answers an invoke as the resource provider would.
-	CallResult func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
-	// Preview, when set, makes Run a preview (DryRun) and answers every registration as a preview
-	// of a create does: with no ID, so a resource's ID, and every output built on it, is unknown.
-	// A read keeps its ID, since what it reads exists.
-	Preview bool
-	// ProviderVersions is, by package, the plugin version the engine recorded for a provider of
-	// that package, "" for none: the version a provider registration's state holds, and the state
-	// a Construct reads back (pulumi:pulumi:getResource) for a provider reference it is given,
-	// which only a Construct test names and the mock engine never registered. A package it does not
-	// list keeps the version its registration requests, and Call answers its references as before.
-	ProviderVersions map[string]string
+	CallResult        func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
+	Preview           bool
+	ProviderVersions  map[string]string
 
 	mu         sync.Mutex
 	registered []Registration
 }
 
-// providerPackage is the package of a provider resource type, pulumi:providers:<package>.
 func providerPackage(typ string) (string, bool) {
 	return strings.CutPrefix(typ, "pulumi:providers:")
 }
@@ -124,8 +102,6 @@ func (m *Mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	return args.Args, nil
 }
 
-// one returns the single registration match answers true for, failing the test when there is none
-// or more with format, whose first verb takes the number found.
 func (m *Mocks) one(t testing.TB, match func(Registration) bool, format string, args ...any) Registration {
 	t.Helper()
 	m.mu.Lock()
@@ -142,28 +118,23 @@ func (m *Mocks) one(t testing.TB, match func(Registration) bool, format string, 
 	return found[0]
 }
 
-// One returns the single registration of type typ, failing the test when there is none or more.
 func (m *Mocks) One(t testing.TB, typ string) Registration {
 	t.Helper()
 	return m.one(t, func(r Registration) bool { return r.Type == typ }, "%d registrations of %s, want 1", typ)
 }
 
-// Named returns the single registration of type typ and name name, failing the test when there is
-// none or more.
 func (m *Mocks) Named(t testing.TB, typ, name string) Registration {
 	t.Helper()
 	return m.one(t, func(r Registration) bool { return r.Type == typ && r.Name == name },
 		"%d registrations of %s named %s, want 1", typ, name)
 }
 
-// Registrations returns every registration, in order.
 func (m *Mocks) Registrations() []Registration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.registered)
 }
 
-// Types lists the type of every registration, in order.
 func (m *Mocks) Types() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -174,8 +145,6 @@ func (m *Mocks) Types() []string {
 	return types
 }
 
-// Run runs program on m, as project "p" and stack "s", and returns its error. With Preview set it
-// runs the program as a preview.
 func (m *Mocks) Run(program pulumi.RunFunc) error {
 	opts := []pulumi.RunOption{pulumi.WithMocks("p", "s", m)}
 	if m.Preview {
@@ -184,14 +153,6 @@ func (m *Mocks) Run(program pulumi.RunFunc) error {
 	return pulumi.RunErr(program, opts...)
 }
 
-// Construct serves the envoy-infra plugin in process with m behind it and constructs the
-// component of type typ named name, in project "p" and stack "s", from inputs with providers, as
-// a consumer's program does. It returns Construct's response and error.
-//
-// dependsOn is the ConstructRequest's Dependencies, the resources a consumer's pulumi.DependsOn
-// on the component itself names. It is variadic and last so that every caller that sends none
-// stays as it was written: an extra required parameter would touch each of them to say "nothing"
-// twice over, and a second function beside this one would duplicate the whole body for one field.
 func Construct(t testing.TB, m *Mocks, typ, name string, inputs map[string]property.Value, dryRun bool,
 	providers map[tokens.Package]p.ProviderReference, dependsOn ...resource.URN,
 ) (p.ConstructResponse, error) {
@@ -214,7 +175,6 @@ func Construct(t testing.TB, m *Mocks, typ, name string, inputs map[string]prope
 	})
 }
 
-// Plain returns v's value with any secret wrapper removed, and whether there was one.
 func Plain(v resource.PropertyValue) (resource.PropertyValue, bool) {
 	if v.IsSecret() {
 		return v.SecretValue().Element, true

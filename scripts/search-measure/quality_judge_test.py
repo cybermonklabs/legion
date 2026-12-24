@@ -283,7 +283,7 @@ class JudgeTest(unittest.TestCase):
                   {"role": "user", "content": prompt.fill(queries[qid], f"Issue ACME-{n} [todo]: Parcel {n}")}]
                  for qid, key in pairs for n in [key.split("-")[-1]]],
             )
-        # A local set still needs the named document and its judgments, even if the header's document is absent.
+
         self.documents.pop(0)
         self.reads.clear()
         out, _ = self.local_score("--judge-prompt", name, line=answer("A001", ITEM))
@@ -341,7 +341,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.judgment_writes(), writes)
 
-        # The next run must read the newest version, not just the first.
+
         third = "issue:ACME-4"
         self.score("--set-version", "1", line=answer("A001", EXTRA_A, EXTRA_B, third), save=True)
         self.assertEqual(len(self.calls), 1)
@@ -353,10 +353,10 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(len(self.judgment_writes()), 2)
 
     def test_no_save_uploads_nothing_and_keeps_new_grades_for_the_next_run(self):
-        # score --no-save writes nothing to Dispatch, judgments included: the two new grades stay in the
-        # cache, and the next --no-save run with that cache reads them and calls the judge for none.
-        # The fake dispatch command logs every upload (writes.jsonl), so an upload of the grades,
-        # as the release before made, fails the first assertion.
+
+
+
+
         self.put("set-v2.jsonl.gz", data(agent("A001", context=context()), meta={**header(2), "judge_model": SET_MODEL}))
         out, _ = self.score("--set-version", "1")
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
@@ -603,7 +603,7 @@ class JudgeTest(unittest.TestCase):
         [row] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
         self.assertIsNone(row["grade"])
         self.assertEqual(row["unjudged"], "malformed answer")
-        # An unjudged pair holds no grade: the next run asks for it again and keeps the grade.
+
         self.calls.clear()
         out, _ = self.score(line=line, save=True)
         self.assertEqual(len(self.calls), 1)
@@ -613,7 +613,7 @@ class JudgeTest(unittest.TestCase):
         self.assertNotIn("unjudged", row)
 
     def test_content_filter_keeps_grade_zero_in_rank_and_is_not_asked_again(self):
-        # Refuse both halves. Even a parseable grade cannot override content_filter.
+
         def reply(payload):
             content = "" if "Issue ACME-2 " in payload["messages"][1]["content"] else '{"score": 3}'
             return {"finish_reason": "content_filter", "message": {"content": content}}
@@ -791,8 +791,8 @@ class KeptJudgmentsTest(unittest.TestCase):
                 "prompt": self.judge.prompt.hash, "at": STAMP}
 
     def test_a_published_grade_wins_over_a_kept_one_unless_only_the_kept_row_answers(self):
-        # A saving run, gate, production and outcome never read the cache: they grade again and
-        # publish. A later --no-save run must score with those published grades, as they would.
+
+
         published = json_lines(self.row(EXTRA_A, 3), self.row(EXTRA_B, 2),
                                self.row(ITEM, None, unjudged="item unavailable"))
         (self.directory / self.judge.filename).write_bytes(json_lines(
@@ -809,7 +809,7 @@ class KeptJudgmentsTest(unittest.TestCase):
         self.assertEqual(token, "sha256:published")
 
     def test_a_write_cut_off_part_way_leaves_the_previous_file_whole(self):
-        # A torn line would make every later --no-save run refuse the kept file.
+
         path = self.directory / self.judge.filename
         quality_judge._write_judgments(path, {EXTRA_A: self.row(EXTRA_A, 3), EXTRA_B: self.row(EXTRA_B, 2)})
         before = path.read_bytes()

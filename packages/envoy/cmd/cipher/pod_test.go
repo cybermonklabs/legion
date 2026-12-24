@@ -1,9 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_test.go
-//
-// The key `enroll --pod` enrols, against the real broker (ciphertest.NewRig: real handlers, real
-// Postgres). It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (
@@ -22,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
-// TestEnrollPodProvesTheKeyItKeeps: a role's key directory already holds the key.pem `agent-secrets
-// keygen` wrote before the role's first hello, and `enroll --pod` enrols that key rather than one
-// of its own, so the enrollment the broker makes names that key's thumbprint. A role's trade
-// proves the same file (cipherclient.MachineKey), and the broker holds a pod session's trade to
-// the key its registration names, so a role whose enrolment and trade proved two keys would be
-// refused the trade.
 func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_URL, which cmdEnrollPod reads through brokerBaseURL
 	rig := ciphertest.NewRig(t)
@@ -58,14 +48,6 @@ func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
 	}
 }
 
-// TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter: enroll --pod against the
-// real broker while the key set of the issuer that signed the pod's token cannot be read. The
-// broker answers the token login 503 ISSUER_UNAVAILABLE with Retry-After: 5, the spacing of its
-// reads of a key set that failed, and the command waits it out: its next login leaves no sooner
-// than 5 s after the broker answered the first, so it reaches the broker no sooner than 5 s after
-// the first did. The set is served again 6 s after it failed, and the command completes: the
-// broker holds the enrollment it printed, and no refusal is left in enrollment.error. It runs on
-// the wall clock, which the broker's spacing of its reads of the set runs on too.
 func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv), and it replaces http.DefaultTransport, which the command's broker client sends through (newClient leaves its Transport unset).
 	rig := ciphertest.NewRig(t)
@@ -73,8 +55,6 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	out := filepath.Join(t.TempDir(), "keys")
 	tokenFile := writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, uuid.NewString(), time.Hour))
 
-	// Each token login the command sends: when it left, when its answer came back, and the
-	// answer's status.
 	type login struct {
 		sent, answered time.Time
 		status         int
@@ -93,15 +73,17 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 			each.status = resp.StatusCode
 		}
 		mu.Lock()
+		first := len(logins) == 0
 		logins = append(logins, each)
 		mu.Unlock()
+		if first && each.status == http.StatusServiceUnavailable {
+			rig.FailPodKeys(0)
+		}
 		return resp, err
 	})
 	t.Cleanup(func() { http.DefaultTransport = base })
 
 	rig.FailPodKeys(http.StatusServiceUnavailable)
-	restore := time.AfterFunc(6*time.Second, func() { rig.FailPodKeys(0) })
-	t.Cleanup(func() { restore.Stop() })
 	var stdout, stderr strings.Builder
 	if code := cmdEnrollPod("legion-daemon", tokenFile, out, podProjects{}, &stdout, &stderr); code != 0 {
 		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", code, stderr.String())

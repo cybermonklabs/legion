@@ -27,7 +27,6 @@ func merge(maps ...map[string]string) map[string]string {
 	return out
 }
 
-// Steps follows the `run:` text of each step of a workflow or an action.
 func (w *Walk) Steps(src string) {
 	d := w.g.Doc(src)
 	lines := w.g.runLines(src)
@@ -98,10 +97,8 @@ func (w *Walk) Steps(src string) {
 	}
 }
 
-// legExpr is an expression that reads one value of the matrix and nothing else.
 var legExpr = regexp.MustCompile(`(?i)\$\{\{[ \t]*matrix\.([a-z_][a-z0-9_-]*)[ \t]*\}\}`)
 
-// readsLeg says whether a step's text, name, directory or env reads a value of the matrix.
 func readsLeg(run, name, wd string, env map[string]string) bool {
 	if legExpr.MatchString(run) || legExpr.MatchString(name) || legExpr.MatchString(wd) {
 		return true
@@ -114,8 +111,6 @@ func readsLeg(run, name, wd string, env map[string]string) bool {
 	return false
 }
 
-// legText puts one leg's value in place of each expression of t that reads a scalar value of the
-// matrix, as GitHub does before the shell reads the text; any other expression stays.
 func legText(t string, leg map[string]any) string {
 	if leg == nil {
 		return t
@@ -134,7 +129,6 @@ func legText(t string, leg map[string]any) string {
 	})
 }
 
-// HoldsExpr says whether a YAML value holds ${{ }} anywhere in it.
 func HoldsExpr(v any) bool {
 	switch x := v.(type) {
 	case string:
@@ -155,9 +149,6 @@ func HoldsExpr(v any) bool {
 	return false
 }
 
-// MatrixLegs gives the legs of a literal matrix, each as its values, as GitHub expands it: each
-// combination of its axes but those an exclude entry matches, with each include entry added. ok is
-// false where include or exclude is not a list of objects.
 func MatrixLegs(axes map[string]any) (legs []map[string]any, ok bool) {
 	entries := func(key string) ([]map[string]any, bool) {
 		v, has := axes[key]
@@ -227,8 +218,6 @@ func MatrixLegs(axes map[string]any) (legs []map[string]any, ok bool) {
 			kept = append(kept, combo)
 		}
 	}
-	// An include entry adds its values to each leg whose axis values it leaves as they are, and
-	// is a leg of its own where it adds to none; a later entry matches the axis values alone.
 	for _, combo := range kept {
 		legs = append(legs, maps.Clone(combo))
 	}
@@ -254,7 +243,6 @@ func at(list []int, i int) int {
 	return 0
 }
 
-// Followed says whether the walk followed a file as a script.
 func (w *Walk) Followed(file string) bool {
 	for k := range w.seen {
 		if strings.HasPrefix(k, "script\x00"+file+"\x00") {
@@ -264,12 +252,10 @@ func (w *Walk) Followed(file string) bool {
 	return false
 }
 
-// Add follows a file for the reason given.
 func (w *Walk) Add(file, why string) {
 	w.add(file, frame{why: why}, nil)
 }
 
-// Command follows one command as a step would run it in directory cwd: a test target's command.
 func (w *Walk) Command(argv []string, cwd string, env map[string]string, where, why string) {
 	if env == nil {
 		env = map[string]string{}

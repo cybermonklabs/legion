@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from labels import weekly_batch
-from sources import SourceError, WITHHELD_FIELD, read_rows, redact_credentials, utc
+from sources import SourceError, WITHHELD_FIELD, read_rows, redact_credentials, utc, write_json
 
 
 RUBRIC = {
@@ -76,7 +76,6 @@ def _turn(row):
             message = {'role': 'tool', 'content': text, 'tool_call_id': call_id,
                        'function': raw.get('toolName') or row.get('role')}
             if raw.get('isError') is True:
-                # Inspect's viewer shows a failed call's error message in place of its output.
                 message['error'] = {'type': 'unknown', 'message': text}
             return message
         marker = 'Background tool result' if kind == 'async_result' else 'Unlinked tool result'
@@ -94,10 +93,6 @@ RESULT_KINDS = {'tool_result', 'async_result'}
 
 
 def _grouped(rows):
-    # The episode builder writes one row per part of an assistant message, each on that message's
-    # source line, a tool call sometimes before the text after it. All calls of one source line go
-    # onto that line's last part, so a result that follows the line follows its call. Texts are not
-    # joined: each part stays within the credential scanner's limit as it was.
     out, group = [], []
 
     def flush():
@@ -127,15 +122,6 @@ def _grouped(rows):
 
 
 def _viewable(pairs):
-    # Inspect's viewer groups the tool results that follow a message under that message, finds each
-    # call's result by ID among them, and takes the first call of an ID and the first result of a
-    # call. A repeated call ID gets a numbered copy, unused by any call of the sample, for each later
-    # call. A result goes under a call only when the transcript leaves one call that can have given
-    # it: among all calls of its ID so far, those that ran the tool the result's own record names
-    # (`toolName`), or all of them when the record names no tool. That one call must be in the
-    # group's message and have no result there yet. Any other result is shown after its group as
-    # text that names its call ID and any tool it names, so no result is placed under a call the
-    # transcript does not tie it to, and the group's other results keep their calls.
     used = {call['id'] for message, _ in pairs for call in message.get('tool_calls', [])}
     copies, tool, open_calls, answered, out, late = {}, {}, set(), set(), [], []
     for message, row in pairs:
@@ -230,21 +216,41 @@ def write_packet(output, packet):
         os.link(path, output)
 
 
+def review_receipt(packet, week_start, seed):
+    # What the report reads to know which page dataset is a review batch and which cases it holds
+    # (labels.read_review_cases): a label counts only on a case exported into its own dataset.
+    return {'dataset': packet['eval']['dataset']['name'], 'week_start': week_start.isoformat(), 'seed': seed,
+            'cases': [{'case_id': sample['id'], 'sample_commit': sample['metadata']['sample_commit']}
+                      for sample in packet['samples']]}
+
+
 def configure(parser):
     parser.add_argument('--input', type=Path, required=True, help='Private diagnosis output directory')
     parser.add_argument('--output', type=Path, required=True, help='New .eval file')
+    parser.add_argument('--receipt', type=Path, required=True,
+                        help='New review-batch receipt (.json); publish it where --review-batches reads receipts')
     parser.add_argument('--dataset', required=True, help='Dataset slug')
     parser.add_argument('--week-start', type=date.fromisoformat, required=True, help='UTC Monday, YYYY-MM-DD')
     parser.add_argument('--seed', type=int, required=True, help='Persisted sampling seed for the batch')
 
 
 def run(args):
+    # The receipt carries the private packet's case IDs and revisions.
+    os.umask(0o077)
     try:
+        # Check the receipt path before the packet exists: it must end in .json, the only receipts
+        # the report reads, and must not exist yet, not even as a dangling link.
+        if args.receipt.suffix != '.json':
+            raise ValueError('--receipt must end in .json')
+        if os.path.lexists(args.receipt):
+            raise ValueError(f'{args.receipt} exists')
         batch = weekly_batch(read_rows(args.input / 'episodes.jsonl'), read_rows(args.input / 'labels.jsonl'),
                              args.week_start, seed=args.seed)
         packet = build_packet(batch, args.dataset)
         packet['eval']['metadata']['review_batch'] = {'week_start': args.week_start.isoformat(), 'seed': args.seed}
+        receipt = review_receipt(packet, args.week_start, args.seed)
         write_packet(args.output, packet)
+        write_json(args.receipt, receipt)
     except (ValueError, OSError, SourceError) as exc:
         print(f'export: {exc}', file=sys.stderr)
         return 2

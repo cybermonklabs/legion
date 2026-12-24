@@ -5,16 +5,11 @@ import (
 	"testing"
 )
 
-// asListenerUser is uri with the credentials listenerGrant's configuration gives the listener's
-// NATS user (asUser).
 func asListenerUser(t *testing.T, uri string) string {
 	t.Helper()
 	return asUser(t, uri, "listener")
 }
 
-// asUser is uri with the credentials of a configuration's user whose password is its name. They
-// are set through net/url rather than written into the string, so no literal of the form
-// scheme://user:password@host stands in the tree.
 func asUser(t *testing.T, uri, user string) string {
 	t.Helper()
 	parsed, err := url.Parse(uri)

@@ -56,8 +56,6 @@ func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *t
 		t.Fatalf("loadable calls = %+v, want one for each module", loadable)
 	}
 
-	// A stand-in golangci-lint writes its working directory and then its arguments to one file, which
-	// each call's check reads before the next call, and an empty report where the call asks for it.
 	argvFile := filepath.Join(t.TempDir(), "argv")
 	bin := filepath.Join(t.TempDir(), "golangci-lint")
 	stub := "#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"" + argvFile + "\"\n" +

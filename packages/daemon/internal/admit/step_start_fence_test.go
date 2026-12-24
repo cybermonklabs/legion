@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// linter is a second role the issue's plan defines, which runs as the phase step as checker does.
 const linter claim.Role = "linter"
 
-// Custom roles share phase.Step, so phase and generation alone cannot distinguish their starts.
-// The queued linter start must end when its run ends on a return to the checker.
 func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-101"

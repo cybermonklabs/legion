@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The code rules of `internal/lint` run in Bazel's nogo beside go vet's analyzers for non-race
+  builds of this module. `//packages/envoy:code_rules_vet` is selected by wildcard test runs
+  and fails on findings under the Linux tag sets. `//bazel/go:vet_suite_test` checks the
+  analyzers present in the compiled tools. Bazel reuses each package's result until its files,
+  including files the build leaves out, or its imports change; a change re-runs the rules on the
+  packages it reaches, not on the whole module from an empty Go build cache. A `//nolint` comment
+  silences no finding. `cmd/code-rules` stays the tool for a local `go vet -vettool` run.
+time: 2026-12-21T03:47:19Z
+custom:
+    Issue: INFRA-6469

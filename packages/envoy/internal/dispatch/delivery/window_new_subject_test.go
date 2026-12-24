@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A newly discovered approved pull request still gets a Not judged verdict when
-// its review list exceeds the bound. No review event has created its facts row.
 func TestAReviewPageBoundKeepsANewSubjectWithUnreadReviews(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

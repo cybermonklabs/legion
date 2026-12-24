@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// The reader cases of the HNSW freeze pass's two rows, which dispatchd-test's table alone holds
-// (settings_testhooks.go).
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD": func(t *testing.T) {
 		for _, value := range []int64{1, 10000, 9223372036854775807} {

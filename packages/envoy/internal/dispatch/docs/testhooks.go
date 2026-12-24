@@ -17,20 +17,14 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockReadBacksCounted is the count a test installs over every read-back of a document-level
-// block this package makes (blockReadBacks.of, pmdoc.ReadBackBlock), as documentRenders is the
-// record over its renders: the block an edit lands in can hold the whole document's text, so an
-// edit costs what its read-backs cost. Outside a test it is nil, and a read-back loads it and does
-// nothing else. One test at a time holds it, and clears it in a cleanup.
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-// countBlockReadBack counts one read-back of a document-level block on the count a test installed.
 func countBlockReadBack() {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
@@ -118,8 +112,9 @@ var (
 	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
 	// whose live tree is not empty.
 	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
-	// ErrSeedMarkdownUncounted refuses a counted seed with no tree when the task reader cannot
-	// read its markdown (pmdoc.CountTasksMarkdown), for example when it is nested too deeply.
+	// ErrSeedMarkdownUncounted refuses a counted seed with no tree whose markdown renders no tree
+	// (pmdoc.ParseRendering), so it has no tree to count: a form the Proof schema refuses, or
+	// markdown nested past the reader's bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
 	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
 	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
@@ -141,10 +136,6 @@ const (
 	SeedUncounted SeedTaskProgress = "uncounted"
 )
 
-// clearSeededTaskProgress clears the count of the issue whose primary document is $1, its three
-// columns in one update as their constraint holds them (issues_task_progress_complete), and
-// writes no stamp: SeedUncounted's write, after the version's insert. A document that is no
-// issue's primary updates no row.
 const clearSeededTaskProgress = `
 	update issues set tasks_done = null, tasks_total = null, tasks_version = null
 	where key = (select issue_key from artifacts where id = $1 and is_primary)`
@@ -158,12 +149,13 @@ const clearSeededTaskProgress = `
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
 // what a writer accepts.
 //
-// Under SeedCounted the count comes from the supplied tree, or from the markdown's task items
-// alone when no tree was supplied. This lets a fixture without a tree hold markdown outside
-// the Proof schema. Markdown the task reader cannot read at all (pmdoc.ErrSchema) is refused
-// before anything is written, with ErrSeedMarkdownUncounted. Under SeedUncounted the issue's
-// count is cleared (clearSeededTaskProgress) and its stamp is left as it stood, so the version
-// stands uncounted until reconciliation. Other modes return ErrSeedTaskProgress.
+// Under SeedCounted the count is of the tree the version is seeded from, as every writer of a
+// version counts the tree it wrote: the supplied tree, else the rendering of markdown, the tree
+// every read of the version renders (pmdoc.ParseRendering). Markdown with no tree that renders
+// none (pmdoc.ErrSchema) is refused before anything is written, with ErrSeedMarkdownUncounted.
+// Under SeedUncounted the issue's count is cleared (clearSeededTaskProgress) and its stamp is
+// left as it stood, so the version stands uncounted until reconciliation. Other modes return
+// ErrSeedTaskProgress.
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
 // its tree, and it records the head of the stored history it is written at: a settlement owed
@@ -204,10 +196,11 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		if node := seed.Node(); node != nil {
 			counted = pmdoc.CountTasks(node)
 		} else {
-			var err error
-			if counted, err = pmdoc.CountTasksMarkdown(markdown); err != nil {
+			rendered, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
 				return model.Version{}, uncountedSeed(err)
 			}
+			counted = pmdoc.CountTasks(rendered)
 		}
 	}
 	tx, err := s.store.Pool.Begin(ctx)
@@ -254,8 +247,6 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	return version, nil
 }
 
-// uncountedSeed marks a failure to read the seeded version's task items ErrSeedMarkdownUncounted
-// where it is the reader's refusal of markdown (pmdoc.ErrSchema).
 func uncountedSeed(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %w", ErrSeedMarkdownUncounted, err)
@@ -263,10 +254,6 @@ func uncountedSeed(err error) error {
 	return err
 }
 
-// seedTree is the tree of update, the whole state of a document a browser wrote: decoded on a
-// document of its own, as a room decodes stored state, and read there inside the Proof schema
-// (pmdoc.ReadUnshared). An update holding structs or deletions that wait on state it does not
-// carry is refused, since the tree read without them is not the tree the browser held.
 func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	doc := newDocumentCopy()
 	if err := decodeStoredState(doc, update); err != nil {
@@ -283,12 +270,6 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	return tree, nil
 }
 
-// seedLiveTree writes tree into artifactID's live tree through the document's room, loading the
-// room where none is resident, when that tree holds nothing, and waits until the room has stored
-// the update (SeedStoredVersionForTest). The emptiness is read in the transaction that writes, so
-// no edit lands between the two. The caller holds the owner's lock and read the issue's state
-// under it, so the injection carries that mark (withOwnerVerified) and reads the issue through no
-// second pooled connection.
 func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
 	var writeErr error
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -315,7 +296,6 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if writeErr != nil {
 		return writeErr
 	}
-	// A tree equal to the empty one the document holds writes nothing.
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
@@ -376,11 +356,6 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 	}
 }
 
-// roomWorkForTest answers every room whose record counts an update its persistence has not taken
-// or an append that has not landed (IdleForTest), a room a settlement runs on, and a room whose
-// settlement timer is armed and due before ctx's deadline (settlesBeforeForTest) with what is left
-// of its delay on the service's clock, "" when none is. Each record is read under its own lock, as
-// every lookup reads one.
 func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling, armed string, left time.Duration) {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
@@ -408,24 +383,8 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 	return busy, settling, armed, left
 }
 
-// noDeadlineWindowForTest is how far ahead of a read settlesBeforeForTest looks under a ctx with
-// no deadline (go test -timeout 0): 10 minutes, go test's default -timeout, the deadline a run
-// that names no -timeout has.
 const noDeadlineWindowForTest = 10 * time.Minute
 
-// settlesBeforeForTest reports whether a settlement due in left counts as work for IdleForTest:
-// what is left of its delay, read on the service's clock (Deps.Clock) as its due time
-// (roomState.settleDue) less that clock's now. It does when that span ends before ctx's deadline,
-// the test binary's deadline less testwait's margin for a ctx testwait.Context gives, which is a
-// wall-clock moment. The due time is when the timer was armed plus its delay, so a timer armed
-// earlier counts though now plus its delay is past the deadline. Under go test -timeout 0 ctx has
-// no deadline, and it counts when left is less than noDeadlineWindowForTest: a 20 ms settlement
-// counts in every mode, and one a fixture arms a day out (package api's xidFixtureSettlesNothing)
-// in none. Under a clocktest.Fake the span is the fake's, which only the test moves. An armed
-// settlement is counted at all because ignoring it let a wait return beside one about to run: in
-// 2 of 5 runs of the setup of package api's route window row for an issue reopen
-// (readyIssueReopen), the settlement the close armed took its owner lock after a wait that counted
-// only running settlements had returned.
 func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 	deadline, bounded := ctx.Deadline()
 	if !bounded {
@@ -496,6 +455,10 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 // including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+func (s *Service) BlockPathWalksForTest() int64 {
+	return int64(s.renderPaths.blockPathWalks.Load())
 }
 
 // OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
@@ -593,19 +556,8 @@ func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
 	return hasBase, nil
 }
 
-// documentRenders is the record a test installs over every rendering of a document tree this
-// package makes, in place of a hook field on Service: the renders are made by the package's
-// render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
-// test, finds it nil and does nothing else, so no production path changes. One test at a time
-// holds it, as the hook fields on Service are held, and clears it in a cleanup (testcleanup.Add).
 var documentRenders atomic.Pointer[renderRecord]
 
-// renderRecord is what the renderings a test watches produced: the markdown of each, in the
-// order the renders finished. It is the markdown and not a count alone because what a write
-// costs is which documents it rendered and not only how many times it rendered one: a write
-// that renders the text it was given twice costs the same count as one that renders the
-// document it replaces and then that text. A document's writes render on the request's
-// goroutine and its room renders on the room's, so the lock is held for every record.
 type renderRecord struct {
 	mu       sync.Mutex
 	markdown []string
@@ -617,21 +569,12 @@ func (r *renderRecord) record(markdown string) {
 	r.markdown = append(r.markdown, markdown)
 }
 
-// rendered is the markdown of every rendering recorded so far, a copy the caller may read while
-// later renders are recorded.
 func (r *renderRecord) rendered() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.markdown)
 }
 
-// countDocumentRender records one rendering of a document tree, and the markdown that rendering
-// produced, on the record a test installed. It runs after the render, so what it records is what
-// the render answered - the empty string for a render that failed, which is a rendering made all
-// the same. Every rendering of a whole document goes through one of its callers, so what a read
-// or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the versions an approval carry compares with their ask attributes taken off
-// (carryVerdict), a single block (renderBlock) - is not one of them.
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)
@@ -645,49 +588,28 @@ func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
 }
 
-// roomSettleDue is when a room's settlement timer was armed to fire, on the service's clock
-// (Deps.Clock): the moment scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest
-// reads it (settlesBeforeForTest). The production build's twin keeps nothing.
 type roomSettleDue struct{ at time.Time }
 
-// arm records the due time of a timer armed now on c to fire after delay.
 func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.at = c.Now().Add(delay) }
 
-// settleSeams are the hooks a test sets at three points of every settlement (settleRoomWithin):
-// a test of this package sets each field, and a test of package api sets afterSettleLock through
-// AfterSettleLockForTest. Each is nil until a test sets it, and a settlement reads each unlocked.
-// The production build's twin is empty and runs nothing.
 type settleSeams struct {
-	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
-	// it touches the room. Tests use it to fail the room in that window.
-	afterSettleLock func(room string)
-	// beforeSettleStart runs as a settlement starts (settleRoomWithin), before it compares the
-	// room's generation under the state lock: after its timer fired, while the timer is still
-	// registered, or after settleLastPeer took the timer and counted the settlement running.
-	// Tests use it to open a write in that window.
-	beforeSettleStart func(room string)
-	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
-	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
-	// version's own event; the write phase has not run. Tests return an error from it to force
-	// the settlement to abandon after its version write, before its commit.
+	afterSettleLock         func(room string)
+	beforeSettleStart       func(room string)
 	afterSettleVersionWrite func(room string) error
 }
 
-// afterLock runs afterSettleLock, where a test set it.
 func (seams *settleSeams) afterLock(room string) {
 	if seams.afterSettleLock != nil {
 		seams.afterSettleLock(room)
 	}
 }
 
-// beforeStart runs beforeSettleStart, where a test set it.
 func (seams *settleSeams) beforeStart(room string) {
 	if seams.beforeSettleStart != nil {
 		seams.beforeSettleStart(room)
 	}
 }
 
-// afterVersionWrite runs afterSettleVersionWrite, where a test set it, and answers its error.
 func (seams *settleSeams) afterVersionWrite(room string) error {
 	if seams.afterSettleVersionWrite != nil {
 		return seams.afterSettleVersionWrite(room)
@@ -695,16 +617,94 @@ func (seams *settleSeams) afterVersionWrite(room string) error {
 	return nil
 }
 
-// nameSettlement names tx, a settlement's transaction, SettlementApplicationName in
-// pg_stat_activity for as long as it runs, where the test hooks are on (set_config's is_local: the
-// pooled connection's own name, none, comes back when it ends), so a test reading the database's
-// sessions can tell a settlement from the other document writes that wait on the same owner lock
-// with the same statement: the block-index pass, an edit, a rebuild. Without the hooks it sends
-// nothing.
 func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
 	if h == nil {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
 	return err
+}
+
+var (
+	// ErrSocketPausePoint refuses a pause at a point a document socket's token step has no seam for.
+	ErrSocketPausePoint = errors.New("unknown socket pause point")
+	// ErrSocketPauseArmed refuses a pause armed for a document and point already armed.
+	ErrSocketPauseArmed = errors.New("a socket pause is already armed for this document and point")
+	// ErrSocketPauseNotArmed refuses a wait for, or a release of, a pause nobody armed.
+	ErrSocketPauseNotArmed = errors.New("no socket pause is armed for this document and point")
+)
+
+// SocketPausePoint names where the token step of a document socket (authorizeSchemaVersion) parks
+// for a test, so the test can commit a delete between the socket's admission and its token's
+// answer.
+type SocketPausePoint string
+
+const (
+	// SocketPauseBeforeToken parks the token step before it reads the document's count of deletes
+	// again.
+	SocketPauseBeforeToken SocketPausePoint = "before-token"
+	// SocketPauseAfterTokenRead parks the token step once it has read that count, before it
+	// judges it.
+	SocketPauseAfterTokenRead SocketPausePoint = "after-token-read"
+)
+
+type socketPauseKey struct {
+	artifactID string
+	point      SocketPausePoint
+}
+
+// ArmSocketPause makes the next token step of a socket of artifactID to reach point park there
+// until ReleaseSocketPause. AwaitSocketParked says when it has.
+func (s *Service) ArmSocketPause(artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	if point != SocketPauseBeforeToken && point != SocketPauseAfterTokenRead {
+		return ErrSocketPausePoint
+	}
+	return armPause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseArmed)
+}
+
+// AwaitSocketParked waits until a token step has parked at the pause armed for artifactID and
+// point, or ctx ends.
+func (s *Service) AwaitSocketParked(ctx context.Context, artifactID string, point SocketPausePoint) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	return awaitPause(ctx, h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+// ReleaseSocketPause disarms the pause armed for artifactID and point and lets the token step
+// parked there, if one is, go on. It reports whether a token step had parked.
+func (s *Service) ReleaseSocketPause(artifactID string, point SocketPausePoint) (bool, error) {
+	h := s.hooks
+	if h == nil {
+		return false, ErrTestHooksOff
+	}
+	return releasePause(h, h.socketPauses, socketPauseKey{artifactID: artifactID, point: point}, ErrSocketPauseNotArmed)
+}
+
+func (s *Service) socketPause(ctx context.Context, room string, point SocketPausePoint) {
+	h := s.hooks
+	if h == nil {
+		return
+	}
+	pause := takePause(h, h.socketPauses, socketPauseKey{artifactID: room, point: point})
+	if pause == nil {
+		return
+	}
+	s.log().Info("dispatch: test hook parked a document socket's token step", "room", room, "point", string(point))
+	pause.hold(ctx)
+	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
+		"socket_ended", ctx.Err() != nil)
+}
+
+func (s *Service) pauseBeforeToken(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+}
+
+func (s *Service) pauseAfterTokenRead(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
 }

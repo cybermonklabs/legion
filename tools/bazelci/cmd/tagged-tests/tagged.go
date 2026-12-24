@@ -19,10 +19,6 @@ var (
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
 )
 
-// TaggedFilter preserves the native tagged-only invocation: only tests of files constrained by
-// the exact bare tag contribute, or by the tag and testhooks (`<tag> && testhooks`, a test of the
-// tag that uses a test hook, which Bazel compiles with testhooks beside the tag in the envoy
-// module), and unfamiliar constraints that mention it are refused.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {

@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# Tests for envoy_test_tags.py, the check that each go test or go vet of the Envoy module passes
-# testhooks.
-#
-# Each case builds a fixture tree under a temporary directory, which, but for --base's, is no git
-# checkout, so the check walks it, and runs the real check over it with --root: each form it must
-# find fails, naming its file and line; each form it must leave alone passes; a directory it cannot
-# read leaves the module unknown, and a command whose module is unknown fails; exceptions excuse
-# their exact command, Bazel's by target, as many times as their count says; a go command a
-# variable holds, the root's go.work, a wrapper's calls, the models manifest, words that are no
-# tags and a heredoc a shell runs read as they run; go applies a command's last -tags value, and
-# GOFLAGS's only where the command line passes none; bash option clusters, a brace group's cd, a
-# step_test's directory and an import path of the Envoy module read as they run; an append under
-# a guard, or after a later plain assignment of its array, is optional, since it may not add to
-# the array; a command that expands an array holding a go test reads as a call of it, and another
-# assignment of such an array is read where it is made; arrays that expand one another in a cycle
-# are solved once; the committed exception list parses; fixture copies of six fixes of the tree,
-# the daemon Go Job runner's tag for a step of the Envoy module among them, pass with each fix and
-# fail, named at the reverted line, without it; a coverage binary's gotags
-# are its go test -c tags, a rule's doc string is not read, and the Envoy module's vets without
-# go_vet_linux_testhooks fail, naming it missing; and --base, over a fixture
-# git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
-# none it can read, that lost a feature tag it had at the base, and on no other.
-#
-# Run from anywhere: .github/scripts/envoy-test-tags.test.sh
-# CI runs it as //.github/scripts:envoy_test_tags_test, in a test leg of ci.yaml.
 # shellcheck disable=SC2016 # each single-quoted string is fixture text, a script, YAML or a pattern the check reads, so its $ stays literal
 set -euo pipefail
 shopt -s inherit_errexit
@@ -45,7 +20,6 @@ fixture() {
   echo "$root"
 }
 
-# tree <name>: a fixture tree holding the go.mod of the Envoy, infra and daemon modules.
 tree() {
   local root
   root=$(fixture "$1")
@@ -56,14 +30,11 @@ tree() {
   echo "$root"
 }
 
-# put <path>: standard input written to the path, its directory made.
 put() {
   mkdir -p "$(dirname "$1")"
   cat > "$1"
 }
 
-# script <path> [<line>...]: a bash script written to the path, its directory made: the shebang,
-# then the lines, or standard input where none is given, so its first command is on line 2.
 script() {
   local path=$1
   shift
@@ -74,7 +45,6 @@ script() {
   } > "$path"
 }
 
-# run_check <root> [option...]: runs the check over the tree; its output in $out, its exit in $status.
 run_check() {
   local root=$1
   shift
@@ -285,11 +255,6 @@ check "the list holds entries" "$(is "$((entries > 0))" 1)"
 check "no entry is malformed" "$(is "$(grep -c 'malformed exception' <<<"$out" || true)" 0)"
 check "each entry is stale" "$(is "$(grep -c 'stale exception' <<<"$out")" "$entries")"
 
-# control_files <root>: fixture copies of six fixed files of the tree, each holding its fix as the
-# tree does, in the context that gives its command its module: a TypeScript spawn, a TypeScript
-# argv Biome wraps across lines, a tag array a helper fills, a wrapper function whose body passes
-# the tag, a call that passes a wrapper its tags, and the daemon Go Job runner's tag array, which a
-# guard empties for a step of another module.
 control_files() {
   local root=$1
   put "$root/packages/proof-editor/scripts/parity-fuzz.ts" <<'TS'
@@ -371,8 +336,6 @@ run_step() {
 SH
 }
 
-# revert <file> <fixed text> <reverted text>: the file with its fixed text replaced by the text
-# before the fix.
 revert() {
   local text
   text=$(<"$1")
@@ -383,8 +346,6 @@ revert() {
   printf '%s\n' "${text/"$2"/"$3"}" > "$1"
 }
 
-# control <name> <file> <fixed text> <reverted text>: the check over the control files with the
-# one fix reverted; its output in $out, its exit in $status.
 control() {
   local root
   root=$(tree "$1")
@@ -418,8 +379,6 @@ control control-runner scripts/e2e/lib/daemon-go-job-run.sh 'module_tags=(-tags 
 check "the runner's go test without the tag fails at its line, and alone" \
   "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/e2e/lib/daemon-go-job-run.sh:7: go -C "$dir" test "${module_tags[@]}": tags none: module unknown')"
 
-# git_in <root> <git argument>...: git in a fixture repository, with an identity of its own and none
-# of the machine's configuration.
 git_in() {
   local root=$1
   shift
@@ -999,6 +958,84 @@ BZL
 run_check "$root"
 check "control: without the testhooks vet, the Envoy module's other vet names it missing" \
   "$(contains "$out" '^FAIL packages/envoy/vet/BUILD.bazel:0: go vet go_vet_linux_testhooks: missing: ')"
+
+echo "case: a go_vet's variants are its vet tag sets, and the testhooks vet must vet testhooks"
+root=$(tree govet)
+put "$root/packages/envoy/BUILD.bazel" <<'BZL'
+_SETS = [
+    "e2e,testhooks",
+    "e2e",
+]
+
+go_vet(
+    name = "go_vet_linux",
+    variants = {"host": [""]},
+)
+
+go_vet(
+    name = "go_vet_cipher_no_x",
+    variants = {"host": ["cipher_no_x"]},
+)
+
+go_vet(
+    name = "go_vet_cipher_no_y",
+    variants = {"host": ["cipher_no_y,testhooks"]},
+)
+
+go_vet(
+    name = "go_vet_sets",
+    variants = {"darwin_arm64": _SETS},
+)
+
+go_vet(
+    name = "go_vet_unread",
+    variants = SOME_VARIANTS,
+)
+BZL
+put "$root/packages/envoy/vet/BUILD.bazel" <<'BZL'
+go_vet(
+    name = "go_vet_linux_testhooks",
+    variants = {"host": ["testhooks"]},
+)
+BZL
+put "$root/packages/envoy/infra/BUILD.bazel" <<'BZL'
+go_vet(
+    name = "go_vet_infra",
+    variants = {"host": [""]},
+)
+BZL
+put "$root/bazel/go/vet.bzl" <<'BZL'
+def go_vet(name, variants, data = []):
+    go_vet_test(name = name, variants = variants)
+BZL
+run_check "$root"
+check "an empty tag set passes no tags and fails at its line" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:8: go vet go_vet_linux host "": tags none: lacks testhooks$')"
+check "a tag set without testhooks fails, named by its target and platform" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:13: go vet go_vet_cipher_no_x host "cipher_no_x": tags cipher_no_x: lacks testhooks$')"
+check "a tag set with testhooks passes" "$(is "$(grep -c 'go_vet_cipher_no_y' <<<"$out" || true)" 0)"
+check "a name the file assigns a list reads as that list, each set at its own line" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:3: go vet go_vet_sets darwin_arm64 "e2e": tags e2e: lacks testhooks$')"
+check "that list's set with testhooks passes" "$(is "$(grep -c 'go_vet_sets darwin_arm64 "e2e,testhooks"' <<<"$out" || true)" 0)"
+check "variants the check cannot read fail as unread tags" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:28: go vet go_vet_unread variants SOME_VARIANTS: tags SOME_VARIANTS: lacks testhooks$')"
+check "the infra module's vet keeps its own tags" "$(is "$(grep -c '^FAIL packages/envoy/infra' <<<"$out" || true)" 0)"
+check "the macro's definition is no vet" "$(is "$(grep -c '^FAIL bazel/go/vet.bzl' <<<"$out" || true)" 0)"
+check "with the testhooks vet vetting testhooks, those 4 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 4)"
+put "$root/packages/envoy/vet/BUILD.bazel" <<'BZL'
+go_vet(
+    name = "go_vet_linux_testhooks",
+    variants = {"host": [""]},
+)
+BZL
+run_check "$root"
+check "control: the testhooks vet without the testhooks variant fails" \
+  "$(contains "$out" '^FAIL packages/envoy/vet/BUILD.bazel:3: go vet go_vet_linux_testhooks host "": tags none: lacks testhooks$')"
+check "control: and is the fifth failure" "$(is "$(grep -c '^FAIL' <<<"$out")" 5)"
+rm "$root/packages/envoy/vet/BUILD.bazel"
+run_check "$root"
+check "control: without the testhooks vet, the module's go_vet targets name it missing" \
+  "$(contains "$out" '^FAIL packages/envoy/BUILD.bazel:0: go vet go_vet_linux_testhooks: missing: ')"
 
 echo "case: a usage error exits 2"
 run_check "$work/no-such-tree"

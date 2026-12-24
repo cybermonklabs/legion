@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAFailedKeepDoesNotStartARole denies the listener's kept-lane write at a real NATS server.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 	for _, denied := range []bool{true, false} {

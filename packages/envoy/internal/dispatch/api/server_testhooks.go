@@ -3,13 +3,17 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
@@ -18,44 +22,34 @@ import (
 // dispatchd-test's main turns it on. The production build's TestHooks is empty.
 type TestHooks struct {
 	Enabled bool
-	// Models are the models a request may name in its Dispatch-Test-Model header in place of
-	// Rewrite's and Define's own model (testModel; cmd/dispatch: DISPATCH_TEST_MODELS), each with
-	// its share of its deployment's pacer. Only a server with Enabled reads the header; nil names
-	// none.
-	Models map[string]reviewer.Model
+	Models  map[string]reviewer.Model
+	// SafeDelete are the test switches shared with the document service.
+	SafeDelete *safedeletehooks.Switches
+	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
+	// that makes a delivery, after its write batch and before its commit, with the kind and the
+	// id of the post it writes; its error rolls that write back. nil runs nothing; only a test
+	// process sets it (cmd/dispatch: DISPATCH_TEST_DELIVERY_COMMIT, in dispatchd-test), so an
+	// end-to-end run can hold a write open at that point and kill the process there, or end it in
+	// a rollback. register wires it into the server's own seam (server.beforeDeliveryCommit),
+	// which a test of this package sets directly and with the transaction beside it.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 }
 
-// everyRouteDeps is the Deps of a server whose table is every route this build declares, the test
-// hooks included, for a reader that walks the whole table (routes()): DeclaredRoutes, and the tests
-// that read every route. The production build's twin answers Deps{}, whose table is every route that
-// build declares.
 func everyRouteDeps() Deps { return Deps{TestHooks: TestHooks{Enabled: true}} }
 
-// serverHooks is the test hooks' state on one server (server.hooks). The production build's is
-// empty.
 type serverHooks struct {
-	// fanout carries every test hook to every process serving the database
-	// (test_hooks_fanout.go); nil without Deps.TestHooks.Enabled, and on a server with no Store,
-	// which shares nothing with another process and runs a hook on itself.
-	fanout *testHookFanout
-	// slowWrites is the slow-write test hook's slowWriteArm for each keyed method and path it was
-	// armed for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD
-	// path"; it holds nothing on a server without Deps.TestHooks.Enabled, which mounts no hook.
-	slowWrites sync.Map
-	// slowWritesArming orders the hook's arms and disarms of slowWrites, so that a re-arm keeps
-	// the channel a disarm closes and no channel is closed twice.
+	fanout           *testHookFanout
+	slowWrites       sync.Map
 	slowWritesArming sync.Mutex
-	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
-	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
-	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
-	// hook did before and since.
-	slowWriteRuns sync.Map
-	// newIssueOverride is what the new-issue test hook last set
-	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
-	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
-	// settings Deps carries; nil until a hook call sets one, which is every server without
-	// Deps.TestHooks.Enabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+}
+
+func (s *server) wireDeliveryCommitHook() {
+	if hook := s.deps.TestHooks.BeforeDeliveryCommit; hook != nil {
+		s.beforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write deliveryWrite) error {
+			return hook(ctx, write.PostKind, write.PostID)
+		}
+	}
 }
 
 // decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only

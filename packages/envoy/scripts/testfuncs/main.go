@@ -98,18 +98,14 @@ func main() {
 	}
 }
 
-// fail ends the read with err, exit 1.
 func fail(err error) {
 	fmt.Fprintf(os.Stderr, "testfuncs: %v\n", err)
 	os.Exit(1)
 }
 
-// alone ends the refusal of a function that go test -run runs beside the tests.
 const alone = "; the production unit runs tests alone, " +
 	"so it belongs in a file both builds compile, or its check in a test"
 
-// tests is the names of the tests go test runs from the file at path, in their order, and a refusal
-// for each function of the file that go test refuses or runs beside them.
 func tests(fset *token.FileSet, path string) (names, refusals []string, err error) {
 	file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -131,11 +127,9 @@ func tests(fset *token.FileSet, path string) (names, refusals []string, err erro
 				"beside the tests where it has an Output comment"+alone,
 				fset.Position(fn.Pos()), name))
 		case !isTest(name, "Test"):
-			// No function go test -run runs.
 		case takes(fn.Type, imported, "T"):
 			names = append(names, name)
 		case name == "TestMain" && takes(fn.Type, imported, "M"):
-			// The package's main, which runs its tests.
 		default:
 			refusals = append(refusals, fmt.Sprintf("%s: %s is named as a test but is not "+
 				"func %s(*testing.T), so go test refuses its package",
@@ -145,9 +139,6 @@ func tests(fset *token.FileSet, path string) (names, refusals []string, err erro
 	return names, refusals, nil
 }
 
-// negations is a refusal for each //go:build line before the package clause of the file at path
-// whose expression holds testhooks negated. It names no test; it has the shape of tests so that
-// main reads each file with one or the other.
 func negations(fset *token.FileSet, path string) (names, refusals []string, err error) {
 	file, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
@@ -177,8 +168,6 @@ func negations(fset *token.FileSet, path string) (names, refusals []string, err 
 	return nil, refusals, nil
 }
 
-// negatesHooks says whether expr holds testhooks under an odd number of negations, negated saying
-// whether expr itself is under one.
 func negatesHooks(expr constraint.Expr, negated bool) bool {
 	switch x := expr.(type) {
 	case *constraint.TagExpr:
@@ -193,8 +182,6 @@ func negatesHooks(expr constraint.Expr, negated bool) bool {
 	return false
 }
 
-// testingNames is each name the file imports "testing" as: testing, an alias, or "." for a dot
-// import.
 func testingNames(file *ast.File) map[string]bool {
 	names := map[string]bool{}
 	for _, spec := range file.Imports {
@@ -210,8 +197,6 @@ func testingNames(file *ast.File) map[string]bool {
 	return names
 }
 
-// isTest says whether go test reads name as a function of the kind prefix names (Test, Fuzz or
-// Example): the prefix alone, or followed by a character that is not a lower-case letter.
 func isTest(name, prefix string) bool {
 	rest, ok := strings.CutPrefix(name, prefix)
 	if !ok {
@@ -224,8 +209,6 @@ func isTest(name, prefix string) bool {
 	return !unicode.IsLower(first)
 }
 
-// takes says whether a function of type fn has no type parameter, returns nothing and takes one
-// parameter of type *<typ> from package testing, under a name the file imports it as.
 func takes(fn *ast.FuncType, imported map[string]bool, typ string) bool {
 	if fn.TypeParams != nil || fn.Results != nil && len(fn.Results.List) > 0 ||
 		len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 {

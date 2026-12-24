@@ -1,7 +1,3 @@
-/** The source-output rows declared in `task-comment-drawing.e2e.ts`: the exact source held while
- *  a preview's parse is owed or its drawing failed, and the comment bytes the command line, the
- *  version diff and the raw search excerpt keep. */
-
 import { mkdirSync } from "node:fs";
 import { snippetSegments, snippetText } from "@legion/contracts/dispatch-snippet";
 
@@ -27,21 +23,13 @@ import { latestText, publishedWrite, storedVersion } from "./seed";
 import { formOf, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
 import { COMMENT } from "./trees";
 
-/** The exact characters `root` holds, as written: a source fallback keeps every byte, so no
- *  whitespace is normalised away. */
 function heldSource(root: Locator, what: string): Promise<string> {
   return settledValue(`the source ${what} holds`, async () => (await root.textContent()) ?? "");
 }
 
-/** The parse worker's chunk and the drawing engine's serializer chunk. */
 const WORKER_CHUNK = /\/assets\/markdown-parse\.worker[^/]*\.js(\?.*)?$/;
 const SERIALIZER_CHUNK = /\/assets\/markdown-serializer[^/]*\.js(\?.*)?$/;
 
-/** The pending fallback of `askId`'s short row in the Inbox of a page of `context`: every
- *  display tree is stripped from `context`'s answers, so the preview parses in the browser, and
- *  the parse worker's chunk is held until `release`, or until a read here fails. Answers the exact
- *  source the preview holds while its parse is owed, and how many requests for the chunk the route
- *  held. */
 async function pendingFallback(
   context: BrowserContext,
   askId: string,
@@ -76,10 +64,6 @@ async function pendingFallback(
   }
 }
 
-/** The failed fallback of `askId`'s short row in the Inbox of a page of `context`: the drawing
- *  engine's chunk is refused, with the tab's three recovery reloads spent from its first script
- *  on, as `recordTabReloads` of e2e/shell.ts spends them, so the refusal reloads nothing. Answers
- *  the exact source the preview holds, and how many requests for the chunk the route refused. */
 async function failedFallback(
   context: BrowserContext,
   askId: string,
@@ -114,8 +98,6 @@ async function pageOf(context: BrowserContext, path: string): Promise<Page> {
   return page;
 }
 
-/** Holds the worker's chunk until the pending preview's exact source has been read, then lets
- *  the real worker answer and checks the completed drawing. */
 export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = slicedFixture();
   const [ask] = await seedAsks([fixture]);
@@ -155,7 +137,6 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
   await evidence.attach();
 }
 
-/** Refuses the drawing module with the tab's reloads spent, and checks the preview's exact source. */
 export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = formFixtures()[0];
   const [ask] = await seedAsks([fixture]);
@@ -184,9 +165,6 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
   await evidence.attach();
 }
 
-/** The line of `markdown` around each `<!-- -->` in it, in order: what each source output must
- *  show of the occurrence, its own context included, so one occurrence lost while an identical one
- *  stays is seen. */
 function commentLines(markdown: string): string[] {
   return markdown.split("\n").flatMap((line) => {
     const count = line.split(COMMENT).length - 1;
@@ -194,8 +172,6 @@ function commentLines(markdown: string): string[] {
   });
 }
 
-/** Reads both stored versions through the command line, the drawn version diff and the raw
- *  search excerpt, keeping every comment's bytes and its own line. */
 export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const source = documentSource(originCase("ordinary-then-task-html-atoms").source);
@@ -271,8 +247,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     const dialog = await openSearch(page, ORIGIN_QUERY);
     await searchOption(dialog, "document", written.artifactId);
     const hit = await searchHit(answers, "document", written.artifactId);
-    // The raw excerpt is the snippet's own characters with the server's marks taken off, as the
-    // palette's literal source reads it (`SearchPalette`'s `ResultOption`).
     const raw = String(hit.snippet ?? "");
     const excerpt = snippetSegments(raw)
       .map((segment) => segment.text)
@@ -285,7 +259,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     ]);
     const cli = await runDispatch(["search", "--query", ORIGIN_QUERY], home);
     expect(cli.code, `${cli.stdout}${cli.stderr}`).toBe(0);
-    // The command prints the snippet as `snippetText` writes it, each match in `**`.
     expect(cli.stdout, "the command's search line holds the raw excerpt").toContain(
       snippetText(raw)
     );
@@ -294,7 +267,6 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     await alice.close();
   }
 
-  // After every drawing, the stored texts are what they were.
   expect((await storedVersion(written.artifactId, 1)).markdown).toBe(first.markdown);
   expect((await latestText(written.artifactId)).markdown).toBe(current.markdown);
   await evidence.attach();

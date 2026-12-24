@@ -625,16 +625,17 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	return faults
 }
 
-// RowWords is an allow row as a refusal names it: its method and path prefix, " on " and its host
-// where it names one, and " of a GraphQL " and its operation where it names one. It is the one
-// wording of a row, the load's refusals' and `envoy-broker profiles check`'s alike.
+// RowWords is the description policy refusals and the profiles command use for an allow row.
 func RowWords(row proxyrules.Allow) string {
 	words := row.Method + " " + row.PathPrefix
 	if row.Host != "" {
 		words += " on " + row.Host
 	}
-	if row.Operation != "" {
-		words += " of a GraphQL " + row.Operation
+	switch row.Operation {
+	case proxyrules.OperationQuery:
+		words += " of a GraphQL query"
+	case proxyrules.OperationLegionFullSuiteStatus:
+		words += " for the legion/full-suite context"
 	}
 	return words
 }

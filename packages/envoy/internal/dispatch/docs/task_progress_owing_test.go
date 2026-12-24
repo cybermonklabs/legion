@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,8 +72,6 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, noneOfOne)
-	// The fixture's issue was inserted with no count and no spec, which owes it; the writes below
-	// are the ones under test.
 	if _, err := database.Pool.Exec(ctx, `delete from task_progress_owed`); err != nil {
 		t.Fatalf("empty the owed issues the fixture left: %v", err)
 	}
@@ -160,7 +158,6 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	if reconcilePass(t, counter) {
 		t.Fatal("the pass left drift with nothing held")
 	}
-	// The count an earlier rule took of the heading's box, stamped by that rule.
 	storeCount(t, database, stale, 2, 3, 1)
 	stampCount(t, database, stale, 1, "old-rule")
 	requireTaskOwed(t, database, "after a stamp of another rule,")
@@ -482,7 +479,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, pid uint32) { beforeWrite.park(pid) }
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
 	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
 	returned := reconcileInTheBackground(t, rig.service)
 	for _, point := range []struct {

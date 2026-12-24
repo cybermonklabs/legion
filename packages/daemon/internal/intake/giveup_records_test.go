@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// intakeRecords is every row of intake_failures, in id order, as the record keeps it: the open
-// failures and the give-ups alike. It reads through pool, a connection of its own, so it sees
-// only what committed.
 func intakeRecords(t *testing.T, pool *pgxpool.Pool) []record.IntakeFailure {
 	t.Helper()
 	records, err := readIntakeRecords(context.Background(), pool)
@@ -30,9 +27,6 @@ func intakeRecords(t *testing.T, pool *pgxpool.Pool) []record.IntakeFailure {
 	return records
 }
 
-// readIntakeRecords is intakeRecords for a caller that cannot fail the test, such as a handler or
-// a termination running on a goroutine of the consumer's. It reads through the record's own read
-// (record.Postgres.IntakeRecords), so every column is read as the statements read it.
 func readIntakeRecords(ctx context.Context, pool *pgxpool.Pool) ([]record.IntakeFailure, error) {
 	var records []record.IntakeFailure
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -43,7 +37,6 @@ func readIntakeRecords(ctx context.Context, pool *pgxpool.Pool) ([]record.Intake
 	return records, err
 }
 
-// intakeRecordOf is the row of consumer's message at stream sequence seq, and false for none.
 func intakeRecordOf(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint64) (record.IntakeFailure, bool) {
 	t.Helper()
 	for _, f := range intakeRecords(t, pool) {
@@ -54,8 +47,6 @@ func intakeRecordOf(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint6
 	return record.IntakeFailure{}, false
 }
 
-// waitGivenUp waits for the give-up record of consumer's message at stream sequence seq and
-// answers it.
 func waitGivenUp(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint64) record.IntakeFailure {
 	t.Helper()
 	var given record.IntakeFailure
@@ -67,8 +58,6 @@ func waitGivenUp(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint64) 
 	return given
 }
 
-// committedGiveUp says whether a give-up record of consumer's message at stream sequence seq has
-// committed, read through pool, a connection of its own.
 func committedGiveUp(ctx context.Context, pool *pgxpool.Pool, consumer string, seq uint64) (bool, error) {
 	var given bool
 	err := pool.QueryRow(ctx, `select exists (select 1 from intake_failures
@@ -76,12 +65,6 @@ func committedGiveUp(ctx context.Context, pool *pgxpool.Pool, consumer string, s
 	return given, err
 }
 
-// failingRecordPool is a pool (store.TxPool) that stands for a PostgreSQL refusing the intake's
-// record: while refuse is on, every statement on intake_failures fails before it reaches the
-// server, and while refuseCommit is on, the commit of a transaction that ran one fails and the
-// transaction is rolled back; refuseNextCommit refuses one such commit and is then off again.
-// Every other statement and commit passes through. refused and commitsRefused count what it
-// refused.
 type failingRecordPool struct {
 	store.TxPool
 	refuse, refuseCommit, refuseNextCommit atomic.Bool
@@ -98,10 +81,8 @@ func (p *failingRecordPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return &failingRecordTx{Tx: tx, pool: p}, nil
 }
 
-// Project is the project of the pool p wraps (pg.ProjectOf).
 func (p *failingRecordPool) Project() string { return pg.ProjectOf(p.TxPool) }
 
-// refuses says whether sql is a statement p refuses now, and counts it when it is.
 func (p *failingRecordPool) refuses(sql string) bool {
 	if !strings.Contains(sql, "intake_failures") || !p.refuse.Load() {
 		return false
@@ -110,15 +91,12 @@ func (p *failingRecordPool) refuses(sql string) bool {
 	return true
 }
 
-// failingRecordTx is a transaction of failingRecordPool's.
 type failingRecordTx struct {
 	pgx.Tx
-	pool *failingRecordPool
-	// recorded is whether a statement on intake_failures ran in it.
+	pool     *failingRecordPool
 	recorded bool
 }
 
-// Unwrap gives the transaction the pool began, so the fact lock reads the class it was counted in.
 func (tx *failingRecordTx) Unwrap() pgx.Tx { return tx.Tx }
 
 func (tx *failingRecordTx) note(sql string) bool {
@@ -158,7 +136,6 @@ func (tx *failingRecordTx) Commit(ctx context.Context) error {
 	return tx.Tx.Commit(ctx)
 }
 
-// refusedRow is the row of a statement failingRecordPool refused.
 type refusedRow struct{}
 
 func (refusedRow) Scan(...any) error { return errRecordRefused }

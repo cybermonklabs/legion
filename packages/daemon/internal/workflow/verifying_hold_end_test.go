@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// When the last pull request that holds the close of an issue in verifying stops holding it, with
-// no newer merge of the set, the checks are read again at once (dispatch://INFRA-5910 D4, D6;
-// decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64, part (b)): the read
-// made while the pull request held the close opened no production check (openCheckAtRead), so a
-// read due at the end of the hold is queued, and applying it opens the check of the snapshot's
-// merge. LEGION-208, whose project checks production, enters verifying at its own #42's merge, and
-// a person links acme/deploy#6990, open, which holds its close. A read of its checks passes every
-// check and opens nothing. Two rows end the hold: the removal of the link, and the close of #6990
-// without a merge, which the read of the issue's branch decides.
-//
-// The fault it catches: an end of the hold that only judges the close again (judgeVerifyingSet),
-// under which the check opens at the next read something unrelated asks for, a day's tick or a
-// result's event, and not at the end of the hold.
 func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,7 +45,6 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 				t.Fatalf("premise: after a passing read while %s holds the close of %s its check = %+v, want none", linkedPR, waitRoot, check)
 			}
-			// The read the entry queued ran: the rows of the issue's reads are its executor's to finish.
 			rig.ranOut(waitRoot, string(record.OutboxKindCloseRead))
 
 			tc.end(t, rig)
@@ -91,9 +77,6 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 	}
 }
 
-// A final linked close waits silently when boot is the only remaining hold. The stored wait
-// stays at its last complete terms, so an older publisher cannot upload an empty non-closed wait.
-// Real check terms still publish and preserve the notice path, and boot resumes the close.
 func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

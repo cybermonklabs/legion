@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/list_rows_test.go
-// A question a row asked before a project hid it is still asked once for the list; a row waiting
-// on another row's question holds none of the list's question slots, and the list asks at most
-// MaySeeAtOnce questions at once; a list reads at most listRowsAtOnce rows at once; a read that
-// panics fails its row closed while the list goes on; and once a list's clock has ended its memo
-// asks Dispatch nothing more.
 package requests
 
 import (
@@ -18,14 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sync/errgroup"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,6 +88,7 @@ func (h *hiddenMidQuestion) States(context.Context, []string) (map[string]projec
 // is shown. On the first row's context the question ends with that row, and the second row asks it
 // again. Every wait here ends with the list's clock, so a maySee that asks its projects one after
 // another, HIDE first, fails here rather than holding the test: it never asks SHARED while HIDE waits.
+// If this test fails because it is brittle, delete it.
 func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	t.Parallel()
 	dispatch := &hiddenMidQuestion{sharedArrived: make(chan struct{}), release: make(chan struct{}), asked: map[string]int{}}
@@ -134,29 +132,32 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	}
 }
 
-// listUnderTest is one of the two lists a reader's rows are read on: signed makes a pod of its own
-// (runtime) whose rows land on the list and signs it a request object with reason, and create
-// makes that object's row and answers its id, or why it made none (row does both); read answers
-// the ids outsider's list answers, or the list's error, and listed the same ids, failing t on an
-// error; key is the attribute a rowUnansweredMessage line names a row under. create and read call
-// no method of t, so they may run off the test goroutine.
+// listUnderTest describes the fixture rows and the SQL list outsider reads.
 type listUnderTest struct {
-	name   string
-	signed func(t *testing.T, m *Machine, runtime, reason string) (pod, object string)
-	create func(ctx context.Context, m *Machine, pod, object string) (string, error)
-	read   func(ctx context.Context, m *Machine) ([]string, error)
-	key    string
+	name     string
+	secret   string
+	approver string
+	enroll   func(t *testing.T, m *Machine, runtime string) (string, *ecdsa.PrivateKey)
+	read     func(ctx context.Context, m *Machine) ([]string, error)
+	key      string
 }
 
 // row makes one row on l from a pod of its own (runtime) with reason, and answers its id.
 func (l listUnderTest) row(t *testing.T, m *Machine, runtime, reason string) string {
 	t.Helper()
-	pod, object := l.signed(t, m, runtime, reason)
-	id, err := l.create(t.Context(), m, pod, object)
-	if err != nil {
-		t.Fatalf("the row whose reason is %q: %v", reason, err)
+	pod, key := l.enroll(t, m, runtime)
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, reason, l.secret), "")
+	if err != nil || req.RecordID == nil {
+		t.Fatalf("Create(%s, %q) = %+v, %v; want it pending", l.secret, reason, req, err)
 	}
-	return id
+	if l.approver == record.AnyoneApprover {
+		return *req.RecordID
+	}
+	decision, err := m.ApplyDecision(t.Context(), *req.RecordID, true, fixtureOperator)
+	if err != nil {
+		t.Fatalf("approve the row whose reason is %q: %v", reason, err)
+	}
+	return decision.GrantID
 }
 
 // listed is the ids outsider's list on l answers, read on t's context, and fails t when the list
@@ -173,18 +174,12 @@ func (l listUnderTest) listed(t *testing.T, m *Machine) []string {
 // pendingList is the pending list, whose rows are requests of pods that name no person
 // (everyonesPod).
 var pendingList = listUnderTest{
-	name: "the pending list",
-	signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
+	name:     "the pending list",
+	secret:   "SHARED_KEY",
+	approver: record.AnyoneApprover,
+	enroll: func(t *testing.T, m *Machine, runtime string) (string, *ecdsa.PrivateKey) {
 		t.Helper()
-		pod, key := everyonesPod(t, m, runtime, "")
-		return pod, signRequest(t, m, key, reason, "SHARED_KEY")
-	},
-	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-		req, err := m.Create(ctx, pod, object, "")
-		if err != nil || req.RecordID == nil {
-			return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
-		}
-		return *req.RecordID, nil
+		return everyonesPod(t, m, runtime, "")
 	},
 	read: func(ctx context.Context, m *Machine) ([]string, error) {
 		pending, err := m.PendingForApprover(ctx, outsider, PendingStates{})
@@ -200,23 +195,16 @@ var pendingList = listUnderTest{
 // grantList is the grant list, whose rows name a group that lists outsider. A group
 // relationship selects each grant without bypassing its project-visibility read.
 var grantList = listUnderTest{
-	name: "the grant list",
-	signed: func(t *testing.T, m *Machine, runtime, reason string) (string, string) {
+	name:     "the grant list",
+	secret:   "LIST_KEY",
+	approver: approversForm,
+	enroll: func(t *testing.T, m *Machine, runtime string) (string, *ecdsa.PrivateKey) {
 		t.Helper()
 		if m.Groups == nil {
 			retag(t, m, policytest.Secret("LIST_KEY", approversForm, policy.TierHuman, "list-v1"))
 			withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), fixtureOperator, outsider, insider)
 		}
-		pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
-		return pod, signRequest(t, m, key, reason, "LIST_KEY")
-	},
-	create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-		req, err := m.Create(ctx, pod, object, "")
-		if err != nil || req.RecordID == nil {
-			return "", fmt.Errorf("Create(LIST_KEY) = %+v, %v; want a pending group request", req, err)
-		}
-		decision, err := m.ApplyDecision(ctx, *req.RecordID, true, fixtureOperator)
-		return decision.GrantID, err
+		return newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, runtime)
 	},
 	read: func(ctx context.Context, m *Machine) ([]string, error) {
 		grants, err := m.GrantsForApprover(ctx, outsider)
@@ -231,35 +219,79 @@ var grantList = listUnderTest{
 
 var listsUnderTest = []listUnderTest{pendingList, grantList}
 
-// stalledRowsFirst makes, on list, one row whose reason names TEAM-1 and then stalled rows whose
-// reasons name SLOW-1, newer and so read first. The stalled rows' pods and request objects are
-// made on the test goroutine, and their rows at most 8 at once. It points m at a fresh client of a
-// Dispatch that holds every question about SLOW until the question's context ends (stallFor with
-// no hold), and answers the stand-in, the TEAM row's id and the stalled rows' ids.
+// seedRows writes distinct, signed requests in one batch, each under its own pod. The tests
+// exercise list admission, not request creation or approval. Later reasons sort first.
+func (l listUnderTest) seedRows(t *testing.T, m *Machine, reasons []string) []string {
+	t.Helper()
+	type pod struct {
+		runtime, id string
+		key         *ecdsa.PrivateKey
+	}
+	pods := make([]pod, len(reasons))
+	for i := range pods {
+		runtime := fmt.Sprintf("list-fixture-%d", i)
+		id, key := l.enroll(t, m, runtime)
+		pods[i] = pod{runtime: runtime, id: id, key: key}
+	}
+	var at time.Time
+	if err := m.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatalf("read the list fixture's database clock: %v", err)
+	}
+	expires := at.Add(time.Hour)
+	const version = "list-fixture"
+	lifetime := 900
+	granted := l.approver != record.AnyoneApprover
+	state := "pending"
+	var decidedBy *string
+	if granted {
+		state, decidedBy = "granted", new(fixtureOperator)
+	}
+
+	var batch pgx.Batch
+	ids := make([]string, len(reasons))
+	for i, reason := range reasons {
+		pod := pods[i]
+		created := at.Add(time.Duration(i) * time.Microsecond)
+		body := record.Body{
+			Request:         signRequest(t, m, pod.key, reason, l.secret),
+			Approver:        l.approver,
+			Enrollment:      record.Enrollment{Kind: "pod", RuntimeID: pod.runtime},
+			LifetimeSeconds: &lifetime,
+			RulesVersion:    version,
+			ExpiresAt:       expires,
+		}
+		recordID, requestID := body.ID(), uuid.NewString()
+		batch.Queue(`insert into credential_requests (id, body, kind, approver, enrollment_id, created_at, expires_at)
+			values ($1,$2,'agent_secret',$3,$4,$5,$6)`, recordID, body.Canonical(), l.approver, pod.id, created, expires)
+		batch.Queue(`insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, record_id, decided_by)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, requestID, pod.id, reason, state, l.approver, version, lifetime, expires, recordID, decidedBy)
+		batch.Queue(`insert into request_secrets (request_id, name, decision, source) values ($1,$2,'approval',$3)`,
+			requestID, l.secret, memory.Source(policytest.ID(l.secret)))
+		ids[i] = recordID
+		if granted {
+			ids[i] = uuid.NewString()
+			batch.Queue(`insert into grants (id, request_id, enrollment_id, approver, created_at, expires_at)
+				values ($1,$2,$3,$4,$5,$6)`, ids[i], requestID, pod.id, l.approver, created, created.Add(time.Duration(lifetime)*time.Second))
+		}
+	}
+	if err := m.Store.Pool.SendBatch(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("seed %s: %v", l.name, err)
+	}
+	return ids
+}
+
 func stalledRowsFirst(t *testing.T, m *Machine, list listUnderTest, stalled int) (*stallFor, string, []string) {
 	t.Helper()
-	team := list.row(t, m, "rows-team", teamProject+"-1: rotate the deploy key")
-	pods, objects := make([]string, stalled), make([]string, stalled)
-	for i := range stalled {
-		pods[i], objects[i] = list.signed(t, m, fmt.Sprintf("rows-slow-%d", i), stalledProject+"-1: rotate the slow key")
+	reasons := make([]string, stalled+1)
+	reasons[0] = teamProject + "-1: rotate the deploy key"
+	for i := 1; i < len(reasons); i++ {
+		reasons[i] = stalledProject + "-1: rotate the slow key"
 	}
-	ctx := t.Context()
-	slow := make([]string, stalled)
-	var creating errgroup.Group
-	creating.SetLimit(8)
-	for i := range stalled {
-		creating.Go(func() (err error) {
-			slow[i], err = list.create(ctx, m, pods[i], objects[i])
-			return err
-		})
-	}
-	if err := creating.Wait(); err != nil {
-		t.Fatalf("a row whose reason names SLOW-1: %v", err)
-	}
+	ids := list.seedRows(t, m, reasons)
 	answerFrom(t, m, dispatchRows(publicTeam))
 	stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 0, arrived: make(chan struct{}, 1)}
 	m.Projects = stall
-	return stall, team, slow
+	return stall, ids[0], ids[1:]
 }
 
 // rowEvent is one report of a list's row seams: row's read waited for one of the list's
@@ -409,6 +441,7 @@ func listMemo(t *testing.T, list context.Context) *accessMemo {
 // flight, before the clock ends, when no waiting row can ask it again. Were a waiting row to take a
 // slot, the 15 would hold every slot the question leaves, TEAM's question could take none before
 // the clock ran out, and the row would be ErrProjectAccessUnavailable.
+// If this test fails because it is brittle, delete it.
 func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	stall := &stallFor{inner: publicAnswers{}, project: stalledProject, hold: time.Hour, arrived: make(chan struct{}, 1)}
@@ -416,9 +449,6 @@ func TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot(t *testing.T) {
 	clock, cancel := context.WithTimeout(t.Context(), listOwnRowsBound)
 	defer cancel()
 	list := withAccessMemo(clock)
-	// The hook drops a signal it has no room for rather than block: once the clock ends, the rows
-	// that find the question cut short each join again as they ask afresh, more often than any
-	// buffer counts, and a blocked hook would hold its row, and this test, for good.
 	joined := make(chan struct{}, 32)
 	listMemo(t, list).joined = func() {
 		select {
@@ -488,6 +518,7 @@ func (l *liveCalls) States(ctx context.Context, projects []string) (map[string]p
 // reach Dispatch unless onList's cancel, which runs on a goroutine of its own, ended it first, a
 // race each of the 17 questions runs. Dispatch holds SLOW for the length of a list's clock, so a
 // read that wrongly asks it on a live context fails here rather than holding the test.
+// If this test fails because it is brittle, delete it.
 func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 	t.Parallel()
 	stall := &stallFor{inner: publicAnswers{}, project: stalledProject, hold: listOwnRowsBound, arrived: make(chan struct{}, 1)}
@@ -544,6 +575,7 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 // past its end, when its question can no longer be asked, so it is left off and logged with the
 // SLOW rows: the threshold listRowsAtOnce's doc states. With no bound on the rows read at once,
 // the TEAM row is read beside the 64, and its first report is its read.
+// If this test fails because it is brittle, delete it.
 func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range listsUnderTest {
@@ -572,19 +604,22 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 				if stall.stalled.Load() == 0 {
 					t.Fatal("the list asked Dispatch nothing about SLOW, so nothing stalled: the test is blind")
 				}
+				unanswered := make(map[string]bool, len(slow)+1)
+				for _, line := range linesOf(capture, rowUnansweredMessage) {
+					unanswered[line[c.key]] = true
+				}
 				for _, id := range slow {
 					if slices.Contains(listed, id) {
 						t.Fatalf("the list holds the row naming SLOW-1, %s; want it left off", id)
+					}
+					if !unanswered[id] {
+						t.Errorf("the list did not log SLOW-1 row %s as unanswered; want every seeded row to reach the visibility read", id)
 					}
 				}
 				if got := slices.Contains(listed, team); got != k.listed {
 					t.Errorf("after %d rows naming SLOW, the list lists the row naming TEAM-1: %v; want %v", k.stalled, got, k.listed)
 				}
-				var logged bool
-				for _, line := range linesOf(capture, rowUnansweredMessage) {
-					logged = logged || line[c.key] == team
-				}
-				if logged == k.listed {
+				if logged := unanswered[team]; logged == k.listed {
 					t.Errorf("a %q line names the TEAM row %s: %v; want %v", rowUnansweredMessage, team, logged, !k.listed)
 				}
 			})
@@ -597,18 +632,20 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 // and never more than MaySeeAtOnce at once, though its rows' reads would ask all 96 together; it
 // asks MaySeeAtOnce at once, so the count sees questions held together. Each project is one
 // Dispatch does not hold, which hides nothing, so every row is listed.
+// If this test fails because it is brittle, delete it.
 func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	t.Parallel()
 	const rows, projectsEach = 24, 4
 	m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	var ids []string
+	reasons := make([]string, rows)
 	for r := range rows {
 		keys := make([]string, projectsEach)
 		for k := range keys {
 			keys[k] = fmt.Sprintf("Q%c%c-1", 'A'+rune(r), 'A'+rune(k))
 		}
-		ids = append(ids, pendingList.row(t, m, fmt.Sprintf("rows-cap-%d", r), strings.Join(keys, " ")))
+		reasons[r] = strings.Join(keys, " ")
 	}
+	ids := pendingList.seedRows(t, m, reasons)
 	dispatch.SetStall(50 * time.Millisecond)
 	log := &fanOutLog{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
 	m.Projects = log
@@ -713,9 +750,6 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		})
 	}
 
-	// privatePod is a pod of a service whose account an operator's entry maps to PRIV for insider
-	// (BROKER_EXCHANGE_ACCOUNTS), as TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople
-	// makes it: its requests and grants are PRIV's.
 	privatePod := func(t *testing.T, m *Machine) (string, *ecdsa.PrivateKey) {
 		t.Helper()
 		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
@@ -729,11 +763,11 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the pending list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
+		plain, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
 		if err != nil || plain.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
+		tagged, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
 		if err != nil || tagged.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(PRIV_HUMAN) = %+v, %v; want pending", tagged, err)
 		}

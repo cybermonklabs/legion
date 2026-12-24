@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 
@@ -16,14 +17,25 @@ type checkWordsKey struct {
 	version         int
 }
 
-type checkWordsHistory struct {
-	current string
-	moved   map[int]bool
+type checkWordStamp struct {
+	version int
+	digest  string
 }
 
-// checkWordsMemo belongs to one results read or one settlement. A check's results can share
-// a recorded version, so compare their words once for that version.
-type checkWordsMemo map[checkWordsKey]checkWordsHistory
+type checkWordsHistory struct {
+	current string
+	moved   map[checkWordStamp]bool
+}
+
+type checkWordsSnapshot struct {
+	artifact string
+	version  int
+}
+
+type checkWordsMemo struct {
+	checks    map[checkWordsKey]checkWordsHistory
+	snapshots map[checkWordsSnapshot]map[string]string
+}
 
 func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
 	for index := range check.Results {
@@ -42,34 +54,71 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 		return false, nil
 	}
 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
-	history, held := (*m)[key]
+	history, held := m.checks[key]
 	if !held {
-		current, err := refs.RecordedBlockTextAt(ctx, q, key.artifact, key.block, key.version)
+		current, err := m.recordedCheckText(ctx, q, key.artifact, key.block, key.version, check.SHA256)
 		if err != nil {
 			return false, err
 		}
 		history.current = current
 		if history.current != "" {
-			history.moved = make(map[int]bool)
+			history.moved = make(map[checkWordStamp]bool)
 		}
-		if *m == nil {
-			*m = make(checkWordsMemo)
+		if m.checks == nil {
+			m.checks = make(map[checkWordsKey]checkWordsHistory)
 		}
-		(*m)[key] = history
+		m.checks[key] = history
 	}
 	if history.current == "" {
 		return true, nil
 	}
-	moved, held := history.moved[result.CheckVersion]
+	stamp := checkWordStamp{result.CheckVersion, result.CheckSHA256}
+	moved, held := history.moved[stamp]
 	if !held {
-		previous, err := refs.RecordedBlockTextAt(ctx, q, key.artifact, key.block, result.CheckVersion)
+		previous, err := m.recordedCheckText(ctx, q, key.artifact, key.block, stamp.version, stamp.digest)
 		if err != nil {
 			return false, err
 		}
 		moved = previous == "" || !equalCheckWords(previous, history.current)
-		history.moved[result.CheckVersion] = moved
+		history.moved[stamp] = moved
 	}
 	return moved, nil
+}
+
+// Recovered Markdown is evidence only if it matches the digest recorded with the result.
+func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, artifact, block string, version int, digest string) (string, error) {
+	text, err := refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
+	if err != nil || text != "" || version <= 0 {
+		return text, err
+	}
+	key := checkWordsSnapshot{artifact, version}
+	texts, held := m.snapshots[key]
+	if !held {
+		tree, _, err := storedCheckVersionTree(ctx, q, artifact, version, true)
+		var unreadable *unreadableCheckVersion
+		if err != nil && !errors.As(err, &unreadable) {
+			return "", err
+		}
+		if tree != nil {
+			markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+			if err == nil {
+				texts = make(map[string]string)
+				for _, offset := range offsets {
+					if offset.Type == "check" {
+						texts[offset.ID] = markdown[offset.From:offset.To]
+					}
+				}
+			}
+		}
+		if m.snapshots == nil {
+			m.snapshots = make(map[checkWordsSnapshot]map[string]string)
+		}
+		m.snapshots[key] = texts
+	}
+	if text := texts[block]; text != "" && refs.BlockTextSum(text) == digest {
+		return text, nil
+	}
+	return "", nil
 }
 
 func equalCheckWords(before, after string) bool {

@@ -8,19 +8,6 @@ import (
 	"testing"
 )
 
-// A file a person uploads under a JavaScript type is answered as text/plain; charset=utf-8, with
-// its own bytes, at the version address and at the download address, whether the upload declared
-// the type (text/javascript) or its name gave it (x.mjs, with no declared type): on each of the
-// four version routes, with its own Content-Disposition, and on GET
-// /api/v2/artifacts/{id}/versions/{number}. Under nosniff a browser runs no answer of another type
-// as a script, so no answer of this server lets an upload pass the page policy's script-src 'self'.
-// A PNG keeps its own type. A copy a browser stored under the JavaScript type from a build that
-// sent one is out of the server's reach at the version address, whose answer the browser uses for
-// a year without asking; at the download address the browser asks again and is answered the text.
-// On /api/v2 the answer's type is in its ETag, so a reader who names the tag of the same bytes and
-// name with no type in it, the tag such a build sent, is answered the text whole and not 304, which
-// would leave it the script it holds; the PNG's tag is not that tag either, so its reader is sent
-// the PNG once more.
 func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -62,8 +49,6 @@ func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 			{"shot.png", "image/png", "image/png", image},
 		} {
 			artifact := uploadVersions(t, handler, owner, row.name, row.declared, row.content)
-			// The tag of these bytes under this name with no type in it: the quoted lower-case hex
-			// SHA-256 of the stored SHA-256 in hex, a newline and the file name.
 			stored := sha256.Sum256(row.content)
 			typeless := sha256.Sum256([]byte(hex.EncodeToString(stored[:]) + "\n" + row.name))
 			typelessTag := `"` + hex.EncodeToString(typeless[:]) + `"`
@@ -101,10 +86,6 @@ func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 	})
 }
 
-// A stored type is answered as text/plain; charset=utf-8 where a browser could read a JavaScript
-// type in it: any of the standard's JavaScript essences, in any case, with or without parameters,
-// and as any part of a comma-separated list, the last valid part of which a browser takes. Every
-// other type is answered as stored, and none as application/octet-stream.
 func TestAFileVersionIsAnsweredUnderNoScriptType(t *testing.T) {
 	t.Parallel()
 	for stored, want := range map[string]string{

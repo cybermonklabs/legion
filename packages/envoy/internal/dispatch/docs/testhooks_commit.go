@@ -11,42 +11,20 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// commitHooks are the service's test hooks of the rooms' commit notes, deliveries and queued
-// classes. A test sets each before the room loads, and may clear it while rooms commit, so each
-// is held atomically. The production build's twin is empty.
 type commitHooks struct {
-	// afterCommitNote runs inside the note, under the document's write lock, once the note is
-	// complete, with the note's JSON. While it is set every note is also recorded for
-	// CommitNotesForTest.
-	afterCommitNote atomic.Pointer[func(room string, note []byte)]
-	// afterClassDelivered runs under deliver for each entry a drain hands over, a replay too,
-	// before the room's classifier queues it, with the room instance's cursor, the entry's
-	// position (0 for a replay), the entry and its note (nil for a replay).
-	afterClassDelivered atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
-	// afterClassQueued runs in queueUpdateClass, under the room state's lock, with the class it
-	// queues.
-	afterClassQueued atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
-	// afterForkPointPosition runs inside forkPoint's live-document read, after it has read the
-	// commit position and before it copies the document.
-	afterForkPointPosition atomic.Pointer[func(room string)]
-	// beforeReadPointDrain runs in atPoint after its live-document read has returned and before
-	// its drain under deliver.
-	beforeReadPointDrain atomic.Pointer[func(room string)]
-	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
-	// returned (with the snapshot taken) and before it installs its entry.
+	afterCommitNote            atomic.Pointer[func(room string, note []byte)]
+	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
+	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
+	afterForkPointPosition     atomic.Pointer[func(room string)]
+	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
-	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
-	beforeStoredTextCounts atomic.Pointer[func(room string)]
+	beforeStoredTextCounts     atomic.Pointer[func(room string)]
 }
 
-// commitNotes holds the JSON of the notes made while a test's commit note hook is set
-// (CommitNotesForTest), written in the note and read inside a View. Its production twin is empty.
 type commitNotes struct {
 	raw [][]byte
 }
 
-// noted runs the test's commit note hook, still under the write lock, and records the note's JSON
-// for CommitNotesForTest while a hook is set.
 func (r *roomRendering) noted(note *commitNote) {
 	if r.hooks == nil {
 		return
@@ -64,7 +42,6 @@ func (r *roomRendering) noted(note *commitNote) {
 	(*hook)(r.room, raw)
 }
 
-// classDelivered hands the test each drained entry before the room's classifier takes it.
 func (h *commitHooks) classDelivered(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote) {
 	if h == nil {
 		return
@@ -74,28 +51,24 @@ func (h *commitHooks) classDelivered(room string, cursor *roomCursor, seq uint64
 	}
 }
 
-// classQueued hands the test the class just queued, under the room state's lock.
 func (h *commitHooks) classQueued(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool) {
 	if hook := h.afterClassQueued.Load(); hook != nil {
 		(*hook)(room, cursor, seq, contentChanged, stored)
 	}
 }
 
-// forkPointPosition runs the test's hook after the position read and before the document copy.
 func (h *commitHooks) forkPointPosition(room string) {
 	if hook := h.afterForkPointPosition.Load(); hook != nil {
 		(*hook)(room)
 	}
 }
 
-// readPointDrain runs the test's hook between the live-document read and its drain.
 func (h *commitHooks) readPointDrain(room string) {
 	if hook := h.beforeReadPointDrain.Load(); hook != nil {
 		(*hook)(room)
 	}
 }
 
-// residentBuildPublish runs the test's hook on the build's leader after its snapshot read.
 func (h *commitHooks) residentBuildPublish(room string) {
 	if h == nil {
 		return
@@ -105,7 +78,6 @@ func (h *commitHooks) residentBuildPublish(room string) {
 	}
 }
 
-// storedTextCounts runs the test's hook after classification and before the unstored counts.
 func (h *commitHooks) storedTextCounts(room string) {
 	if hook := h.beforeStoredTextCounts.Load(); hook != nil {
 		(*hook)(room)

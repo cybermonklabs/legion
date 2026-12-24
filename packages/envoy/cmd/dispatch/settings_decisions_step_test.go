@@ -35,7 +35,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 
-		// The step must recount a later write without waiting the production interval.
 		database := storetest.Open(t)
 		step := docs.NewDecisionStep(database, buildCommit, nil)
 		ctx, cancel := context.WithCancel(context.Background())

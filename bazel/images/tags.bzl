@@ -6,8 +6,13 @@ BUILT_IMAGE_LOADERS; its tag is derived from its Bazel label.
 """
 
 IMAGE_TAGS = {
+    "//bazel/images:base_debian_bookworm_slim": "ghcr.io/cybermonklabs/legion/ci:debian-bookworm-slim-99c0b25c",
+    "//bazel/images:base_debian_trixie_slim": "ghcr.io/cybermonklabs/legion/ci:debian-trixie-slim-f6b08b09",
     "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
     "//bazel/images:ci_clickhouse_server": "ghcr.io/cybermonklabs/legion/ci:clickhouse-server-26.8.34.13-8b28eb09",
+    "//bazel/images:ci_dispatch_aws_cli": "ghcr.io/cybermonklabs/legion/ci:aws-cli-bdb0dd07",
+    "//bazel/images:ci_dispatch_pgvector": "ghcr.io/cybermonklabs/legion/ci:pgvector-7b822b0a",
+    "//bazel/images:ci_dispatch_postgres_client": "ghcr.io/cybermonklabs/legion/ci:postgres-16.11-alpine-4327b9fd",
     "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
     "//bazel/images:ci_nats_2_15_4": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-a1289766",
     "//bazel/images:ci_nats_2_15_4_alpine": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22",
@@ -17,10 +22,10 @@ IMAGE_TAGS = {
     "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
 }
 
-# A listed label must be made by built_image_loader. A target that happens to end in the same
-# suffix is not a loader just because it has that name.
 BUILT_IMAGE_LOADERS = [
-    "//bazel/images/testdata/built:probe_built_load",
+    "//packages/envoy:intake_receiver_image_built_load",
+    "//packages/envoy:smoke_image_built_load",
+    "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load",
 ]
 
 BUILT_IMAGE_LOADER_SUFFIX = "_built_load"

@@ -1,8 +1,3 @@
-// docs/site/media/broker/playwright.config.ts
-//
-// Runs the broker's media specs against a rig already up: rig.sh starts every server and the
-// agent machine, then runs Playwright as its command, so this config starts no server of its own.
-// screenshots.sh and walkthrough.sh are the entry points, each naming its one spec.
 import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({

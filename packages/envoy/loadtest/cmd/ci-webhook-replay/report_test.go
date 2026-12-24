@@ -10,14 +10,8 @@ import (
 	"time"
 )
 
-// The report reduces load.sh's samples into each phase's apply and park rates and batch p99, the lag
-// curve, the 10x catch-up and the rebind, and judges three verdicts. These rows build its inputs
-// from sample files of their own, so each verdict and each UNKNOWN can fail without the cluster rig.
-
 var reportT0 = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
-// reportWorld is one row's inputs: samples every 10 s through five phases, each 100 s long, with
-// the counters, histogram and lag series a healthy intake reports, which a row then changes.
 type reportWorld struct {
 	samples []map[string]any
 	marks   [][3]string
@@ -25,13 +19,10 @@ type reportWorld struct {
 	limit   int64
 }
 
-// at is t0 plus s seconds as load.sh's stamps write it.
 func at(s float64) string {
 	return reportT0.Add(time.Duration(s * float64(time.Second))).Format("2006-01-02T15:04:05.000000000Z")
 }
 
-// metricsText is one sample's Prometheus text: applied and parked counters, a one-bucket-pair
-// histogram of apply seconds, the lag gauges, and the intake's bound gauge at 1.
 func metricsText(applied, parked, under, total float64, lag, age float64) string {
 	return strings.Join([]string{
 		"# TYPE envoy_dispatch_ci_intake_applied_total counter",
@@ -79,7 +70,6 @@ func newReportWorld() *reportWorld {
 	return w
 }
 
-// sample is the sample of phase at s seconds.
 func (w *reportWorld) sample(t *testing.T, phase string, s float64) map[string]any {
 	t.Helper()
 	for _, sample := range w.samples {
@@ -91,8 +81,6 @@ func (w *reportWorld) sample(t *testing.T, phase string, s float64) map[string]a
 	return nil
 }
 
-// run writes w's inputs and runs the report, answering its exit code, its printed lines and the
-// report it wrote.
 func (w *reportWorld) run(t *testing.T) (int, string, map[string]any) {
 	t.Helper()
 	dir := t.TempDir()
@@ -157,17 +145,12 @@ func TestAHealthyRunPassesEveryVerdictWithItsFigures(t *testing.T) {
 	if got := len(curve); got != 44 {
 		t.Errorf("the lag curve holds %d points, want every sample's 44", got)
 	}
-	// The live snapshot is load.sh's whole object, as the sampler wrote it.
 	live, _ := curve[len(curve)-1].(map[string]any)["live"].(map[string]any)
 	if live["count"] != float64(120) || live["pending"] != float64(3) || live["oldest_seconds"] != float64(30) {
 		t.Errorf("the last point's live snapshot is %v, want count 120, pending 3 and oldest_seconds 30", live)
 	}
 }
 
-// A missing input reads UNKNOWN (exit 2) and never passes: no sample, a phase with a gap above 30 s,
-// a counter absent from a phase's first or last sample, a histogram absent, a lag gauge absent, no
-// live snapshot in the rebind. Mutant: a missing counter read as 0 (absent from the first sample,
-// the phase's rate is its last count over the phase, and it passes; fails).
 func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 	rows := []struct {
 		name   string
@@ -224,10 +207,6 @@ func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 	}
 }
 
-// A counter that went back inside a phase, as a process restart leaves it, reads UNKNOWN: the
-// phase's rate cannot be its last sample less its first. A counter declared and not yet sampled
-// reads 0, as Prometheus text writes a counter no label has moved. Mutant: a reset read as a
-// negative rate (the phase passes with it; fails).
 func TestACounterResetReadsUnknownAndADeclaredUnsampledCounterReadsZero(t *testing.T) {
 	w := newReportWorld()
 	last := w.sample(t, "10x", 200)
@@ -254,9 +233,6 @@ func TestACounterResetReadsUnknownAndADeclaredUnsampledCounterReadsZero(t *testi
 	}
 }
 
-// The catch-up verdict passes only where a sample at most 600 s after 10x's end reads a lag of 0;
-// the first such sample names the catch-up time. A lag of 0 exactly at 600 s passes; one only after
-// it fails. Mutant: the window's end left open (the late catch-up passes; fails).
 func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -270,7 +246,6 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			w := newReportWorld()
 			end := 200.0
-			// Every sample after the 10x end lags until caughtAt seconds after it.
 			for _, s := range w.samples {
 				stamp, err := time.Parse(time.RFC3339Nano, s["time"].(string))
 				if err != nil {
@@ -282,7 +257,6 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 					s["metrics"] = strings.Replace(s["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 5", "envoy_dispatch_ci_intake_lag_messages 7", 1)
 				}
 			}
-			// The samples stop at 400 s; one more at each second the row needs.
 			for _, extra := range []float64{end + 600, end + 610} {
 				lag := 7.0
 				if extra-end >= row.caughtAt {
@@ -303,15 +277,8 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 	}
 }
 
-// The catch-up verdict counts only a sample whose intake holds dispatch-ci (bound 1) and whose
-// broker reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its
-// hold writes a lag of 0 and bound 0 with work still pending (delivery/ci_event_intake.go), and that
-// sample proves no catch-up. A sample inside the window with no bound gauge or no pending count
-// makes the run UNKNOWN.
 func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
 	const end = 200.0
-	// lagUntil makes every sample from the 10x end to end+until lag 7, so the row's own samples
-	// decide the catch-up.
 	lagUntil := func(t *testing.T, w *reportWorld, until float64) {
 		t.Helper()
 		for _, s := range w.samples {

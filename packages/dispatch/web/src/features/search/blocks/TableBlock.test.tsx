@@ -10,7 +10,6 @@ import { PriorityEditor } from "../../issue/PriorityControl";
 import type { BlockOf } from "./block-cells";
 import { TableBlock } from "./TableBlock";
 
-// Each issue chip reads its issue's summary, the one read every reference to the issue shares.
 let summaries: { mockRestore: () => void } | undefined;
 beforeEach(() => {
   summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
@@ -23,7 +22,6 @@ beforeEach(() => {
 });
 afterEach(() => summaries?.mockRestore());
 
-/** The words of each body row's cells. */
 function cellWords(): readonly (readonly (string | null)[])[] {
   return within(screen.getByTestId("going-block-table"))
     .getAllByRole("row")
@@ -35,16 +33,10 @@ function cellWords(): readonly (readonly (string | null)[])[] {
     );
 }
 
-/** Waits until each of `count` issue chips shows its issue's title, read from its summary, so
- *  no read lands after the row has ended. */
 async function chipsRead(count: number): Promise<void> {
   await waitFor(() => expect(screen.getAllByText(/^The issue DEMO-\d+$/u)).toHaveLength(count));
 }
 
-// A table the command bar's agent draws of issues counted by priority, as the server's chain
-// answers it: each priority as the number the issue reads carry, and the issues with none in the
-// group "none". The person reads each priority as Dispatch writes it everywhere else, and a set
-// one in the form the issue page draws it, the badge of its priority menu.
 test("a table of issues by priority shows each priority as Dispatch writes it", () => {
   const block: BlockOf<"table"> = {
     kind: "table",
@@ -62,7 +54,6 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
     ["P2", "2"],
     ["No priority", "1"],
   ]);
-  // The columns are headed as the issue page names its fields, never by their stored names.
   expect(
     within(screen.getByTestId("going-block-table"))
       .getAllByRole("columnheader")
@@ -87,11 +78,6 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
   );
 });
 
-// A table of issues the server read may name, beside each issue's own priority, the priority it
-// works at and the issue that comes from (`resolved_priority`, `priority_from`). An issue that
-// inherits its priority reads as the issue page draws it: the badge of the priority it works at,
-// the badge of the page's priority menu, and the issue it comes from, a link to that issue - "P0 ·
-// from ACME-1". An own priority reads as itself with no source, and none as the page's words.
 test("a table row that inherits its priority shows it with the issue it comes from", () => {
   const block: BlockOf<"table"> = {
     kind: "table",
@@ -115,7 +101,6 @@ test("a table row that inherits its priority shows it with the issue it comes fr
   );
   expect(cellWords().map((cells) => cells[1])).toEqual(["P0 · from ACME-1", "P2", "No priority"]);
   const table = screen.getByTestId("going-block-table");
-  // The one link the table holds is the issue the priority comes from.
   expect(within(table).getAllByRole("link")).toHaveLength(1);
   expect(within(table).getByRole("link", { name: "ACME-1" })).toHaveAttribute(
     "href",
@@ -140,9 +125,6 @@ test("a table row that inherits its priority shows it with the issue it comes fr
   expect(within(table).getByText("P0").className).toBe(pageBadge.className);
 });
 
-// A table of a run's saved results may name any field of their rows (going/blocks.go
-// `RunBlock.Draw`), and an issue's labels and the issues that block it are lists of words. The
-// person reads each list as its items, never as JSON, and an empty list as an empty cell.
 test("a table shows a list of words as its items, joined by commas", () => {
   const block: BlockOf<"table"> = {
     kind: "table",
@@ -165,9 +147,6 @@ test("a table shows a list of words as its items, joined by commas", () => {
   ]);
 });
 
-// A search hit's owner is an object: an issue, a project or a person. The person reads it by the
-// field that names it - its title, its name, its login or its key, in that order - and reads its
-// JSON only where it has none of them, as an actor, which names itself by kind and id.
 test("a table shows an object by the field that names it, and its JSON only where none does", () => {
   const block: BlockOf<"table"> = {
     kind: "table",
@@ -191,10 +170,6 @@ test("a table shows an object by the field that names it, and its JSON only wher
   ]);
 });
 
-// Design v2, state 5: a status by its word, at most 8 rows with "Show all 42 ›" under them, and
-// the first cell of a row that is an issue drawn as that issue's chip, a link to it. The link
-// stays: the server's steps put each key there from the run's own reads, never from the model's
-// words, so it is to an issue the run read, as an answer's item frame is.
 const statuses = ["todo", "in_progress", "needs_review", "done"];
 const issues: BlockOf<"table"> = {
   kind: "table",
@@ -220,8 +195,6 @@ test("a table shows 8 rows, its statuses in words and its issues as chips, then 
   const chip = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
   expect(chip).toHaveAttribute("href", "/issues/DEMO-1");
   expect(within(chip).getByTestId("item-chip")).toHaveTextContent("DEMO-1");
-  // The header stays on top while the rows scroll under it, and the column of issues is headed
-  // "Issue", what it holds, not the stored field "key".
   const table = screen.getByTestId("going-block-table");
   expect(table.querySelector("thead")?.className).toContain("sticky");
   expect(
@@ -229,11 +202,8 @@ test("a table shows 8 rows, its statuses in words and its issues as chips, then 
       .getAllByRole("columnheader")
       .map((head) => head.textContent)
   ).toEqual(["Issue", "Status"]);
-  // The table stands in a card, as a chart does, drawn by the shared table (`TableShell`) at the
-  // type of a table read beside other content: its dense size, whose type is `text-xs`.
   expect(table.parentElement?.className).toContain("rounded-lg");
   expect(table.querySelector("table")?.className).toContain("text-xs");
-  // With no conversation to open it over, Show all shows every row in place.
   const all = screen.getByTestId("going-block-show-all");
   expect(all).toHaveTextContent("Show all 10 ›");
   await user.click(all);

@@ -16,13 +16,6 @@ package api
 // record names a merged head.
 const workspaceMergedHeadsContract = 20261206024004
 
-// DaemonAPIWorkspaceMergedHeads is the number this build gives the workspace-merged-heads entry:
-// the first contract whose issue pods' shim and launcher leave the frame's merged heads out of the
-// work they count. Each issue pod records the contract of the daemon that made it
-// (`internal/runtime/sandbox`'s `contractAnnotation`), and the drift read gives a live pod recorded
-// below this number, or recording none, whose issue's record names a merged head a kind that breaks
-// (`runtime.DriftMergedHeads`, `sandbox.Contracts.BelowMergedHeads`), so one update round replaces
-// it with a pod made on the current image.
 func DaemonAPIWorkspaceMergedHeads() int { return entryNumber(workspaceMergedHeadsContract) }
 
 func init() {

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// progressOf reads an issue's progress object off GET /api/v1/issues/{key}.
 func progressOf(t *testing.T, handler http.Handler, key string) model.IssueProgress {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -44,10 +43,6 @@ func wantNull(t *testing.T, what string, got *model.ProgressCount) {
 	}
 }
 
-// reconcileTaskProgress runs one task progress reconciliation pass of service and answers what it
-// returned. The pass runs on a goroutine of its own, on a context the test's cleanup cancels, and
-// the wait for its return has one bound, the test binary's deadline less testwait's margin, so a
-// pass that never returns fails the test by name and is then stopped.
 func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -57,10 +52,6 @@ func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool)
 	return testwait.Receive(t, "the task progress reconciliation pass to return", returned)
 }
 
-// seedUncountedSpec commits issue <project>-<number> with a primary spec whose version 1 holds
-// markdown and no task count, in one transaction, as a build that records no count writes an
-// issue: the issue's insert owes it its count at the commit (task_progress_owed). The project is
-// made where it is missing.
 func seedUncountedSpec(t *testing.T, database *store.Store, project string, number int, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -156,8 +147,6 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 	wantCount(t, "tasks after the untick", progressOf(t, handler, issue.Key).Tasks, 0, 2)
 
-	// A box with no text behind it would tick the item and empty it, which renders as a plain
-	// item and loses the task; it is refused before anything is written.
 	for _, with := range []string{"[x] ", "[ ]\t", "[x]   "} {
 		refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops":   []map[string]string{{"op": "replace", "find": "write it again", "with": with}},
@@ -277,10 +266,6 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	empty := seedUncountedSpec(t, database, "THIRD", 1, "prose\n")
 	stale := createInteractionIssue(t, handler, "FOURTH", "Stale", "- [ ] one\n")
 	ctx := context.Background()
-	// The old task, which records no count, wrote this issue's version 2 during the deploy: the
-	// row keeps version 1's count and names version 1. The row carries the document's update
-	// cursor, as every version write does, so the room's settlement finds nothing past it to
-	// version; without it the settlement would write version 3 from the live tree first.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
 		values ($1::uuid, 2, '- [x] one' || chr(10) || '- [x] two' || chr(10) || '- [ ] three' || chr(10), '[]',
@@ -314,8 +299,6 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	// 60 issues with a two-item task list, each with a primary spec and version and no count, each
-	// owed by its insert; a batch is 50, so one pass needs two batches.
 	const issues = 60
 	keys := make([]string, 0, issues)
 	for index := range issues {
@@ -379,8 +362,6 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	}
 	settle()
 
-	// The upload counted its version and stamped the count with that version and this build's
-	// rule, so the present count is current: the stamp is one that would vouch for a count.
 	var counted, stamped int
 	var rule string
 	var drifted bool
@@ -408,7 +389,6 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	wantCount(t, "the list at the cut", listedTasks(t, handler, withAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
 }
 
-// listedTasks is progress.tasks of the issue key in the unpaged listing target answers.
 func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.ProgressCount {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

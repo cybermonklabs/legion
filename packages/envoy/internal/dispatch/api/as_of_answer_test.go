@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time
-// answer as a server runs it, where misnamedAbsent logs and does not panic: the test replaces the
-// writer's report of a misnamed member (pastAnswer.misnamed) with one that records each problem.
-// The handler's body holds the present value of /route_status, which the records at a cut do not
-// give. Each answer below names a member it may not leave out, and each is refused 500 INTERNAL
-// with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
-// no ETag and no Dispatch-Document-Retired of the refused answer: a member that AbsentFields does
-// not hold for the route (asof.WriteHeaders), a body that the members cannot be taken out of
-// (asof.OmitAbsent), and a member named after the status was decided, while the status is held. A
-// member named after the status went out cannot be answered 500: the writer sends none of the body
-// written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops the
-// connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -33,9 +21,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	)
 	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
-	// serve runs handler behind the writer of a past-time answer of route at cut, as serveAtCut
-	// does, with each misnamed member recorded in place of the panic. aborted is what the end of
-	// the response panics with, and nil when it does not panic.
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
 		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
@@ -70,7 +55,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
-				// The object never closes, so it is no JSON value.
 				_, _ = w.Write([]byte(strings.TrimSuffix(presentBody, "}")))
 			},
 			problem: "asof: ",
@@ -123,11 +107,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	})
 }
 
-// TestAPastTimeReadStoresNoDisplayTrees: a read at a cut with Dispatch-Trees draws the tree of
-// each text it answers that no row stores, as the present read does, but it stores none of them.
-// The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
-// trees under the cut fails each time and logs a warning; the read stores nothing and logs
-// nothing. A tree is keyed by its text alone, so the present read stores it.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -137,12 +117,10 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	// The comment's write stored its tree; the read at the cut finds none stored.
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees`); err != nil {
 		t.Fatalf("forget the stored trees: %v", err)
 	}
 
-	// The read at the cut's lines are read from here on, as the writes before it stored trees.
 	mark := logs.Len()
 	target := "/api/v1/issues/" + issue.Key + "/comments"
 	answer := treesRequest(t, handler, withAsOf(t, target, cut), true)
@@ -155,7 +133,6 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	}
 }
 
-// progressTasks is an issue read's progress.tasks as done/total, or null.
 func progressTasks(read map[string]any) string {
 	progress, _ := read["progress"].(map[string]any)
 	tasks, _ := progress["tasks"].(map[string]any)

@@ -69,8 +69,7 @@ is released, the copy also takes each node with its parent and state (S3.5p, ste
 
 - **Another project's issue.** `preview-copy.ts` refuses a scope that names an issue outside
   `public_projects`, before it reads anything of it, and its production reader refuses a read of
-  any issue outside those projects. `e2e/__tests__/preview-copy.test.ts` holds the control: a scope naming
-  `VLX-2` exits 2 with no production read and no preview write.
+  any issue outside those projects.
 - **An author-only item** (visibility `author`), counted as left out.
 - **A write that holds a credential's shape** anywhere in its body or its actor (the shapes
   `packages/envoy/infra/scripts/operator-token-minters.sh` refuses, Dispatch's own `dsp_` token
@@ -100,8 +99,6 @@ header from an incoming request, so a client cannot send its own, and does not f
 traffic from a tagged device. A machine a member signed in as themselves, untagged, is that
 member's own device and passes. Serve also fills the header for a user a share brings in; the
 policy grants such users (`autogroup:shared`) no reach to `tag:dispatch-preview`.
-`e2e/__tests__/preview-proxy.test.ts` holds the proxy's half, and `e2e/__tests__/preview-serve.test.ts`
-holds the Job's account, its token and its join.
 
 The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
 server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421

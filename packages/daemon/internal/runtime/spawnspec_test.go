@@ -24,12 +24,7 @@ func spawnSpec() SpawnSpec {
 	}
 }
 
-// Every runtime refuses a spec it could not honour exactly, before anything touches its disk or its
-// cluster — above all one that would put a variable the runtime owns, or a credential, into the
-// agent's environment as a plain value.
 func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
-	// Every runtime owns the agent's gh configuration: the directory its gh reads the role's App
-	// token from, and the token variables it empties so nothing outranks that file.
 	owned := map[string]bool{"LEGION_TREE": true, "LEGION_BOOT_TOKEN_FILE": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true}
 	for _, tc := range []struct {
 		name   string
@@ -44,9 +39,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a role outside the role grammar", func(s *SpawnSpec) { s.Role = "Operator" }, `spawn legion-omp-legion-43-tester: "Operator" is not a role`},
 		{"the controller's role on an issue", func(s *SpawnSpec) { s.Role = claim.RoleController },
 			`spawn legion-omp-legion-43-tester: the controller's claim is on no issue and no tree (issue "LEGION-43", tree "LEGION-42")`},
-		// The token is the agent's claim on the issue, and every runtime names the agent's
-		// workspace, Secret and pod after it. A spec whose token is another issue's would run this
-		// issue's work under that one's name, with that one's credentials beside it.
 		{"a claim token of another issue", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-99-tester" },
 			`spawn legion-omp-legion-99-tester: the claim token of omp/LEGION-43/tester is legion-omp-legion-43-tester`},
 		{"a token that names no agent of an issue", func(s *SpawnSpec) { s.Claim = claim.ControllerToken("omp") },
@@ -62,8 +54,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a secret name that is not a variable name", func(s *SpawnSpec) { s.Secrets["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: secret "BAD NAME" is not an environment variable name`},
 		{"a secret whose pointer the runtime owns", func(s *SpawnSpec) { s.Secrets["LEGION_BOOT_TOKEN"] = "x" }, "spawn legion-omp-legion-43-tester: secret LEGION_BOOT_TOKEN's pointer LEGION_BOOT_TOKEN_FILE is a variable the runtime sets itself"},
 		{"a secret whose pointer Env also sets", func(s *SpawnSpec) { s.Env["ENVOY_TOKEN_FILE"] = "/elsewhere" }, "spawn legion-omp-legion-43-tester: secret ENVOY_TOKEN's pointer ENVOY_TOKEN_FILE is also set in Env"},
-		// Every runtime provisions the issue's workspace at the repository's default branch, by
-		// name: a launch on a repository that names none has no base to start a new branch at.
 		{"a repository with no default branch", func(s *SpawnSpec) { s.DefaultBranch = "" },
 			"spawn legion-omp-legion-43-tester: no default branch for repository sjawhar/legion"},
 		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "codex" }, `spawn legion-omp-legion-43-tester: backend "codex" is not one of claude, omp`},
@@ -96,10 +86,6 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 	}
 }
 
-// A claim is one agent of an issue, and the agent can run a step of another role than the one it
-// is named for: the spec of its generation carries the step's role and the agent's own token. So
-// a token of any agent of the spec's issue is taken, whatever role the spec runs, and a token of
-// another issue is still refused.
 func TestASpecOfAnAgentOnItsSecondRoleIsValid(t *testing.T) {
 	owned := map[string]bool{"LEGION_BOOT_TOKEN_FILE": true}
 	for _, token := range []claim.Token{"legion-omp-legion-43-implementer", "legion-omp-legion-43-reviewer", "legion-omp-legion-43-implementer-2"} {
@@ -130,10 +116,6 @@ func controllerSpec() SpawnSpec {
 	}
 }
 
-// The project controller's launch, under `controller: daemon`, is a spec of its own shape: the
-// controller role, the project's controller token, and no issue, tree, repository or workspace —
-// the controller works Dispatch, never a checkout. Anything else on it is refused, as a workflow
-// claim's spec is, before a runtime touches anything.
 func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 	owned := map[string]bool{"LEGION_BOOT_TOKEN_FILE": true}
 	for name, mutate := range map[string]func(*SpawnSpec){

@@ -6,22 +6,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// socketDoor is GET /ws/doc/{room} on one server, for a room that server's signed-in person can
-// open, with the host name its document service named on the 101 it answered that person's
-// cookie with: the process every refusal at the door must name too (docs.ProcessHeader).
 type socketDoor struct {
-	// room is the room the door opens, path the door's path, which a DPoP proof for it is signed
-	// for, and url the address knock sends the upgrade to.
 	room, path, url string
 	process         string
 }
 
-// socketAnswer is what one upgrade was answered: whether a socket opened (101), which knock
-// closes at once, and the answer's status, headers and body.
 type socketAnswer struct {
 	opened bool
 	status int
@@ -29,12 +23,6 @@ type socketAnswer struct {
 	body   string
 }
 
-// knock sends door one upgrade that carries headers and nothing else, and answers what the
-// upgrade was answered. The upgrade is a plain request with a websocket handshake's own headers
-// (RFC 6455 Section 4.1), not gorilla's dial, which keeps only the first 1024 bytes of the body of
-// an upgrade it was refused: an approve-only token's refusal names every route of the approve list
-// in both versions (server.approveRefusal) and runs past that, and each row reads the whole body,
-// as JSON and for any credential it repeats. A socket that opens is closed at once.
 func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, door.url, nil)
@@ -47,7 +35,6 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", "websocket")
 	request.Header.Set("Sec-WebSocket-Version", "13")
-	// RFC 6455 Section 1.3's example nonce: the server checks the key's form, not its value.
 	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true}
 	defer transport.CloseIdleConnections()
@@ -66,10 +53,6 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	return socketAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
 }
 
-// openedDoor is the door to artifactID's room on server, read off the 101 the server answers the
-// signed-in person's cookie with: the process the document service names there. That 101 is also
-// the control of every row sent to the door: the same server opens the same room's socket for a
-// sign-in, so a refusal there is the credential's and not the room's.
 func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
 	t.Helper()
 	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
@@ -89,8 +72,6 @@ func (door socketDoor) presenting(t *testing.T, caller *brokerCaller, token stri
 	return presentingAt(t, caller, door.room, token)
 }
 
-// credentialsIn is the text of each credential headers carries: an Authorization header's token,
-// past its scheme, a DPoP proof, and a cookie's value.
 func credentialsIn(headers http.Header) []string {
 	var credentials []string
 	for _, authorization := range headers.Values("Authorization") {
@@ -107,4 +88,50 @@ func credentialsIn(headers http.Header) []string {
 		credentials = append(credentials, cookie.Value)
 	}
 	return credentials
+}
+
+func TestDocumentRoutesDoNotFallBackToTheCookie(t *testing.T) {
+	t.Parallel()
+	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts)
+	rig.createSpec(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = $1 where key = 'TEST'`, documentSocketPerson); err != nil {
+		t.Fatal(err)
+	}
+	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
+	cookie := rig.cookie.Name + "=" + rig.cookie.Value
+	read := func(headers http.Header) (int, string) {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", nil)
+		request.Header = headers
+		response := httptest.NewRecorder()
+		rig.api.ServeHTTP(response, request)
+		return response.Code, refusalCode(response.Body.Bytes())
+	}
+	if status, code := read(http.Header{"Cookie": {cookie}}); status != http.StatusOK {
+		t.Fatalf("cookie alone cannot read the fixture: %d %s, want 200", status, code)
+	}
+	for _, row := range []struct {
+		name, authorization string
+	}{
+		{"shared bearer", "Bearer agent-token"},
+		{"service account", "Bearer " + rig.serviceTokens.mint(t, serviceTokenAudience)},
+		{"unsupported scheme", "Basic eDp5"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"Authorization": {row.authorization}}
+			alone, aloneCode := read(header.Clone())
+			header.Set("Cookie", cookie)
+			status, code := read(header.Clone())
+			if alone == http.StatusOK || status != alone || code != aloneCode {
+				t.Fatalf("document read: credential alone %d %s, beside cookie %d %s; want the credential's refusal", alone, aloneCode, status, code)
+			}
+			wantStatus, wantCode := http.StatusUnauthorized, "DOC_SOCKET_CREDENTIAL_REFUSED"
+			if row.name == "unsupported scheme" {
+				wantStatus, wantCode = alone, aloneCode
+			}
+			answer := door.knock(t, header)
+			if answer.opened || answer.status != wantStatus || refusalCode([]byte(answer.body)) != wantCode {
+				t.Fatalf("socket beside cookie: %d %s, want %d %s", answer.status, answer.body, wantStatus, wantCode)
+			}
+		})
+	}
 }

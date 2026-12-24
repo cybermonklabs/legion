@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -46,7 +47,7 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 
 // The production build's binary, on Postgres with NATS off, serves no test hook. Started with
 // DISPATCH_TEST_HOOKS=1, which the base took to mount its hooks, it refuses to start, naming the
-// setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the 54 hook
+// setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the 74 hook
 // requests (hookRequests) as a path no route serves: 404 NOT_FOUND at /api/v1, 404 NO_ROUTE at
 // /api/v2, never a hook's own 404 such as TEST_HOOKS_OFF or PAUSE_NOT_ARMED. Its boot log says the
 // agent conversation relay is off and a targeted message to a session no store holds fails: the
@@ -56,11 +57,6 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	databaseURL := storetest.Open(t).Pool.Config().ConnString()
-	// startDispatchProcessWith gives every process the two horizon settings, and the connection
-	// budget (DISPATCH_TEST_POOL_BUDGET) where the test server is too small for production's pool
-	// sizes; Without: given leaves the first start with DISPATCH_TEST_HOOKS=1 as its only
-	// DISPATCH_TEST_* setting, and the second start with none. This build does not read the budget,
-	// so requireConnectionCeiling holds the server to production's sizes for it.
 	given := []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}
 
 	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: given})
@@ -109,5 +105,18 @@ func TestTheProductionTableHoldsNoTestSetting(t *testing.T) {
 		if strings.HasPrefix(row.Name, "DISPATCH_TEST_") {
 			t.Errorf("the production build's settings table holds %s: a DISPATCH_TEST_ setting belongs in dispatchd-test's rows (testSettingRows)", row.Name)
 		}
+	}
+}
+
+// The production build holds no switch of the safe delete: its boot carries none, so the document
+// service main builds reads none, and no request can turn one of the delete's checks off.
+func TestTheProductionBuildHoldsNoSafeDeleteSwitches(t *testing.T) {
+	t.Parallel()
+	boot := resolveWith(t, map[string]string{})
+	if boot.SafeDeleteHooks != nil {
+		t.Error("the boot holds switches of the safe delete, want production's nil")
+	}
+	if service := documentDeps(boot, "", docs.Deps{}).SafeDeleteHooks; service != nil {
+		t.Errorf("the document service holds switches %p of the safe delete, want none", service)
 	}
 }

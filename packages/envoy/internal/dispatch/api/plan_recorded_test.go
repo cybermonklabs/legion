@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// planEventsOf is every plan.recorded of issue, oldest first.
 func planEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.PlanRecordedEventPayload] {
 	t.Helper()
 	return recordedEventsOf[model.PlanRecordedEventPayload](t, database, issue, model.PlanRecordedEventType)
 }
 
-// planRead is the plan of the finished issue as a person reads the project's plans
-// (GET /api/v1/projects/{key}/plans), a read of its own over HTTP, apart from the write and its
-// event.
 func planRead(t *testing.T, handler http.Handler, project, issue string) model.PlanRecord {
 	t.Helper()
 	for _, finished := range readPlans(t, handler, project, "").Issues {
@@ -58,9 +54,6 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	if read := planRead(t, handler, "LEG", issue); !reflect.DeepEqual(made.Record.PlanRecord, read) {
 		t.Fatalf("the plan's event carries %+v, want the plan the project's plans read lists, %+v", made.Record.PlanRecord, read)
 	}
-	// The event names the plan's workflow node by its id, which a copy of the node row is keyed by,
-	// and holds what the write sent, each value read off the body rather than off a read that
-	// shares the event's own conversion (planRecord).
 	if plan := made.Record.PlanRecord; plan.ID != id || plan.Issue != issue || plan.Generation != 1 || plan.Source != "default" ||
 		plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "default" ||
 		!slices.Equal(plan.Tasks[0].Steps, defaultStepLine) {
@@ -105,10 +98,10 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	ownedByNoIssue(t, issue, planEventsOf(t, database, issue))
 }
 
-// A plan written with no attesters and then at the same version with them is filled (#11138's rule
-// for a plan whose tasks carried none): that write sets the plan's fact again, so it appends one
-// more plan.recorded, carrying the attesters as the project's plans read lists them and naming
-// the fact's four fields changed. The attesters write sent again sets nothing and appends nothing.
+// A plan written with no attesters and then at the same version with them is filled: that write
+// sets the plan's version and tasks again (workflowstore.PutPlan), so it appends one more
+// plan.recorded, carrying the attesters as the project's plans read lists them and naming version
+// and tasks changed. The attesters write sent again sets nothing and appends nothing.
 func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -134,7 +127,7 @@ func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	if tasks := filled.PlanRecord.Tasks; len(tasks) != 1 || tasks[0].Attesters == nil || !slices.Equal(*tasks[0].Attesters, want) {
 		t.Fatalf("the fill's event carries the tasks %+v, want the one task attested by %+v", tasks, want)
 	}
-	if changed := []string{"source", "artifact_id", "version", "tasks"}; !slices.Equal(filled.Changed, changed) {
+	if changed := []string{"version", "tasks"}; !slices.Equal(filled.Changed, changed) {
 		t.Fatalf("the fill's event names %v changed, want %v", filled.Changed, changed)
 	}
 

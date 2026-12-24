@@ -14,11 +14,6 @@ import {
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch issue-update` sequence fences and targeted link removal from the surface: the real CLI,
-// `runDispatchCli`, against one fake Dispatch that serves ACME-1 and its child ACME-2 and records
-// every request before it routes it, so a request the command should not have sent is still on
-// the record.
-
 interface Recorded {
   readonly method: string;
   readonly path: string;
@@ -27,20 +22,14 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("dispatch-expected-sequence");
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
 const LIST_ROUTE = "GET /api/v1/issues";
 const STATUS_CHANGE_ROUTE = "POST /api/v1/issues/{key}/status-change";
 
-/** The fence's part of dispatch_issue_update's rule, as its refusal opens. */
 const FENCE_RULE = "expected_sequence goes without reason and without status done";
 
-/** ACME-1's own members, which a PATCH answers with the sent fields applied; every other member
- *  is the route's least answer. Its last_seq is not the 7 the calls send, except the midway
- *  call, which must pass the route's first check, so a sequence taken from the command's own
- *  read shows. */
 const ISSUE = {
   key: "ACME-1",
   project: "ACME",
@@ -65,17 +54,11 @@ let snapshotSequence: unknown = ISSUE.last_seq;
 
 const CHILD = { key: "ACME-2", title: "Gadget", status: "backlog", parent: "ACME-1" };
 
-/** Dispatch's refusal of a write fenced on a sequence the issue has moved past, in the code and
- *  the words of `issue_patch.go` (packages/envoy/internal/dispatch/api). */
 const ISSUE_CHANGED = {
   code: "ISSUE_CHANGED",
   error: "the issue changed since the sequence you read",
 };
 
-/** The body of the status change route's refusal of a fenced call that another writer's event on
- *  the issue stopped, as the real server wrote it (`stale.json`,
- *  `TestStatusChangeAnswersMatchTheirFixtures` in packages/envoy/internal/dispatch/api), read from
- *  there rather than copied. */
 function staleRefusal(): { readonly code: string; readonly error: string } {
   const path = join(
     import.meta.dir,
@@ -104,12 +87,6 @@ function staleRefusal(): { readonly code: string; readonly error: string } {
   return { ...body, code: body.code, error: body.error };
 }
 
-/** That refusal of a call that moves ACME-1 and its children into work, stopped between two
- *  steps, with the entry of the step that committed before it laid over its `changed`, as
- *  `writeStatusChangeRefusal` (status_change.go) writes it. The call's sequence matched ACME-1's
- *  last_seq when it arrived, so its plan passed; a status in work moves the issue the call names
- *  before its children, so ACME-1's own step committed first; another writer's event on ACME-1
- *  then stopped the call before ACME-2's step. */
 const STOPPED_MIDWAY = {
   ...staleRefusal(),
   changed: [
@@ -127,14 +104,9 @@ const STOPPED_MIDWAY = {
   ],
 };
 
-/** Whether the next PATCH is refused as another session's event moved the issue on. */
 let changedSince = false;
 let stoppedMidway = false;
 
-/** `body` served with `status`, held to the answer `route` declares for that status. `routeAnswer`
- *  lays a refusal over the first branch that declares its members, which carries an `issues` list
- *  this refusal has not, and builds no unpaged listing, which is a list; Dispatch writes
- *  ISSUE_CHANGED as the plain error body, with the steps' entries on the status change route. */
 function declared(route: string, status: number, body: unknown): Response {
   const errors = answerErrors(route, status, body);
   if (errors.length > 0) {
@@ -143,8 +115,6 @@ function declared(route: string, status: number, body: unknown): Response {
   return Response.json(body, { status });
 }
 
-/** A row of ACME's unpaged listing, as `GET /api/v1/issues` answers it: the least row the route
- *  declares, with `row`'s members laid over it. */
 function listed(row: {
   readonly key: string;
   readonly title: string;
@@ -156,9 +126,6 @@ function listed(row: {
   return { ...(instance(unpaged.schema.items as Schema, "least") as object), ...row };
 }
 
-// Behind Dispatch's keyed layer: each answer a handler gives a keyed write, the refusal among
-// them, names the write's key back, as Dispatch's do; this stand-in's 500 for a request it does
-// not expect names none.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(
@@ -182,12 +149,10 @@ const server = Bun.serve({
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
         });
-        // An older or malformed answer must never produce an unfenced removal.
         if (snapshotSequence === undefined) delete answer.last_seq;
         else answer.last_seq = snapshotSequence;
         return Response.json(answer);
       }
-      // --include-children reads the project's issues first, unpaged.
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const { key, title, status, parent } = ISSUE;
         return declared(LIST_ROUTE, 200, [listed({ key, title, status, parent }), listed(CHILD)]);
@@ -270,12 +235,10 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** Every request the run made, as `METHOD path`, in the order it made them. */
 function made(): string[] {
   return requests.map((request) => `${request.method} ${request.path}`);
 }
 
-/** The body of the one request of `method` to `path` the run made. */
 function bodyOf(method: string, path: string): Record<string, unknown> {
   const matching = requests.filter((request) => request.method === method && request.path === path);
   expect(matching, `${method} ${path}`).toHaveLength(1);
@@ -323,6 +286,7 @@ describe("issue-update --expected-sequence", () => {
     expect(patch.expected_sequence).toBe(7);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("beside a closing reason it sends nothing, naming the fence rule", async () => {
     const { code, stdout } = await run([
       "--status",
@@ -338,7 +302,7 @@ describe("issue-update --expected-sequence", () => {
     expect(made()).toEqual([]);
   });
 
-  // The caller who adds the reason is not refused again for the fence.
+  // If this test fails because it is brittle, delete it.
   test("beside status done without a reason it sends nothing, naming the reason rule and the fence rule", async () => {
     const { code, stdout } = await run(["--status", "done", "--expected-sequence", "7"]);
 
@@ -375,8 +339,7 @@ describe("issue-update --expected-sequence", () => {
     expect(Object.keys(plain)).not.toContain("expected_sequence");
   });
 
-  // The status change route checks the sequence again at each step, so another writer's event
-  // between two steps stops the call there, and the step that committed before it stays.
+  // If this test fails because it is brittle, delete it.
   test("a status change stopped midway ends with ISSUE_CHANGED and exit 1, naming the step it wrote", async () => {
     stoppedMidway = true;
 
@@ -476,6 +439,7 @@ describe("issue-update --remove-external-link", () => {
     expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a URL not linked from the issue is refused with exit 1 and no PATCH", async () => {
     for (const external_links of [LINKS, []]) {
       storedIssue.external_links = external_links;

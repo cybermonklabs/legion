@@ -15,13 +15,10 @@ type TestHooks struct {
 	Enabled bool
 }
 
-// quiesceState is whether Quiesce is emptying the rooms: it holds off every settlement meanwhile
-// (scheduleSettle, scheduleSettleAfterLocked).
 type quiesceState struct {
 	on atomic.Bool
 }
 
-// active reports whether Quiesce is running.
 func (q *quiesceState) active() bool {
 	return q.on.Load()
 }
@@ -47,16 +44,9 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		room := key.(string)
 		state := value.(*roomState)
 		state.mu.Lock()
-		// A settlement whose timer already fired reads the generation it was armed with, so
-		// bumping it here ends that settlement before it opens a transaction.
 		state.roomGeneration = s.nextRoomGeneration()
 		s.stopSettleTimer(state.settle)
-		// The closed room's settlement failures are not the next room's (see
-		// reserveRoomCloseLocked).
 		state.settleFailures = 0
-		// Quiesce cancels this document's settlement, and its caller empties the database behind
-		// it, so the edit source that settlement would have named goes with it: left here it
-		// would hold the record for a document nothing will settle (unusedLocked).
 		state.lastActor = nil
 		state.unsettled = false
 		state.mu.Unlock()
@@ -67,12 +57,6 @@ func (s *Service) Quiesce(ctx context.Context) error {
 	})
 	s.waitSettles(ctx)
 	s.waitEvictions(ctx)
-	// While the rooms closed, a browser's reconnect (onLoadDocument), its edit
-	// (creditContentChange) or a committed write (Ledger.creditRooms) can record an edit source on
-	// a record again, and quiescing refuses the settlement that would read it (scheduleSettle), so
-	// that source would hold the record of a document the harness truncates next (unusedLocked).
-	// Once every close and settlement has ended, a record whose room is gone and whose settlement
-	// is neither armed nor running drops it, and goes when nothing else holds it.
 	s.rooms.Range(func(key, value any) bool {
 		room := key.(string)
 		state := value.(*roomState)

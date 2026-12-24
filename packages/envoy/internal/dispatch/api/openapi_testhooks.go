@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// openAPIHookRefusalLayer is the words the hooks' document's description (openAPIHooksInfo) uses
-// for the layer whose refusal code (SLOW_WRITE_CUT_OFF) no public operation lists.
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
-// renderOpenAPIHooks renders the test hooks' own document at OpenAPITestHooksDocumentPath,
-// whose entries are committed and which RenderOpenAPI answers after the two public ones:
-// each hook at its /api/v1 path and at its /api/v2/_test path (openAPIHookDocumentRoutes), each operation
-// marked x-test-hook (markTestHook), the schemas they reference, and the codes only a hook answers
-// (apicode.HookCodes) as its components.x-refusal-codes. It reads every answer as the /api/v2
-// document does, closed where a Go struct writes it (closeObject): the document is new, so no
-// client holds an older reading of it, and a hook answers at /api/v1 what it answers at
-// /api/v2/_test.
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	routes := openAPIHookDocumentRoutes((&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
 	emitter, spec, err := emitOpenAPIDocument(apiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
@@ -40,8 +30,6 @@ func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	return []OpenAPIFile{{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}}, nil
 }
 
-// openAPIHooksInfo is what the test hooks' document says of itself: its title, its version, how it
-// is made, and the layer whose refusal code no public operation lists (openAPIHookRefusalLayer).
 func openAPIHooksInfo() openapi31.Info {
 	info := openapi31.Info{Title: "Dispatch HTTP API: test hooks"}
 	info.WithVersion("test-hooks")
@@ -64,9 +52,6 @@ func openAPIHooksInfo() openapi31.Info {
 	return info
 }
 
-// hooksOffRouteKeys is the method and pattern of each route a server with the hooks off mounts, as
-// a set, built once for the process: servedOpenAPIRoutes and openAPIHookDocumentRoutes read it, and
-// the table does not change.
 var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool {
 	routes := (&server{}).routes()
 	keys := make(map[string]bool, len(routes))
@@ -76,10 +61,6 @@ var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool {
 	return keys
 })
 
-// openAPIHookDocumentRoutes are the routes the test hooks' document describes: every route a
-// server with Deps.TestHooks.Enabled mounts (hooksOn) and a server with the hooks off does not
-// (hooksOffRouteKeys), which is each test hook at its /api/v1 path and at its /api/v2/_test path
-// (testHookRoutes), in the table's order. It filters the hooks-on table in place.
 func openAPIHookDocumentRoutes(hooksOn []apiRoute) []apiRoute {
 	public := hooksOffRouteKeys()
 	return slices.DeleteFunc(hooksOn, func(route apiRoute) bool {
@@ -87,10 +68,6 @@ func openAPIHookDocumentRoutes(hooksOn []apiRoute) []apiRoute {
 	})
 }
 
-// servedOpenAPIRoutes are the mounted /api/v2 routes the served document describes (GET
-// /api/v2/openapi): routes less every test hook, each route a server with the hooks off does not
-// mount. So dispatchd-test serves the public document, which lists no hook, as the production
-// build does; the hooks are in the test hooks' own document alone.
 func servedOpenAPIRoutes(routes []apiRoute) []apiRoute {
 	public := hooksOffRouteKeys()
 	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool {
@@ -98,8 +75,6 @@ func servedOpenAPIRoutes(routes []apiRoute) []apiRoute {
 	})
 }
 
-// markTestHook marks a hook's operation x-test-hook, so a reader of the hooks' document, or of a
-// client rendered from it, can tell each of its operations for a hook.
 func markTestHook(operation *openapi31.Operation) {
 	operation.WithMapOfAnythingItem("x-test-hook", true)
 }

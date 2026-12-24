@@ -9,43 +9,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// treeRunVersion is the version of the migration this file tests, so the tests can name the store
-// of the release before it whatever lands beside it.
 const treeRunVersion = 20261204000400
 
-// treeRunRelease names the release whose way back the migration's header carries, as a failure to
-// read that block names it.
 const treeRunRelease = "the release that reads the tree's run"
 
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
-// migration from the tree run's down to the task copies', as a rollback past them runs them
-// (runTheWaysBack): the chain is read from the migrations, so one that lands between the two
-// joins it with no edit here. The tree run's runs before every way back below it: the
-// done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
-// run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBack(t, conn, migrations.TaskCopies-1, treeRunVersion, "ACME")
 }
 
-// treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
 func treeRunCredits(t *testing.T, store *Store, carried string) []string {
 	t.Helper()
 	return rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb) order by issue, audience`, carried))
 }
 
-// The migration sets each row's tree_generation again from its generation, and has the design
-// news functions and the step's run witness read the tree's run on the root. The store is migrated
-// to the release before it, where a daemon of a release before 20261201223437 left a root's
-// tree_generation behind its generation, as it names no such column: the root stands at generation
-// 3 with tree_generation 1, and its child at generation 2 with tree_generation 1. After the
-// migration each row's tree_generation is its generation. A next change of the root then raises
-// the root's generation to 4 and leaves its tree's run at 3. An item told to the tree's architect on
-// the root at the tree's run counts, and so does a holder's item on the child at its own generation
-// and the tree's run: the root's next change ends no run of either. A holder's item on the root at
-// its old generation counts no more, and an item that names the root's new generation as the tree's
-// run counts nothing, since the tree's run is 3. The witness of the child's step names the tree's
-// run as its root generation, and the one design_news_current left is the four-argument one.
 func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -79,20 +56,6 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	}
 }
 
-// The way back of the release that reads the tree's run, run as the last paragraph of the
-// migration's header carries it: one transaction, here on a
-// connection of its own. The store holds a root on its next change, at generation 4 with its tree's
-// run at 3, a child at work, and for the child a suspension, a release and a workspace check that
-// name the tree's run 3, beside a notice of the release before. The way back gives each of the three
-// pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
-// and every issue as it was, tree_generation included, and leaves the store exactly the store the
-// release before migrated, every migration below this one, the four from
-// 20261204000100_task_held to 20261204000300_delivery_branch among them. The store is migrated
-// through 20261204000400 and no migration above it, whose own way back would run before this one.
-// The header says each statement runs again with no error, so the block runs a second time and
-// must leave the store as the first run left it. The roll forward then applies this migration
-// again, and no migration above it: the schema is the one this release migrated, and each row's
-// tree_generation is set again from its generation.
 func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

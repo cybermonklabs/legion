@@ -27,6 +27,7 @@
     "GET /healthz": [
       "503 DATABASE_UNAVAILABLE",
       "503 NO_INTERMEDIATE",
+      "503 POLICY_STALE",
       "503 SHUTTING_DOWN"
     ],
     "GET /signin/callback": [],
@@ -209,6 +210,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE"
@@ -245,6 +247,7 @@
       "413 REQUEST_TOO_LARGE",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
       "503 MEMBER_KIND_UNCHECKABLE",
       "503 PROJECT_ACCESS_UNAVAILABLE"
@@ -278,6 +281,7 @@
       "400 INVALID_SLOT",
       "400 PROJECTS_INVALID",
       "400 PROJECTS_NEED_A_PERSON",
+      "400 SESSION_INVALID",
       "400 SESSION_RESERVED",
       "401 LAUNCHER_INVALID",
       "403 MEMBERSHIP_HELD",
@@ -492,6 +496,29 @@
       "503 issuer_unavailable"
     ],
     "POST /v1/oauth/device_authorization": [],
+    "POST /v1/oauth/exchange/pane-sessions": [
+      "400 INVALID_REQUEST",
+      "400 SESSION_INVALID",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "403 PANE_REGISTRAR_NOT_LISTED",
+      "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/exchange/pane-sessions/release": [
+      "400 INVALID_REQUEST",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
     "POST /v1/oauth/exchange/pod-sessions": [
       "400 GENERATION_INVALID",
       "400 INVALID_REQUEST",
@@ -543,6 +570,18 @@
       "500 STORED_CLAIM_MALFORMED",
       "503 DATABASE_UNAVAILABLE",
       "503 HOLD_UNCHECKABLE",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/introspect/batch": [
+      "400 INVALID_REQUEST",
+      "401 ACCOUNT_TOKENS_OFF",
+      "401 ACCOUNT_TOKEN_EXPIRED",
+      "401 ACCOUNT_TOKEN_INVALID",
+      "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
+      "403 ACCOUNT_LACKS_POWER",
+      "403 ACCOUNT_NOT_LISTED",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
     "POST /v1/oauth/revoke": [
@@ -760,6 +799,7 @@
       "reason",
       "request_id",
       "session_id",
+      "session_title",
       "this_session"
     ],
     "SUCCESSOR_NOT_LATER": [

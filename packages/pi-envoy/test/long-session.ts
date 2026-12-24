@@ -1,10 +1,3 @@
-// A long stored session: a long run of tool turns, with Envoy cards, background-job results, a
-// person's typed turns, the records pi-envoy appends beside them, Stop withdrawals with the replies
-// they aborted, and the people's-answers records it rebuilds each request from, cut by compactions.
-// Every card's body and details are past the 320 bytes Oh My Pi keeps in memory for an older
-// entry's value, and a cold message keeps as data only its role and the fields it keeps while
-// small, so a typed turn's tag and an aborted reply's content are read back too: each read of one
-// goes back to the file.
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -12,11 +5,13 @@ import type { SessionAnswer } from "@legion/contracts";
 import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { CONSUMER_STATE_ENTRY, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
-import { ANSWERS_SENT_ENTRY, SESSION_ANSWERS_REPLACES } from "../src/session-answers-context";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 
-/** What a step's random choices draw from: a fixed seed, so every run writes the same entries. */
+const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
+const SESSION_ANSWERS_REPLACES =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+
 function draws(seed: number): () => number {
   let state = seed;
   return () => {
@@ -25,15 +20,8 @@ function draws(seed: number): () => number {
   };
 }
 
-/**
- * Writes the session into `sessions` under the name Oh My Pi gives a session it stores there, with
- * `cwd` as its directory, `steps` tool turns long; each step holds about 6.5 entries and 5.7 KB.
- * Its newest compaction keeps only the last prompt and reply, so a model request that resumes it
- * carries a short context, whatever its length. Returns the session's id, which `--resume` takes.
- */
 export function writeLongSession(sessions: string, cwd: string, steps: number): string {
   const random = draws(7);
-  // One pool of lowercase words, a slice of which is each text, so a step costs no per-character work.
   const pool = (() => {
     let text = "";
     while (text.length < 1 << 20) {
@@ -134,8 +122,6 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
   user(words(400));
   let lastKey = "";
   let messages = 0;
-  // The owner proxy's session holds 189 user turns, each typed input carrying its Dispatch
-  // message's id as its tag.
   const typedTurnEvery = 278;
   for (let step = 1; step <= steps; step++) {
     const calls = [`call_${step}_a`, `call_${step}_b`];
@@ -231,8 +217,6 @@ export function writeLongSession(sessions: string, cwd: string, steps: number): 
       });
     }
     if (step % 17_000 === 0) {
-      // A Stop aborts the streaming reply and withdraws a queued Send, and the person sends its
-      // words again as a typed turn.
       assistant([{ type: "text", text: words(200) }], "aborted");
       custom(STOP_WITHDRAWN_ENTRY, {
         turnId: `turn-${step}`,

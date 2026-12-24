@@ -1,15 +1,10 @@
-// What the checks of the sleep rule share: the Bun list's path, the files in scope, and the inputs
-// their Bazel tests name (sleep_rule.bzl, BUILD.bazel).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const LIST = "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json";
 export const SUFFIXES = [".test.ts", ".test.tsx", ".e2e.ts"];
-// A test file in scope is a tracked file of one of SUFFIXES outside the two directories of
-// LEFT_OUT (sleep_rule.bzl's LEFT_OUT too). The rule requires nothing of those two paths.
 export const LEFT_OUT = ["packages/dispatch/e2e", "packages/dispatch/web/src"];
 
-/** A policy a check cannot read, which it exits 2 for: what it would hold the tree to is unknown. */
 export class Unreadable extends Error {}
 
 export type Json = Record<string, unknown>;
@@ -41,7 +36,6 @@ export function readList(text: string, where: string): Json {
   return entries;
 }
 
-/** A runfile the variable names as a runfiles path, as Bazel's $(rlocationpath) gives it. */
 export function runfile(variable: string): string {
   const named = process.env[variable] ?? "";
   const runfiles = process.env["TEST_SRCDIR"] ?? "";
@@ -53,7 +47,6 @@ export function runfile(variable: string): string {
   return join(runfiles, named);
 }
 
-/** The paths, from the repository's root, of a list sleep_rule.bzl writes, one a line. */
 export function readPaths(variable: string): string[] {
   const path = runfile(variable);
   let text: string;

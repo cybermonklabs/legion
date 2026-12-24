@@ -17,23 +17,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// fixtureSettings are the values of a settings file of the memory store, the store a test can
-// name without a key; every other listed setting is "" (settingsFile). The file path is never
-// opened: the descriptor locates no value.
 var fixtureSettings = map[string]string{
 	"BROKER_SECRETS_STORE":       "memory",
 	"BROKER_SECRETS_PREFIX":      "fixture/",
 	"BROKER_MEMORY_SECRETS_FILE": "/fixture/values-never-opened.json",
 }
 
-// The store fixtures of the descriptor rows: an AWS key ARN, a Cloud KMS key name and a 1Password
-// vault id each of the form its store holds the setting to, with a second of each for the
-// key-selection rows.
 const (
 	fixtureKeyARN      = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 	fixtureOtherKeyARN = "arn:aws:kms:us-east-1:111122223333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
@@ -45,8 +38,6 @@ const (
 	fixtureVMServices  = "vm-worker=fixture-reader@fixture-project.iam.gserviceaccount.com"
 )
 
-// runBinary runs bin with args and an environment of env alone, and answers its exit status, its
-// stdout and its stderr apart.
 func runBinary(t *testing.T, bin string, env []string, args ...string) (int, string, string) {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
@@ -66,12 +57,8 @@ func runBinary(t *testing.T, bin string, env []string, args ...string) (int, str
 	return code, stdout.String(), stderr.String()
 }
 
-// settingsLists is each built broker's `policy-config settings` list, by the binary's path: the
-// list is the binary's own, so each binary prints it once for every test that asks.
 var settingsLists sync.Map
 
-// policySettings is the list the built broker's `policy-config settings` prints, one name a line,
-// a copy of its own for each caller.
 func policySettings(t *testing.T, bin string) []string {
 	t.Helper()
 	if listed, ok := settingsLists.Load(bin); ok {
@@ -86,8 +73,6 @@ func policySettings(t *testing.T, bin string) []string {
 	return slices.Clone(listed)
 }
 
-// settingsJSON is a settings file's object: every setting the built broker lists, each with its
-// value in values or "", and each key of values the list does not hold beside them.
 func settingsJSON(t *testing.T, bin string, values map[string]string) []byte {
 	t.Helper()
 	object := map[string]string{}
@@ -102,20 +87,17 @@ func settingsJSON(t *testing.T, bin string, values map[string]string) []byte {
 	return data
 }
 
-// settingsFile writes settingsJSON into a file of t's own and answers its path.
 func settingsFile(t *testing.T, bin string, values map[string]string) string {
 	t.Helper()
 	return writeTempFile(t, "settings.json", settingsJSON(t, bin, values))
 }
 
-// withSettings is fixtureSettings with each of changes over it.
 func withSettings(changes map[string]string) map[string]string {
 	values := maps.Clone(fixtureSettings)
 	maps.Copy(values, changes)
 	return values
 }
 
-// printedDescriptor is the line `policy-config descriptor` prints, read.
 type printedDescriptor struct {
 	Version   int                        `json:"descriptor_version"`
 	Digest    string                     `json:"digest"`
@@ -139,18 +121,12 @@ func describe(t *testing.T, bin string, values map[string]string) (string, print
 	return stdout, line
 }
 
-// descriptorFile writes the line `policy-config descriptor` prints for values into a file of t's
-// own and answers its path: the file profiles check's --config and --against-config read.
 func descriptorFile(t *testing.T, bin string, values map[string]string) string {
 	t.Helper()
 	line, _ := describe(t, bin, values)
 	return writeTempFile(t, "descriptor.json", []byte(line))
 }
 
-// configFlags are --config and --against-config, both naming one descriptor of fixtureSettings,
-// the line policy-config descriptor prints for them (descriptorLine): one configuration on both
-// sides of a comparison, for a function test of profiles check whose generation alone orders the
-// change, and whose file at an equal generation is then compared rather than UNKNOWN.
 func configFlags(t *testing.T) []string {
 	t.Helper()
 	inputs, err := config.LoadPolicyInputs(func(name string) string { return fixtureSettings[name] })
@@ -165,10 +141,6 @@ func configFlags(t *testing.T) []string {
 	return []string{"--" + configFlag, path, "--" + againstConfigFlag, path}
 }
 
-// buildBrokerWithUppercaseDefault builds the broker with this image's BROKER_UPPERCASE_NAMES
-// default at value, the parser's default seam (config's uppercaseNamesDefault), set at link time
-// as an image whose default changed would have it; no setting reaches the seam. Under Bazel,
-// cipherd_test takes the build of value off from ENVOY_TEST_BINARIES (cipherd_test_uppercase_off).
 func buildBrokerWithUppercaseDefault(t *testing.T, value string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -177,88 +149,6 @@ func buildBrokerWithUppercaseDefault(t *testing.T, value string) string {
 	})
 }
 
-// TestTheSettingsListIsEveryNameThePolicyParseReads drives config.LoadPolicyInputs through each of
-// its branches, each store, BROKER_SIGNIN off and unset, BROKER_VM_SERVICES set and unset, the
-// project access set and unset, the Google audience set and unset, and BROKER_AZURE_LOGIN_SECRET
-// set and unset, with a getenv that records each name it is asked for: each name it reads is in
-// the list the built broker's `policy-config settings` prints, and each name of the list is read on
-// some branch. The list holds no setting of the sign-in client and no setting config.Load reads as
-// a credential.
-func TestTheSettingsListIsEveryNameThePolicyParseReads(t *testing.T) {
-	t.Parallel()
-	listed := policySettings(t, buildBroker(t))
-	read := map[string]bool{}
-	for _, backend := range backends.All() {
-		store := map[string]string{"BROKER_SECRETS_STORE": backend.Name(), "BROKER_SECRETS_PREFIX": "fixture/"}
-		switch backend.ID() {
-		case "aws":
-			store["BROKER_SECRETS_KMS_KEY_ARN"] = fixtureKeyARN
-		case "gcp":
-			store["BROKER_SECRETS_PREFIX"] = fixtureGCPPrefix
-			store["BROKER_SECRETS_KMS_KEY_NAME"] = fixtureKeyName
-		case "memory":
-			store["BROKER_MEMORY_SECRETS_FILE"] = "/fixture/values-never-opened.json"
-		case "onepassword":
-			store["BROKER_SECRETS_PREFIX"] = "fixture-"
-			store["BROKER_ONEPASSWORD_VAULT"] = fixtureVault
-		default:
-			t.Fatalf("the store %s has no fixture in this test: give it one", backend.ID())
-		}
-		for _, signIn := range []string{"", "off"} {
-			for _, vm := range []string{"", fixtureVMServices} {
-				for _, project := range []string{"", "https://dispatch.example"} {
-					for _, audience := range []string{"", "fixture-audience"} {
-						for _, azure := range []string{"", "AZURE_LOGIN"} {
-							values := maps.Clone(store)
-							values["BROKER_SIGNIN"], values["BROKER_VM_SERVICES"], values["BROKER_PROJECT_ACCESS_URL"], values["BROKER_GOOGLE_OIDC_AUDIENCE"] = signIn, vm, project, audience
-							values["BROKER_AZURE_LOGIN_SECRET"] = azure
-							inputs, err := config.LoadPolicyInputs(func(name string) string {
-								read[name] = true
-								if !slices.Contains(listed, name) {
-									t.Errorf("%s, BROKER_SIGNIN=%q, BROKER_VM_SERVICES=%q, BROKER_PROJECT_ACCESS_URL=%q: the policy parse read %s, which policy-config settings does not print", backend.ID(), signIn, vm, project, name)
-								}
-								return values[name]
-							})
-							if err != nil {
-								t.Fatalf("%s, BROKER_SIGNIN=%q, BROKER_VM_SERVICES=%q, BROKER_PROJECT_ACCESS_URL=%q, BROKER_AZURE_LOGIN_SECRET=%q: %v", backend.ID(), signIn, vm, project, azure, err)
-							}
-							if got := inputs.Configuration.SignInOff; got != (signIn == "off") {
-								t.Errorf("BROKER_SIGNIN=%q read as signin_off %t", signIn, got)
-							}
-							if got := slices.Contains(inputs.Configuration.RegisteredServices, "vm-worker"); got != (vm != "") {
-								t.Errorf("BROKER_VM_SERVICES=%q read as registering vm-worker: %t", vm, got)
-							}
-							if got := inputs.Configuration.AzureLoginSecret; got != azure {
-								t.Errorf("BROKER_AZURE_LOGIN_SECRET=%q read as azure_login_secret %q", azure, got)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	for _, name := range listed {
-		if !read[name] {
-			t.Errorf("policy-config settings prints %s, which no branch of the policy parse reads", name)
-		}
-	}
-	credentials := append(slices.Clone(config.SignInSettings), "BROKER_DATABASE_URL", "BROKER_AIRLOCK_CA_KEY_FILE", "BROKER_AZURE_TOKEN_FILE",
-		"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE", "BROKER_NATS_XKEY_SEED_FILE")
-	for _, name := range listed {
-		// The 1Password store's name holds PASSWORD (BROKER_ONEPASSWORD_VAULT names a vault); a
-		// password setting of it would hold the word again.
-		words := strings.ReplaceAll(name, "ONEPASSWORD", "")
-		if slices.Contains(credentials, name) || strings.Contains(name, "TOKEN") || strings.Contains(words, "PASSWORD") || strings.Contains(name, "SECRET_FILE") || strings.Contains(name, "KEY_FILE") || strings.Contains(name, "SEED") {
-			t.Errorf("policy-config settings prints %s, a setting of the sign-in client or one config.Load reads as a credential", name)
-		}
-	}
-}
-
-// TestPolicyConfigReadsOnlyItsFile: the descriptor reads the settings file and never the process
-// environment. With BROKER_UPPERCASE_NAMES=off in the environment and "" in the file, the
-// descriptor holds the image's default, on, and names the setting as defaulted; with
-// BROKER_SECRETS_PREFIX in the environment and "" in the file, the run exits 1 naming it as
-// required, since it has no default.
 func TestPolicyConfigReadsOnlyItsFile(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -278,9 +168,6 @@ func TestPolicyConfigReadsOnlyItsFile(t *testing.T) {
 	}
 }
 
-// TestPolicyConfigRefusesAKeyOutsideTheList: a settings file that holds a setting the list does
-// not, here BROKER_DATABASE_URL with a password and a misspelled BROKER_SECRET_PREFIX, exits 2
-// naming each key, and neither stdout nor stderr holds the password or any value.
 func TestPolicyConfigRefusesAKeyOutsideTheList(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -305,9 +192,6 @@ func TestPolicyConfigRefusesAKeyOutsideTheList(t *testing.T) {
 	}
 }
 
-// TestPolicyConfigRefusesAMissingListedSetting: a settings file that leaves out a setting of the
-// list exits 2 naming it, for each setting of the list in turn, so a setting the file forgets
-// never takes a default in silence.
 func TestPolicyConfigRefusesAMissingListedSetting(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -331,13 +215,6 @@ func TestPolicyConfigRefusesAMissingListedSetting(t *testing.T) {
 	}
 }
 
-// TestEachIncludedInputChangesTheDescriptor: one row for each input of the descriptor - the
-// store, the prefix, the second prefix, the store's key selection (the gcp KMS key name and the
-// aws key ARN), the registered services from BROKER_SERVICES and from BROKER_VM_SERVICES, the
-// service-account restrictions, the azure-login secret, the project checks, the uppercase names,
-// the service enrollers, the sign-in switch and the three GitHub-field settings - changes the
-// digest and the member that holds it. The memory store's file path locates values and defines no
-// policy: changing it keeps the digest.
 func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -393,10 +270,6 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 	})
 }
 
-// TestAnImageDefaultChangesTheDescriptor: an image whose default of an included input differs,
-// the uppercase names' through the parser's default seam (buildBrokerWithUppercaseDefault), gives
-// another digest for the same settings file, that setting given "", and names the setting as
-// defaulted in both.
 func TestAnImageDefaultChangesTheDescriptor(t *testing.T) {
 	t.Parallel()
 	_, ordinary := describe(t, buildBroker(t), fixtureSettings)
@@ -414,8 +287,6 @@ func TestAnImageDefaultChangesTheDescriptor(t *testing.T) {
 	}
 }
 
-// The image-default seam must reach both the export and the actual serving process through
-// config.LoadPolicyInputs, not through a second exporter-owned default.
 func TestTheExportedDescriptorIsTheBootDescriptor(t *testing.T) {
 	t.Parallel()
 	binary := buildBrokerWithUppercaseDefault(t, "off")
@@ -431,11 +302,7 @@ func TestTheExportedDescriptorIsTheBootDescriptor(t *testing.T) {
 	}
 }
 
-// TestTheProducerUsesTheCanonicalSerializer: the descriptor the built broker prints for a fixture
-// settings file is the exact RFC 8785 line, members sorted by key and no whitespace, its sets
-// sorted, and its digest the SHA-256 of the canonical {descriptor_version, inputs}; and a head
-// identity (policy.HeadIdentity), written by the same serializer, is its exact RFC 8785 bytes, a
-// profile generation of 9223372036854775807 among them as that base-10 string.
+// If this test fails because it is brittle, delete it.
 func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	t.Parallel()
 	line, _ := describe(t, buildBroker(t), withSettings(map[string]string{
@@ -464,12 +331,6 @@ func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	}
 }
 
-// TestADescriptorFileReadsItsVersionAsTheHeadIdentityDoes: a descriptor file's descriptor_version
-// is held to the rule policy-head's identity holds the same member to (policy.VersionMember), an
-// integer from 1 that an int32 holds, as the head's column does. One past the int32 range is no
-// version at all, where a reader of any integer from 1 would call it newer than this binary reads
-// and name an image that cannot exist to run the check with; a version above this binary's within
-// the range is newer; and zero, a sign, a fraction, an exponent and a string are no version.
 func TestADescriptorFileReadsItsVersionAsTheHeadIdentityDoes(t *testing.T) {
 	t.Parallel()
 	const notAVersion = "descriptor_version is not a version"

@@ -1,30 +1,4 @@
 #!/usr/bin/env bash
-# production-unit.sh over fixture modules, with the go and jq the target declares:
-# - a same-named twin pair runs the untagged twin's test too, and a `!(testhooks)` file is found;
-# - the run list holds a test with an unnamed *testing.T parameter, one under an aliased testing
-#   import and one whose signature is split over lines, and no method or Test<lower-case>
-#   function; its control: a copy of the script that reads the run list with sed passes having
-#   run the plain test alone;
-# - a function named as a test with another signature fails the read, naming it;
-# - a fuzz target alone in an untagged-only file, and an example beside a test, fail the read,
-#   naming the file, the line and the function; functions named Fuzzy and Examples, which go test
-#   reads as neither, do not;
-# - a test file neither build compiles under natslive && !testhooks fails the unit, naming the
-#   file and its constraint's line, in a package both builds list, in a test-only package that
-#   only the untagged build lists, and under smoke && !testhooks in a package whose every file is
-#   under smoke, which neither build lists; one under natslive, and one under natslive &&
-#   testhooks, pass, and none where go does not read the module's tree (testdata, vendor, . and _
-#   directories, a . or _ file, a module of its own) is read;
-# - a failing !testhooks test fails the unit naming it, a go test that exits non-zero after every
-#   listed test passed fails it, and a compile error fails it with the compiler's message;
-# - a tree with no untagged-only test file, and one whose such files declare no test, read UNKNOWN;
-# - a test file whose imports go list cannot read in the tagged build fails the unit, naming it;
-# - Bazel's TEST_SRCDIR, TEST_WORKSPACE and TEST_TARGET do not reach the inner go test;
-# - a named test both builds compile runs untagged, a named test no package declares fails the unit
-#   naming it, a test both named and declared in an untagged-only file runs once, and an argument
-#   that names no package's test is refused.
-#
-# //packages/envoy/scripts:production_unit_test runs it; each fixture is a module of its own.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -36,8 +10,6 @@ PASS=0
 FAIL=0
 out=
 
-# check <property> <true|false>...: PASS where each is true, else FAIL, printing the output the case
-# read ($out).
 check() {
   local property=$1 verdict
   shift
@@ -52,13 +24,9 @@ check() {
   echo "  PASS: $property"
   PASS=$((PASS + 1))
 }
-# exits <status glob>: whether the unit's output ($out) ends with an exit status the glob matches.
 exits() { [[ "$out" == *$'\nexit '$1 ]] && echo true || echo false; }
-# holds <text>: whether the unit's output ($out) holds the text.
 holds() { case $out in *"$1"*) echo true ;; *) echo false ;; esac; }
 
-# fixture <name> <file> <text> [<file> <text>...]: the directory $work/<name>, a module
-# example.com/fixture whose package p holds each file.
 fixture() {
   local root="$work/$1"
   shift
@@ -72,8 +40,6 @@ fixture() {
   echo "$root"
 }
 
-# unit <root> [<argument>...]: production-unit.sh's output in <root> (or the output of the script
-# UNIT_SCRIPT names), then its exit status on the last line.
 unit() {
   local root=$1 status=0 output
   shift
@@ -81,7 +47,7 @@ unit() {
   printf '%s\nexit %s\n' "$output" "$status"
 }
 
-test_file() { # test_file <constraint> <test> <body>
+test_file() {
   printf '//go:build %s\n\npackage p\n\nimport "testing"\n\nfunc %s(t *testing.T) {\n\t%s\n}\n' "$1" "$2" "$3"
 }
 
@@ -112,7 +78,6 @@ check "it runs TestAliased, TestNormal, TestSplit and TestUnnamed, not TestMetho
 
 echo "control: a copy of production-unit.sh that reads the run list with sed drops those three tests"
 mkdir "$work/sed-read"
-# The sed read: each line `func TestX(<name> *testing.T)...` of each file.
 cat >"$work/sed-read/read.sh" <<'EOF'
 declared=$(for file in "${files[@]}"; do sed -nE "s|^func (Test[A-Za-z0-9_]*)\([A-Za-z0-9_]+ \*testing\.T\).*|${file%/*} \1|p" "$file"; done)
 EOF
@@ -152,7 +117,6 @@ check "it exits 1 naming example_nohooks_test.go:14 and ExampleY" \
   "$(holds "/p/example_nohooks_test.go:14:1: ExampleY is an example")" "$(exits 1)"
 
 echo "case: functions named Fuzzy and Examples, which go test reads as neither, beside a test pass"
-# go test's vet reads Examples as naming the identifier s, so the file declares s.
 root=$(fixture lookalikes lookalikes_nohooks_test.go "$(printf '%s\n' '//go:build !testhooks' '' 'package p' '' \
   'import "testing"' '' 'type s struct{}' '' 'func Fuzzy(n int) int { return n }' '' 'func Examples() {}' '' \
   'func TestLookalikes(t *testing.T) {}')")

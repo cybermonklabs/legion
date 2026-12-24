@@ -17,14 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// gatewayClassRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const gatewayClassRelease = "the release that marks pods with their gateway class"
 
-// The runtime's read of one issue's gateway class, and of every issue of a project, agrees with
-// record.Issue.StartsNow on every stored record, carries the cause a mark write's line names (own
-// priority, resolved priority and its source issue) and a counter of at least 1, and reads a
-// missing issue or another project's record as not recorded (Recorded false, High false, Seq 0).
 func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -139,14 +133,6 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	}
 }
 
-// The gateway-class migration adds issues.gateway_class_seq with default 1 and keeps one outbox
-// row per issue and payload with a unique partial index. The store it upgrades is the one main's
-// daemon left: every embedded migration but this one, which stands below main's newest, so the
-// table of outbox kinds is gone (20261207062440_drop_outbox_kinds) and Migrate applies this
-// migration alone, out of version order. Pre-existing P0 and P1 records and records inserted after
-// it each start at counter 1. Its way back deletes queued gateway_class rows, drops the column and
-// index and deletes its version row, and runs again with no error; the roll forward applies the
-// migration again cleanly, including where the column and index already stand.
 func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -170,7 +156,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 	if _, err := st.Pool().Exec(ctx, `select gateway_class_seq from issues`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("select gateway_class_seq before the migration = %v, want missing column", err)
 	}
-	// Seed a P0 record and a P1 record written before the migration.
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, priority, resolved_known, resolved_priority)
 			values ('LEGION-1', 'LEGION-1', 'LEGION', 'p0 before', 'implementing', 1, 'in_progress', 'A', 1, 0, true, 0)`,
@@ -191,14 +176,12 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 	if got := rowsAsText(t, st, indexExists); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("gateway-class payload index after the migration = %v, want [1]", got)
 	}
-	// Apply the SQL itself over its existing column and index, not the version-skipping runner.
 	execAll(t, st, all[index].SQL)
 
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
 		[]string{"LEGION-1 1", "LEGION-2 1"}; !slices.Equal(got, want) {
 		t.Fatalf("pre-existing records after the migration = %v, want %v", got, want)
 	}
-	// A P1 record inserted after the migration starts at counter 1.
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, priority, resolved_known, resolved_priority)
 			values ('LEGION-3', 'LEGION-3', 'LEGION', 'p1 after', 'implementing', 1, 'in_progress', 'C', 1, 1, true, 1)`,
@@ -216,7 +199,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 		t.Fatalf("a duplicate gateway-class payload = %v, want the unique index to refuse it", err)
 	}
 	wayBack := wayBackOf(t, migrations.GatewayClass, gatewayClassRelease)
-	// Run the way back twice to verify every statement runs again with no error.
 	execAll(t, st, wayBack, wayBack)
 
 	const colExists = `select count(*)::text from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'gateway_class_seq'`
@@ -240,7 +222,6 @@ func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T
 		t.Fatalf("schema after the way back differs from before the migration:\nextra: %q\nmissing: %q", extra, missing)
 	}
 
-	// Roll forward again over the three issues and the kept outbox row.
 	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
 		t.Fatalf("the roll forward applied %d migrations (%v), want the gateway-class migration alone", applied, err)
 	}

@@ -10,22 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// MergeReadSlot is the one database-wide slot of the merge read: a session advisory lock named
-// legion.merge_read, held on a connection of its own outside any transaction, so that at most one
-// request of any project's merge read to GitHub or Dispatch stands at a time. A reader takes it
-// for one request (TakeMergeReadSlot), reserves that request's attempt on its connection
-// (Transact), sends the request, and gives it back (Release) before it applies the answer.
-//
-// The connection counts as one the caller holds (pg.Pool.Session), so the guard refuses the caller
-// a second pooled connection while it holds the slot: a reader reads what it needs before it takes
-// the slot, and writes the answer after it gave the slot back.
 type MergeReadSlot struct {
 	session *pg.Session
 }
 
-// TakeMergeReadSlot takes the merge read's slot where no other holder has it
-// (pg_try_advisory_lock), and answers false, holding nothing, where one does: it never waits, so
-// a busy slot spends no request and no lease time of the caller's.
 func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, error) {
 	session, err := p.pg.Session(ctx)
 	if err != nil {
@@ -43,22 +31,10 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 	return &MergeReadSlot{session: session}, true, nil
 }
 
-// Transact runs write in one transaction on the slot's connection (pg.Session.Transact), so write's
-// hooks and bounds are those of every other transaction. It commits before the request it reserves
-// is sent: the reservation of the request's attempt (CheckpointMergeRead), so a crash after the
-// send cannot give a spent attempt back.
 func (s *MergeReadSlot) Transact(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return s.session.Transact(ctx, write)
 }
 
-// Release gives the slot back once the request it held has ended, and runs once: a second call
-// does nothing, so a backstop defer cannot panic on a connection pgx has already released. A
-// holder whose ctx ended — a cancelled turn, a stopping daemon — closes the slot's connection,
-// which ends its session and the lock with it, as an unlock that could not run would leave the
-// lock held. Otherwise it unlocks and returns the connection to the pool. Where the unlock fails
-// — as it does where the server ended the session, which pgx learns only at this statement — it
-// logs a WARN that the lock ended before the request did and another holder may have taken the
-// slot, and closes the connection, which gives the lock back.
 func (s *MergeReadSlot) Release(ctx context.Context) {
 	session := s.session
 	if session == nil {
@@ -79,13 +55,6 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 	session.Release(ctx)
 }
 
-// CheckpointMergeRead writes progress, a merge read's saved progress (the record's
-// MergeReadProgress, as JSON), over the progress of the merge_read outbox row id, only while lease
-// still holds the row, and answers whether it did. It writes that one field, so who asked and what
-// they asked, which a door may write over while the read runs, stay as the door left them. A door
-// may also ask links refreshes meanwhile, which it counts in the stored progress (refreshes): the
-// stored count stands over the one progress carries, so a refresh asked during the turn stays
-// asked, while the count of refreshes the turn's links read answered (refreshesRead) is the turn's.
 func CheckpointMergeRead(ctx context.Context, tx pgx.Tx, id int64, lease string, progress json.RawMessage) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}',
 			($3::jsonb - 'refreshes') || coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))

@@ -111,7 +111,7 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Private publication", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, issue: issue.Key}
+	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	seedMember(t, f.database, f.deps, "bob", "full", "")
 	f.route(t, "session:"+answersSession)
 	ask := f.ask(t, answersSession, "Which database backs the private queue?")
@@ -121,7 +121,7 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	makeAnswersProjectPrivate(t, f)
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 
 	target := withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut)
 	member := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")

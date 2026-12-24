@@ -4,8 +4,6 @@ package store
 
 import "github.com/sjawhar/envoy/internal/bus"
 
-// bucketWrapHook wraps the interest bucket's handle only in the test build. Its zero value leaves
-// the handle unchanged.
 type bucketWrapHook struct {
 	wrap func(bus.KeyValue) bus.KeyValue
 }

@@ -1,7 +1,5 @@
 package storetext
 
-// ShownRoots selects the current Dispatch roots and open operator lifecycles.
-// Its parameters are the claim project token ($1), Dispatch project ($2), and snapshot time ($3).
 const ShownRoots = `select i.key from issues i
 	where i.project = $2 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
 	union all
@@ -14,7 +12,6 @@ const ShownRoots = `select i.key from issues i
 	select l.tree as key from tree_lifecycles l
 	where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null`
 
-// ShownRetiredTokens selects retired claims of current issue trees and open operator trees.
 const ShownRetiredTokens = `with shown_issues as materialized (
 	select distinct i.key from (select distinct key from (` + ShownRoots + `) selected_roots) roots
 	cross join lateral (select key from issues where tree = roots.key and project = $2 offset 0) i

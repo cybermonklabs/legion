@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// baseHookRoutes is every test hook route, by method and pattern: each of the base's 27 hooks at
-// its /api/v1 path and at its /api/v2/_test path, which dispatchd-test serves and the production
-// build does not.
 var baseHookRoutes = []string{
 	"POST /api/v1/live/_test/disconnect",
 	"POST /api/v1/live/_test/rotate",
@@ -43,6 +40,16 @@ var baseHookRoutes = []string{
 	"GET /api/v1/issues/_test/task-progress-worker",
 	"PUT /api/v1/issues/_test/task-progress-worker/pause",
 	"DELETE /api/v1/issues/_test/task-progress-worker/pause",
+	"POST /api/v1/artifacts/{id}/_test/delete-mark",
+	"GET /api/v1/artifacts/{id}/_test/hold-verdicts",
+	"PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}",
+	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}",
+	"DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}",
+	"PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}",
+	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}",
+	"DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}",
+	"PUT /api/v1/artifacts/_test/safe-delete",
+	"POST /api/v1/issues/{key}/_test/events",
 	"POST /api/v2/_test/live/disconnect",
 	"POST /api/v2/_test/live/rotate",
 	"POST /api/v2/_test/artifacts/quiesce",
@@ -70,10 +77,18 @@ var baseHookRoutes = []string{
 	"GET /api/v2/_test/issues/task-progress-worker",
 	"PUT /api/v2/_test/issues/task-progress-worker/pause",
 	"DELETE /api/v2/_test/issues/task-progress-worker/pause",
+	"POST /api/v2/_test/artifacts/{id}/delete-mark",
+	"GET /api/v2/_test/artifacts/{id}/hold-verdicts",
+	"PUT /api/v2/_test/artifacts/{id}/socket-pauses/{point}",
+	"GET /api/v2/_test/artifacts/{id}/socket-pauses/{point}",
+	"DELETE /api/v2/_test/artifacts/{id}/socket-pauses/{point}",
+	"PUT /api/v2/_test/artifacts/{id}/write-pauses/{point}",
+	"GET /api/v2/_test/artifacts/{id}/write-pauses/{point}",
+	"DELETE /api/v2/_test/artifacts/{id}/write-pauses/{point}",
+	"PUT /api/v2/_test/artifacts/safe-delete",
+	"POST /api/v2/_test/issues/{key}/events",
 }
 
-// testHookNamesAt is each hook of baseHookRoutes that version mounts, by its name there: at its
-// /api/v1 path, or at its /api/v2/_test path.
 func testHookNamesAt(version apiVersion) []string {
 	prefix := versionPrefix(version) + "/"
 	return slices.DeleteFunc(slices.Clone(baseHookRoutes), func(name string) bool {
@@ -82,8 +97,6 @@ func testHookNamesAt(version apiVersion) []string {
 	})
 }
 
-// routeNameMismatches names each route of want that got, the routes what names, does not hold,
-// and each route got holds that want does not.
 func routeNameMismatches(what string, got map[string]bool, want []string) []string {
 	var mismatches []string
 	wanted := make(map[string]bool, len(want))
@@ -101,24 +114,15 @@ func routeNameMismatches(what string, got map[string]bool, want []string) []stri
 	return mismatches
 }
 
-// requireRouteNames fails t naming each mismatch of got and want (routeNameMismatches), so a set
-// that loses one route and gains another fails naming both.
-func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
-	t.Helper()
-	for _, mismatch := range routeNameMismatches(what, got, want) {
-		t.Error(mismatch)
-	}
-}
-
-// The test hooks a server with Deps.TestHooks.Enabled mounts are the base's 54 hook routes, each
-// of its 27 hooks at its /api/v1 path and at its /api/v2/_test path, named one by one, and that
+// The test hooks a server with Deps.TestHooks.Enabled mounts are the list's 74 hook routes, each
+// of its 37 hooks at its /api/v1 path and at its /api/v2/_test path, named one by one, and that
 // server mounts every route a server with the hooks off does: a table that loses a hook and gains
 // another fails naming both, where a count of its rows would pass. The negative control checks
 // that the comparison reports both a missing route and an extra route.
 func TestTheHookPathsAreEveryMountedHook(t *testing.T) {
 	t.Parallel()
-	if len(baseHookRoutes) != 54 {
-		t.Fatalf("the list holds %d hook routes, want the base's 54", len(baseHookRoutes))
+	if len(baseHookRoutes) != 74 {
+		t.Fatalf("the list holds %d hook routes, want 74", len(baseHookRoutes))
 	}
 	hooksOn := (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes()
 	hooksOff := (&server{}).routes()

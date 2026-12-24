@@ -11,17 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// openAPIEmit is one document as the emitter built it, with the emitter that learned what it
-// declares (the Go type each schema name took, the rawFieldSchemas rows its fields matched).
 type openAPIEmit struct {
 	spec    *openapi31.Spec
 	emitter *openAPIEmitter
 }
 
-// openAPIDocuments builds the document of each version of the API, and refuses the emit, naming
-// every fault of both, where either document or the emitter's tables are wrong: a row of
-// schemaNames or rawFieldSchemas serves both documents, so it is stale only when neither declares
-// what it names.
 func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	documents := map[apiVersion]openAPIEmit{}
 	var failures []string
@@ -61,24 +55,15 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	return documents, nil
 }
 
-// joinOpenAPIFailures sorts failures in place and lists each distinct failure once.
 func joinOpenAPIFailures(failures []string) string {
 	sort.Strings(failures)
 	return strings.Join(slices.Compact(failures), "\n\t")
 }
 
-// openAPIDocument builds the document of one version, and answers the emitter beside it, whose
-// failures are the faults of this document alone. It walks the table with no test hook
-// (openAPIRoutes): a public document describes the API a deployment serves, which holds none. The
-// /api/v2 document lists every code apicode declares (All) under components.x-refusal-codes.
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
-// renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts
-// (servedOpenAPIRoutes leaves a test hook out of them), written by the emitter RenderOpenAPI
-// uses. It fails on the emitter's own failures. The checks over both documents of the tables
-// (openAPIDocuments) stay with RenderOpenAPI: they hold the tables, not one server's mounts.
 func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
 	if err != nil {
@@ -90,9 +75,6 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
-// openAPIDocumentFor builds the public document of version from routes: the table for a committed
-// file or a server's mounts for the served one. The /api/v2 document lists every code apicode
-// declares (All) under components.x-refusal-codes.
 func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	if version == apiV2 {
@@ -101,8 +83,6 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	return emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
 }
 
-// openAPIInfo is what the public document of version says of itself: its title, its version and
-// how it is made.
 func openAPIInfo(version apiVersion) openapi31.Info {
 	info := openapi31.Info{Title: "Dispatch HTTP API"}
 	switch version {
@@ -137,11 +117,6 @@ func openAPIInfo(version apiVersion) openapi31.Info {
 	return info
 }
 
-// emitOpenAPIDocument builds one document of routes, and answers the emitter beside it, whose
-// failures are the faults of this document alone. reading is the version of the API whose
-// reading of a Go type the emitter takes (newOpenAPIEmitter), info is what the document says of
-// itself, codes are what its components.x-refusal-codes lists (writeCodeList), none where nil,
-// and mark, where it is given, marks each operation beside what its route declares.
 func emitOpenAPIDocument(
 	reading apiVersion,
 	routes []apiRoute,
@@ -203,9 +178,6 @@ func emitOpenAPIDocument(
 	return emitter, spec, nil
 }
 
-// openAPIRoutes are the routes the document of version describes: every route that version
-// serves with no test hook, in both builds. The test hooks are dispatchd-test's alone, and a
-// client rendered from a public document offers none of them.
 func openAPIRoutes(version apiVersion) []apiRoute {
 	return servedAt(version, (&server{}).routes())
 }

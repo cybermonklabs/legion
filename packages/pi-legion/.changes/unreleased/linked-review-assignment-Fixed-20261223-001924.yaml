@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The `assign_review` tool describes assigning a side review while the issue's own pull request is open
+  and explains how submission completes an assignment and how to replace an unfinished side review.
+time: 2026-12-23T00:19:24Z
+custom:
+  Issue: INFRA-3570

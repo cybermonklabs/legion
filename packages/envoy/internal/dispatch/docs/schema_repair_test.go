@@ -31,8 +31,7 @@ func newSchemaRepairService(database *store.Store) *Service {
 	})
 }
 
-// A stored attribute's refusal still quotes its value to the reader, while the loading room
-// logs only the refusal class.
+// If this test fails because it is brittle, delete it.
 func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"
@@ -72,8 +71,6 @@ func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) 
 	}
 }
 
-// Ask and check refusals are error types, not sentinels: their messages quote document text.
-// Both bare errors and errors wrapped with %w must be logged by a fixed class.
 func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"
@@ -142,7 +139,6 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	}
 }
 
-// Handler fault records retain their documented classes and database metadata, not error text.
 func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"

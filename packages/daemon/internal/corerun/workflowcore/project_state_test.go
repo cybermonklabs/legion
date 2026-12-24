@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
-// A project's saved state is its obligation table alone, as the composed step's state holds it
-// with no issue in it. A state saved in another shape, the delivery route's (Workflow, Delivery,
-// Notices, Publishes), is refused, not read as an empty table that drops each obligation it holds.
-// The same apply over the same state in its own shape is taken: the refusal is the shape's.
 func TestAProjectStateOfAnotherShapeIsRefused(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

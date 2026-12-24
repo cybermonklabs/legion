@@ -24,15 +24,11 @@ func TestParentAgentsValue(t *testing.T) {
 		"s5": "group:" + planners.ID,
 	})
 	for session, want := range map[string]string{
-		// A member is its group, whatever its own title.
 		"s1": "group:" + planners.ID,
 		"s2": "group:" + planners.ID,
-		// A session outside every group shows by its title, or its id when it has none.
 		"s4": "Reviewer",
 		"s9": "s9",
-		// A session outside the group whose title is the group's name carries its id beside it.
 		"s3": "Planner (s3)",
-		// Only a group's name earns the id; a title that spells a group's value does not.
 		"s5": "group:" + planners.ID,
 	} {
 		if got := agents.Value(session); got != want {

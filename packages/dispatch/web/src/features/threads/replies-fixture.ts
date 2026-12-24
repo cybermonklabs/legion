@@ -4,10 +4,6 @@ import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "../../api/types";
 import type { RepliesOwner } from "./useMarkThreadRead";
 
-/** One unread thread row for `threadId`, as `GET /api/v1/me/replies` answers it: a Reply row,
- *  read through a mark older than its reply, at a version of its own - not 0, so a test cannot
- *  pass on a missing field. An Agent row is a shape of its own, which the tests that need one
- *  build themselves. */
 export function replyRow(
   threadId: string,
   overrides: Partial<MyReplyThreadRow> = {}
@@ -35,9 +31,6 @@ export function replyRow(
   };
 }
 
-/** One unread Agent row for `threadId`, the other shape the route answers: a message the reader
- *  sent a session, with that session's reply. It is on no issue and in no document, so it
- *  carries no owner, no priority, no project and no read mark. */
 export function agentRow(
   threadId: string,
   overrides: Partial<MyReplyAgentRow> = {}
@@ -59,9 +52,6 @@ export function agentRow(
   };
 }
 
-/** The Agent row the Inbox's own tests draw: the row above as a message the reader sent the
- *  planner session, answered by that session, with the one reply they have not read
- *  (`reply-1`). */
 export function plannerAgentRow(overrides: Partial<MyReplyAgentRow> = {}): MyReplyAgentRow {
   return agentRow("message-1", {
     ref: "/agents/planner/live",
@@ -79,8 +69,6 @@ export function plannerAgentRow(overrides: Partial<MyReplyAgentRow> = {}): MyRep
   });
 }
 
-/** Seeds the signed-in viewer (alice) and `owner`'s unread threads, so every thread mounted on
- *  that owner reads them from the cache rather than a request. */
 export function seedUnread(
   queryClient: QueryClient,
   owner: RepliesOwner,

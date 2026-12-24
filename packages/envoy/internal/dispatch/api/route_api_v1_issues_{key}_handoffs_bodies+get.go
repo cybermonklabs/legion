@@ -21,7 +21,6 @@ var _ = declareRoute(routeDecl{
 	),
 	Handler: (*server).getHandoffBodies,
 	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// The bodies of several handoffs, each entry carrying field_trees as handoffRead does.
 	Shape: routeShape{
 		Status: http.StatusOK, Response: handoffBodies{}, Params: handoffBodiesQuery{},
 	},

@@ -22,7 +22,6 @@ const DAYS = [
   "2026-12-22",
 ];
 
-/** A served CI run row of the PR checks on acme/widgets, with `fields` over it. */
 function run(fields: Partial<ProjectCIRun>): ProjectCIRun {
   return {
     project: "CORE",
@@ -42,7 +41,6 @@ function run(fields: Partial<ProjectCIRun>): ProjectCIRun {
   };
 }
 
-/** A served job row of acme/widgets' PR checks, with `fields` over it. */
 function job(fields: Partial<ProjectCIJob>): ProjectCIJob {
   return {
     project: "CORE",
@@ -66,7 +64,6 @@ const CONFIGURED: ProjectPipelineResponse = {
   days: DAYS,
   computed_at: "2026-12-22T06:00:00Z",
   telemetry: { state: "configured", note: null },
-  // Each group served with a day row before its window row: the table puts the window row first.
   ci_runs: [
     run({ period_start: "2026-12-21", runs: 5, success: 4, failure: 1, success_rate: 0.8 }),
     run({
@@ -134,7 +131,6 @@ afterEach(() => {
   restores = [];
 });
 
-/** The tab of project CORE, its pipeline read answered with `answer`. */
 function renderTab(answer: ProjectPipelineResponse) {
   const getProjectPipeline = spyOn(api, "getProjectPipeline").mockResolvedValue(answer);
   restores.push(() => getProjectPipeline.mockRestore());
@@ -150,7 +146,6 @@ function renderTab(answer: ProjectPipelineResponse) {
   return getProjectPipeline;
 }
 
-/** Each body row of the table named `name`, as the text of its cells. */
 function rowsOf(name: string): (string | null)[][] {
   return within(screen.getByRole("table", { name }))
     .getAllByRole("row")
@@ -170,7 +165,6 @@ test("the tab names the seven days and draws each served table, a group's 7-day 
     screen.getByText(/^Days \(UTC\): 2026-12-16, 2026-12-17, .*, 2026-12-22 · /)
   ).toBeDefined();
 
-  // The first row of each repository, workflow and event names them once for all its rows.
   expect(rowsOf("CI runs")).toEqual([
     [
       "acme/widgets",

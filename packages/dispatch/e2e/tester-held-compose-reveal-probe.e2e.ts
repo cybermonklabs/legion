@@ -50,7 +50,6 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     await expect(original.getByLabel("Replacement", { exact: true })).toBeDisabled();
     await expect.poll(send.posts, { message: "no suggestion POST was held" }).toBeGreaterThan(0);
 
-    // A real server refusal, not a synthetic write response: a closed issue refuses suggestions.
     await patchIssue(issue.key, { status: "done" }, { login: "bob" });
     const header = page.getByTestId("issue-header");
     await expect(header.getByRole("button", { name: "Reopen issue", exact: true })).toBeVisible();
@@ -70,8 +69,6 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     await expect(original.getByLabel("Reason", { exact: true })).toHaveValue(REASON);
     await expect(original.getByLabel("Reason", { exact: true })).toBeEnabled();
 
-    // On a cold load below the column width, the kept composer mounts out of sight. Arrival
-    // waits for this read before revealCompose opens its sheet and makes autoFocus true.
     await page.setViewportSize({ width: 1100, height: 900 });
     let heldReads = 0;
     let continuedReads = 0;
@@ -104,8 +101,6 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     await expect(items).toHaveCount(1);
     await expect(items).toHaveAttribute("aria-busy", "true");
 
-    // The reader's first act is outside the held compose. Another session then removes the
-    // focused Reopen control by reopening the issue; no press of this reader causes that loss.
     const reopen = header.getByRole("button", { name: "Reopen issue", exact: true });
     await expect(reopen).toBeVisible();
     await reopen.focus();

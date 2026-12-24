@@ -191,8 +191,6 @@ func TestAnswerAskHistoryIgnoresARestorationAndKeepsTheLaterChange(t *testing.T)
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "history-after-delete")
-	// Rows written before settlement left deleted answered blocks answered can still hold its
-	// retraction, with the answer only in events.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks
 		set state = 'resolved', answer = null,
@@ -263,11 +261,6 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 	}
 }
 
-// An answer's time is its transaction's now(), which the transition reads in the statement that
-// reads the ask's row (readTransitionAsk): the time the answer's response carries is the
-// created_at of the ask.answered event it appended, whose column defaults to that now(), and the
-// time of the answer the ask's row stores. A change of the answer takes the now() of its own
-// transaction.
 func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

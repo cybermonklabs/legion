@@ -20,9 +20,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// localRun is how to run the live tests by hand, from the repository root.
 const localRun = "From the repository root, build the listener image, then the held-port image the " +
 	"live tests run on top of it, and fetch the docker provider plugin v" + DockerPluginVersion +
 	", whose address and SHA-256 the `pulumi-docker` row of .github/ci-tools.yaml pins. That fetch " +
@@ -37,12 +37,9 @@ const localRun = "From the repository root, build the listener image, then the h
 	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
-	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI, a test-x86_64 leg of " +
-	".github/workflows/ci.yaml builds both images (//packages/envoy:smoke_image and " +
-	"//packages/envoy/infra/host/heldportwrapper:heldport_image), fetches the plugin " +
-	"(.github/actions/install-docker-plugin) and runs the tests as " +
-	"//packages/envoy/infra/host:host_pulumilive_test"
+	"-count=1 because go's test cache cannot see the image behind a fixed tag. " +
+	"Under Bazel, //packages/envoy/infra/host:host_pulumilive_test loads its own image and runs " +
+	"the declared Go SDK, Pulumi CLI and provider plugins."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -50,8 +47,6 @@ const localRun = "From the repository root, build the listener image, then the h
 // tarball CI fetches from the row is of the version this constant pins.
 const DockerPluginVersion = "4.11.0"
 
-// dockerPluginTarball is the linux/amd64 tarball of DockerPluginVersion, as the docker provider's
-// release names it.
 const dockerPluginTarball = "pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64.tar.gz"
 
 // HeldPortImage returns ENVOY_SMOKE_HELD_PORT_IMAGE, the already-built image a live test runs: the
@@ -68,9 +63,8 @@ func HeldPortImage(t testing.TB) string {
 	return image
 }
 
-// DockerPluginEnv names the docker provider plugin tarball, DockerPluginVersion for this machine's
-// platform, that the test binary installs into its own PULUMI_HOME. The live programs pin that
-// version, so the CLI loads it from there and never downloads a plugin itself.
+// DockerPluginEnv names the Docker provider input the tests install in their own PULUMI_HOME.
+// Bazel passes the binary's runfile path. For direct go test, pass the release tarball.
 const DockerPluginEnv = "ENVOY_INFRA_DOCKER_PLUGIN"
 
 var (
@@ -104,7 +98,6 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// requireMain fails the test when no TestMain calls Main, which removes what the tests share.
 func requireMain(t testing.TB) {
 	t.Helper()
 	if !mainRuns {
@@ -113,9 +106,6 @@ func requireMain(t testing.TB) {
 	}
 }
 
-// pulumiHome returns the test binary's PULUMI_HOME, made on first use with the docker plugin
-// DockerPluginEnv names installed. It fails the test when that input is unset or the install
-// fails, and when no TestMain calls Main, which removes the home.
 func pulumiHome(t testing.TB) string {
 	t.Helper()
 	requireMain(t)
@@ -126,27 +116,30 @@ func pulumiHome(t testing.TB) string {
 	return home
 }
 
-// newHome makes a temporary PULUMI_HOME and installs the docker plugin into it. It refuses a
-// tarball whose name is not of DockerPluginVersion before it makes anything, and returns the
-// directory even when the install fails, so Main removes it.
 func newHome() (string, error) {
-	tarball := os.Getenv(DockerPluginEnv)
-	if tarball == "" {
-		return "", errors.New(DockerPluginEnv + " is unset: it names the docker provider plugin " +
-			"tarball the tests install, so the pulumi CLI never downloads one unchecked.\n" + localRun)
+	source := os.Getenv(DockerPluginEnv)
+	if source == "" {
+		return "", errors.New(DockerPluginEnv + " is unset: it names the pinned Docker provider " +
+			"that the tests install.\n" + localRun)
 	}
-	if !strings.Contains(filepath.Base(tarball), "-v"+DockerPluginVersion+"-") {
-		return "", fmt.Errorf("%s=%s is not the docker provider plugin v%s the live programs pin, so the "+
-			"pulumi CLI would download that one unchecked.\n%s", DockerPluginEnv, tarball, DockerPluginVersion, localRun)
+	versionedName := filepath.Base(source)
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(source) {
+		// The repository rule extracts the binary into a versioned directory.
+		source = filepath.Join(runfiles, source)
+		versionedName = filepath.Base(filepath.Dir(source))
+	}
+	if !strings.Contains(versionedName, "-v"+DockerPluginVersion+"-") {
+		return "", fmt.Errorf("%s=%s is not the Docker provider v%s the live programs pin.\n%s",
+			DockerPluginEnv, source, DockerPluginVersion, localRun)
 	}
 	dir, err := os.MkdirTemp("", "envoy-infra-pulumi-home-")
 	if err != nil {
 		return "", fmt.Errorf("make the tests' PULUMI_HOME: %w", err)
 	}
-	install := exec.Command("pulumi", "plugin", "install", "resource", "docker", "v"+DockerPluginVersion, "--file", tarball)
+	install := exec.Command("pulumi", "plugin", "install", "resource", "docker", "v"+DockerPluginVersion, "--file", source)
 	install.Env = append(os.Environ(), "PULUMI_HOME="+dir, "PULUMI_SKIP_UPDATE_CHECK=true")
 	if out, err := install.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("install the docker plugin from %s=%s: %v\n%s", DockerPluginEnv, tarball, err, out)
+		return dir, fmt.Errorf("install the Docker provider from %s=%s: %v\n%s", DockerPluginEnv, source, err, out)
 	}
 	return dir, nil
 }
@@ -154,9 +147,6 @@ func newHome() (string, error) {
 // PluginName is the plugin binary's file name, which Pulumi looks for in a plugin directory.
 const PluginName = "pulumi-resource-envoy-infra"
 
-// pluginRunfile is the plugin a live test target holds in its data, as a path from the root of its
-// runfiles' workspace: the file of
-// //packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live.
 const pluginRunfile = "packages/envoy/infra/cmd/pulumi-resource-envoy-infra/live/" + PluginName
 
 // Plugin returns the path of the plugin binary all the test binary's tests share: a program only
@@ -181,8 +171,6 @@ func Plugin(t testing.TB) string {
 	return pluginPath
 }
 
-// runfilePlugin returns the path of pluginRunfile, or why it is no executable file. Main leaves it
-// in place: it is a link into Bazel's output tree.
 func runfilePlugin() (string, error) {
 	path := testcheckout.Runfile(pluginRunfile)
 	info, err := os.Stat(path)
@@ -196,14 +184,10 @@ func runfilePlugin() (string, error) {
 	return path, nil
 }
 
-// pluginTarget says where a live test target's plugin comes from, for each refusal of its runfile.
 const pluginTarget = "Under Bazel the test target's data holds " +
 	"//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live, " +
 	"and the test never builds the plugin itself"
 
-// buildPlugin builds the plugin into a temporary directory, from the test's working directory,
-// its package's directory under go test. It returns the directory even when the build fails, so
-// Main removes it.
 func buildPlugin() (string, error) {
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {
@@ -211,8 +195,8 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
-	if out, err := build.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return dir, fmt.Errorf("build the plugin: %v", err)
 	}
 	return dir, nil
 }
@@ -266,7 +250,6 @@ type Stack struct {
 	plugin  string
 }
 
-// stackName is every Stack's stack.
 const stackName = "test"
 
 // NewStack creates the stack of a project named project, whose programs load the plugin binary
@@ -351,7 +334,7 @@ func (s *Stack) Preview() []Step {
 type Resource struct {
 	URN      string `json:"urn"`
 	Type     string `json:"type"`
-	Provider string `json:"provider"` // <provider URN>::<provider ID>
+	Provider string `json:"provider"`
 }
 
 // Export returns the resources of the stack's deployment.

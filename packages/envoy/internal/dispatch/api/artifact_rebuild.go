@@ -9,32 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// rebuildArtifactInput is the body of POST /api/v1/artifacts/{id}/rebuild and of POST
-// /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2).
 type rebuildArtifactInput struct {
-	Markdown *string `json:"markdown"`
+	Markdown    *string `json:"markdown"`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
 }
 
-// rebuildArtifact discards only a history ygo cannot load and replaces it with one seed update
-// from the latest saved markdown, or supplied markdown. It needs the person scope (its route's OAuthScopes)
-// because a rebuild intentionally deletes durable history, so only a credential acting as its
-// person may ask for one; a document that loads is refused unchanged. The rebuild,
-// the version supplied markdown writes, its artifact.version event and the move of the open
-// approval request to that version commit in one transaction, so no refusal or failure leaves a
-// changed document without them. A closed issue's document is rebuilt with the close's ask states
-// written into its seed (docs.Service.RebuildDocument), so a block whose ask the close withdrew
-// reads resolved once the rebuild commits, not open as the latest version saved it.
-//
-// Three kinds of write may rebuild without a person: an upload of a whole document or an edit whose
-// live state would pass the decode cap (docs.Service.ReplaceText and ApplyOps, rebuildUpload),
-// under any credential that may upload or edit, and the decisions step's own writes (docs'
-// applyDecisionsStep), through the same rebuild. Without it, a document rewritten many times
-// refuses its next version because of the items its earlier versions deleted, whatever its size.
-// That rebuild deletes no word the write keeps, keeps every saved version, block id, anchor and
-// margin record, and is refused in the cases holdRoomForRebuild names, where a room of the document
-// may be open; that function also names the cases it does not cover. It runs with no person asking
-// for it. That rests on an assumption, not on a person's answer: a document that refuses its next
-// version because of its own history is taken as a bug the rebuild fixes.
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -48,9 +27,6 @@ func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	s.rebuildDocument(w, r, actor, input)
 }
 
-// rebuildDocument rebuilds the document the path names for actor, as input asks, once the route
-// has read its body: the work of POST /api/v1/artifacts/{id}/rebuild (rebuildArtifact) and POST
-// /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2). It answers the rebuild's report 200.
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -61,6 +37,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	s.pauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
 		r = s.withDocumentWriter(r)
 	}
@@ -72,7 +49,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
+	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
 		writeError(w, r, apicode.DocumentLive, err.Error())
 		return
@@ -80,6 +57,11 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	if errors.Is(err, docs.ErrDocumentLoads) {
 		writeError(w, r, apicode.DocumentLoads, err.Error())
 		return
+	}
+	if errors.Is(err, docs.ErrDocumentDeleted) {
+		if refusal := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+			err = refusal
+		}
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

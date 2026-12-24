@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A deployment that gates spec alone runs trees gated on one document, and every gate registered
-// before this release is such a tree: nothing wrote a criteria row before the architect could
-// register one (dispatch://INFRA-175, option b'). The upgrade must leave such a tree exactly as
-// gated as it stood, and owe its work nothing.
-//
-// A spec gate open at version 3 is registered on the schema before the release, with a member at
-// work in implementing. After the upgrade the tree's gate is read as the daemon reads it: the
-// steps it is gated on are spec alone (record.TreeSteps), no criteria row exists, and the gate
-// stands open (classify.DesignGatesOpen). The member's told row was seeded at version 3, and the
-// one rule for news (record.OwedNews) owes it nothing, nor the root's architect.
-//
-// The negative control is in the same test: a new version 4 of the spec, applied as the daemon
-// applies one (classify.ApplyDesignGateEvent) and written back through the store, leaves the gate
-// closed. So the open gate read above is the gate's own answer and not a read that cannot see a
-// closed one.
 func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -83,7 +68,6 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 		t.Fatalf("the upgraded tree owes %+v, want nothing: its work stands on the version the record shows it took", news)
 	}
 
-	// The negative control: a new version of the spec closes the gate.
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		closed := classify.ApplyDesignGateEvent(gates[record.DesignStepSpec], classify.DesignGateVersion, 4, record.EventMark{})
 		if err := records.PutGate(ctx, tx, closed); err != nil {

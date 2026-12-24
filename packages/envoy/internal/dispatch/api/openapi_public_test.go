@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// hookCodeNames are the codes only a test hook answers (apicode.HookCodes, which the testhooks
-// build alone declares), by their /api/v2 names. TestTheHookCodeNamesAreTheHookCodes holds the
-// list to that build's.
 var hookCodeNames = []string{
 	"DURATION_INPUT",
 	"FRAME_INPUT",

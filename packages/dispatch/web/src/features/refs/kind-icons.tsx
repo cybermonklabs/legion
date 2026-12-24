@@ -3,20 +3,6 @@ import type { ReactNode } from "react";
 import { useTooltips } from "../../components/tooltips";
 import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
 
-/**
- * The glyph each kind of node wears: the search palette's hit icons, now the one set the
- * reference picker's rows carry too, so a comment is drawn the same wherever a reader meets
- * it. The four block kinds share one glyph, each under its own name: a block is a part of the
- * node above it, and a second glyph for a part of an ask would say it is a different sort of
- * thing.
- *
- * The icon is hidden from assistive technology: the row that wears it says in words what kind
- * of thing it is (the picker's heading over its kind's rows, the search palette's kind label).
- * Its `<title>`, the kind's name, is the tooltip a browser shows over it, so a surface with no
- * tooltips (`useTooltips`) draws no `<title>`. The `svg` writes `aria-hidden` out rather than
- * spreading it, because that is what the accessibility rule reads of an `svg` that may draw no
- * `<title>` (`lint/a11y/noSvgWithoutTitle`).
- */
 export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
   const tooltips = useTooltips();
   return (
@@ -36,7 +22,6 @@ export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
   );
 }
 
-/** The shapes of `kind`'s glyph, drawn inside the icon's `svg`. */
 function kindShapes(kind: RefPickerKind): ReactNode {
   if (kind === "issue") {
     return (

@@ -16,12 +16,12 @@ var _ = declareRoute(routeDecl{
 		"lost_ops. An edit that would leave the document's live state past the items ygo decodes in one " +
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED with the cause and " +
 		"the next step, as POST /api/v1/artifacts/{id}/edits answers it.",
-	Handler:    (*server).editArtifact,
-	Successor:  deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
-	WriteClass: scopeProject,
+	Handler:       (*server).editArtifact,
+	Successor:     deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{},
-		// A project document has no issue state to report (artifacts.go, the withRawAdvice arm).
 		Advice: documentWriteAdvice{},
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: editPreconditionError{}},

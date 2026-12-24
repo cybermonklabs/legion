@@ -3,9 +3,8 @@ package mergebotgithub
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strconv"
-	"time"
+	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -26,6 +25,10 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
+func onlyCIJob(jobs []delivery.FetchedJob) bool {
+	return len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
+}
+
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -35,6 +38,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
+	oneJob := onlyCIJob(jobs)
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
 		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -50,96 +54,79 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 			}
 		}
 		j.FailedInGroupsStep = explains(job)
-		j.FailedInSetupStep = failedInSetup(job)
+		j.FailedInSetupStep = failedInSetup(job, oneJob)
 		out[i] = j
 	}
 	return out, nil
 }
-func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]mergebot.ExecutedTarget, error) {
+
+const mainRunEvent = "workflow_dispatch"
+
+func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	jobs, err := r.listAttemptJobs(ctx, owner, name, run, 1)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, mainRunEvent, sha)
 	if err != nil {
 		return nil, err
 	}
-	artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run, "")
-	if err != nil {
-		return nil, err
-	}
-	byName := map[string]delivery.FetchedArtifact{}
-	for _, a := range artifacts {
-		byName[a.Name] = a
-	}
-	var out []mergebot.ExecutedTarget
-	for _, job := range jobs {
-		if job.CheckRunID == 0 {
-			continue
+	var out []mergebot.GroupRun
+	for _, run := range runs {
+		if run.HeadSHA == sha && run.HeadBranch != nil && *run.HeadBranch == "main" &&
+			run.Event != nil && *run.Event == mainRunEvent {
+			out = append(out, stagingRunOf(run).GroupRun)
 		}
-		a, ok := byName[mergebot.ExecutedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
-		if !ok {
-			continue
-		}
-		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, mergebot.ExecutedTargetsName, FailedTargetsLimit)
-		if err != nil {
-			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
-				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||
-				errors.Is(err, delivery.ErrRunRefused) {
-				// Permanent refusal is missing execution proof, not a reason to
-				// retain this staging forever. Transient reads still retry.
-				continue
-			}
-			return nil, err
-		}
-		// Unusable execution evidence denies pairs; it cannot clear on another read.
-		out = append(out, executedTargetsOf(data)...)
 	}
 	return out, nil
 }
 
-// executedTargetsOf decodes one complete version-1 executed-targets.json, keeping only spawns
-// with a complete key and a stated cache outcome. Any other file is no evidence.
-func executedTargetsOf(data []byte) []mergebot.ExecutedTarget {
-	var payload struct {
-		Version  int  `json:"version"`
-		Complete bool `json:"complete"`
-		Targets  []struct {
-			Label  string `json:"label"`
-			Status string `json:"status"`
-			Spawns []struct {
-				Key      string `json:"key"`
-				CacheHit *bool  `json:"cache_hit"`
-			} `json:"spawns"`
-		} `json:"targets"`
-	}
-	if err := json.Unmarshal(data, &payload); err != nil || payload.Version != 1 || !payload.Complete {
-		return nil
-	}
-	out := make([]mergebot.ExecutedTarget, 0, len(payload.Targets))
-	for _, target := range payload.Targets {
-		t := mergebot.ExecutedTarget{Label: target.Label, Status: target.Status}
-		for _, spawn := range target.Spawns {
-			if spawn.CacheHit == nil || !lowerHex(spawn.Key, 64) {
-				continue
-			}
-			t.Spawns = append(t.Spawns, mergebot.ExecutedSpawn{Key: spawn.Key, CacheHit: *spawn.CacheHit})
-		}
-		out = append(out, t)
-	}
-	return out
-}
-func (r Reads) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {
+func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
-		return time.Time{}, err
+		return mergebot.GroupRun{}, err
 	}
-	fetched, err := delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run, attempt)
+	run, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, name, id)
 	if err != nil {
-		return time.Time{}, err
+		return mergebot.GroupRun{}, err
 	}
-	if fetched.StartedAt.IsZero() {
-		return time.Time{}, errors.New("attempt has no GitHub start")
+	if run.RunID != id || run.HeadSHA != sha || run.Path != ".github/workflows/ci.yaml" ||
+		!strings.EqualFold(run.Repository, repo) || run.RunAttempt == nil || *run.RunAttempt <= 0 {
+		return mergebot.GroupRun{}, fmt.Errorf("run %d does not identify a CI attempt at %s", id, sha)
 	}
-	return fetched.StartedAt, nil
+	state := stagingRunOf(run).GroupRun
+	state.Attempt = *run.RunAttempt
+	return state, nil
+}
+
+func (r Reads) MainRunInputs(ctx context.Context, repo, sha string, run int64) (json.RawMessage, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	const artifact = "event-fields"
+	list, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run, artifact)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) != 1 || list[0].Name != artifact {
+		return nil, fmt.Errorf("run %d has no unique %s artifact", run, artifact)
+	}
+	raw, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, list[0], "event-fields.json", 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	var fields struct {
+		Event  string          `json:"event_name"`
+		SHA    string          `json:"sha"`
+		Ref    string          `json:"ref"`
+		Inputs json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if fields.SHA != sha || fields.Ref != "refs/heads/main" || fields.Event != mainRunEvent {
+		return nil, fmt.Errorf("run %d's event fields do not identify a dispatch of main at %s", run, sha)
+	}
+	return fields.Inputs, nil
 }

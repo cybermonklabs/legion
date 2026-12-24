@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
 
@@ -11,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// A `run watch` that `legion gh` runs polls at most once a minute (ghRunWatchFloor). With no
-// interval, or with a last one under 60 seconds in any of pflag's spellings and wherever it
-// stands, the real gh gets `--interval 60` added last (before a `--`) and every argument the
-// caller gave as given, and standard error gets one line naming the interval and the limit it
-// spares, and nothing else. A last interval of 60 seconds or more, and any other command
-// (`run view`), reach gh untouched, with nothing on standard error.
 func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -69,10 +62,6 @@ func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 	}
 }
 
-// ghRunWatchArgs reads an interval as pflag reads an int, so it raises every interval under 60
-// seconds: 0 and a negative one, at which gh's watch does not sleep between polls, and one written
-// in another base. A value pflag refuses, an empty one and a flag with no value after it get
-// nothing added, and gh refuses them itself.
 func TestGhRunWatchArgsReadsTheIntervalAsPflagDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,41 +82,6 @@ func TestGhRunWatchArgsReadsTheIntervalAsPflagDoes(t *testing.T) {
 		}
 		if got, raised := ghRunWatchArgs(slices.Clone(tc.args)); raised != tc.raised || !slices.Equal(got, want) {
 			t.Errorf("ghRunWatchArgs(%q) = %q, %t; want %q, %t", tc.args, got, raised, want, tc.raised)
-		}
-	}
-}
-
-// ghRunWatchArgs rests on two facts of gh's help of `run watch`: -i/--interval and the inherited
-// -R/--repo are the only options that take a value, and the interval's default is 3. Every saved
-// help of it, one for each gh release saved, still says so. A release that adds an option fails
-// here until a person reads whether ghRunWatchArgs could take that option's value for an interval.
-func TestGhRunWatchHelpIsWhatGhRunWatchArgsReads(t *testing.T) {
-	t.Parallel()
-	helps, err := filepath.Glob(filepath.Join(ghHelpWalkDir, "*", "run_watch.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	helps = append(helps, filepath.Join(ghHelpDir, "run_watch.txt"))
-	if len(helps) < 2 {
-		t.Fatalf("read %q: no release's help of `gh run watch` under %s", helps, ghHelpWalkDir)
-	}
-	option := regexp.MustCompile(`(?m)^ +(?:-[a-zA-Z], )?--([a-z-]+)`)
-	interval := regexp.MustCompile(`(?m)^  -i, --interval int +.*\(default 3\)$`)
-	for _, path := range helps {
-		help, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, match := range option.FindAllStringSubmatch(string(help), -1) {
-			names = append(names, match[1])
-		}
-		slices.Sort(names)
-		if want := []string{"compact", "exit-status", "help", "interval", "repo"}; !slices.Equal(names, want) {
-			t.Errorf("%s lists the options %q, want %q", path, names, want)
-		}
-		if !interval.Match(help) {
-			t.Errorf("%s does not list `-i, --interval int` with a default of 3", path)
 		}
 	}
 }

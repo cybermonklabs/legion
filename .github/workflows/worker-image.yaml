@@ -3,11 +3,9 @@ name: Worker Image
 # (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
 # `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
 # out.
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
 run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
 
 on:
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
     inputs:
       release_sha:
@@ -59,7 +57,6 @@ on:
       digest:
         description: The pushed or kept image's digest (sha256:…)
         value: ${{ jobs.build.outputs.digest }}
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept:
         description: Whether this call kept an existing image instead of building and pushing it
         value: ${{ jobs.build.outputs.kept }}
@@ -87,7 +84,6 @@ on:
         required: false
         default: ""
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:
   contents: read
   packages: write # ghcr.io push
@@ -95,23 +91,19 @@ permissions:
 
 jobs:
   build:
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
       group: ${{ inputs.publish && format('worker-image-{0}', inputs.release_sha || github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       BUILT_SHA: ${{ inputs.release_sha || github.sha }}
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
       digest: ${{ steps.record.outputs.digest }}
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept: ${{ steps.kept.outputs.kept }}
     steps:
       - name: Match the release pin to the run's source
@@ -122,7 +114,6 @@ jobs:
           # This job never pushes with git.
           persist-credentials: false
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-derives-the-image-repository
       - name: Derive the image repository
         # The id is BUILD_PLUMBING_STEPS's key in
         # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
@@ -143,7 +134,6 @@ jobs:
       # that builds its own image FROM this one reads that label as the Legion release it carries.
       # release_version is that version where the label carries it, on a release build, and empty
       # on every other run; the kept step reads it.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Compute tags
         id: meta
         env:
@@ -163,7 +153,6 @@ jobs:
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
       - name: Read the contract entries' merge order
         id: contract_order
         run: |
@@ -181,7 +170,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
           cleanup: false
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
@@ -200,7 +188,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Keep the image the commit's tag already names
         id: kept
         if: inputs.publish
@@ -212,11 +199,9 @@ jobs:
 
       - name: Build and push
         id: build
-        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
         if: steps.kept.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
         with:
@@ -226,7 +211,6 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: ${{ inputs.publish }}
-          # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -266,7 +250,6 @@ jobs:
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
     if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}

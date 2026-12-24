@@ -1,34 +1,28 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":contract.bzl", "wrapper_contract_tests")
 
-# One public label must activate tools, run its Go binary and check, and bound all of it with
-# the deadline. The parts also exercise inherited user env without inheriting the parent's tools.
 wrapper_contract_tests()
-
-go_srcs(
-    name = "service_test_sources",
-    testonly = True,
-    deps = [":service_pipeline_test"],
-)
 
 harness_test(
     name = "service_deadline_test",
-    size = "medium",
+    size = "small",
     src = "service.test.sh",
     args = [
         "timed",
         "forwarded",
     ],
-    deadline = 65,
+    deadline = 45,
     env = {"SERVICE_TEST_USER_ENV": "kept"},
     services = ["postgres"],
 )
 
 harness_test(
     name = "no_exit_service_test",
-    size = "medium",
+    size = "small",
     src = "service.test.sh",
     args = [
         "untimed",
@@ -41,4 +35,48 @@ harness_test(
 sh_binary(
     name = "check",
     srcs = ["check.sh"],
+)
+
+# Stock Go emits frames for examples, seed-corpus fuzzing, skips and parallel tests.
+# The test and its report check do not sleep.
+go_test(
+    name = "case_cap_stream_test",
+    size = "small",
+    srcs = [
+        "case_cap_clock_test.go",
+        "case_cap_test.go",
+    ],
+    args = ["-test.v=false"],
+    check = ":case_cap_check",
+    deps = ["//packages/envoy/testwait"],
+)
+
+sh_binary(
+    name = "case_cap_check",
+    srcs = ["case-cap-check.sh"],
+)
+
+go_tagged_inner(
+    name = "case_cap_clock_test_inner",
+    of = "case_cap_stream_test",
+    tag = "casecap_clock",
+)
+
+# Two concurrent runs, with different fixture caps, of a real Go binary whose TestMain runs its
+# suite twice; the case takes 1.2 s in the second run only.
+sh_test(
+    name = "case_cap_clock_test",
+    size = "small",
+    srcs = ["case-cap-clock.test.sh"],
+    args = [
+        "$(rlocationpath :case_cap_clock_test_inner)",
+        "$(rlocationpath //bazel/casecap:check)",
+    ],
+    data = [
+        ":case_cap_clock_test_inner",
+        ":test_files",
+        "//:bazel_pins",
+        "//bazel/casecap:check",
+        "//bazel/go:wrapper.sh",
+    ],
 )

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch issue label picker downloads the project's label names instead of its issue list.
+time: 2026-12-23T18:31:27Z
+custom:
+  Issue: INFRA-6727

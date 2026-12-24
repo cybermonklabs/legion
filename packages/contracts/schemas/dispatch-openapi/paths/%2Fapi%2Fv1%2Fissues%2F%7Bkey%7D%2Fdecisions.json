@@ -12,6 +12,16 @@
         }
       },
       {
+        "name": "view",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "spec-marks"
+          ],
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",

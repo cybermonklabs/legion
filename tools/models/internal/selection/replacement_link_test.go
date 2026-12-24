@@ -55,9 +55,6 @@ func TestReplacementLinkRetargetSelectsModel(t *testing.T) {
 	}
 }
 
-// "sub/../lib" goes up from sub. A change that makes sub a directory in place
-// of sub -> deep/dir makes Go read lib in place of deep/lib, so it selects the
-// model although nothing under lib changed.
 func TestMiddleLinkBecomingDirectorySelectsModel(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{
@@ -96,9 +93,6 @@ func TestMiddleLinkBecomingDirectorySelectsModel(t *testing.T) {
 	}
 }
 
-// A module under a linked directory, pk -> real, is refused by the walk
-// (manifest validation refuses it first), so selection cannot read its
-// workspace and selects the model on any change it cannot place, saying why.
 func TestLinkedModuleSelectsWithTheRefusal(t *testing.T) {
 	root := t.TempDir()
 	for name, text := range map[string]string{

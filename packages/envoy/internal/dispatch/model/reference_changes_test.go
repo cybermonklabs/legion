@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// A typed payload spells the reference keys in its struct tags and a map payload spells them in
-// NameReferenceChanges. They are the same three keys on the wire, so a reader cannot be right for
-// one producer and wrong for another; a truncated write sets the flag an older reader reads beside
-// the kinds it cut.
 func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	changes := ReferenceChanges{
 		Targets:        []ChangedReference{{Kind: "issue", ID: "CORE-1"}},
@@ -41,8 +37,6 @@ func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	}
 }
 
-// The ask backlink count is one wire key three producers spell: the Ask struct tag, the issue
-// detail's ask rows and the map-shaped ask.* payloads an event read stamps it onto.
 func TestAskCarriesTheBacklinkCountKey(t *testing.T) {
 	count := 3
 	encoded, err := json.Marshal(Ask{ID: "ask-1", ReferencedByCount: &count})

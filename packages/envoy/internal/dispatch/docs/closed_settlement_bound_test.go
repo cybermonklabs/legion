@@ -1,7 +1,10 @@
 package docs
 
-// settlementUnderway is whether a settlement of room is armed or running on service, or its room
-// has failed and its eviction has not handed the room's record over yet (evictFailed).
+const (
+	owedBeforeThePass      = "Owed before the pass."
+	versionedBeforeThePass = "Versioned before the document was edited.\n"
+)
+
 func settlementUnderway(service *Service, room string) bool {
 	state := service.lockExistingState(room)
 	if state == nil {

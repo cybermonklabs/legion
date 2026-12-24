@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The links of each issue to pull requests (PullRequestLink) are the table pull_request_links
-// (migration 20261204192929), keyed by the pull request's repository and number, with a unique
-// index on the lowered repository and the number that each write and read of one link keys on, as
-// the reads of pull_requests do (a link names a repository as its URL spells it, or as its issue's
-// record does where the URL names the issue's own repository by the other name of a configured
-// rename: PullRequestLink.Repo), and an index on the issue that the reads and the replacement of an
-// issue's links key on.
-
-// ReplacePullRequestLinks deletes each link of issue that links does not name, and writes each of
-// links that the record does not hold for issue, taken, untold and unread, in one statement. A link
-// that stays keeps its row as it stands, its refusal, its told mark, its mark of a clear's read and
-// its spelling. A link another issue holds moves to issue, taken, untold and unread. A link that
-// names no repository or no pull request is refused before anything is written. It keeps the mark
-// of a record write where a link was deleted or written (RecordsWritten).
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
 	type named struct {
@@ -66,7 +52,6 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 	return nil
 }
 
-// pullRequestLinkColumns are the columns of a pull_request_links row, in PullRequestLink's order.
 const pullRequestLinkColumns = "issue, repo, number, refused, told_at, cleared_read"
 
 func (s *Postgres) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestLink, error) {
@@ -103,9 +88,6 @@ type LinkedPullRequestRow struct {
 	HeadUpdatedAt          time.Time
 }
 
-// LinkedPullRequestRows reads the recorded PRs of accepted links in one statement. Prefer the
-// link's named repository before its configured partner, even when that row is closed or belongs
-// to another issue: the workflow judges whether the selected row holds the close.
 func LinkedPullRequestRows(ctx context.Context, tx pgx.Tx, issues []string, renames ghrepo.Renames) ([]LinkedPullRequestRow, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -150,7 +132,6 @@ func (s *Postgres) PullRequestLinkOf(ctx context.Context, tx pgx.Tx, repo string
 	return &links[0], nil
 }
 
-// readPullRequestLinks is each link query selects, naming the read in any failure as describe.
 func readPullRequestLinks(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]PullRequestLink, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {

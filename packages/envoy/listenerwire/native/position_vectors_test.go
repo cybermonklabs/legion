@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The session-position vectors, packages/contracts/fixtures/envoy-native/position.json, which
-// src/envoy-native-records.test.ts runs too.
-
 package native_test
 
 import (
@@ -36,12 +33,6 @@ func nativePositionFields(p native.NativePosition) map[string]any {
 	return m
 }
 
-// Each legacy and native position decodes to its record, every field, outcome, repeats,
-// accounted_seq and accounted_at included, a registration-time position naming no source, a
-// later registration's naming the source its context handled and two accounted positions among
-// them, and encodes back to its exact bytes under its key; and every refused value, a client
-// resume hint, a role receipt's sequence, each half of the no-source pair alone and a body that is
-// not UTF-8 among them, is refused, for its reason where it names one.
 func TestPositionVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -102,12 +93,6 @@ func TestPositionVectors(t *testing.T) {
 	}
 }
 
-// A native context's key is n.<pkey>, the length-prefixed digest of envoy-position-key-v1, the
-// session id and the context id: each committed key, its subject of 94 bytes and its direct get of
-// 140 bytes come out of NativePositionKey, NativePositionKeySubject and
-// NativePositionDirectGetSubject at a one-byte, a 254-byte and a bound-length session id, two
-// contexts of one session apart. A session id a byte past the native bound is refused by each, and
-// the legacy key, <sid>.legacy, keeps its form and refuses a 254-byte session id.
 func TestNativePositionKeyVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -183,14 +168,6 @@ func TestNativePositionKeyVectors(t *testing.T) {
 	}
 }
 
-// RegistrationStream builds each committed registration_stream from its identity, the SHA-256 of
-// the identity's bytes in lowercase hexadecimal with no domain tag and no length prefix, at a
-// one-byte and a StreamIDMaxBytes identity and one holding '.', '_' and '-', and refuses each
-// identity ValidStreamID refuses, one a byte past StreamIDMaxBytes among them. Each native position
-// decodes the registration_stream its record names, one RegistrationStream builds, 64 lowercase
-// hexadecimal characters apart from its source_stream_id, a registration-time position and a later
-// registration's among them, and encodes it back in its place after registration_seq; a position
-// with no registration_stream, with one in upper case or with one of 63 characters is refused.
 func TestPositionRegistrationStreamVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -271,13 +248,6 @@ func TestPositionRegistrationStreamVectors(t *testing.T) {
 	}
 }
 
-// The predecessor-progress key is p.<pred>, the length-prefixed digest of envoy-pred-progress-v1,
-// the successor's session id and context id and the predecessor's session id: each committed key
-// and its 94-byte subject come out of PredecessorProgressKey and PredecessorProgressKeySubject for
-// every pair of a one-byte, a 254-byte and a bound-length successor and predecessor. Two contexts
-// of one successor, a pair and the same pair swapped, and two triples whose plain concatenations
-// are equal each get two keys, and a successor or a predecessor a byte past the native bound is
-// refused.
 func TestPredecessorProgressKeyVectors(t *testing.T) {
 	t.Parallel()
 	type triple struct {

@@ -1,6 +1,3 @@
-// Real credential, packaged CLI and browser half of TestIssueCreateClientsLive.
-// Input and credentials stay private. Stdout contains only checked, structured evidence.
-
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,15 +13,15 @@ import {
 import type { BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
 
 const configSchema = z.object({
-  root: z.string(),
   private: z.string(),
   proxy: z.string(),
   broker: z.string(),
   person: z.string(),
   cookie: z.string(),
   apiToken: z.string(),
-  cliRoot: z.string(),
+  cli: z.string(),
   oldCLI: z.string(),
+  playwrightFrom: z.string(),
   chromium: z.string(),
   browserTmp: z.string(),
   evidence: z.string(),
@@ -89,7 +86,6 @@ const object = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-// A token or key shape, or any secret this run has kept, anywhere in text.
 function leaks(text: string): boolean {
   if (secretShape.test(text)) return true;
   for (const secret of secrets) {
@@ -115,8 +111,6 @@ function need(ok: unknown, assertion: string): asserts ok {
     throw new Error("private prerequisite failed");
   }
 }
-// Screen the full error before dropping launch commands, URL queries or text past the display bound.
-// Otherwise a truncated credential could escape record()'s full-value check.
 function failure(error: unknown): string {
   const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   if (leaks(text)) return "<credential-bearing error withheld>";
@@ -138,7 +132,6 @@ async function section(name: string, run: () => Promise<void>): Promise<void> {
 async function privateJSON(name: string, value: unknown): Promise<void> {
   await writeFile(join(input.private, name), JSON.stringify(value), { mode: 0o600 });
 }
-// The inventory file already holds every secret kept before, so only a new one rewrites it.
 async function keep(...values: (string | undefined)[]): Promise<void> {
   const known = secrets.size;
   for (const value of values) {
@@ -151,7 +144,6 @@ async function keep(...values: (string | undefined)[]): Promise<void> {
   }
   if (secrets.size !== known) await privateJSON("secrets.json", [...secrets]);
 }
-// Capture first, before schema validation or an assertion, including a mutant's unexpected mint.
 async function capture(value: unknown): Promise<void> {
   if (Array.isArray(value)) {
     for (const each of value) await capture(each);
@@ -186,9 +178,7 @@ async function request(
   let data: unknown = {};
   try {
     data = text === "" ? {} : JSON.parse(text);
-  } catch {
-    /* A non-JSON refusal is recorded by status, never by its body. */
-  }
+  } catch {}
   await capture(data);
   return {
     status: response.status,
@@ -330,7 +320,6 @@ async function create(
   let created: z.infer<typeof issueSchema> | undefined;
   const [addedIssue] = added;
   if (added.length === 1 && addedIssue) {
-    // The list and the real single-issue read must name the same issue and recorded actor.
     const read = await person("GET", `/api/v1/issues/${addedIssue.key}`);
     const parsed = issueSchema.safeParse(read.data);
     created = parsed.success ? parsed.data : undefined;
@@ -406,9 +395,7 @@ async function runCLI(
   approve?: (code: string) => Promise<void>,
   released = false
 ) {
-  const command = released
-    ? [input.oldCLI, ...args]
-    : [process.execPath, join(input.cliRoot, "packages/envoy-client/bin/dispatch.ts"), ...args];
+  const command = released ? [input.oldCLI, ...args] : [process.execPath, input.cli, ...args];
   const child = Bun.spawn(command, {
     cwd: input.private,
     env: environment,
@@ -579,8 +566,6 @@ async function oldCLI() {
 async function screenshot(name: string, target: Locator): Promise<void> {
   const activePage = page;
   need(activePage, "browser-cookie-context-for-screenshot");
-  // Capture controls only, never a token row's prefix, the one-time token panel or a typed code.
-  // No trace, HAR, video, console stream, storage dump or failure-page capture is enabled.
   const image = await target.screenshot({
     animations: "disabled",
     mask: [
@@ -598,7 +583,7 @@ async function screenshot(name: string, target: Locator): Promise<void> {
   });
 }
 async function signIn() {
-  const require = createRequire(new URL("../../packages/dispatch/package.json", import.meta.url));
+  const require = createRequire(input.playwrightFrom);
   const { chromium }: { chromium: BrowserType } = require("@playwright/test");
   browser = await chromium.launch({
     executablePath: input.chromium,
@@ -857,7 +842,6 @@ async function settings() {
     exact: true,
   });
   const personName = "Act as you (Settings preservation)";
-  // The Scopes group holds the boxes alone: the dialog's token prefix line stays out of the image.
   const scopeGroup = dialog.getByRole("group", { name: "Scopes", exact: true });
   await editButton.click();
   await dialog
@@ -873,8 +857,6 @@ async function settings() {
     [true, ["person", "issue-create"], "tick-person"],
     [false, ["issue-create"], "untick-person"],
   ] as const) {
-    // The boxes hold a draft of the whole set: a person's real click changes the draft only, and
-    // Save sends it.
     await dialog.getByRole("checkbox", { name: personName, exact: true, checked: !ticked }).click();
     await dialog
       .getByRole("checkbox", { name: personName, exact: true, checked: ticked })
@@ -890,8 +872,6 @@ async function settings() {
     await capture(data);
     const sent = z.object({ scopes: z.array(z.string()) }).parse(answered.request().postDataJSON());
     const parsed = tokenSchema.safeParse(data);
-    // A saved change closes the dialog. Reopened, its boxes start from the token the list read
-    // back from the answer, so the reads below see the saved set rather than the draft.
     await dialog.waitFor({ state: "hidden" });
     await editButton.click();
     await dialog

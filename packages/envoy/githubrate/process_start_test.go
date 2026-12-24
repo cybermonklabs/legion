@@ -10,15 +10,8 @@ import (
 	"time"
 )
 
-// processStartChild names the environment variable under which this test's binary, run again by
-// TestEachProcessNamesItsStart, is one of its two processes: it writes two reading lines and a
-// conflict line to its standard output and does nothing else.
 const processStartChild = "GITHUBRATE_PROCESS_START_CHILD"
 
-// Two processes with one host name write their lines with different process_started_at values,
-// each inside that process's own life, and every line of one process, a conflict line too, names
-// the same start. So a reader splits one host name's own counts into runs by (process,
-// process_started_at), and never reads a restarted process as the one before it.
 func TestEachProcessNamesItsStart(t *testing.T) {
 	if os.Getenv(processStartChild) == "1" {
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -41,7 +34,7 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 		var named []string
 		for _, line := range strings.Split(string(out), "\n") {
 			if !strings.HasPrefix(line, "{") {
-				continue // the test binary's own PASS line
+				continue
 			}
 			var record map[string]any
 			if err := json.Unmarshal([]byte(line), &record); err != nil {

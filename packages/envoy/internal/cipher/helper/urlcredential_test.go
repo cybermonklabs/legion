@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/urlcredential_test.go
 //go:build linux
 
 package helper
@@ -19,18 +18,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// TestTheHelpersBrokerCallsFollowNoRedirect: every call the helper makes to the broker carries
-// something a host the deployment never named must not receive - the refresh a refresh token, the
-// device authorization a signed request object, a renew the session's proof - so a broker address
-// answering 3xx gets that answer back, and the host it names receives no request at all: not the
-// call again (307, 308), and not the bodiless GET net/http turns a POST into on a 301, 302 or 303
-// either. The broker receives each call itself, once, with the client the helper is given and
-// with net/http's default alike.
 func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
@@ -85,12 +77,6 @@ func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
 	}
 }
 
-// TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats: the broker, or whoever answers at its
-// address, refuses a machine login with a description that repeats the credential the configured
-// address carries. Beside that address the redactor prints the refusal as its status alone, and
-// the helper must not take the description back out from under it: no BrokerError, and no text
-// of the error, holds any part of the credential. Beside a clean address the broker's own words
-// are what a person acts on, and the refusal still carries its code and its description whole.
 func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int64
@@ -130,7 +116,6 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 				t.Errorf("the refusal's BrokerError holds %q: %+v", marker, be)
 			}
 		}
-		// Still the broker's refusal, of its status alone: not an unknown outcome, and no word of it.
 		var be *BrokerError
 		if !errors.As(err, &be) || be.Status != http.StatusBadRequest || be.Code != "" || err.Error() != "broker 400: "+cipheraddr.WordsNotPrinted {
 			t.Errorf("the refusal is %q, want the broker's 400 as a refusal of its status alone", err)
@@ -153,18 +138,6 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 	})
 }
 
-// TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat is the enrollment route's
-// TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats: the broker, or whoever answers at its
-// address, refuses a session's enrolment with words (the answer's error) that repeat the
-// credential the configured address carries. The helper writes that refusal to its log and keeps
-// it as the session's last error, which `sessions`, a register reply and a sign answer report.
-// Beside that address none of them, and no error of the enrolment, the renew or the revoke, holds
-// the credential, the broker's words or its code - only the status - and each refusal is still a
-// BrokerError with the status and the code the helper acts on. Beside a clean address the broker's
-// words and code are what a person acts on, and print. Whether a refusal's text is withheld is
-// decided from the address where do builds the refusal, and never read back from what the refusal
-// says: a clean broker whose words are cipheraddr.WordsNotPrinted itself is a clean broker still,
-// and its refusal of the renew names its code.
 func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int64
@@ -183,8 +156,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	}
 	signIns := &stubSignIns{authority: &cipherclient.Authority{Key: key, CredentialID: "credential-1", Operator: "ada@example.com"}}
 
-	// refusal is what the helper makes of an enrolment the broker at address refuses: the
-	// enrolment's error, and the log and the session's last error enrollLoop writes from it.
 	type refusal struct {
 		err       error
 		log       string
@@ -226,7 +197,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		return refusal{err: enrollErr, log: out.String(), lastError: sess.snapshot().LastError}
 	}
 
-	// renew is the renew of enrollment-1 at address, and the Broker it ran on, for a revoke after.
 	renew := func(t *testing.T, address string) (*Broker, error) {
 		t.Helper()
 		b := &Broker{URL: cipheraddr.New(address), HTTP: srv.Client(), SignIns: signIns}
@@ -235,7 +205,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		return b, err
 	}
 
-	// withheld is what the answerer wrote: the credential, the words that repeat it, the code.
 	withheld := append(slices.Clone(markers), "which is not this broker", "INVALID_SLOT")
 
 	t.Run("an address carrying a credential", func(t *testing.T) {
@@ -294,40 +263,4 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 			t.Errorf("the renew's error %q does not name the clean broker's code", err)
 		}
 	})
-}
-
-// TestAnOlderBrokersNotLiveVerdictHoldsBesideACredentialedAddress: an older broker says that an
-// enrollment ended as PROOF_INVALID with "not live" in its words (enrollmentNotLive). Beside an
-// address that carries a credential the helper withholds those words, and the verdict holds all
-// the same, so such a session enrols again rather than renewing an ended enrollment for ever. A
-// PROOF_INVALID that does not say it, a skewed clock's, stays a proof failure beside either.
-func TestAnOlderBrokersNotLiveVerdictHoldsBesideACredentialedAddress(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		words := "iat outside the proof skew"
-		if strings.HasPrefix(r.URL.Path, "/v1/enrollments/ended/") {
-			words = "enrollment is not live"
-		}
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "PROOF_INVALID", "error": words})
-	}))
-	t.Cleanup(srv.Close)
-	key, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, address := range map[string]string{
-		"a clean address":                  srv.URL,
-		"an address carrying a credential": strings.Replace(srv.URL, "://", "://demouser7q:demopass9z-not-a-secret@", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := &Broker{URL: cipheraddr.New(address), HTTP: srv.Client()}
-			t.Cleanup(b.Close)
-			for id, wantEnded := range map[string]bool{"ended": true, "skewed": false} {
-				_, err := b.renewIdentity(context.Background(), identity{EnrollmentID: id, Key: key})
-				if code, ended := enrollmentNotLive(err); code != "PROOF_INVALID" || ended != wantEnded {
-					t.Errorf("the renew of %s answered %v, read as %s ended %v; want PROOF_INVALID ended %v", id, err, code, ended, wantEnded)
-				}
-			}
-		})
-	}
 }

@@ -360,7 +360,7 @@ fi
             put(action_dir / name, tool, True)
         put(action_dir / 'test-docker.sh', '#!/bin/sh\necho LEGION_TEST_DOCKER_HOST=unix:///socket\necho LEGION_TEST_NET_CGROUP=/group/tests\n[ "$STANDIN_SOURCE" != docker ] || printf "BASH_ENV=%s\\n" "$STANDIN_PLANT"\n', True)
     put(scripts / 'ci-fault-proxy.py', 'import os,sys\nfrom pathlib import Path\nPath(sys.argv[sys.argv.index("--port-file")+1]).write_text("1234\\nBASH_ENV="+os.environ["STANDIN_PLANT"]+"\\n")\n')
-    put(directory / 'selection.json', '{"legs":{"test-x86_64":{"1":{"playwright":false,"dispatch_host":true,"docs_chromium":false}}}}')
+    put(directory / 'selection.json', '{"legs":{"test-x86_64":{"1":{"playwright":false,"dispatch_host":true}}}}')
     return repo, env, injected
 
 

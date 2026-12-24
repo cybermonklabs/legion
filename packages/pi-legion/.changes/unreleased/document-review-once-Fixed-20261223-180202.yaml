@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Review agents check open findings and what a revision can affect. `legion-plan-review`
+  runs the document lens once and retains approvals whose basis has not changed.
+  After three rounds the plan lists what to check in the code.
+time: 2026-12-23T18:02:02Z
+custom:
+    Issue: VLX-5003

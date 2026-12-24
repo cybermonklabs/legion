@@ -3,22 +3,16 @@ package docs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// offsetBlocks maps a render's offsets to the blocks the index takes, and the attributes have to
-// come with them: the block index is where a filter over a typed block's attribute reads, so a
-// block that arrives there with none is a block that declares none, which is a different fact.
-// Dropping them silently is the shape of this defect - the render carries the attributes, the API
-// response path keeps them, and only the path into document_blocks lost them, so nothing fails
-// and a later attribute filter answers nothing.
 func TestOffsetBlocksCarriesTheAttributesTheRenderFound(t *testing.T) {
 	t.Parallel()
 	offsets := []pmdoc.BlockOffset{
 		{
 			ID: "c1", Type: "check", From: 0, To: 10,
-			Attributes: []model.BlockAttributeValue{
+			Attributes: []blockwire.BlockAttributeValue{
 				{Name: "serves", Value: "r1", Kind: "block[]"},
 				{Name: "surface", Value: "cli", Kind: "enum"},
 			},

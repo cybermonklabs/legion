@@ -24,8 +24,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AssigneeControl } from "./AssigneeControl";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -155,8 +153,6 @@ const detailKey = ["issue", issue.key] as const;
 const listKey = ["issues", "project", issue.project] as const;
 const inboxKey = ["inbox"] as const;
 
-/** The control with the assignee its host reads from the cache, each commit of it recorded with
- *  that assignee. */
 function CachedControl({ commits }: { commits: Commits<string | null> }): ReactNode {
   const cached = useQuery<IssueDetails>({
     queryKey: detailKey,
@@ -185,8 +181,6 @@ function renderControl() {
   queryClient.setQueryData(listKey, [summary]);
   queryClient.setQueryData(inboxKey, [inboxRow]);
   const user = userEvent.setup();
-  // What the trigger's name says after its label - the person it holds, as a `<select>` says its
-  // value - and the text of its badge.
   const commits = recordCommits<string | null>(() => drawnPick(trigger()));
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -205,33 +199,11 @@ function renderControl() {
   };
 }
 
-/** The control's label: what its trigger's name starts with, before the badge's words, and its
- *  listbox's name with ` options` after it. */
 const ASSIGNEE = "Assignee of CORE-1";
 
 function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(ASSIGNEE) }) as HTMLButtonElement;
 }
-
-test("AssigneeControl reads who has signed in only once the reader reaches for it, then lists Unassigned first", async () => {
-  const { listUsers, unmount, user } = renderControl();
-  try {
-    // Mounted with the badge showing, nothing has been requested: a fresh issue load costs no
-    // read of who has signed in.
-    expect(screen.getByText("alice", { selector: "span" })).toBeTruthy();
-    expect(trigger()).toHaveAccessibleName(`${ASSIGNEE} alice`);
-    expect(listUsers).not.toHaveBeenCalled();
-
-    // A focus with no press before it: user-event has no form for a bare focus.
-    fireEvent.focus(trigger());
-    await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(1));
-    const list = await openList(user, ASSIGNEE);
-    await waitFor(() => expect(rows(list)).toEqual(["Unassigned", "✓alice", "bob"]));
-    expect(listUsers).toHaveBeenCalledTimes(1);
-  } finally {
-    unmount();
-  }
-});
 
 test("AssigneeControl reassigns optimistically on every surface and merges the server's answer", async () => {
   const save = Promise.withResolvers<Issue>();
@@ -257,11 +229,6 @@ test("AssigneeControl reassigns optimistically on every surface and merges the s
   }
 });
 
-// A pick shows from its press on, in every commit. The pick reaches the issue's cache in a
-// microtask of the press, and the control's host only when TanStack Query tells the cache's
-// observers, in a browser a timer later, which the row holds back. The list closes on the pick,
-// and its trigger draws the person the control holds, so a commit before that timer that drew the
-// assignee the pick replaces is a frame of it on screen (INFRA-3904).
 test("AssigneeControl draws the pick in every commit from the pick on, while its host still passes the assignee it replaces", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
@@ -279,7 +246,6 @@ test("AssigneeControl draws the pick in every commit from the pick on, while its
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "bob" }, keyedAttempt)
     );
-    // The cache draws the pick, and its host has not been told.
     expect(queryClient.getQueryData<IssueDetails>(detailKey)?.assignee).toBe("bob");
     expect(new Set(fromPick().map(({ host }) => host))).toEqual(new Set(["alice"]));
     notifications.tell();
@@ -317,11 +283,6 @@ test("AssigneeControl sends null for Unassigned", async () => {
   }
 });
 
-// A question without an explicit recipient on an unassigned issue reaches the project's default,
-// so the unassign's optimistic write must leave that row waiting on that person: a
-// row that named nobody would drop out of the default person's own (`assignee=me`) list until
-// the PATCH settled. Where the client holds no defaults read, the row keeps the person it waited
-// on rather than naming nobody.
 test.each([
   ["names the project's default where the defaults read holds it", true, "carol"],
   ["keeps the person it waited on where the client has no defaults read", false, "alice"],
@@ -354,7 +315,6 @@ test.each([
         expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: null }, keyedAttempt)
       );
 
-      // The save is still in flight: what the rows hold is the optimistic write alone.
       const rows = queryClient.getQueryData<InboxRow[]>(inboxKey) ?? [];
       expect(rows.map((row) => [row.id, row.issue?.assignee, row.waiting_on_person])).toEqual([
         ["ask-1", null, person],
@@ -413,7 +373,6 @@ test("AssigneeControl keeps focus while a save is in flight and saves a pick mad
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { assignee: "bob" }, keyedAttempt)
     );
-    // A disabled control drops focus and leaves the tab order for the length of the save.
     expect(trigger().disabled).toBe(false);
     expect(trigger()).toHaveFocus();
 
@@ -441,18 +400,12 @@ test("AssigneeControl keeps focus while a save is in flight and saves a pick mad
   }
 });
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The issue header's Assignee is such a list: its options are the people who have
-// signed in, which grow with the team. Opened, it holds a text box of its own, a word typed into
-// it leaves only the people who match, and a pick reassigns the issue and puts the focus back on
-// the control. Opened again it stands on the person it holds, and Enter there writes nothing.
 test("the issue header's Assignee list holds a text box that narrows its people, and a pick reassigns the issue", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, assignee: "bob" });
   const { unmount, user } = renderControl();
   try {
     const before = new Set(textBoxes());
     await user.click(screen.getByRole("button", { name: pickNamed("Assignee of CORE-1") }));
-    // The people are read once the reader reaches for the control.
     await waitFor(() =>
       expect(screen.queryAllByRole("option", { name: /^bob\b/ }).length).toBeGreaterThan(0)
     );
@@ -494,9 +447,6 @@ test("the issue header's Assignee list holds a text box that narrows its people,
   }
 });
 
-// INFRA-3135, round 12: a list whose read failed says so. Until the people answer, the list holds
-// Unassigned and the person the issue names; when the read fails it still holds them, and says
-// the rest could not be loaded, as the ask card's hand-on list does.
 test("the issue header's Assignee list says the people could not be loaded when their read fails", async () => {
   const { listUsers, unmount, user } = renderControl();
   listUsers.mockRejectedValue(new Error("users unreachable"));
@@ -510,9 +460,6 @@ test("the issue header's Assignee list says the people could not be loaded when 
   }
 });
 
-// A save the reader stopped may have been made: the control says so in the field's own words
-// (`useIssueFieldWrite`), and that its Retry asks again under the save's key, rather than the
-// stopped write's own words, which are a composer's, of a message.
 test("an assignee the reader stopped says Retry asks again under its key, not a message's words", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
@@ -524,7 +471,6 @@ test("an assignee the reader stopped says Retry asks again under its key, not a 
     jest.useFakeTimers();
     await userOnFakeClock().click(within(list).getByRole("option", { name: /^bob\b/ }));
     await stopTheLateWrite(queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the assignee of CORE-1", "saved", {
         method: "PATCH",

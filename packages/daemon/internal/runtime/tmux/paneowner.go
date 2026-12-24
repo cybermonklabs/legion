@@ -16,47 +16,16 @@ import (
 
 var _ runtime.PaneUserHelloChecker = (*Runtime)(nil)
 
-// Under runtime.tmux.pane_user, a pane an earlier daemon of the same release left can still run
-// its agent as the daemon's own Unix user: the deployment ran with no pane user, its claims
-// registered the current contract, and the operator then set the key and restarted. Neither the
-// plugin refresh (the contract matches) nor the PID, start-tick and harness gate (verifyPane)
-// tells such a pane from one the switch started, so the orphan reconciliation reads the Unix user
-// each retained pane's worker shim runs as, before it adopts the pane (reconcilePaneUsers). A pane
-// whose shim runs as another user is stopped through the one verified stop path, and once its
-// recorded process has ended the next sweep reports it Gone and Displaced, which relaunches the
-// claim under the pane user on its recorded session and charges it nothing. Until a pane is
-// confirmed or replaced, the daemon holds its shim's hello (CheckPaneUserHello) and its probe is
-// Uncertain, never Alive (paneUserUnconfirmed).
-
-// paneReplacement is one retained pane reconcilePaneUsers stopped because its shim ran as another
-// Unix user than the pane user: the locator the store records, what the observation says, and
-// whether the recorded process has been seen ended. Only an ended replacement is reported, so no
-// Gone and Displaced is ever sent while the old agent still runs. Guarded by trackedMu.
 type paneReplacement struct {
 	locator runtime.Locator
 	detail  string
 	ended   bool
 }
 
-// paneUserTrusted is whether p's process is one this runtime launched through the pane user's
-// switch (an entry with its issue) or one a reconciliation read to run its worker shim as the pane
-// user.
 func (p *trackedProcess) paneUserTrusted() bool {
 	return p.issue != "" || p.paneUserConfirmed
 }
 
-// CheckPaneUserHello is runtime.PaneUserHelloChecker: nil where the deployment names no pane user,
-// or where the claim's watched process is one this runtime launched through the pane user's
-// switch or one a reconciliation read to run its worker shim as the pane user; otherwise the
-// reason the hello waits. That covers a retained pane whose user is not read yet, one read to run
-// as another user and waiting for its replacement, and a boot whose reconciliation failed before
-// it read any pane. The daemon answers the hello with the error, which the worker stream answers
-// by closing the connection unacked, so a shim redials rather than exits, and the worker stream
-// accepts no connection from a pane this runtime has not confirmed. The hold covers the worker
-// stream alone, not the daemon's HTTP routes: an agent registered before the restart keeps its
-// credentials (its registration secret and its boot token), and those routes, which read no
-// pane's user, still accept them. A launch's own hello can come before the launch has recorded
-// its process (track); it redials, and the next attempt passes.
 func (r *Runtime) CheckPaneUserHello(token claim.Token) error {
 	if r.pane == nil {
 		return nil
@@ -71,13 +40,6 @@ func (r *Runtime) CheckPaneUserHello(token claim.Token) error {
 	return fmt.Errorf("the claim %s runs no process this daemon has confirmed runs as runtime.tmux.pane_user %s: its retained pane waits for a reconciliation to read its user, or to replace it", token, r.pane.Account().Name)
 }
 
-// paneUserUnconfirmed is whether, under a pane user, loc's process is neither one this runtime
-// launched through the pane user's switch (a tracked entry with its issue) nor one a
-// reconciliation read to run its worker shim as the pane user: a retained pane whose user a
-// reconciliation could not read, whose stop failed, or that no reconciliation has read yet. Probe
-// reports such a pane Uncertain while it verifies, so a pane whose agent may still run as the
-// daemon's own user is never told healthy while the reconciliation every orphan sweep runs reads
-// it again. Without a pane user nothing is unconfirmed.
 func (r *Runtime) paneUserUnconfirmed(loc runtime.Locator) bool {
 	if r.pane == nil {
 		return false
@@ -88,37 +50,12 @@ func (r *Runtime) paneUserUnconfirmed(loc runtime.Locator) bool {
 	return entry == nil || entry.locator.Claim != loc.Claim || !entry.paneUserTrusted()
 }
 
-// retainedPane is a located known claim ReconcileOrphans read: its locator, and the pane and
-// incarnation paneOf read from that locator.
 type retainedPane struct {
 	locator runtime.Locator
 	pane    string
 	inc     incarnation
 }
 
-// reconcilePaneUsers reads, for each located claim ReconcileOrphans was told of, which Unix user
-// its pane's worker shim runs as, and answers the locators to adopt. It runs under launchMu, after
-// every known entry has passed Validate and paneOf, whose pane and incarnation each retainedPane
-// carries, and only under a pane user.
-//
-//   - A process this runtime launched (a tracked entry with its issue), or one an earlier pass
-//     confirmed, is adopted as it is: it ran through the pane user's switch, and a pane's shell
-//     runs as the daemon's own user until it execs sudo, so reading it again could only misjudge
-//     it.
-//   - A pane that no longer verifies as its recorded process, gone or another occupant, is
-//     adopted unread: the sweep reports it as it reports any such pane, and nothing here kills an
-//     occupant that is not the recorded process or reports a displacement for it.
-//   - A verified pane whose shim runs as the pane user is adopted and confirmed.
-//   - A verified pane whose shim runs as another user is stopped (stop, the path every stop takes,
-//     so only the recorded process is ever killed) and not adopted. Once its recorded process has
-//     ended, the claim's next sweep reports it Gone and Displaced.
-//   - A pane whose user cannot be read, a listing that failed, or a stop that failed, is adopted
-//     unconfirmed and is an error of the pass: the pane is protected from the orphan reaping
-//     below, its hello is held, its probe is Uncertain (paneUserUnconfirmed), and the next
-//     reconciliation reads it again.
-//
-// A replacement stays recorded across reconciliations while the known set still names that
-// claim's incarnation, and is dropped once it does not.
 func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane) ([]runtime.Locator, error) {
 	kept := make([]runtime.Locator, 0, len(located))
 	account := r.pane.Account()
@@ -188,10 +125,6 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 	return kept, errors.Join(failures...)
 }
 
-// readPaneUser is the Unix user p's worker shim runs as (paneShimUID), read once p's pane verifies
-// as its recorded process (verifyPane). verified is false, and no user is read, where the pane
-// does not verify. An error is a verification that could not be made, a listing that failed, or a
-// user that cannot be read; uid and verified then say nothing.
 func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, verified bool, err error) {
 	v, err := r.verifyPane(ctx, p.pane, p.inc)
 	if err == nil && v.reason == reasonListingFailed {
@@ -210,11 +143,6 @@ func (r *Runtime) readPaneUser(ctx context.Context, p retainedPane) (uid int, ve
 	return uid, true, nil
 }
 
-// awaitReplacementEnded marks loc's replacement ended once its recorded process has ended, reading
-// that process's start ticks until the stop grace passes on the runtime's clock. A read that
-// cannot be made, or a process still running at the bound, leaves the replacement unended: the
-// sweep reads it again before it reports anything (endedReplacements), so the observation waits
-// for the end however long that takes, and the claim's hello stays held meanwhile.
 func (r *Runtime) awaitReplacementEnded(ctx context.Context, loc runtime.Locator) {
 	if r.replacementEnded(loc) {
 		return
@@ -238,10 +166,6 @@ func (r *Runtime) awaitReplacementEnded(ctx context.Context, loc runtime.Locator
 	}
 }
 
-// replacementEnded reports whether loc's replacement is ended, reading its recorded process's
-// start ticks where it is not yet and marking it ended once that process is gone or another
-// process holds its pid. A read of /proc that fails for another reason proves nothing, and leaves
-// it as it was.
 func (r *Runtime) replacementEnded(loc runtime.Locator) bool {
 	r.trackedMu.Lock()
 	replacement, ok := r.paneReplaced[loc.Incarnation]
@@ -269,8 +193,6 @@ func (r *Runtime) replacementEnded(loc runtime.Locator) bool {
 	return true
 }
 
-// endedReplacements is the Gone and Displaced observation of every replacement whose recorded
-// process has ended, ordered by claim, for the sweep to report and let go (forgetReplacement).
 func (r *Runtime) endedReplacements() []runtime.Observation {
 	r.trackedMu.Lock()
 	pending := make([]runtime.Locator, 0, len(r.paneReplaced))
@@ -290,8 +212,6 @@ func (r *Runtime) endedReplacements() []runtime.Observation {
 	return out
 }
 
-// replacementObservation is loc's Gone and Displaced observation where loc is a replacement whose
-// recorded process has ended, and false otherwise: one still running is no observation yet.
 func (r *Runtime) replacementObservation(loc runtime.Locator) (runtime.Observation, bool) {
 	if !r.replacementEnded(loc) {
 		return runtime.Observation{}, false
@@ -302,7 +222,6 @@ func (r *Runtime) replacementObservation(loc runtime.Locator) (runtime.Observati
 	return runtime.Observation{Locator: loc, Kind: runtime.Gone, At: r.now(), Displaced: true, Detail: replacement.detail}, true
 }
 
-// isReplacement is whether loc is a replacement reconcilePaneUsers recorded, ended or not.
 func (r *Runtime) isReplacement(loc runtime.Locator) bool {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -310,7 +229,6 @@ func (r *Runtime) isReplacement(loc runtime.Locator) bool {
 	return ok && replacement.locator.Claim == loc.Claim
 }
 
-// forgetReplacement lets go of loc's replacement once the sweep has reported it.
 func (r *Runtime) forgetReplacement(loc runtime.Locator) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
@@ -319,23 +237,6 @@ func (r *Runtime) forgetReplacement(loc runtime.Locator) {
 	}
 }
 
-// paneShimUID is the Unix user the worker shim of the pane whose recorded process is root runs as,
-// read from the kernel: /proc/<pid>/status for each process's real, effective, saved and
-// filesystem uids, /proc/<pid>/cmdline for which program it is, and
-// /proc/<pid>/task/<pid>/children for what it started. No word of an argv says whom a process
-// runs as; the argv says only which process is the shim, whose argv's second word is
-// `worker-shim`.
-//
-// The pane's root is the shim itself where the pane's shell exec'd it with no switch, or where
-// sudo exec'd its command; otherwise it is sudo, set-user-ID, which keeps the daemon's real uid
-// beside root's effective one and runs the shim as its child, or as the child of a monitor of its
-// own under `use_pty`. So the read follows the children of every process that is not the shim,
-// to a depth and a count it bounds, and answers the effective uid of the one shim it finds, whose
-// four uids must agree. It refuses a shell that has not exec'd yet (no shim at all), more than
-// one shim, a shim with mixed uids, a child list it cannot read, and a child that changed its
-// parent, or a process that changed its start ticks, between two reads: each proves nothing
-// either way, and the caller keeps such a pane unconfirmed rather than read it as one user or the
-// other.
 func (r *Runtime) paneShimUID(root incarnation) (int, error) {
 	const maxDepth, maxProcesses = 4, 32
 	var shims []int
@@ -403,8 +304,6 @@ func (r *Runtime) paneShimUID(root incarnation) (int, error) {
 	return shims[0], nil
 }
 
-// isWorkerShim is whether a /proc/<pid>/cmdline text is the worker shim's: its argv's second word
-// is `worker-shim`. It reads the first two words alone, without splitting the rest.
 func isWorkerShim(cmdline []byte) bool {
 	_, rest, ok := bytes.Cut(bytes.TrimRight(cmdline, "\x00"), []byte{0})
 	if !ok {
@@ -414,8 +313,6 @@ func isWorkerShim(cmdline []byte) bool {
 	return string(second) == "worker-shim"
 }
 
-// childOf is pid as a child of parent, with its start ticks, or an error where its /proc entry
-// cannot be read or names another parent.
 func (r *Runtime) childOf(parent, pid int) (incarnation, error) {
 	stat, err := r.readProc(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
@@ -435,8 +332,6 @@ func (r *Runtime) childOf(parent, pid int) (incarnation, error) {
 	return incarnation{pid: pid, ticks: ticks}, nil
 }
 
-// procUIDs is the real, effective, saved and filesystem uids of a /proc/<pid>/status text's `Uid:`
-// line, in that order. A missing or malformed line is an error, never a user.
 func procUIDs(status string) ([4]int, error) {
 	for line := range strings.SplitSeq(status, "\n") {
 		rest, ok := strings.CutPrefix(line, "Uid:")

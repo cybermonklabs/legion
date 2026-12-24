@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Use a clock distinct from the wall clock so the test catches a close read stamped on the
-// outbox's scheduling clock rather than the workflow clock.
 func TestTheEngineAndTheOutboxReadTheDaemonsOneClock(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

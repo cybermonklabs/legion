@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// storedMessage is a stream's stored message as $JS.API.STREAM.MSG.GET answers it, its header block
-// and body as the server stores them.
 type storedMessage struct {
 	Message *struct {
 		Subject string `json:"subject"`
@@ -31,21 +29,6 @@ type storedMessage struct {
 	} `json:"error"`
 }
 
-// ENVOY_NOTIFICATIONS's exported source limit admits the largest sourced head. The limit,
-// 87,197 bytes, is the figure the contracts' spec states in R5: a head of 82,589 bytes under a
-// 4,608-byte header block, sized with a subject token of 4,032 bytes, so it stays an upper bound as
-// the native session-id bound falls. By size: the shared case's head under its header block fits it,
-// and the head subject, as long as the head key's subject and at most SubjectMaxBytes, counts
-// toward no size. On a NATS server: a stream whose max_msg_size is the limit sources
-// KV_envoy_context_records through the head source's two filters and two transforms, and an
-// 82,589-byte value written to the head key of a session id at NativeSessionIDMaxBytes is stored on
-// its head subject with its Nats-Stream-Source header, whose header block is at most 4,608 bytes
-// and which with the body fits the limit. At the bound of 1,905 bytes that head is a 1,998-byte
-// subject, a 2,226-byte header block and the 82,589-byte body: 84,815 of the 87,197 bytes. The
-// value is opaque bytes: its encoding is the catch-up service's, and only its size is read here.
-// The slot key and the read-fence key of that session id are written before the head key, and once
-// the head is stored the stream holds the head alone: the source takes its KV stream in order, and
-// the head source's filters take neither key.
 func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	limit := vectors.SourceLimit

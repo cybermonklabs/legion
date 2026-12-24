@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// newIssueAtCutServer is a test server with the test hooks in, and settle, which finishes what
-// the writes so far left running: the documents' settlements, the server's detached work and the
-// event horizon.
 func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -31,8 +28,6 @@ func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	return handler, database, settle
 }
 
-// readAsAlice reads target as alice and fails the test unless it answers 200. It answers the
-// decoded body and the members that Dispatch-As-Of-Absent names.
 func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, []string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -42,7 +37,6 @@ func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, [
 	return decodeBody[T](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
-// advanceIDs is the id of each priority that an issue or a listing row advances.
 func advanceIDs(advances []model.IssueAdvance) []string {
 	ids := make([]string, len(advances))
 	for index, advance := range advances {
@@ -51,7 +45,6 @@ func advanceIDs(advances []model.IssueAdvance) []string {
 	return ids
 }
 
-// listedRow is the listing row of key, and false when the listing holds none.
 func listedRow(rows []displaymodel.IssueSummary, key string) (displaymodel.IssueSummary, bool) {
 	index := slices.IndexFunc(rows, func(row displaymodel.IssueSummary) bool { return row.Key == key })
 	if index < 0 {
@@ -194,10 +187,6 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	}
 }
 
-// componentsAtCut says each way the components of answer, an issue read or a listing row at the
-// cut whose answer named absent, are not the attachment that stood then: mode and inherited_from
-// as given, and either ids and unknown left out, with pointer/ids and pointer/unknown named, or
-// both given as empty lists.
 func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inherits string, leftOut bool) []string {
 	components, _ := answer["components"].(map[string]any)
 	var problems []string
@@ -219,7 +208,6 @@ func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inhe
 			problems = append(problems, "it gives "+member+" "+abbreviateValue(value)+" (given "+abbreviateValue(given)+"), want []: an attachment of mode none held no member then")
 		}
 	}
-	// In an issue read the pointers name this issue alone; in a listing they name every row.
 	if !leftOut && pointer == "/components" && slices.ContainsFunc(absent, func(named string) bool { return named == pointer+"/ids" || named == pointer+"/unknown" }) {
 		problems = append(problems, "it names "+abbreviateValue(absent)+" absent for an attachment of mode none")
 	}

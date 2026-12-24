@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The `decisions` step is gone, and the rows an earlier release wrote of it stay in the store until
-// the root's pull request deletes them with the checks that still admit them. This release reads
-// none of them. The store holds, beside the root's `criteria` and `spec` rows, a closed
-// design_gates row of the `decisions` step, an issues.ready_pending_step reading `decisions` (with
-// the version its shape check pairs it with), and the approval a re-admission kept of the
-// `decisions` step. The gate opens on the two remaining steps, and the root starts its first phase.
-// No gate write is refused: each registration publishes the changed set, and that set leaves the
-// `decisions` row out, since a publication naming it is one the outbox refuses to queue; it says
-// each of the two rows it names holds the tree, since the deployment gates both steps. The
-// architect's start task names no approval of the `decisions` step. Afterwards each of the three
-// stored values still stands, since this release deletes none of them.
 func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -76,8 +65,6 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	if err := json.Unmarshal(payload, &published); err != nil {
 		t.Fatalf("decode the design-gates publication of %s: %v", gatedRoot, err)
 	}
-	// The deployment gates both steps (twoSteps), so the steps the tree is gated on are that list
-	// (record.TreeSteps) and each pair is published holding the tree.
 	want := []record.DesignGateDocument{{Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Holds: new(true)},
 		{Step: record.DesignStepSpec, ArtifactID: gateDoc, Holds: new(true)}}
 	if !reflect.DeepEqual(published.Gates, want) {

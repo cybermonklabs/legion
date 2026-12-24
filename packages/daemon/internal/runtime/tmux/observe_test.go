@@ -13,12 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Owned windows the daemon does not know, from `list-windows -F
-// "#{window_id}\t#{@legion_owner}\t#{window_activity}"` (tmux.ts:455-489): a window marked with
-// another owner, or with none, is someone else's and never a candidate.
 func TestReadUnknownWindows(t *testing.T) {
 	t.Parallel()
-	stdout := "@0\t\t1790103302\n" + // the bootstrap window: no owner marker
+	stdout := "@0\t\t1790103302\n" +
 		"@1\tlegion-omp\t1790103302\n" +
 		"@2\tlegion-omp\t1790100000\n" +
 		"@3\tlegion-other\t1790103302\n" +
@@ -31,9 +28,6 @@ func TestReadUnknownWindows(t *testing.T) {
 	}
 }
 
-// Unknown worker-shim panes anywhere on the server, in owned windows (tmux.ts:491-545). The row
-// shape is tmux 3.7c's own rendering of a `/bin/sh -c` pane (captured on the devbox): the start
-// command's newlines and tabs are printed escaped, and the activity column is the window's.
 func TestReadUnknownPanes(t *testing.T) {
 	t.Parallel()
 	stdout := "%0\t@0\t\t\"sleep 3600\"\t1790103321\n" +
@@ -49,19 +43,11 @@ func TestReadUnknownPanes(t *testing.T) {
 	}
 }
 
-// tmux floors a window's activity to the whole second, and output a pane writes while a sweep's
-// listing runs can move it into a later second than the moment the sweep began. A sweep with grace
-// 0, as boot runs it, still reaps the orphan window and the orphan pane such listings show: each is
-// aged against the runtime's clock read after the listing that showed it. The stand-in tmux server
-// moves the runtime's clock past a second boundary as it answers each listing, and lists the
-// activity as that new second: the window pass in the second after the sweep began, the pane pass
-// in the second after that, so a clock read once for both passes fails the pane pass too.
 func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan(t *testing.T) {
 	t.Parallel()
 	const socket = "legion-omp"
 	began := time.Date(2026, 11, 16, 6, 35, 30, 980_000_000, time.UTC)
 	windowsSecond, panesSecond := began.Truncate(time.Second).Add(time.Second), began.Truncate(time.Second).Add(2*time.Second)
-	// The runtime's clock, which only the stand-in server below moves.
 	moment := began
 	r := &Runtime{
 		socket:    socket,
@@ -70,8 +56,6 @@ func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan
 		tracked:   map[string]*trackedProcess{},
 		displaced: map[claim.Token]runtime.Locator{},
 	}
-	// The pane the runtime watches keeps window @2 known, so the orphan pane %3 beside it is the
-	// pane pass's alone.
 	r.track(runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: "legion-omp-legion-1-architect", Incarnation: "4242:1",
 		Tmux: &runtime.TmuxLocator{Window: "@2", Pane: "%2"},

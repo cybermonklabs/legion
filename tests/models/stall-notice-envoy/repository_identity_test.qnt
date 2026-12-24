@@ -1,5 +1,4 @@
 module repository_identity_test {
-  // The topic is deliberately lossy. Storage for two signed canonical names must not be.
   pure def topicName(repo: str): str = if (repo == "site.io") "site_io" else repo
   pure def recordKey(repo: str): str = repo
   var records: str -> str
@@ -26,7 +25,6 @@ module repository_identity_test {
   action readCanonical = all {
     request' = {...request,canonicalDue:false}, records' = records,
   }
-  // A steady scan: the listener's first canonical scan separately owes a reconciliation read.
   action scanCanonical = all {
     request' = {...request,canonicalDue:request.canonicalDue or not(request.canonicalObserved)}, records' = records,
   }
@@ -38,7 +36,6 @@ module repository_identity_test {
   pure val currentCatalog = Set("site.io","site_io")
   pure val cachedSubset = Set("site_io")
   action discoverCurrentCatalog = discoverRepositories(currentCatalog)
-  // The discovery projection records which canonical targets can deliver to the late session.
   action receiveDiscovered(repo: str): bool = all {
     request.targets.contains(repo),
     request' = {...request,receipts:request.receipts.union(Set((repo,"late")))}, records' = records,

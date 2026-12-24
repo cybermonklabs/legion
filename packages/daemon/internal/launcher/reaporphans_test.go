@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Only the controller pod's single-role form tells its shim to reap orphans: there the shim is the
-// launcher's own child, with no role-init above it, and the launcher, the container's PID 1, is in
-// another process group than the shim's (reapingShim). The roles-dir form, an issue pod's and the
-// controller's under writer_audience, starts role-init, which keeps its shim in role-init's own
-// group and reaps the role's orphans there (runRoleShim), so its shim is never told: a shim that
-// reaped there would make the role's orphans direct children of the shim, which the session peer
-// check and the memory guard read as the shim's own (sessionPeer, podClassifier). An argv that
-// runs no shim, as a test's stand-in generation does, is started as it is.
 func TestOnlyTheSingleRoleShimIsToldToReapOrphans(t *testing.T) {
 	t.Parallel()
 	shim := []string{"/usr/local/bin/legion", "worker-shim", "--connect", "unix:///run/legion/stream", "--boot-token-file", "/run/boot", "--", "/opt/omp/bin/omp", "--mode", "rpc"}
@@ -60,8 +52,6 @@ func TestOnlyTheSingleRoleShimIsToldToReapOrphans(t *testing.T) {
 			_ = process.status.Close()
 			_ = process.write.Close()
 		})
-		// The control: what this reads is role-init's command, which carries the shim's argv
-		// whole at its end, so a flag added to it would be read here.
 		if args := process.cmd.Args; len(args) < len(shim) || !slices.Equal(args[len(args)-len(shim):], shim) {
 			t.Fatalf("role-init's command %q does not end with the shim's argv %q", args, shim)
 		}
