@@ -597,22 +597,20 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
 		}
 	}
-	record := o.record
 	var deletes deleteBudget
 	var owed *owedDelete
-	var controlSeq uint64
 	for _, fence := range []struct {
 		f   Fence
-		seq *uint64
+		set func(record *listenerwire.FanoutOwner, seq uint64)
 	}{
-		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
-		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
-		{controlFenceOf(o.cfg.Partition), &controlSeq},
+		{copyFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.CopyFenceSeq = seq }},
+		{mailboxFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.MailboxFenceSeq = seq }},
+		{controlFenceOf(o.cfg.Partition), func(record *listenerwire.FanoutOwner, seq uint64) { record.ControlFenceSeq = &seq }},
 	} {
 		if fence.f.Subject == "" {
 			continue
 		}
-		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: record.Phase}
+		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: o.record.Phase}
 		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
 		switch {
 		case o.stopped.Load() != nil:
@@ -623,18 +621,18 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
 		// Every write under the replaced version is refused from here on: the owner's writes take
-		// the new sequence at once.
-		*fence.seq = seq
-		if fence.seq == &controlSeq {
-			record.ControlFenceSeq = &controlSeq
-		}
+		// the new sequence at once. Only the fence's own field is set, on the record as it stands
+		// now, so a field another write of the owner key set while the install waited for room
+		// (installLocked lets o.mu go) stands.
+		record := o.record
+		fence.set(&record, seq)
 		o.record = record
 		if replaced != 0 {
 			owed = &owedDelete{replaced: replaced, stored: seq}
 		}
 	}
 	o.owed = owed
-	if err := o.writeRecordLocked(ctx, record); err != nil {
+	if err := o.writeRecordLocked(ctx, o.record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("record the refreshed fences in the owner key: %w", err))
 	}
 	return nil
@@ -1232,8 +1230,8 @@ func (o *Owner) HoldDamaged(ctx context.Context) error {
 
 // clearDamage writes the owner key active, with no damage, by compare-and-set on the owner's
 // revision, takes that record as the owner's, and reports whether it did. While a fence refresh
-// runs (cleanupMu) it writes nothing and reports false: the refresh writes back the record it took
-// as it began (refreshStores), and with it the phase damaged.
+// runs (cleanupMu) it writes nothing and reports false, and HoldDamaged makes it again at its next
+// retry interval.
 func (o *Owner) clearDamage(ctx context.Context) (bool, error) {
 	if !o.cleanupMu.TryLock() {
 		return false, nil

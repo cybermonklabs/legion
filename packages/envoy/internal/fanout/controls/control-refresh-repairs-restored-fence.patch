@@ -6,7 +6,7 @@ It must fail the ENVOY_CONTROL restore row's refresh schedule, TestARestoreOfThe
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -562,15 +562,8 @@
+@@ -579,15 +579,8 @@
  	if err := o.writeRecordLocked(ctx, o.record); err != nil {
  		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
  	}
@@ -21,6 +21,6 @@ It must fail the ENVOY_CONTROL restore row's refresh schedule, TestARestoreOfThe
 -	}
 +	// Control control-refresh-repairs-restored-fence: the refresh installs its version over a control
 +	// fence a restore took from the owner, as it repairs a copy or mailbox fence.
- 	record := o.record
  	var deletes deleteBudget
  	var owed *owedDelete
+ 	for _, fence := range []struct {

@@ -1,0 +1,38 @@
+Control mm-store-refresh-writes-start-copy of mm-store: a fence refresh builds its fence versions from
+the owner's record as it took it when it began and writes that copy back, with its new fence
+sequences, over whatever another write of the owner key set while the refresh's install waited for
+room: a stop at damage.
+It must fail TestADamageStopDuringARefreshStands:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestADamageStopDuringARefreshStands$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -588,6 +588,7 @@
+ 			return o.stopLocked(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d before its refresh", f.Subject, f.Seq))
+ 		}
+ 	}
++	began := o.record
+ 	var deletes deleteBudget
+ 	var owed *owedDelete
+ 	for _, fence := range []struct {
+@@ -601,7 +602,7 @@
+ 		if fence.f.Subject == "" {
+ 			continue
+ 		}
+-		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: o.record.Phase}
++		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: began.Phase}
+ 		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
+ 		switch {
+ 		case o.stopped.Load() != nil:
+@@ -615,9 +616,8 @@
+ 		// the new sequence at once. Only the fence's own field is set, on the record as it stands
+ 		// now, so a field another write of the owner key set while the install waited for room
+ 		// (installLocked lets o.mu go) stands.
+-		record := o.record
+-		fence.set(&record, seq)
+-		o.record = record
++		fence.set(&began, seq)
++		o.record = began
+ 		if replaced != 0 {
+ 			owed = &owedDelete{replaced: replaced, stored: seq}
+ 		}
