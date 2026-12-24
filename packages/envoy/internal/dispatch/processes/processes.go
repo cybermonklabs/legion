@@ -820,8 +820,12 @@ const deregisterStatement = `
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
 // and only the ones after it are dropped.
 func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	runPruneOn(ctx, pool, leases, clock.Real(), interval)
+}
+
+func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock, interval time.Duration) {
 	interval = cmp.Or(interval, PruneInterval)
-	duty.RunLeased(ctx, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
