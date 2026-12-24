@@ -9,10 +9,10 @@ import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type { EffectInput } from "./contract";
-import { migrations, refresh } from "./index";
+import { gitEnvironment, migrations, refresh } from "./index";
 import { mirrorPath } from "./mirror";
 import { type ChangePoint, classifyAttempt, readEvidence } from "./source";
-import { type MirrorView, mirrorReader } from "./storage";
+import { type MirrorView, mirrorReader, writeMirror } from "./storage";
 import { origin } from "./test-origin";
 
 // These rows run the surface's own refresh, as the server registers it: the settings come from
@@ -301,3 +301,61 @@ test(
   },
   gitRowGuardMs
 );
+
+test("the git token is one more config entry after any the host already sets", () => {
+  const host = {
+    PATH: "/usr/bin",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "url.file:///mirror.insteadOf",
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+  };
+  expect(gitEnvironment(host, "")).toBe(host);
+  expect(gitEnvironment(host, "secret")).toMatchObject({
+    ...host,
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${Buffer.from("x-access-token:secret").toString("base64")}`,
+  });
+  expect(gitEnvironment({ PATH: "/usr/bin" }, "secret")).toMatchObject({
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  });
+});
+
+test("a database from before the second migration takes it, and its old rows are not current", async () => {
+  const database = join(await temp(), "activity.sqlite");
+  const before = openModel(database, migrations.slice(0, 1));
+  before.db
+    .query("INSERT INTO change_effect_heads VALUES ('example/project', ?, 3, 3)")
+    .run("a".repeat(40));
+  before.close();
+  const after = openModel(database, migrations);
+  const chain = ["1", "2", "3"].map((digit) => digit.repeat(40));
+  after.db.transaction(() =>
+    writeMirror(after.db, {
+      repository: "example/project",
+      snapshot: {
+        repository: "example/project",
+        branch: "main",
+        chain,
+        bytes: 1,
+        fetchedAt: 10,
+        heads: [
+          { head: "b".repeat(40), contained: 3, checked: 3, tip: chain[2] ?? null, targets: [] },
+        ],
+        targets: [],
+      },
+    })
+  )();
+  const view = mirrorReader(after.db)("example/project", chain[1] ?? "", [
+    "a".repeat(40),
+    "b".repeat(40),
+  ]);
+  expect(view?.heads.get("a".repeat(40))).toMatchObject({ contained: 3, current: false });
+  expect(view?.heads.get("b".repeat(40))).toMatchObject({
+    contained: 3,
+    current: true,
+    present: true,
+  });
+  after.close();
+});

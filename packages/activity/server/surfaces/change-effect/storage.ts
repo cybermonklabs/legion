@@ -18,9 +18,17 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
       CREATE TABLE IF NOT EXISTS change_effect_heads (
         repository TEXT NOT NULL, head TEXT NOT NULL, contained INTEGER, checked INTEGER NOT NULL,
-        tip TEXT, seen INTEGER,
         PRIMARY KEY (repository, head)
       ) STRICT;
+    `,
+  },
+  {
+    // A row stored before this migration has no tip, so it is not current until a refresh
+    // finds the head again.
+    id: "change_effect.002",
+    sql: `
+      ALTER TABLE change_effect_heads ADD COLUMN tip TEXT;
+      ALTER TABLE change_effect_heads ADD COLUMN seen INTEGER;
       CREATE TABLE IF NOT EXISTS change_effect_targets (
         repository TEXT NOT NULL, change TEXT NOT NULL, checked_at INTEGER NOT NULL,
         PRIMARY KEY (repository, change)

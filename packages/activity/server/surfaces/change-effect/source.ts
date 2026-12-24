@@ -470,10 +470,14 @@ export function classifyAttempt(
   ) {
     return fromHead;
   }
-  const onBranch = attempt.pulls.some((number) => {
-    const named = bases.get(number) ?? [];
-    return named.length === 1 && named[0] === change.branch;
-  });
+  // A run of a head shared by more than one pull request tested one of their bases, so it counts
+  // only when every one of them qualifies.
+  const onBranch =
+    attempt.pulls.length > 0 &&
+    attempt.pulls.every((number) => {
+      const named = bases.get(number) ?? [];
+      return named.length === 1 && named[0] === change.branch;
+    });
   if (!onBranch) return "unknown";
   return attempt.created >= change.at + mergeRefMarginMs ? "contains" : "unknown";
 }

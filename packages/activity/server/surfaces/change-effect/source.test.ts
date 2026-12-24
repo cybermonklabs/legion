@@ -389,6 +389,8 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [31])).toBe("unknown");
   expect(place(otherRevision, later, [32])).toBe("unknown");
   expect(place(otherRevision, later, [33])).toBe("unknown");
+  expect(place(otherRevision, later, [30, 31])).toBe("unknown");
+  expect(place(otherRevision, later, [30, 30])).toBe("contains");
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
