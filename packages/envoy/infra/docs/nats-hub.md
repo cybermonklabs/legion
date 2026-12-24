@@ -8,10 +8,10 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
-## Purging the notification stream
+## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_NOTIFICATIONS`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
@@ -24,10 +24,9 @@ database, from the first `dispatch-ci` message above its acknowledgement floor t
 sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
 acknowledged out of order, since NATS does not report those message identities. Do not replace
 the stream or change the `dispatch-ci` consumer while the command runs:
-its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
-other documented purge of the stream, `legacy-subjects-purge.sh`
-(`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
-literal subject, none under `dispatch-ci`'s filters.
+its identity recheck and purge are not atomic. Dispatch checks that the copy stream's first
+retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
+touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
 ## What `gcp:NatsHub` deploys
 
@@ -1141,19 +1140,20 @@ this test decides is checked by a reviewer.
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
-  `testnats.HubImage` and its row in `.github/ci-images.yaml`, which `server_version_test.go`
-  finds by the constant's digest; the `services:` NATS image of `ci.yaml`'s test legs;
-  `testnats.Image` and its row, whose version the same test holds to the module's; and the release
-  `lastseqfault.Run` requires of the server it links. It also ports the hooks to the release
-  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
-  expected outcomes, dropping the earlier declarations on the run that links the release, while
-  build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a NATS release with
-  no `replace`, the moving pull request's reviewer also checks that release by the go-live read's
-  test. The one exception to the module going first is an incident rollback to the hub's previous
-  pin, whose release's fault cases already ran: it may go first, with the module pull request
-  following, and the gap between the two is a residual risk. Where the rule holds a service on a
-  list of patched builds that names only the patched build, a rollback to a stock release fails
-  closed for that service, which refuses the hub until a release it passes runs again.
+  `testnats.HubImage` and its row in `.github/ci-images.yaml`; the `services:` NATS image of
+  `ci.yaml`'s test legs; `testnats.Image` and its row; and the release `lastseqfault.Run` requires
+  of the server it links. No test holds those images and rows to the module's release, so the
+  moving pull request makes these edits together and its reviewer checks them. It also ports the
+  hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
+  the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
+  release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
+  NATS release with no `replace`, the moving pull request's reviewer also checks that release by
+  the go-live read's test. The one exception to the module going first is an incident rollback to
+  the hub's previous pin, whose release's fault cases already ran: it may go first, with the module
+  pull request following, and the gap between the two is a residual risk. Where the rule holds a
+  service on a list of patched builds that names only the patched build, a rollback to a stock
+  release fails closed for that service, which refuses the hub until a release it passes runs
+  again.
 - The regression run: the module pull request's merge-group run of `lastseqfault_test` and
   `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
   merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
