@@ -135,6 +135,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
