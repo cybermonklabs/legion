@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseOptions, seededLine, seededStandIns } from "./preview-links-seed";
+import { parseOptions, seededLine, seededStandIns, standInSummary } from "./preview-links-seed";
 import {
   compareCounts,
   countsUnder,
@@ -16,7 +16,7 @@ describe("the seeder's closing line", () => {
   const map = standInProjects("PRODA", { PRODA: 10, PRODB: 1 });
   const production = countsUnder(linkCounts(PRODUCTION), map);
 
-  test("prints one line that names every stand-in and no production project", () => {
+  test("prints one line that names every stand-in and no production project, unmet where a stand-in's private project holds no excerpt mention of it", () => {
     const after = structuredClone(production);
     after["comment block"] = { ACME: 1 };
     const tuples = {
@@ -30,6 +30,7 @@ describe("the seeder's closing line", () => {
         {
           documents: [],
           kinds: compareCounts(production, {}, after),
+          private_excerpt_mentions: 1,
           spec: null,
           topped_up: [],
           stand_in: "ACME-12",
@@ -50,22 +51,28 @@ describe("the seeder's closing line", () => {
       writer: "seeder",
     });
     expect(seededStandIns(`a progress line\n${line}\n`)).toEqual(["ACME-12"]);
-    const met = seededLine({
-      issues: [
-        {
-          documents: [],
-          kinds: compareCounts(production, {}, production),
-          spec: null,
-          topped_up: [],
-          stand_in: "ACME-12",
-          tuples,
-        },
-      ],
+    const issue = {
+      documents: [],
+      kinds: compareCounts(production, {}, production),
+      private_excerpt_mentions: 1,
+      spec: null,
+      topped_up: [],
+      stand_in: "ACME-12",
+      tuples,
+    };
+    const met = seededLine({ issues: [issue], reader: "reader", seconds: 42, writer: "seeder" });
+    expect(JSON.parse(met.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(true);
+    const unmentioned = { ...issue, private_excerpt_mentions: 0 };
+    const unmet = seededLine({
+      issues: [unmentioned],
       reader: "reader",
       seconds: 42,
       writer: "seeder",
     });
-    expect(JSON.parse(met.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(true);
+    expect(JSON.parse(unmet.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(false);
+    expect(standInSummary(unmentioned)).toContain(
+      "; private excerpt mentions 0 of at least 1 short; "
+    );
   });
 });
 
