@@ -127,8 +127,12 @@ var laterPlanSizes = []int{1000, 16000}
 // the attempt both builds retried, the pass names its next wake at the back-off of this build's
 // Retries of the mirrored replies and none earlier for the back-offs of the later release's
 // intents, the abandoned attempt is not settled, and, with comments, messages and events at the
-// row counts of the package's plan test, none of the outbox's reads scans them whole or reads them
-// by no index condition.
+// row counts of the package's plan test and every table they and their delivery rows are in
+// analyzed, none of the outbox's reads scans them whole or reads them by no index condition. The
+// adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may read
+// messages whole as the inner side of its message arm's join, a choice of main's join that a
+// fixture this small makes cheap, so its row shows that each of its reads of the posts tables has
+// an index path.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -476,11 +480,14 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			storetest.LaterReleaseDiff(mirroredBefore, after))
 	}
 
-	reads := []struct{ name, fragment string }{
-		{"the intent pass's read of the due intents", "from delivery_intents newer"},
-		{"the adoption's read of the attempts an older build left", "order by 11"},
-		{"the batch's read of its events' intents", "waiting_on_newer"},
-		{"the read of when the intent pass is next due", "min(d.next_attempt_at)"},
+	reads := []struct {
+		name, fragment string
+		indexPath      bool
+	}{
+		{"the intent pass's read of the due intents", "from delivery_intents newer", false},
+		{"the adoption's read of the attempts an older build left", "order by 11", true},
+		{"the batch's read of its events' intents", "waiting_on_newer", false},
+		{"the read of when the intent pass is next due", "min(d.next_attempt_at)", false},
 	}
 	ran := map[string]storetest.RecordedStatement{}
 	for _, read := range reads {
@@ -496,7 +503,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		for _, read := range reads {
 			if statement, ok := ran[read.name]; ok {
 				name := fmt.Sprintf("%s, at %d rows of each", read.name, size)
-				storetest.RequireNoScanOfPosts(t, name, laterPlan(t, db, name, statement))
+				storetest.RequireNoScanOfPosts(t, name, laterPlan(t, db, name, statement, read.indexPath))
 			}
 		}
 	}
@@ -610,10 +617,21 @@ var (
 	}
 )
 
-func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.RecordedStatement) json.RawMessage {
+func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.RecordedStatement, indexPath bool) json.RawMessage {
 	t.Helper()
+	ctx := context.Background()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan of %s: %v", name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if indexPath {
+		if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+			t.Fatalf("discourage sequential scans for the plan of %s: %v", name, err)
+		}
+	}
 	var raw []byte
-	if err := db.Pool.QueryRow(context.Background(), "explain (format json) "+ran.SQL, ran.Args...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+ran.SQL, ran.Args...).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v\n%s", name, err, ran.SQL)
 	}
 	return explaintest.OnePlan(t, raw)

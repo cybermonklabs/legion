@@ -584,7 +584,8 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 		  and not exists (select 1 from events e where e.type = 'comment.created' and e.payload ->> 'id' = c.id::text)
 		limit greatest($3::int - (select count(*) from events)::int, 0)
 	`, relayIssue, author, size)
-	laterExec(t, db, "the statistics of comments, messages and events", `analyze comments, messages, events`)
+	laterExec(t, db, "the statistics of the posts and their delivery rows",
+		`analyze comments, messages, events, comment_deliveries, message_deliveries, delivery_intents`)
 }
 
 func laterExec(t *testing.T, db *store.Store, what, statement string, args ...any) {
