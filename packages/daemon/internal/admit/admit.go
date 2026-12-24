@@ -2034,6 +2034,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
+	if err := a.readRankedRestartOpenings(ctx, tx, gate.flow, line); err != nil {
+		return 0, released, err
+	}
 	if err := a.markSlotWaits(ctx, tx, issues, slots, rows, facts); err != nil {
 		return 0, released, err
 	}
@@ -2220,6 +2223,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 			case record.LineFirstPhase:
+				if issue.Key == issue.Tree && issue.MembersOwed {
+					if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, false, now, gate.flow); err != nil {
+						return admitted, released, err
+					}
+				}
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
 				}
@@ -2287,7 +2295,7 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 	if a.cap <= 0 {
 		return record.PassedCap
 	}
-	if !slotFor(entry, facts) {
+	if !slotFor(entry, facts) && !gate.flow.opensRankedRestart(entry) {
 		return ""
 	}
 	rule := facts.Rule.OrMain()
@@ -2649,6 +2657,9 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 	wrote := false
 	for _, root := range issues {
 		if !returnsMembersThisPass(root, facts, heldKeys) {
+			continue
+		}
+		if gate.ranksMemberRestart(root) && startsMembersThisPass(root, facts, heldKeys, slotted) {
 			continue
 		}
 		wrote = true
