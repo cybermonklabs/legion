@@ -18,6 +18,7 @@ go_library(
         "lane.go",
         "lead.go",
         "nonce.go",
+        "oldest_owed.go",
         "owner.go",
         "readers.go",
         "recovery.go",
@@ -83,6 +84,7 @@ go_test(
         "marker_capacity_live_test.go",
         "mixed_snapshot_live_test.go",
         "nonce_fence_live_test.go",
+        "oldest_owed_live_test.go",
         "pass_hold_live_test.go",
         "predecessor_live_test.go",
         "predecessor_stale_live_test.go",
@@ -97,6 +99,7 @@ go_test(
         "stored_nothing_live_test.go",
         "takeover_reads_live_test.go",
         "transfer_head_live_test.go",
+        "visibility_live_test.go",
         "writer_rig_live_test.go",
     ],
     data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep

@@ -51,17 +51,18 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 	}
 	built := []struct{ store, key string }{
 		{topology.FanoutStateBucket, fanoutstore.OwnerKey(partition)},
-		{topology.FanoutStateBucket, fanoutstore.CheckpointKey(partition)},
+		{topology.FanoutStateBucket, listenerwire.CheckpointKey(partition)},
 		{topology.FanoutStateBucket, fanoutstore.NonceKey(partition, copyID)},
 		{topology.FanoutStateBucket, fanoutstore.NonceKey(partition, markerID)},
-		{topology.FanoutStateBucket, fanoutstore.OwnerKey(fanoutstore.RouterSlot)},
-		{topology.FanoutStateBucket, fanoutstore.CheckpointKey(fanoutstore.RouterSlot)},
+		{topology.FanoutStateBucket, fanoutstore.OwnerKey(listenerwire.RouterSlot)},
+		{topology.FanoutStateBucket, listenerwire.CheckpointKey(listenerwire.RouterSlot)},
+		{topology.FanoutStateBucket, fanoutstore.WakeKey(partition, sid)},
 		// The scan package does not export its context and authority key builders.
 		{topology.FanoutStateBucket, fanoutstore.ContextPrefix(partition) + sid + "." + ctx},
 		{topology.FanoutStateBucket, fanoutstore.RoutingPrefix + sid + "." + ctx},
 		{topology.FanoutStateBucket, "authority." + strconv.Itoa(partition) + "." + project},
 		{topology.FanoutLivenessBucket, fanoutstore.LivenessKey(partition)},
-		{topology.FanoutLivenessBucket, fanoutstore.LivenessKey(fanoutstore.RouterSlot)},
+		{topology.FanoutLivenessBucket, fanoutstore.LivenessKey(listenerwire.RouterSlot)},
 		{bus.Stream, native.CopyFenceSubject(partition)},
 		// The store package does not export the router slot's copy fence builder.
 		{bus.Stream, native.CopyFencePrefix + "router"},
@@ -126,7 +127,7 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 	}
 	wantCounts := map[string]topology.FanoutCount{
 		native.MarkerRegistration:        topology.FanoutPerConfirmedRegistration,
-		native.GapKindContextUnknown:     topology.FanoutPerNewContext,
+		native.GapKindContextUnknown:     topology.FanoutPerUnknownContext,
 		native.MarkerRebuildComplete:     topology.FanoutPerRebuiltMailbox,
 		native.MarkerTerm:                topology.FanoutPerOwnerTermMailbox,
 		native.GapKindRepositoryWithheld: topology.FanoutPerGapMarker,

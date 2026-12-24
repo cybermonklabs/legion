@@ -27,17 +27,17 @@ type takeoverRead struct {
 
 // ContextPrefix selects exactly one partition, independently of session hashes.
 func ContextPrefix(partition uint32) string {
-	return "context." + strconv.FormatUint(uint64(partition), 10) + "."
+	return "context." + listenerwire.PartitionToken(partition) + "."
 }
 
 // RoutingPrefix belongs exclusively to the router slot, not partition owners.
 const RoutingPrefix = "routing.router."
 
 func statePrefixes(partition uint32) []string {
-	if partition == RouterSlot {
+	if partition == listenerwire.RouterSlot {
 		return []string{RoutingPrefix}
 	}
-	return []string{ContextPrefix(partition), "authority." + partitionToken(partition) + ".", noncePrefix(partition)}
+	return []string{ContextPrefix(partition), "authority." + listenerwire.PartitionToken(partition) + ".", noncePrefix(partition)}
 }
 
 func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoint) {
@@ -58,7 +58,7 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 			opening = nil
 			if read.err == nil {
 				checkpoint := bus.SubjectMessage{
-					Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Sequence: read.witness,
+					Subject: stateSubject(listenerwire.CheckpointKey(c.cfg.Partition)), Sequence: read.witness,
 					Data: read.checkpoint.data,
 					Header: map[string][]string{
 						witnessedSeqHeader:      {strconv.FormatUint(read.checkpoint.stored, 10)},

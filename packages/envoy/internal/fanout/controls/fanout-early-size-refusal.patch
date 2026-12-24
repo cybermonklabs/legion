@@ -1,0 +1,52 @@
+Control fanout-early-size-refusal: both codecs refuse each fan-out record whose encoding passes its
+type's stated bytes (Fanout<Kind>MaxBytes) on its length alone, before they read a field, so a
+rollback to this release cannot read an owner key or a checkpoint that a later release wrote past
+this release's bound with fields this release does not know, and the partition gets no owner.
+It must fail TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips, and the committed owner and
+checkpoint vectors past their bound in each codec:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips$' ./listenerwire/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestEveryFanoutWireTypeRoundTripsItsCommittedVector$/^(FanoutOwner|FanoutCheckpoint)$' ./listenerwire/
+  bun --cwd packages/contracts test src/envoy-fanout.test.ts -t "every committed Fanout(Owner|Checkpoint) vector round-trips"
+
+--- a/packages/contracts/src/envoy-fanout.ts
++++ b/packages/contracts/src/envoy-fanout.ts
+@@ -1091,6 +1091,21 @@ export function decodeFanout<K extends FanoutWireTypeName>(
+   text: string
+ ): FanoutWireTypes[K] {
+   const shape: FanoutShape = FANOUT_SHAPES[type];
++  // Control fanout-early-size-refusal: each record is refused past its type's stated bytes on its
++  // length alone, before any field is read.
++  const stated: Partial<Record<FanoutWireTypeName, number>> = {
++    FanoutOwner: FANOUT_OWNER_MAX_BYTES,
++    FanoutFence: FANOUT_FENCE_MAX_BYTES,
++    FanoutLiveness: FANOUT_LIVENESS_MAX_BYTES,
++    FanoutCheckpoint: FANOUT_CHECKPOINT_MAX_BYTES,
++    FanoutNonce: FANOUT_NONCE_MAX_BYTES,
++    FanoutContextState: FANOUT_CONTEXT_STATE_MAX_BYTES,
++    FanoutWake: FANOUT_WAKE_MAX_BYTES,
++  };
++  const statedBytes = stated[type];
++  if (statedBytes !== undefined && utf8Bytes(text) > statedBytes) {
++    fail(type, `an encoding longer than ${statedBytes} bytes`);
++  }
+   if (shape.maxBytes !== undefined && utf8Bytes(text) > shape.maxBytes) {
+     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
+   }
+--- a/packages/envoy/listenerwire/fanout.go
++++ b/packages/envoy/listenerwire/fanout.go
+@@ -96,6 +96,15 @@ func fanoutFail(what, format string, args ...any) error {
+ func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
+ 	var v T
+ 	name := reflect.TypeOf(v).Name()
++	// Control fanout-early-size-refusal: each record is refused past its type's stated bytes on its
++	// length alone, before any field is read.
++	stated := map[string]int{
++		"FanoutOwner": FanoutOwnerMaxBytes, "FanoutFence": FanoutFenceMaxBytes, "FanoutLiveness": FanoutLivenessMaxBytes,
++		"FanoutCheckpoint": FanoutCheckpointMaxBytes, "FanoutNonce": FanoutNonceMaxBytes, "FanoutContextState": FanoutContextStateMaxBytes, "FanoutWake": FanoutWakeMaxBytes,
++	}
++	if maxBytes, ok := stated[name]; ok && len(raw) > maxBytes {
++		return v, fanoutFail(name, "an encoding of %d bytes, past %d", len(raw), maxBytes)
++	}
+ 	if maxBytes := fanoutShapes[name].maxBytes; maxBytes > 0 && len(raw) > maxBytes {
+ 		return v, fanoutFail(name, "an encoding of %d bytes, past %d", len(raw), maxBytes)
+ 	}

@@ -88,7 +88,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			w.awaitCheckpoint(t, 0, contexts[ctxN(1)].Register(alpha))
 			w.awaitMarker(t, sid, ctxN(1))
 
-			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(store.CheckpointKey(0)))
+			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(listenerwire.CheckpointKey(0)))
 			recorded := bProxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			request(t, bConn, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			older := recorded.Answers()[0]
@@ -343,18 +343,21 @@ func requireNoAlert(t *testing.T, logs *logtest.Recorder, what string) {
 }
 
 // awaitBCopies waits until the session's mailbox in its first context holds a copy of each source
-// of want, once each and in that order, and nothing else, failing the test at once where B's run
-// ends first.
-func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, want ...uint64) {
+// of want, once each and in that order, and nothing else. It fails the test at once where B's run
+// ends first, or where logs, B's log, holds a damage alert first: an owner that alerts holds its
+// slot, so its run does not end, and it copies again only once a read store.DamageRelease later
+// finds the damage ended.
+func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, logs *logtest.Recorder, want ...uint64) {
 	t.Helper()
 	copied := testwait.Until(t, fmt.Sprintf("%s: the copies %v in the mailbox", what, want), func() ([]uint64, bool) {
-		if b.ended() {
+		if _, _, alerted := fanouttest.DamageAlert(logs.Records()); alerted || b.ended() {
 			return nil, true
 		}
 		got := r.copiedSources(t, r.sid, ctxN(1))
 		return got, slices.Equal(got, want)
 	})
 	if copied == nil {
+		requireNoAlert(t, logs, fmt.Sprintf("%s, before the mailbox held the copies %v", what, want))
 		t.Fatalf("%s: B's owner ended its run with %v before the mailbox held the copies %v", what, b.err, want)
 	}
 }
@@ -390,9 +393,9 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 	requireNoAlert(t, &logs, "on a record its stale reads could not weigh")
 	at.Release()
 	info.Release()
-	r.awaitBCopies(t, "once B's reads answer without another delivery", b, r.m1, m2, m3)
+	r.awaitBCopies(t, "once B's reads answer without another delivery", b, &logs, r.m1, m2, m3)
 	m4 := r.directMail(t, r.sid)
-	r.awaitBCopies(t, "after the recovered gap", b, r.m1, m2, m3, m4)
+	r.awaitBCopies(t, "after the recovered gap", b, &logs, r.m1, m2, m3, m4)
 }
 
 // (dl13) Fan-out's layout durables have no filter, so the owner reads each sequence a delivery
@@ -428,7 +431,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		m2 := r.directMail(t, r.sid)
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
-		r.awaitBCopies(t, "B's copy of m2 past the deleted f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 past the deleted f", b, &logs, r.m1, m2)
 		requireNoAlert(t, &logs, "at a sequence the deleted list names")
 	})
 	t.Run("a sequence one read dropped", func(t *testing.T) {
@@ -440,7 +443,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of f", at)
-		r.awaitBCopies(t, "B's copy of m2 once its read of f again returns f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 once its read of f again returns f", b, &logs, r.m1, m2)
 		if reads := at.Requests(); reads < 2 {
 			t.Fatalf("B read f %d times before it copied m2, want a read again after the one that answered no message", reads)
 		}
@@ -458,7 +461,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of the deleted list", info)
-		r.awaitBCopies(t, "B's copy of m2 once a deleted list names f", b, r.m1, m2)
+		r.awaitBCopies(t, "B's copy of m2 once a deleted list names f", b, &logs, r.m1, m2)
 		if reads := info.Requests(); reads < 2 {
 			t.Fatalf("B read the deleted list %d times before it copied m2, want a read again after the stale one", reads)
 		}
@@ -766,7 +769,7 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 		name, subject string
 		term          uint64
 	}{
-		{"before the owner key's creation", fanouttest.StateSubject(store.CheckpointKey(0)), 1},
+		{"before the owner key's creation", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), 1},
 		{"during the owner key's creation", fanouttest.StateSubject(store.OwnerKey(0)), 1},
 		{"after the owner key's creation", native.CopyFenceSubject(0), 2},
 	} {
@@ -813,7 +816,7 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 	if err != nil || owner.Term != term {
 		t.Fatalf("partition %d's owner key holds %+v, %v; want term %d", partition, owner, err, term)
 	}
-	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(store.CheckpointKey(partition))).Data); err != nil {
+	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(listenerwire.CheckpointKey(partition))).Data); err != nil {
 		t.Fatalf("partition %d's checkpoint beside its owner key at term %d: %v", partition, term, err)
 	}
 }
@@ -967,7 +970,7 @@ func TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain(t *testing.T) {
 	t.Run("the checkpoint read", func(t *testing.T) {
 		r := startTakeoverRig(t)
 		r.a.crash(t)
-		checkpoint := fanouttest.StateSubject(store.CheckpointKey(0))
+		checkpoint := fanouttest.StateSubject(listenerwire.CheckpointKey(0))
 		missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(checkpoint), 1)
 		index := r.bProxy.RecordAnswers(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(checkpoint))
 		r.requireCopiedToBoth(t, r.startB(t))
@@ -1008,9 +1011,9 @@ func TestAKeyTheIndexListsThatReadsAsNotFoundAgainStopsTheStepWithAnAlert(t *tes
 		r := startTakeoverRig(t)
 		r.a.crash(t)
 		missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream),
-			fanouttest.LastRead(fanouttest.StateSubject(store.CheckpointKey(0))), testnats.UntilReleased)
+			fanouttest.LastRead(fanouttest.StateSubject(listenerwire.CheckpointKey(0))), testnats.UntilReleased)
 		b := r.startB(t)
-		r.awaitAlert(t, b, fanouttest.StateStream, store.CheckpointKey(0))
+		r.awaitAlert(t, b, fanouttest.StateStream, listenerwire.CheckpointKey(0))
 		missing.Release()
 		r.requireCopiedToBoth(t, b)
 	})
@@ -1058,7 +1061,7 @@ func (r *takeoverRig) awaitAlert(t *testing.T, b *replica, stream, key string) {
 // over once the answer is whole.
 func TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound(t *testing.T) {
 	shortAnswer := testnats.Answer{Header: []byte("NATS/1.0 404 No Results\r\n\r\n")}
-	chunkRead := `"multi_last":["` + fanouttest.StateSubject(store.CheckpointKey(0)) + `"`
+	chunkRead := `"multi_last":["` + fanouttest.StateSubject(listenerwire.CheckpointKey(0)) + `"`
 	direct := "$JS.API.DIRECT.GET." + fanouttest.StateStream
 	stateReadAlerts := func(records []slog.Record) []slog.Record {
 		var alerts []slog.Record
@@ -1184,7 +1187,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	}
 	fanouttest.RequireTogether(t, proxy,
 		[]string{read, fanouttest.MessageGet(bus.Stream)},
-		fanouttest.StateSubject(store.OwnerKey(0)), fanouttest.StateSubject(store.CheckpointKey(0)))
+		fanouttest.StateSubject(store.OwnerKey(0)), fanouttest.StateSubject(listenerwire.CheckpointKey(0)))
 	index.Release()
 	ownerIndex.Release()
 	w.awaitOwned(t, b.Arm, "replica B to acquire the partition")

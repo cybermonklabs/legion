@@ -207,7 +207,7 @@ func TestEachFirstCreateReadsItsSubjectAtTheLeaderFirst(t *testing.T) {
 		testwait.Receive(t, "the takeover's leader get of the owner key", takeover.Held())
 		read := proxy.NoMessageAnswers(t, fanouttest.MessageGet(stateStream), lastBySubject(owner), testnats.UntilReleased)
 		takeover.Release()
-		requireUnavailable(t, "the owner key's create", testwait.Receive(t, "B's step 1", done), registry, stateStream, 1, proxy, owner, stateSubject(store.CheckpointKey(p)))
+		requireUnavailable(t, "the owner key's create", testwait.Receive(t, "B's step 1", done), registry, stateStream, 1, proxy, owner, stateSubject(listenerwire.CheckpointKey(p)))
 		read.Release()
 		takeKey(t, b)
 	})

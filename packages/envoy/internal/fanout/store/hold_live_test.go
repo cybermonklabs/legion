@@ -71,7 +71,7 @@ type heldArm interface {
 
 // heldArmCase is an arm the hold tests run: the durables on ENVOY_NOTIFICATIONS it reads through,
 // its start on a storage connection, and the slots its owners hold, each partition and, for the
-// read-once arm, the router's (store.RouterSlot).
+// read-once arm, the router's (listenerwire.RouterSlot).
 type heldArmCase struct {
 	name      string
 	consumers []jetstream.ConsumerConfig
@@ -97,7 +97,7 @@ var heldArms = []heldArmCase{
 			a, err := router.New(conn, router.Config{Config: cfg, RouteWait: time.Second})
 			return a, err
 		},
-		slots: append(slices.Clone(heldPartitions), store.RouterSlot),
+		slots: append(slices.Clone(heldPartitions), listenerwire.RouterSlot),
 	},
 }
 
@@ -449,7 +449,7 @@ func partitionWrite(subject string) bool {
 		return true
 	}
 	for _, p := range heldPartitions {
-		if subject == stateSubject(store.CheckpointKey(p)) {
+		if subject == stateSubject(listenerwire.CheckpointKey(p)) {
 			return true
 		}
 	}
@@ -458,7 +458,7 @@ func partitionWrite(subject string) bool {
 
 // slotWord names slot in the tests' messages: a partition by its number, or the router's slot.
 func slotWord(slot uint32) string {
-	if slot == store.RouterSlot {
+	if slot == listenerwire.RouterSlot {
 		return "the router's slot"
 	}
 	return fmt.Sprintf("partition %d", slot)

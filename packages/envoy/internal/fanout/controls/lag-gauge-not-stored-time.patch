@@ -1,0 +1,24 @@
+Control lag-gauge-not-stored-time of fanout-v-ops-replay: the owed read keeps the time the owner
+read the source rather than the source's stored time, so the lag reads from the read.
+It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead at its owed source and
+TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval at its acquisition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnerReadsItsOwedSourceAtItsAcquisitionAndEachInterval$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/owed.go
++++ b/packages/envoy/internal/fanout/scan/owed.go
+@@ -95,10 +95,11 @@ func (p *Partition) ReadOwedNow(ctx context.Context) (OwedRead, error) {
+ 	}
+ 	status, seq, owed, err := p.oldestOwed(ctx)
+ 	if err == nil && owed {
+-		var storedAt time.Time
+-		if storedAt, seq, err = p.StoredTimeAt(ctx, seq); err == nil {
++		if _, seq, err = p.StoredTimeAt(ctx, seq); err == nil {
+ 			read.Outcome, read.Answered = OwedSource, OwedSource
+-			read.StoredAt, read.Seq, read.StreamID = storedAt, seq, status.ID
++			// Control lag-gauge-not-stored-time: the lag is measured from the time the owner read
++			// the source, not its stored time.
++			read.StoredAt, read.Seq, read.StreamID = p.clock.Now(), seq, status.ID
+ 		}
+ 	} else if err == nil {
+ 		read.Outcome, read.Answered = OwedNothing, OwedNothing

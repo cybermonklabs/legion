@@ -1,0 +1,20 @@
+Control landed-without-sync of the landing rule (f-resolver part 9): where ENVOY_NOTIFICATIONS holds
+no counted record of notifications.envoy.context.>, the owner takes every head value it read as
+landed, with no sync record, so it copies by heads whose records may still land after its copies.
+It must fail TestAHeadValueLandsOnlyByTheLandingRule:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAHeadValueLandsOnlyByTheLandingRule$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -625,9 +625,8 @@
+ 		case counted && newest >= need:
+ 			return nil
+ 		case !counted && l.synced == 0:
+-			if err := l.sync(ctx); err != nil {
+-				return err
+-			}
++			// Control landed-without-sync: a stream that holds no counted record lands every value.
++			return nil
+ 		case l.synced > need:
+ 			synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+ 			if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -256,7 +257,7 @@ const batchCommit = "Nats-Batch-Commit:"
 
 func RequireStateFromTheWitnessedCheckpoint(t testing.TB, window []Exchange, partition uint32) {
 	t.Helper()
-	checkpoint := StateSubject(store.CheckpointKey(partition))
+	checkpoint := StateSubject(listenerwire.CheckpointKey(partition))
 	active := find(window, Request{StateSubject(store.OwnerKey(partition)), `"phase":"active"`}, nil)
 	if active < 0 {
 		t.Fatalf("the trace holds no activation of partition %d:\n%s", partition, Describe(window))
@@ -284,7 +285,7 @@ func RequireStateFromTheWitnessedCheckpoint(t testing.TB, window []Exchange, par
 		t.Fatalf("partition %d's witness lacks its stored-sequence or stream-identity proof:\n%s", partition, Describe(window))
 	}
 	prefixes := []string{store.ContextPrefix(partition), "authority." + strconv.FormatUint(uint64(partition), 10) + ".", "nonce." + strconv.FormatUint(uint64(partition), 10) + "."}
-	if partition == store.RouterSlot {
+	if partition == listenerwire.RouterSlot {
 		prefixes = []string{store.RoutingPrefix}
 	}
 	listed := map[string]bool{}
@@ -589,7 +590,7 @@ func RequireTakeoverOrder(t testing.TB, window []Exchange, partition uint32, lab
 func requireTakeover(t testing.TB, window []Exchange, partition uint32, together bool, labels ...Label) {
 	t.Helper()
 	owner := StateSubject(store.OwnerKey(partition))
-	checkpoint := StateSubject(store.CheckpointKey(partition))
+	checkpoint := StateSubject(listenerwire.CheckpointKey(partition))
 	live := LivenessSubject(store.LivenessKey(partition))
 	copyFence, mailboxFence := native.CopyFenceSubject(uint64(partition)), native.MailboxFenceSubject(uint64(partition))
 	ownerIndex := Request{StreamInfo(StateStream), IndexRead(owner)}

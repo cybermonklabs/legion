@@ -12,6 +12,7 @@ import {
   FANOUT_NONCE_MAX_BYTES,
   FANOUT_OWNER_MAX_BYTES,
   FANOUT_SHAPES,
+  FANOUT_WAKE_MAX_BYTES,
   FANOUT_WIRE_TYPES,
   type FanoutClosedListName,
   type FanoutField,
@@ -53,6 +54,11 @@ const LISTS: Record<
     doc: "FanoutDamageStream is a stream an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped sequence. Generated from FANOUT_DAMAGE_STREAMS.",
     goNames: { ENVOY_NOTIFICATIONS: "Notifications" },
   },
+  wake_kind: {
+    type: "FanoutWakeKind",
+    all: "AllFanoutWakeKinds",
+    doc: "FanoutWakeKind is the kind of a wake a wake key keeps owed (FanoutOwedWake): followed_topic for a copy of a topic a session follows, and agent_message for a copy of a message sent to the session. Generated from FANOUT_WAKE_KINDS.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */
@@ -60,6 +66,7 @@ const LIMIT_NAMES = {
   holder_bytes: "FanoutHolderMaxBytes",
   recovery_id_bytes: "FanoutRecoveryIDMaxBytes",
   context_topics: "FanoutContextTopicsMax",
+  wake_projects: "FanoutWakeProjectsMax",
 } as const satisfies Record<keyof typeof FANOUT_LIMITS, string>;
 
 /** The Go identifier of each field kind of fanout.go. */
@@ -67,6 +74,7 @@ const KINDS: Record<FanoutFieldType["of"], string> = {
   seq: "fanoutSeq",
   holder: "fanoutHolder",
   stream_id: "fanoutStreamID",
+  session: "fanoutSession",
   text: "fanoutText",
   time: "fanoutTime",
   digest: "fanoutDigest",
@@ -295,6 +303,7 @@ const (
 	FanoutNonceMaxBytes          = ${FANOUT_NONCE_MAX_BYTES}
 	FanoutContextStateMaxBytes   = ${FANOUT_CONTEXT_STATE_MAX_BYTES}
 	FanoutAuthorityStateMaxBytes = ${FANOUT_AUTHORITY_STATE_MAX_BYTES}
+	FanoutWakeMaxBytes           = ${FANOUT_WAKE_MAX_BYTES}
 )
 
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which

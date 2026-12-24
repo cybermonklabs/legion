@@ -3,7 +3,7 @@ body: |-
   `internal/fanout/router` is fan-out's read-once router arm. One router reads every source of
   ENVOY_NOTIFICATIONS once, through one durable, `router.Durable()` (`envoy-fanout-router`, made by
   provisioning from `router.ConsumerConfig`), and holds a slot of its own in the store
-  (`store.RouterSlot`): the owner key `owner.router` and checkpoint `checkpoint.router` in
+  (`listenerwire.RouterSlot`): the owner key `owner.router` and checkpoint `checkpoint.router` in
   `envoy_fanout`, its own term and liveness key, and its own copy fence
   `notifications.envoy.fanout.owner.router`, taken by the same acquisition as a partition's, with
   no mailbox fence. It routes each source to the owners of the partitions it concerns (direct mail,

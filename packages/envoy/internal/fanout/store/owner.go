@@ -418,7 +418,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
 		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
 	}
-	entries = append(entries, batchEntry{key: CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
+	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
 	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {
 		return err
 	}

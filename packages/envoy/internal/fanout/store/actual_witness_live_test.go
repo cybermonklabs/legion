@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestEveryStateChunkRequiresItsActualCheckpoint(t *testing.T) {
@@ -80,7 +81,7 @@ func TestOneChunkCannotBorrowAnotherChunksWitness(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			checkpointKey := fanouttest.StateSubject(store.CheckpointKey(0))
+			checkpointKey := fanouttest.StateSubject(listenerwire.CheckpointKey(0))
 			before := fanouttest.LastOn(t, w.ops.Leader(fanouttest.StateStream), fanouttest.StateStream, checkpointKey)
 			_, witness, err := a.WitnessCheckpoint(ctx)
 			if err != nil {

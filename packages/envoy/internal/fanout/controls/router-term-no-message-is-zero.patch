@@ -12,7 +12,7 @@ the owner alerted on the router's owner key:
 @@ -301,7 +301,13 @@
  // delete or purge marker. A key the leader lists and cannot read is store.ErrKeyUnavailable.
  func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
- 	key := store.OwnerKey(store.RouterSlot)
+ 	key := store.OwnerKey(listenerwire.RouterSlot)
 -	msg, found, err := store.ReadLast(ctx, o.client, o.log, o.cfg.Unreadable, stateStream, stateSubject(key), key)
 +	// Control router-term-no-message-is-zero: a "no message" answer is a router that never had an
 +	// owner, with no read of the key in its stream leader's index.

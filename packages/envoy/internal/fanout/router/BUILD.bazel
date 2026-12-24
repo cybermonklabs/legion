@@ -37,6 +37,7 @@ go_test(
         "drain_live_test.go",
         "heads_live_test.go",
         "move_live_test.go",
+        "omit_live_test.go",
         "predecessor_live_test.go",
         "readers_live_test.go",
         "replica_loss_live_test.go",

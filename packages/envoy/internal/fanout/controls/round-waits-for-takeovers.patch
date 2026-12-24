@@ -49,7 +49,7 @@ It must fail TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns in
 +		}()
 +	}
  	if !routed && a.mayRoute() {
--		a.acquire(ctx, store.RouterSlot, a.startRouter)
+-		a.acquire(ctx, listenerwire.RouterSlot, a.startRouter)
 +		attempt(func() { a.startRouter(ctx) })
  	}
  	if len(a.Owned()) < int(a.cfg.Partitions) {

@@ -36,6 +36,7 @@ const (
 	fanoutSeq fanoutKind = iota
 	fanoutHolder
 	fanoutStreamID
+	fanoutSession
 	fanoutText
 	fanoutTime
 	fanoutDigest
@@ -235,6 +236,8 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 		return "a holder", fanoutHolderPattern.MatchString(text)
 	case fanoutStreamID:
 		return "a stream identity", native.ValidStreamID(text)
+	case fanoutSession:
+		return "a session id of the native path", native.ValidNativeSessionID(text)
 	case fanoutText:
 		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
 			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)
@@ -370,3 +373,24 @@ func appendFanoutValue(dst []byte, field fanoutField, v reflect.Value) ([]byte, 
 	}
 	return appendCatchupJSONString(dst, v.String())
 }
+
+// RouterSlot is the partition number of the read-once arm's router: the router holds the slot as a
+// partition owner holds its partition, by the same acquisition, under keys and a fence of its own,
+// owner.router and checkpoint.router in envoy_fanout, router in envoy_fanout_liveness and the copy
+// fence notifications.envoy.fanout.owner.router in ENVOY_NOTIFICATIONS. It holds no mailbox fence,
+// since it writes no copy, and so its acquisition installs one fence; it writes no copy, marker,
+// control record or authority, and reads no presence or position tail as a partition's. No
+// partition has this number: a partition is below the partition count, itself at most this.
+const RouterSlot uint32 = 1<<32 - 1
+
+// PartitionToken is partition's token in fan-out's keys: its number in base 10, or router for
+// RouterSlot.
+func PartitionToken(partition uint32) string {
+	if partition == RouterSlot {
+		return "router"
+	}
+	return strconv.FormatUint(uint64(partition), 10)
+}
+
+// CheckpointKey is partition's checkpoint in envoy_fanout (FanoutCheckpoint).
+func CheckpointKey(partition uint32) string { return "checkpoint." + PartitionToken(partition) }

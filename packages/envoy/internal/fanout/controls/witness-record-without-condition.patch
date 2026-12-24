@@ -1,0 +1,20 @@
+Control witness-record-without-condition of the witness writes (f-resolver part 6): the owner's
+witness record is put on the head key whatever it holds, with no condition on the revision the
+owner read, so a write that came after the owner's read is overwritten by a witness the owner
+resolved from an older head.
+It must fail TestAConfirmedRegistrationGetsAWitnessRecordThatChangesNothingElse:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAConfirmedRegistrationGetsAWitnessRecordThatChangesNothingElse$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -245,7 +245,9 @@
+ 			return err
+ 		}
+ 		attempt, cancel := context.WithTimeout(ctx, a.o.h.js.Options().DefaultTimeout)
+-		_, err := a.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", key.Revision)
++		// Control witness-record-without-condition: the witness record is put whatever the head key
++		// holds.
++		_, err := a.h.client.PutKey(attempt, native.ContextRecordsBucket, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."), value)
+ 		cancel()
+ 		switch {
+ 		case err == nil:

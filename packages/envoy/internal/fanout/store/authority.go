@@ -76,6 +76,10 @@ type AuthorityConfig struct {
 	// Visibility reads each project's visibility from Dispatch's project record in each pass, as
 	// fan-out's own Dispatch account (DispatchVisibility); required.
 	Visibility protocol.VisibilityReader
+	// Partitions is the partition count, every one of whose committed checkpoints passes a pass
+	// record before a line names that record's revision applied (fanout_applied_revision); 0
+	// confirms no revision.
+	Partitions uint32
 	// Stored is the last authority partition 0's owner stored for each project, the
 	// FanoutAuthorityState of its key authority.0.<project> of envoy_fanout as the owner's
 	// activation recovered it: the repositories whose set in force names the project
@@ -115,8 +119,10 @@ type AuthorityConfig struct {
 // Beside each project's read, a pass reads the project's visibility from Dispatch's project record
 // (AuthorityConfig.Visibility), under the same bound, and names it in the project's line of the
 // pass record with the revision of the record that set it, the two together as the pass codec
-// requires. A visibility read that fails or reaches its bound fails that project's visibility
-// alone: the line names neither, and the pass goes on.
+// requires, never below a line the writer wrote before nor public over a lower private answer
+// (projectAuthority.line), and beside them the revision every partition applies (confirm). A
+// visibility read that fails or reaches its bound fails that project's visibility alone: the line
+// names none of the three, and the pass goes on.
 //
 // A pass then stores a record of each key whose sets changed, those that only take projects out of
 // a set first; then the authority index, each key with a set in force and the sequence of its
@@ -253,7 +259,8 @@ func (s keySets) intersect(t keySets) keySets {
 }
 
 // projectAuthority is one project's authority as the writer knows it: its last successful answer,
-// or its proved repositories before one, and its newest successful pass.
+// or its proved repositories before one, and its newest successful pass; and its line's visibility
+// (line).
 type projectAuthority struct {
 	// repositories are the project's repositories in force (protocol.AuthorityRepository), each once
 	// and in ascending order: its last successful answer's in the term, or those the proved sets
@@ -261,6 +268,19 @@ type projectAuthority struct {
 	repositories []string
 	// lastPass is the sequence of the newest pass record that names the project read, 0 for none.
 	lastPass uint64
+	// written is the newest visibility and revision the writer wrote in the project's line, or
+	// found in the newest trusted pass record whose line names one (readLines): no later line goes
+	// below it. Unknown before either.
+	written protocol.ProjectVisibility
+	// emptied is whether the writer's lines name no visibility, written being public, until
+	// Dispatch answers at or above written's revision.
+	emptied bool
+	// applied is the project's highest revision every partition applies under ENVOY_NOTIFICATIONS'
+	// identity (confirm), nil before one; pending is each revision of the project's lines above it
+	// that the writer stored, with the sequence of the first pass record that names it, in
+	// ascending order.
+	applied *uint64
+	pending []revisionAt
 }
 
 // keyOf is the key repository (protocol.AuthorityRepository) is recorded under, its authority
@@ -274,21 +294,35 @@ func keyOf(repository string) (string, error) {
 	return strings.TrimPrefix(subject, native.AuthorityRecordPrefix), nil
 }
 
+// CheckAuthorityProjects refuses projects as partition 0's authority writer's project list, as the
+// writer does at its start: a list that names no project, one that names a project twice, and one
+// that names more than listenerwire.CatchupAuthorityProjectsMax, the most one pass record names,
+// which the refusal counts.
+func CheckAuthorityProjects(projects []string) error {
+	sorted := slices.Sorted(slices.Values(projects))
+	switch {
+	case len(sorted) == 0:
+		return errors.New("store: the authority writer's project list names no project")
+	case len(slices.Compact(slices.Clone(sorted))) != len(sorted):
+		return fmt.Errorf("store: the authority writer's project list names a project twice: %v", sorted)
+	case len(sorted) > listenerwire.CatchupAuthorityProjectsMax:
+		return fmt.Errorf("store: the authority writer's project list names %d projects, past the %d a pass record names", len(sorted), listenerwire.CatchupAuthorityProjectsMax)
+	}
+	return nil
+}
+
 // AuthorityWriter is partition 0's authority writer (AuthorityWriter). An owner of another
-// partition, and a configuration that names no project, names a project twice, names more than a
-// pass record holds, names no Cipher or names no visibility reader, refuse it.
+// partition, and a configuration whose project list CheckAuthorityProjects refuses, that names no
+// Cipher or names no visibility reader, refuse it.
 func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 	if o.cfg.Partition != 0 {
 		return nil, fmt.Errorf("store: partition %d's owner writes no authority: partition 0's does", o.cfg.Partition)
 	}
+	if err := CheckAuthorityProjects(cfg.Projects); err != nil {
+		return nil, err
+	}
 	projects := slices.Sorted(slices.Values(cfg.Projects))
 	switch {
-	case len(projects) == 0:
-		return nil, errors.New("store: the authority writer's configuration names no project")
-	case len(slices.Compact(slices.Clone(projects))) != len(projects):
-		return nil, fmt.Errorf("store: the authority writer's configuration names a project twice: %v", projects)
-	case len(projects) > listenerwire.CatchupAuthorityProjectsMax:
-		return nil, fmt.Errorf("store: the authority writer's configuration names %d projects, past the %d a pass record names", len(projects), listenerwire.CatchupAuthorityProjectsMax)
 	case cfg.CipherURL == "" || cfg.CipherAccount == nil:
 		return nil, errors.New("store: the authority writer's configuration names no Cipher URL or no account to present to it")
 	case cfg.Visibility == nil:
@@ -347,7 +381,9 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 // a new identity requires: the restore may have lost or replaced the messages its tips, its index
 // entries and its proof name. Its next pass proves its standing again before its first write and
 // stores every set again, and its next copy comes after a new validation record in ENVOY_CONTROL,
-// since every tip is forgotten.
+// since every tip is forgotten. It keeps each project's written line, which no restore of the
+// stream rolls back, and forgets each applied revision, which only the pass records of the new
+// identity confirm.
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -359,6 +395,9 @@ func (a *AuthorityWriter) forgetLocked() {
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
 	a.controlTip, a.controlTipped = 0, false
+	for _, standing := range a.standing {
+		standing.applied, standing.pending = nil, nil
+	}
 }
 
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the
@@ -459,6 +498,11 @@ func (a *AuthorityWriter) passLocked(ctx context.Context) error {
 			return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
 		}
 	}
+	a.confirm(ctx, names.notifications)
+	applied := make([]*uint64, len(a.projects))
+	for i, project := range a.projects {
+		visibilities[i], applied[i] = a.standing[project].line(visibilities[i])
+	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
 	for i, project := range a.projects {
 		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
@@ -471,6 +515,7 @@ func (a *AuthorityWriter) passLocked(ctx context.Context) error {
 				line.LastSucceededSeq = &last
 			}
 		}
+		line.FanoutAppliedRevision = applied[i]
 		lines = append(lines, line)
 	}
 	seq, err := a.storePass(ctx, listenerwire.CatchupPassRecord{
@@ -482,6 +527,13 @@ func (a *AuthorityWriter) passLocked(ctx context.Context) error {
 	}
 	for project := range read {
 		a.standing[project].lastPass = seq
+	}
+	if a.cfg.Partitions > 0 {
+		for _, line := range lines {
+			if line.VisibilityRevision != nil {
+				a.standing[line.Project].stored(seq, *line.VisibilityRevision)
+			}
+		}
 	}
 	if rewrite {
 		a.rewrittenAt = started
@@ -512,7 +564,8 @@ func (a *AuthorityWriter) TakeOver(ctx context.Context) error {
 // the message that validation record proved the subject's last, reached past every validation
 // record, and from a race write past its subject's last real message before it (chainReader.past).
 // A key whose chain reaches no record, or whose last record lists no repository, has no set and
-// no entry. Each project's repositories are then those the proved sets name it in. A
+// no entry. Each project's repositories are then those the proved sets name it in, and a project
+// whose written line the writer does not know takes the newest it finds (readLines). A
 // message the walk needs that the stream does not hold and nothing proves aged out is the proof's
 // error, and the writer takes nothing of it.
 func (a *AuthorityWriter) prove(ctx context.Context) error {
@@ -579,6 +632,9 @@ func (a *AuthorityWriter) prove(ctx context.Context) error {
 		}
 		slices.Sort(repositories)
 		a.standing[project].repositories = repositories
+	}
+	if err := a.readLines(ctx, c); err != nil {
+		return err
 	}
 	a.inForce, a.entries, a.indexed, a.proved = inForce, entries, false, true
 	return nil

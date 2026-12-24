@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Partition 0's authority writer reads `closing` from Dispatch's membership answer and writes a
+  project whose switch to private closes as private at its `visibility_revision`. No project's line
+  goes below the newest line the writer wrote for it: a lower answer keeps that line, but a lower
+  private or closing answer over a public line empties the line, which names no visibility and no
+  revision until Dispatch answers at or above its revision. A new owner of partition 0 takes each
+  project's line from the newest trusted pass record that names its visibility, and a restore of
+  ENVOY_NOTIFICATIONS that the writer adopts rolls no line back. With `AuthorityConfig.Partitions`
+  set, each line carries `fanout_applied_revision`, the highest revision of the project in the
+  writer's pass records at or below every partition's committed checkpoint, which never falls
+  within one identity of ENVOY_NOTIFICATIONS. `store.CheckAuthorityProjects` is the writer's one
+  check of its project list: none, a project twice, or more than 256 projects, naming the count.
+time: 2026-12-24T10:30:00Z
+custom:
+  Issue: INFRA-8633

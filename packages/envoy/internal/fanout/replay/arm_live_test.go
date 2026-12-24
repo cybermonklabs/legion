@@ -1015,7 +1015,7 @@ func (a *routerArm) commit(int) error {
 // storedCheckpoint is the router's checkpoint as envoy_fanout's leader holds it, and the identity
 // of ENVOY_NOTIFICATIONS it names; 0 and "" with none.
 func (a *routerArm) storedCheckpoint() (uint64, string) {
-	data, _, ok := a.w.stateKey(store.CheckpointKey(store.RouterSlot))
+	data, _, ok := a.w.stateKey(listenerwire.CheckpointKey(listenerwire.RouterSlot))
 	if !ok {
 		return 0, ""
 	}

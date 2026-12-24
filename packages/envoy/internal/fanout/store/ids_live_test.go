@@ -64,7 +64,9 @@ type writeKindRow struct {
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
-	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	cfg := config(p, holderA)
+	cfg.Pinned = w.rig.KeepPinned(t, w.rig.Servers[0].URL())
+	a, _, _ := w.acquire(t, 0, cfg)
 	cw := writerOf(t, a, 0)
 	sidB, ctxB := sid(p), ctxN(1)
 	mailbox := mailboxOf(t, sidB, ctxB)
@@ -202,7 +204,31 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			},
 		},
 		"registration confirmation": {form: idNone, condition: "the registration's revision of its head key", held: confirmationHeld},
-		"control-fence record":      fence(topology.ControlStream, func(uint64) string { return store.ControlFenceSubject }),
+		"witness record": {
+			form: idNone, condition: "the revision of its head key the owner read",
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+				c := fanouttest.ContextHeads(t, w.ops).Context(sidB, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+				cut := c.Register(backfillTopic)
+				attempt, err := a.HeadAttempt()
+				if err != nil {
+					t.Fatalf("start an attempt on the head key: %v", err)
+				}
+				key, err := attempt.ReadHead(testnats.Context(t), c.SID, c.Ctx)
+				if err != nil {
+					t.Fatalf("read the head key: %v", err)
+				}
+				if err := attempt.WriteWitness(testnats.Context(t), key, native.ContextRetirementPair{Seq: cut, Stream: c.Head().Registration.Stream}); err != nil {
+					t.Fatalf("write the witness record: %v", err)
+				}
+				subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg := fanouttest.LastOn(t, w.ops.Leader(store.ContextRecordsStream), store.ContextRecordsStream, subject)
+				return &msg, "", "", key.Revision
+			},
+		},
+		"control-fence record": fence(topology.ControlStream, func(uint64) string { return store.ControlFenceSubject }),
 		"pass copy": {
 			form: idNone, condition: "partition 0's control fence",
 			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {

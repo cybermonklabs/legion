@@ -27,7 +27,7 @@ import (
 //   - a creation record and a head that repeats the change in force (a confirmation, a collection
 //     record, or the same head a restore stores again) take no effect, though the revision of the
 //     newest head read moves to theirs;
-//   - a head that carries lost, whatever its status, makes the context unknown from its record on:
+//   - a head that carries lost, whatever its status, makes the context lost from its record on:
 //     it is no change, so it applies none, and only a registration's commit, which writes a head
 //     with no lost member, ends the loss;
 //   - every other head takes effect: its status, its registration's cut and accepted set, its
@@ -43,13 +43,13 @@ func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (
 	case head == nil:
 		return st, false
 	case head.Lost != "":
-		if known && before.Status == StatusUnknown {
+		if known && before.Status == StatusLost {
 			return st, false
 		}
 		if !known {
 			st = headState(before, rec, seq)
 		}
-		st.Status = StatusUnknown
+		st.Status = StatusLost
 		return st, true
 	case known && head.Change.ID == before.Change:
 		return st, false
@@ -222,7 +222,7 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 		f.Registered = mark.Status == listenerwire.CatchupStatusRegistered
 	case mark != nil:
 		return FollowState{Texts: texts}
-	case known && inForce.Status == StatusUnknown:
+	case known && inForce.Status == StatusLost:
 		return FollowState{Texts: texts}
 	default:
 		f.Registered = known && inForce.Status == listenerwire.FanoutContextStatusRegistered

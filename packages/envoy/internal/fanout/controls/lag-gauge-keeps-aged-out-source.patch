@@ -1,0 +1,19 @@
+Control lag-gauge-keeps-aged-out-source of fanout-v-ops-replay: the rule keeps measuring from the
+held source after retention has passed it, rather than from the stream's first sequence.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its row of retention past the held source:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -67,7 +67,10 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 	var oldest uint64
+ 	for i, c := range candidates {
+ 		seq := c.seq
+-		if c.streamID != stream.ID || seq <= stream.FirstSequence {
++		if i == 0 && held && c.streamID == stream.ID && seq < stream.FirstSequence {
++			// Control lag-gauge-keeps-aged-out-source: a held source retention has passed is
++			// still the one measured from.
++		} else if c.streamID != stream.ID || seq <= stream.FirstSequence {
+ 			seq = stream.FirstSequence
+ 		} else {
+ 			switch lookup(seq) {

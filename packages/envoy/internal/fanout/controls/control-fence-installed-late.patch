@@ -24,8 +24,8 @@ It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
  	refused := func(err error) (*Owner, error) {
  		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
  	}
--	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
-+	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) {
+-	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != listenerwire.RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
++	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != listenerwire.RouterSlot) {
  		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d), the mailbox fence (at %d) and partition 0's control fence (at %d) are not all this term's",
  			c.revision, c.copySeq, c.mailboxSeq, c.controlSeq))
  	}

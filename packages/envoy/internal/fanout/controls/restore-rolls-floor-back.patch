@@ -1,0 +1,18 @@
+Control restore-rolls-floor-back of fanout-v-eligibility: partition 0's authority writer forgets each
+project's written line when it adopts a restored ENVOY_NOTIFICATIONS, so it takes the line of the
+restored stream's newest pass record and writes a project below the revision it wrote before the
+restore.
+It must fail TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -397,6 +397,8 @@
+ 	a.controlTip, a.controlTipped = 0, false
+ 	for _, standing := range a.standing {
+ 		standing.applied, standing.pending = nil, nil
++		// Control restore-rolls-floor-back: a restore forgets each project's written line too.
++		standing.written, standing.emptied = protocol.ProjectVisibility{}, false
+ 	}
+ }
+ 

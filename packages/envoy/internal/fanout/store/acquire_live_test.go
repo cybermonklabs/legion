@@ -694,7 +694,7 @@ func TestATakeoverActsOnWhatTheLeaderHoldsOnTheOwnerKey(t *testing.T) {
 		owner := stateSubject(store.OwnerKey(p))
 		unreadable := proxy.NoMessageAnswers(t, fanouttest.MessageGet(stateStream), lastBySubject(owner), testnats.UntilReleased)
 		proxy.TakeSubjects(t)
-		requireUnavailable(t, "the takeover's read of the owner key", b.TakeOwnerKey(ctx), registry, stateStream, 1, proxy, owner, stateSubject(store.CheckpointKey(p)))
+		requireUnavailable(t, "the takeover's read of the owner key", b.TakeOwnerKey(ctx), registry, stateStream, 1, proxy, owner, stateSubject(listenerwire.CheckpointKey(p)))
 		unreadable.Release()
 		takeKey(t, b)
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseAcquiring, nil)

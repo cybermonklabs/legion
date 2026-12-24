@@ -79,7 +79,7 @@ func TestARetirementRequestIsStoredUnderTheCopyFenceAndAStaleOneStopsItsWriter(t
 		t.Fatalf("partition %d holds %d retirement requests after A's stale one, want its first alone", p, len(requests))
 	}
 
-	router, _, _ := w.acquire(t, 2, config(store.RouterSlot, holderC))
+	router, _, _ := w.acquire(t, 2, config(listenerwire.RouterSlot, holderC))
 	if _, err := router.RequestRetirement(testnats.Context(t), sidA, ctxA, 9); err == nil {
 		t.Fatal("the router stored a retirement request")
 	}

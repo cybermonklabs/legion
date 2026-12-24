@@ -133,7 +133,7 @@ type storedCheckpoint struct {
 
 // readCheckpoint is partition's checkpoint, read at envoy_fanout's leader (readKey).
 func readCheckpoint(ctx context.Context, h handles, log *slog.Logger, partition uint32) (storedCheckpoint, error) {
-	msg, found, err := readKey(ctx, h, log, topology.FanoutStateBucket, CheckpointKey(partition))
+	msg, found, err := readKey(ctx, h, log, topology.FanoutStateBucket, listenerwire.CheckpointKey(partition))
 	if err != nil {
 		return storedCheckpoint{}, fmt.Errorf("store: read %s's checkpoint: %w", slotName(partition), err)
 	}
@@ -194,8 +194,8 @@ func witnessCheckpoint(ctx context.Context, h handles, log *slog.Logger, partiti
 	// The first entry checks checkpoint currency; the second checks ownership.
 	// Both write identical bytes, and neither can commit without the other.
 	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
-		{key: CheckpointKey(partition), value: read.data, header: header, last: &read.seq},
-		{key: CheckpointKey(partition), value: read.data, header: header},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header, last: &read.seq},
+		{key: listenerwire.CheckpointKey(partition), value: read.data, header: header},
 	})
 	switch {
 	case wrongStateRevision(err), errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):

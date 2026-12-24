@@ -405,7 +405,7 @@ func TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers(t *testing
 		name, subject, contains string
 		late                    time.Duration
 	}{
-		{"its state batches", fanouttest.StateSubject(store.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
+		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
 		{"its pass records", native.AuthorityPassSubject, "", 8 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {

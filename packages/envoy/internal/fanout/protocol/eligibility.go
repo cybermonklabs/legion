@@ -78,16 +78,16 @@ func (r ContextRecord) IsRegistration() bool {
 	return r.Head != nil && r.Head.Change.Kind == listenerwire.CatchupChangeRegistration
 }
 
-// StatusUnknown is the status of a context whose head in force carries a loss mark: it is copied
+// StatusLost is the status of a context whose head in force carries a loss mark: it is copied
 // nothing until a registration ends the loss. A context no head speaks for has no state at all.
-const StatusUnknown = listenerwire.FanoutContextStatusUnknown
+const StatusLost = listenerwire.FanoutContextStatusUnknown
 
 // ContextState is one context's state, as the head in force on its subject and the newest head the
 // owner read leave it, and its absence clock. The partition's state batch stores it as
 // listenerwire.FanoutContextState, with its topics by digest and its scope by the count of its
 // authority parts; an owner that recovers it reads Scope and Topics again from the bucket.
 type ContextState struct {
-	// Status is what the head in force says: registered, retired, or StatusUnknown for a head in
+	// Status is what the head in force says: registered, retired, or StatusLost for a head in
 	// force that carries a loss mark.
 	Status listenerwire.FanoutContextStatus
 	// Change is the change in force: a later head whose newest change is this one takes no effect.

@@ -6,10 +6,10 @@ It must fail TestTheOwnerConfirmsARegistrationBeforeItAppliesIt:
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -78,7 +78,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
- 			own.Change.Identity.Revision = &commit
+@@ -82,7 +82,7 @@
  		}
  	}
+ 	own.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: own.Registration.Identity, ContextRetirementPair: *own.Registration.ContextRetirementPair}
 -	own.ExpectedRevision = rec.Revision
 +	// Control confirmation-omits-expected-revision: the commit's expected_revision is kept.
  	value, err := listenerwire.EncodeCatchup(own)

@@ -1,0 +1,18 @@
+Control applied-revision-lowered of fanout-v-eligibility: partition 0's authority writer works each
+line's fanout_applied_revision out from the pass records it confirms in that pass alone, so a line
+after the confirming pass names a lower applied revision, or none.
+It must fail TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -172,6 +172,9 @@
+ 		return
+ 	}
+ 	for _, standing := range a.standing {
++		// Control applied-revision-lowered: each pass works the applied revision out from the
++		// records it confirms alone.
++		standing.applied = nil
+ 		confirmed := 0
+ 		for _, owed := range standing.pending {
+ 			if owed.seq > lowest {

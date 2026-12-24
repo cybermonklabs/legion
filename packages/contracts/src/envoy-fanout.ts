@@ -10,7 +10,11 @@ import {
   parseCanonicalTime,
   SESSION_GAP_KINDS,
 } from "./envoy-native-frames";
-import { ENVOY_AUTHORITY_RECORD_PREFIX, isSubjectToken } from "./envoy-native-subjects";
+import {
+  ENVOY_AUTHORITY_RECORD_PREFIX,
+  isNativeSessionId,
+  isSubjectToken,
+} from "./envoy-native-subjects";
 import {
   isDigestHex,
   isRandomId,
@@ -101,6 +105,14 @@ export const WAKE_REPORT_KINDS = [
 ] as const;
 export type WakeReportKind = (typeof WAKE_REPORT_KINDS)[number];
 
+/** The kinds of wake a wake key keeps owed (FanoutOwedWake): `followed_topic` for a copy of a topic
+ *  a session follows, and `agent_message` for a copy of a message sent to the session. */
+export const FANOUT_WAKE_KINDS = [
+  "agent_message",
+  "followed_topic",
+] as const satisfies readonly WakeReportKind[];
+export type FanoutWakeKind = (typeof FANOUT_WAKE_KINDS)[number];
+
 /**
  * The bounds of fan-out's own fields. A text field holds no control character, so its JSON is at
  * most twice its UTF-8 bytes and two quotes.
@@ -115,6 +127,10 @@ export const FANOUT_LIMITS = {
    *  catch-up wire's topic bound (`CATCHUP_LIMITS.topics`), which a person's decision may still
    *  change. */
   context_topics: CATCHUP_LIMITS.topics,
+  /** The wakes one wake key holds, one for each project: the most projects ENVOY_FANOUT_PROJECTS
+   *  lists, which the settings refuse past and envoy_fanout's wake-key capacity row is sized with.
+   *  A wake for a project outside that list is counted, not kept. */
+  wake_projects: 25,
 } as const;
 
 /** A holder: the pod name of the replica that holds a partition, which no JSON string escapes. */
@@ -147,6 +163,10 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
  *   `envoy_context_records`.
+ * - FanoutWake: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a stream identity of
+ *   STREAM_ID_MAX_BYTES and FANOUT_LIMITS.wake_projects owed wakes, each a project key of
+ *   PROJECT_KEY_MAX_BYTES, the kind `followed_topic` and a sequence. It stays within the 4,099 value
+ *   bytes that envoy_fanout's wake-key capacity row counts for a key.
  */
 export const FANOUT_OWNER_MAX_BYTES = 857;
 export const FANOUT_FENCE_MAX_BYTES = 339;
@@ -154,6 +174,7 @@ export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 1832;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
+export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
  * The version of FanoutCheckpoint's codec, which fanoutread.CopiedThrough reads beside fan-out:
@@ -180,6 +201,8 @@ export type FanoutFieldType =
   | { readonly of: "holder" }
   /** A stream identity (`isStreamId`). */
   | { readonly of: "stream_id" }
+  /** A session id of the native path (`isNativeSessionId`), which no JSON string escapes. */
+  | { readonly of: "session" }
   /** Non-empty well-formed text with no control character, of at most maxBytes UTF-8 bytes. */
   | { readonly of: "text"; readonly maxBytes: number }
   /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
@@ -241,7 +264,12 @@ export interface FanoutHeldWhen {
 }
 
 /** The closed lists a field may name, by the name the codecs and the generator read. */
-export type FanoutClosedListName = "phase" | "context_status" | "damage_kind" | "damage_stream";
+export type FanoutClosedListName =
+  | "phase"
+  | "context_status"
+  | "damage_kind"
+  | "damage_stream"
+  | "wake_kind";
 
 /** The words of each closed list a field names. */
 export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]> = {
@@ -249,6 +277,7 @@ export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]
   context_status: FANOUT_CONTEXT_STATUSES,
   damage_kind: FANOUT_DAMAGE_KINDS,
   damage_stream: FANOUT_DAMAGE_STREAMS,
+  wake_kind: FANOUT_WAKE_KINDS,
 };
 
 const seq = (min: 0 | 1): FanoutFieldType => ({ of: "seq", min });
@@ -717,6 +746,61 @@ export const FANOUT_SHAPES = {
     doc: "The value of the liveness bucket's key <partition>: the owner that renews it every two seconds, under the bucket's seven-second age, so a readiness report knows each partition's owner is alive.",
     fields: [holder, term],
   },
+  FanoutWake: {
+    kind: "record",
+    doc: "The value of envoy_fanout's key wake.<partition>.<h>, h the lowercase hexadecimal SHA-256 of the session id: the wakes the partition's owner owes the session and could not send while ENVOY_NOTIFICATIONS refused them, one for each project, each on that project's own wake lane. The owner writes it in the batch that acknowledges the source that owed the wake, sends each wake once the stream takes it, takes its entry out once the wake is stored, and deletes the key once it holds none. No other component reads it.",
+    fields: [
+      {
+        name: "session",
+        go: "Session",
+        type: { of: "session" },
+        doc: "The session the wakes are owed to.",
+      },
+      {
+        name: "source_stream_id",
+        go: "SourceStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS that each wake's source_seq is a sequence of.",
+      },
+      {
+        name: "wakes",
+        go: "Wakes",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "FanoutOwedWake" },
+          minItems: 1,
+          maxItems: FANOUT_LIMITS.wake_projects,
+          sorted: true,
+          by: "project",
+        },
+        doc: "Each wake owed, one for each project, in ascending order of the projects, at most FanoutWakeProjectsMax.",
+      },
+    ],
+  },
+  FanoutOwedWake: {
+    kind: "record_part",
+    doc: "One wake a wake key keeps owed: the project whose own lane it goes to, its kind and the source whose copy owed it.",
+    fields: [
+      {
+        name: "project",
+        go: "Project",
+        type: { of: "project" },
+        doc: "The project whose own wake lane the wake goes to.",
+      },
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "wake_kind" },
+        doc: "The wake's kind: followed_topic for a copy of a topic, which names the copy's subject, and agent_message for a copy of a message sent to the session, which names none.",
+      },
+      {
+        name: "source_seq",
+        go: "SourceSeq",
+        type: seq(1),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the source whose copy owed the wake, from which the owner reads the copy's subject when it sends the wake.",
+      },
+    ],
+  },
 } as const satisfies Record<string, FanoutShape>;
 
 export type FanoutShapeName = keyof typeof FANOUT_SHAPES;
@@ -731,6 +815,7 @@ export const FANOUT_WIRE_TYPES = [
   "FanoutContextState",
   "FanoutAuthorityState",
   "FanoutLiveness",
+  "FanoutWake",
 ] as const satisfies readonly FanoutShapeName[];
 export type FanoutWireTypeName = (typeof FANOUT_WIRE_TYPES)[number];
 
@@ -832,6 +917,18 @@ export interface FanoutLiveness extends Kept {
   readonly term: number;
 }
 
+export interface FanoutWake extends Kept {
+  readonly session: string;
+  readonly source_stream_id: string;
+  readonly wakes: readonly FanoutOwedWake[];
+}
+
+export interface FanoutOwedWake extends Kept {
+  readonly project: string;
+  readonly kind: FanoutWakeKind;
+  readonly source_seq: number;
+}
+
 /** Each fan-out record by its name, which `decodeFanout` and `encodeFanout` take. */
 export interface FanoutWireTypes {
   FanoutOwner: FanoutOwner;
@@ -841,6 +938,7 @@ export interface FanoutWireTypes {
   FanoutContextState: FanoutContextState;
   FanoutAuthorityState: FanoutAuthorityState;
   FanoutLiveness: FanoutLiveness;
+  FanoutWake: FanoutWake;
 }
 
 /** One field of the wake report: its JSON name, its Go name, a text, a time in epoch milliseconds
@@ -1075,6 +1173,8 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
       return text((t) => FANOUT_HOLDER_PATTERN.test(t), "a holder");
     case "stream_id":
       return text(isStreamId, "a stream identity");
+    case "session":
+      return text(isNativeSessionId, "a session id of the native path");
     case "text":
       return text(
         (t) =>

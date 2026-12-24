@@ -219,9 +219,19 @@ type Config struct {
 	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey,
 	// and the read-once arm's router's.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
+	// MarksHooks, which only a test sets, are each owner's test seams of its reads (MarksHooks).
+	MarksHooks MarksHooks
+	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
+	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
+	LagReadEvery time.Duration
 	// OnDecided, which only the benchmark's program and tests set, takes each source an owner's
 	// core decides, on the owner's goroutine, so it returns at once; nil takes none.
 	OnDecided func(Decision)
+	// Omit, which only the omitted-source fault build sets, selects sources an owner treats as
+	// routed to no context: their core never sees them, no count or decision takes them, and the
+	// checkpoint passes them, so they stand for a source fan-out lost with no trace. nil selects
+	// none.
+	Omit func(subject string, seq uint64) bool
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.

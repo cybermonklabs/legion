@@ -31,8 +31,8 @@ type Arm struct {
 
 	mu sync.Mutex
 	// router is the router the arm runs now, nil for none; owned is each partition it runs now;
-	// acquiring is each slot whose acquisition is under way, store.RouterSlot for the router's;
-	// ended counts what the routers and owners it ran before counted.
+	// acquiring is each slot whose acquisition is under way, listenerwire.RouterSlot for the
+	// router's; ended counts what the routers and owners it ran before counted.
 	router    *Router
 	owned     map[uint32]*Owner
 	acquiring map[uint32]bool
@@ -94,7 +94,7 @@ func (a *Arm) Counts() Counts {
 // TakeWindowMaxAboveCheckpoint ends the current timed window of each partition the arm runs and of
 // its router, and answers, by partition, the most decided sources above the partition's committed
 // checkpoint at once in that window (scan.Partition.TakeWindowMaxAboveCheckpoint), and under the
-// router's slot (store.RouterSlot) the most sources the router held above its own at once
+// router's slot (listenerwire.RouterSlot) the most sources the router held above its own at once
 // (Router.TakeWindowMaxAboveCheckpoint); none where the arm runs nothing.
 func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
 	a.mu.Lock()
@@ -105,7 +105,7 @@ func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
 		taken[partition] = o.p.TakeWindowMaxAboveCheckpoint()
 	}
 	if a.router != nil {
-		taken[store.RouterSlot] = a.router.TakeWindowMaxAboveCheckpoint()
+		taken[listenerwire.RouterSlot] = a.router.TakeWindowMaxAboveCheckpoint()
 	}
 	return taken
 }
@@ -152,7 +152,7 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 		return
 	}
 	if !routed && a.mayRoute() {
-		a.acquire(ctx, store.RouterSlot, a.startRouter)
+		a.acquire(ctx, listenerwire.RouterSlot, a.startRouter)
 	}
 	if len(a.Owned()) < int(a.cfg.Partitions) {
 		for _, partition := range a.order() {
@@ -266,7 +266,7 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 	reads := make([]read, a.cfg.Partitions+1)
 	var readers sync.WaitGroup
 	for i := range reads {
-		key := store.LivenessKey(store.RouterSlot)
+		key := store.LivenessKey(listenerwire.RouterSlot)
 		if i > 0 {
 			key = store.LivenessKey(uint32(i - 1))
 		}

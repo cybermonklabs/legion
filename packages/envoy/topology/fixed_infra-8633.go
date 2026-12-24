@@ -16,8 +16,9 @@ const (
 	// checkpoint.<partition>, each project's authority state on each partition
 	// authority.<partition>.<project>, which matches that partition's checkpoint, each context's
 	// state context.<partition>.<sid>.<ctx>, the router's private routing.router.<sid>.<ctx>,
-	// and each re-store's nonce nonce.<partition>.<copy id>, until its source settles
-	// (FanoutOwner, FanoutCheckpoint, FanoutAuthorityState, FanoutContextState and FanoutNonce).
+	// each re-store's nonce nonce.<partition>.<copy id>, until its source settles, and the wakes
+	// owed to each session that ENVOY_NOTIFICATIONS refused, wake.<partition>.<h> (FanoutOwner,
+	// FanoutCheckpoint, FanoutAuthorityState, FanoutContextState, FanoutNonce and FanoutWake).
 	// A partition owner writes its owner key by compare-and-set on its revision.
 	// Every state mutation, including nonce creation and the router's view,
 	// commits in an atomic batch fenced by the owner revision.
@@ -29,14 +30,16 @@ const (
 
 // fanoutStateMaxValueBytes is FanoutStateBucket's largest value: the largest encoded maximum of the
 // records it stores, listenerwire's FanoutOwnerMaxBytes, FanoutCheckpointMaxBytes,
-// FanoutNonceMaxBytes, FanoutContextStateMaxBytes and FanoutAuthorityStateMaxBytes, each measured by
-// listenerwire/fanout_live_test.go, which is the authority state's.
+// FanoutNonceMaxBytes, FanoutContextStateMaxBytes, FanoutAuthorityStateMaxBytes and
+// FanoutWakeMaxBytes, each measured by listenerwire/fanout_live_test.go, which is the authority
+// state's.
 const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutOwnerMaxBytes,
 	listenerwire.FanoutCheckpointMaxBytes,
 	listenerwire.FanoutNonceMaxBytes,
 	listenerwire.FanoutContextStateMaxBytes,
 	listenerwire.FanoutAuthorityStateMaxBytes,
+	listenerwire.FanoutWakeMaxBytes,
 )
 
 // fanoutLivenessAge is FanoutLivenessBucket's age: three and a half times the two seconds at which
@@ -155,6 +158,8 @@ const (
 	// FanoutPerContext is one for each live context and for each absent context that the 72-hour
 	// absence bound keeps.
 	FanoutPerContext FanoutCount = "per context"
+	// FanoutPerSession is one for each session with a registered context, live or absent.
+	FanoutPerSession FanoutCount = "per session with a registered context, live or absent"
 	// FanoutPerDecidedCopy is Batch × C on each partition: one nonce key for each copy or marker
 	// of the decided sources above the partition's committed checkpoint, of which it holds at most
 	// Batch (ENVOY_FANOUT_BATCH), each source at most C copies, its largest recipient count times
@@ -171,9 +176,10 @@ const (
 	// FanoutPerConfirmedRegistration is R_reg: one registration marker for each confirmed
 	// registration.
 	FanoutPerConfirmedRegistration FanoutCount = "R_reg: confirmed registrations over 72 hours"
-	// FanoutPerNewContext is R_ctx: one context_unknown marker before each new context's first
-	// commit.
-	FanoutPerNewContext FanoutCount = "R_ctx: new contexts over 72 hours"
+	// FanoutPerUnknownContext is R_ctx: one context_unknown marker in each mailbox of a context's
+	// session for each loss of that context's resolution, every one of which follows a restore of
+	// ENVOY_NOTIFICATIONS or envoy_context_records.
+	FanoutPerUnknownContext FanoutCount = "R_ctx: context_unknown markers stored over 72 hours"
 	// FanoutPerRebuiltMailbox is R_rebuild: one rebuild_complete marker in each mailbox subject
 	// written after each restore.
 	FanoutPerRebuiltMailbox FanoutCount = "R_rebuild: mailbox subjects written after restores over 72 hours"
@@ -245,10 +251,10 @@ type FanoutPersistedKind struct {
 // FanoutPersistedKinds is every kind of key and record that fan-out persists, in one closed list,
 // each with its capacity term: in FanoutStateBucket each partition's owner key and checkpoint, each
 // context's state, each project's authority state on each partition, each nonce key and its purge
-// marker, and the router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's
-// key and the router slot's; both fences of each partition and the router slot's copy fence;
-// mailbox markers in ENVOY_MAILBOXES; authority records and pass records, each beside the
-// validation records of its subject and the pass subject beside a takeover's repair copy, the
+// marker, each wake key, and the router slot's owner key and checkpoint; in FanoutLivenessBucket
+// each partition's key and the router slot's; both fences of each partition and the router slot's
+// copy fence; mailbox markers in ENVOY_MAILBOXES; authority records and pass records, each beside
+// the validation records of its subject and the pass subject beside a takeover's repair copy, the
 // authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and partition 0's control
 // fence and its pass copies, beside the validation records of their subject, in ENVOY_CONTROL. Each
 // call returns fresh values, which a caller may change.
@@ -284,6 +290,10 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes; the read-once arm's one router slot",
 		},
 		{
+			Store: FanoutStateBucket, Form: "wake.<partition>.<h>", Count: FanoutPerSession, MaxBytes: listenerwire.FanoutWakeMaxBytes,
+			Source: "listenerwire.FanoutWake at FanoutWakeMaxBytes, measured by TestTheLargestFanoutWakeEncodesWithinItsStatedBytes, which holds at most FanoutWakeProjectsMax owed wakes, one for each project of ENVOY_FANOUT_PROJECTS; at most one key on its partition for each session the partition's owner owes a wake it could not send, h the SHA-256 of the session id, deleted once it holds none",
+		},
+		{
 			Store: FanoutStateBucket, Form: "routing.router.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,
 			Source: "listenerwire.FanoutContextState at FanoutContextStateMaxBytes; one private view entry for each context applied by the read-once router, saved with its checkpoint in owner-fenced batches; topic texts and authority bytes remain in envoy_context_records; the router-context count, complete stored-key/header envelope and ten-times transfer bytes remain unmeasured",
 		},
@@ -312,14 +322,14 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			StoredMaxBytes: fanoutMailboxMarkerStoredMaxBytes,
 			Counts: map[string]FanoutCount{
 				native.MarkerRegistration:        FanoutPerConfirmedRegistration,
-				native.GapKindContextUnknown:     FanoutPerNewContext,
+				native.GapKindContextUnknown:     FanoutPerUnknownContext,
 				native.MarkerRebuildComplete:     FanoutPerRebuiltMailbox,
 				native.MarkerTerm:                FanoutPerOwnerTermMailbox,
 				native.GapKindRepositoryWithheld: FanoutPerGapMarker,
 				native.GapKindRetention:          FanoutPerGapMarker,
 				native.GapKindStreamReplaced:     FanoutPerGapMarker,
 			},
-			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (new contexts accumulated over 72 hours, one context_unknown before each first commit): the new-context census count is unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours): restores and the mailboxes each writes are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours): restores, retention passes and withheld sources, with the registered mailboxes each reaches, are unmeasured",
+			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (context_unknown markers stored over 72 hours: at most the restores of ENVOY_NOTIFICATIONS and envoy_context_records in 72 hours, 3 (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9), times the contexts registered at one times, times the mailboxes of each session): the registered contexts and the mailboxes of each session at one times are unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours: at most 3 restores in 72 hours (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9), times the mailboxes each restore rebuilds): the mailboxes each restore rebuilds are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours, the stream_replaced markers from at most 3 restores in 72 hours (dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9)): retention passes and withheld sources, with the registered mailboxes each reaches, and the registered mailboxes each restore reaches, are unmeasured",
 			Source:     "every listenerwire.FanoutMarkerKinds kind, encoded by native.BuildFanoutMarkerHeader, has no body and a header bounded by native.CopyHeaderMaxBytes(cap); StoredRecordBytes of the maximum session mailbox subject (2,006 bytes) and that header, 22 + 2,006 + 4 + native.CopyHeaderMaxBytes(cap) + 8 = 6,843 + 65 * cap complete stored bytes, measured against the server by TestTheStoredSizeMatchesTheBytesTheServerStores; native.FanoutCopyTTL keeps each marker 72 hours; the marker part is 10 * (R_reg + R_ctx + R_rebuild + R_term + R_gap) * (6,843 + 65 * cap) bytes; R_gap counts every gap marker per mailbox with no session copy subtracted, since store's recoverCheckpoint and storeInRegistered store each recovery gap in every registered mailbox",
 		},
 		{

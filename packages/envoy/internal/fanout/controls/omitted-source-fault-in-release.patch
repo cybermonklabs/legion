@@ -1,0 +1,14 @@
+Control omitted-source-fault-in-release: the omitted-source fault's file loses its build constraint,
+so the release build, with no tag, links the fault's linker variable and the init that arms it.
+It must fail TestAReleaseBuildLinksNoOmittedSourceFault:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAReleaseBuildLinksNoOmittedSourceFault$' ./cmd/fanout/
+
+--- a/packages/envoy/internal/fanout/service/fault_envoyfanoutfault.go
++++ b/packages/envoy/internal/fanout/service/fault_envoyfanoutfault.go
+@@ -1,4 +1,5 @@
+-//go:build envoyfanoutfault
++// Control omitted-source-fault-in-release: the file carries no build constraint, so every build
++// links the fault's variable and its init.
+ 
+ package service
+ 

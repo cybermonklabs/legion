@@ -1,17 +1,18 @@
-Control head-write-rollup of fanout-v-eligibility, the head-key writes' headers: the owner's
-confirmation of a registration carries Nats-Rollup: sub, so the stream drops the head key's earlier
-records as it stores the confirmation.
+Control head-write-rollup of the head-key writes' headers (f-resolver part 9): a registration's
+confirmation carries Nats-Rollup, which drops the head key's earlier records from the bucket's
+stream.
 It must fail TestEveryHeadKeyWriteCarriesOnlyItsCondition:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryHeadKeyWriteCarriesOnlyItsCondition$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEveryHeadKeyWriteCarriesOnlyItsCondition$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -102,7 +102,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
+@@ -109,7 +109,8 @@
  			return nil, err
  		}
  		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
 -		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
-+		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Header: map[string][]string{nats.MsgRollup: {nats.MsgRollupSubject}}, Data: value}, "", rec.Revision) // Control head-write-rollup.
++		// Control head-write-rollup: the confirmation carries Nats-Rollup.
++		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Header: map[string][]string{"Nats-Rollup": {"sub"}}, Data: value}, "", rec.Revision)
  		cancel()
  		switch {
  		case err == nil:

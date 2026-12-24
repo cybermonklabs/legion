@@ -164,7 +164,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		acquire = store.AcquireIfFree
 	}
 	owner, err := acquire(ctx, conn, store.Config{
-		Partition: store.RouterSlot, Holder: cfg.Holder,
+		Partition: listenerwire.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 		AfterOwnerKey: cfg.AfterOwnerKey,
@@ -660,7 +660,7 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	key := store.LivenessKey(store.RouterSlot)
+	key := store.LivenessKey(listenerwire.RouterSlot)
 	entry, err := liveness.Get(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
@@ -842,7 +842,7 @@ func (r *Router) route(ctx context.Context, src protocol.Source) error {
 	if err != nil {
 		return err
 	}
-	r.stored.Add(1)
+	r.countStored(src)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pending = append(r.pending, pendingSource{seq: src.Seq, left: len(partitions)})
@@ -860,7 +860,7 @@ func (r *Router) routeAndWait(ctx context.Context, src protocol.Source) error {
 	if err != nil {
 		return err
 	}
-	r.stored.Add(1)
+	r.countStored(src)
 	err = r.each(ctx, partitions, func(ctx context.Context, p uint32) error {
 		return r.copyTo(ctx, p, src.Seq, r.last[p])
 	})
@@ -870,6 +870,14 @@ func (r *Router) routeAndWait(ctx context.Context, src protocol.Source) error {
 	r.routed(src.Seq, partitions)
 	r.copied = src.Seq
 	return nil
+}
+
+// countStored counts src in the stored series, unless Config.Omit selects it: the owner its route
+// reaches skips that source, which no series counts.
+func (r *Router) countStored(src protocol.Source) {
+	if r.cfg.Omit == nil || !r.cfg.Omit(src.Subject, src.Seq) {
+		r.stored.Add(1)
+	}
 }
 
 // routed takes seq as the last source routed to each of partitions, the partitions it concerns,

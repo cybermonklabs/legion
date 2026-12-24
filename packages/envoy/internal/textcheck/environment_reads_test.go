@@ -4,6 +4,8 @@ package textcheck
 //ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
 //ci:reads packages/envoy/cmd/catchup/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the catch-up command
 //ci:reads packages/envoy/internal/catchup/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks catch-up packages
+//ci:reads packages/envoy/cmd/fanout/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the fan-out command
+//ci:reads packages/envoy/internal/fanout/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks fan-out packages
 
 import (
 	"fmt"
@@ -24,12 +26,14 @@ const (
 	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	fanouttestImport    = "github.com/sjawhar/envoy/internal/fanout/fanouttest"
 )
 
 var testSupport = map[string]string{
 	storetestImport:     "store/storetest/",
 	telemetrytestImport: "telemetry/telemetrytest/",
 	xidwindowtestImport: "dispatch/xidwindowtest/",
+	fanouttestImport:    "fanout/fanouttest/",
 }
 
 var environmentReaders = map[string][]string{
@@ -138,6 +142,7 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv", "../../cmd/dispatch/settings.go os.Environ"}},
 		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
 		{"catchup", []string{"../../cmd/catchup", "../catchup"}, []string{"../../cmd/catchup/main.go os.Environ"}},
+		{"fanout", []string{"../../cmd/fanout", "../fanout"}, []string{"../../cmd/fanout/main.go os.Environ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reads, supportImporters, err := environmentReads(row.roots...)

@@ -48,6 +48,10 @@
       "name": "a gate of a later release, whose field this one does not know is kept after its own",
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"seen\":1,\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3}}",
       "encoded": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"gate\":{\"marks_stream_id\":\"marks-1\",\"fanout_stream_id\":\"fanout-1\",\"reconcile_gen\":2,\"held_sessions\":5,\"term\":3,\"seen\":1}}"
+    },
+    {
+      "name": "an owner of a later release past FanoutOwnerMaxBytes only by a record this release does not know, each field at its longest",
+      "value": "{\"term\":9007199254740991,\"holder\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"phase\":\"damaged\",\"copy_fence_seq\":9007199254740991,\"mailbox_fence_seq\":9007199254740991,\"control_fence_seq\":9007199254740991,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"seq\":9007199254740991},\"later_gate\":{\"fanout_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"generation\":9007199254740991,\"held_sessions\":9007199254740991,\"marks_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"term\":9007199254740991}}"
     }
   ],
   "refused": [

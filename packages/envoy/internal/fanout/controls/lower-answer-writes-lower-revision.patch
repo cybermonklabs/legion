@@ -1,0 +1,19 @@
+Control lower-answer-writes-lower-revision of fanout-v-eligibility: partition 0's authority writer
+writes each answer of Dispatch as it is, so a lower answer writes a line below the project's last
+line.
+It must fail TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/visibility.go
++++ b/packages/envoy/internal/fanout/store/visibility.go
+@@ -130,7 +130,9 @@
+ 	switch {
+ 	case answer.Visibility == native.ProjectVisibilityUnknown:
+ 		return protocol.ProjectVisibility{}, nil
+-	case p.written.Visibility == native.ProjectVisibilityUnknown || answer.Revision >= p.written.Revision:
++	// Control lower-answer-writes-lower-revision: every answer is written as it is, a lower one
++	// among them.
++	case true:
+ 		p.written, p.emptied = answer, false
+ 	case p.emptied:
+ 		return protocol.ProjectVisibility{}, nil

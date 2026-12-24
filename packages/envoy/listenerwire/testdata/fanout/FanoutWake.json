@@ -1,0 +1,64 @@
+{
+  "type": "FanoutWake",
+  "valid": [
+    {
+      "name": "a topic's wake owed on its origin project's lane",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "a project-less direct message's wakes on each project of the context's scope, beside a topic's",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120},{\"project\":\"LEGION\",\"kind\":\"agent_message\",\"source_seq\":5124}]}"
+    },
+    {
+      "name": "a wake key of a later release, whose fields this one does not know are kept after its own",
+      "value": "{\"tries\":2,\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"lane\":\"private\",\"project\":\"INFRA\",\"kind\":\"agent_message\",\"source_seq\":7}]}",
+      "encoded": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"agent_message\",\"source_seq\":7,\"lane\":\"private\"}],\"tries\":2}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no session",
+      "value": "{\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "a session id with a dot, which no session id of the native path holds",
+      "value": "{\"session\":\"ses.a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "no stream identity",
+      "value": "{\"session\":\"ses_a1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "no wakes",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[]}"
+    },
+    {
+      "name": "wakes that are null",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":null}"
+    },
+    {
+      "name": "a project named twice",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120},{\"project\":\"INFRA\",\"kind\":\"agent_message\",\"source_seq\":5124}]}"
+    },
+    {
+      "name": "projects out of order",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"LEGION\",\"kind\":\"agent_message\",\"source_seq\":5124},{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "a project that is no project key",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"infra\",\"kind\":\"followed_topic\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "a kind a wake key does not keep",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"role_message\",\"source_seq\":5120}]}"
+    },
+    {
+      "name": "a source sequence of 0",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\",\"source_seq\":0}]}"
+    },
+    {
+      "name": "a wake with no source sequence",
+      "value": "{\"session\":\"ses_a1\",\"source_stream_id\":\"src-1\",\"wakes\":[{\"project\":\"INFRA\",\"kind\":\"followed_topic\"}]}"
+    }
+  ]
+}

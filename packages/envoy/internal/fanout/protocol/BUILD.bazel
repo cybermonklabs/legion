@@ -12,6 +12,7 @@ go_library(
         "classify.go",
         "eligibility.go",
         "heads.go",
+        "hold.go",
         "protocol.go",
         "route.go",
     ],

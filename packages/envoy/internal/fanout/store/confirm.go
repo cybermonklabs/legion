@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -29,7 +31,8 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // bucket's source the owner's head-record adapter knows (HeadRecords.Epoch).
 //
 // The confirmation is the same head with src's own position, src.Seq and native.RegistrationStream
-// of src.StreamID, and, since it rewrites the registration's commit record, rec.Revision as the
+// of src.StreamID, as both its birth pair and its witness, since the resolver's third row gives the
+// own record's pair, and, since it rewrites the registration's commit record, rec.Revision as the
 // revision of the registration's identity and its change's where the head names none, and as the
 // head's expected_revision, the revision its write expects, which catch-up's scan compares with
 // the head before it; every other member kept, lost included, written on the head key of
@@ -54,7 +57,7 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // caller holds the source and confirms it again, on the client standing then. An owner whose
 // configuration names no pinned connection confirms nothing and answers why.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
-	if o.cfg.Partition == RouterSlot {
+	if o.cfg.Partition == listenerwire.RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
 	}
 	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil {
@@ -78,6 +81,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 			own.Change.Identity.Revision = &commit
 		}
 	}
+	own.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: own.Registration.Identity, ContextRetirementPair: *own.Registration.ContextRetirementPair}
 	own.ExpectedRevision = rec.Revision
 	value, err := listenerwire.EncodeCatchup(own)
 	if err != nil {
@@ -140,6 +144,132 @@ func (o *Owner) pinned() (handles, error) {
 	return handles{client: client, api: bus.JetStreamAPI{Requests: client.APIRequester(), Unreadable: o.cfg.Unreadable}}, nil
 }
 
+// ErrWitnessRefused is wrapped by HeadAttempt.WriteWitness's error where the head key no longer
+// holds the revision the attempt read: a later write came first, so the owner reads the head key
+// again and resolves its registration again.
+var ErrWitnessRefused = errors.New("store: the head key moved past the revision a witness record is conditional on")
+
+// HeadAttempt is one attempt of a partition owner's on a context's head key: its every read and
+// write goes through the replica's pinned client as it stood at the attempt's start
+// (Config.Pinned), and none through a later client, which could reach a store restored since the
+// attempt read the key. A call whose connection ended answers bus.ErrConnectionEnded.
+type HeadAttempt struct {
+	o *Owner
+	h handles
+}
+
+// HeadAttempt starts an attempt on the client the replica's pinned connection holds now. An owner
+// whose configuration names no pinned connection, and the router, start none and answer why.
+func (o *Owner) HeadAttempt() (*HeadAttempt, error) {
+	if o.cfg.Partition == listenerwire.RouterSlot {
+		return nil, errors.New("store: the router writes no head key")
+	}
+	h, err := o.pinned()
+	if err != nil {
+		return nil, err
+	}
+	return &HeadAttempt{o: o, h: h}, nil
+}
+
+// HeadKey is one head key of envoy_context_records as a read at the bucket stream's leader found
+// it: its context, the key's revision, and its head, nil where the key holds a creation record, a
+// delete or purge marker, or nothing, whose revision is then the marker's or 0.
+type HeadKey struct {
+	Session, Context string
+	Revision         uint64
+	Head             *listenerwire.CatchupContextHead
+}
+
+// ReadHead reads sid's context cid's head key at the bucket stream's leader, by the guard's reader
+// rule (readLast), so a key the leader lists and cannot read is ErrKeyUnavailable. A head the codec
+// refuses wraps ErrHeadRefused.
+func (a *HeadAttempt) ReadHead(ctx context.Context, sid, cid string) (HeadKey, error) {
+	subject, err := native.ContextHeadKeySubject(sid, cid)
+	if err != nil {
+		return HeadKey{}, err
+	}
+	key := HeadKey{Session: sid, Context: cid}
+	msg, found, err := readLast(ctx, a.h, a.o.log, ContextRecordsStream, subject, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
+	switch {
+	case err != nil:
+		return HeadKey{}, fmt.Errorf("store: read %s at its leader: %w", subject, err)
+	case !found:
+		return key, nil
+	}
+	key.Revision = msg.Sequence
+	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
+		return key, nil
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](msg.Data); err == nil {
+		return key, nil
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+	if err != nil {
+		return HeadKey{}, fmt.Errorf("%w: %s at revision %d: %w", ErrHeadRefused, subject, msg.Sequence, err)
+	}
+	key.Head = &head
+	return key, nil
+}
+
+// WriteWitness writes the witness record of key, a confirmed registration's head this attempt read,
+// whose resolution by the resolver's third or fourth row gave pair: key's head with the witness of
+// its registration's identity at pair, each null revision written as the revision it names
+// (contextstate.NameRevisions) and key.Revision as its expected_revision, and nothing else
+// changed, conditional on key.Revision. It refuses a head that carries lost or holds no birth pair,
+// whose confirmation writes the witness. A refusal of the condition wraps ErrWitnessRefused; an
+// unanswered write is decided by the head key read again on the same client: still at key.Revision,
+// it is written again, holding this record it is done, and moved past it otherwise wraps
+// ErrWitnessRefused. A stopped owner writes nothing and answers its stop, and one whose replica's
+// clock skew holds its writes answers the hold.
+func (a *HeadAttempt) WriteWitness(ctx context.Context, key HeadKey, pair native.ContextRetirementPair) error {
+	if key.Head == nil || key.Head.Lost != "" || key.Head.Registration.ContextRetirementPair == nil {
+		return fmt.Errorf("store: the head key of %s/%s at revision %d holds no confirmed registration a witness record may name", key.Session, key.Context, key.Revision)
+	}
+	subject, err := native.ContextHeadKeySubject(key.Session, key.Context)
+	if err != nil {
+		return err
+	}
+	record := *key.Head
+	contextstate.NameRevisions(&record, key.Revision)
+	record.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: record.Registration.Identity, ContextRetirementPair: pair}
+	record.ExpectedRevision = key.Revision
+	value, err := listenerwire.EncodeCatchup(record)
+	if err != nil {
+		return err
+	}
+	for range maxAttempts {
+		if err := a.o.cfg.ClockSkew.Held(); err != nil {
+			return err
+		}
+		if err := a.o.Err(); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, a.o.h.js.Options().DefaultTimeout)
+		_, err := a.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", key.Revision)
+		cancel()
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, bus.ErrWrongLastSequence):
+			return fmt.Errorf("%w: %s at revision %d: %w", ErrWitnessRefused, subject, key.Revision, err)
+		case !errors.Is(err, bus.ErrUnacknowledged):
+			return fmt.Errorf("store: write the witness record on %s at revision %d: %w", subject, key.Revision, err)
+		}
+		written := err
+		msg, found, err := readLast(ctx, a.h, a.o.log, ContextRecordsStream, subject, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
+		switch {
+		case err != nil:
+			return fmt.Errorf("store: read %s at its leader after the witness record's write: %w, after: %w", subject, err, written)
+		case found && msg.Sequence == key.Revision:
+		case found && msg.Sequence > key.Revision && bytes.Equal(msg.Data, value):
+			return nil
+		default:
+			return fmt.Errorf("%w: %s moved past revision %d after an unanswered write", ErrWitnessRefused, subject, key.Revision)
+		}
+	}
+	return fmt.Errorf("%w: the witness record on %s at revision %d had no answer after %d attempts", ErrUndecided, subject, key.Revision, maxAttempts)
+}
+
 // settle decides rec's registration from its head key on subject, read through h at the bucket
 // stream's leader by the guard's reader rule (readLast) after a confirmation that was refused or
 // had no answer, and answers the record the owner applies, or nil where it applies nothing, or
@@ -194,7 +324,7 @@ func (o *Owner) settle(ctx context.Context, h handles, subject string, rec, atOw
 		return nil, false, fmt.Errorf("%w: %s holds a value the head codec refuses: %w", ErrUnconfirmed, subject, err)
 	case head.Registration.ID == id && head.Registration.ContextRetirementPair != nil:
 		stored := *rec.Head
-		stored.Registration.ContextRetirementPair = head.Registration.ContextRetirementPair
+		stored.Registration.ContextRetirementPair, stored.Registration.Witness = head.Registration.ContextRetirementPair, head.Registration.Witness
 		rec.Head = &stored
 		return &rec, false, nil
 	case head.Registration.ID != id || head.Collect != nil:

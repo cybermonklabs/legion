@@ -14,7 +14,7 @@ It must fail TestATakeoversFenceDeletesFollowTheirReadsAndItsStateItsCheckpointP
 +			// reads returned, before the rewrite that proves it current.
 +			var early map[string][]byte
 +			if opening != nil {
-+				at := bus.SubjectMessage{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Sequence: opening.seq, Data: opening.data}
++				at := bus.SubjectMessage{Subject: stateSubject(listenerwire.CheckpointKey(c.cfg.Partition)), Sequence: opening.seq, Data: opening.data}
 +				early, _ = readStateAt(ctx, c.h.client, logger(c.cfg), at, identity, statePrefixes(c.cfg.Partition)...)
 +			}
  			read.checkpoint, read.witness, read.err = witnessCheckpoint(ctx, c.h, logger(c.cfg), c.cfg.Partition, c.revision, opening, identity)

@@ -37,7 +37,7 @@ func TestLivenessRoundsKeepTheirCadenceWithoutOverlapOrBurst(t *testing.T) {
 				t.Fatal(err)
 			}
 			var reads []string
-			for _, slot := range []uint32{store.RouterSlot, 0} {
+			for _, slot := range []uint32{listenerwire.RouterSlot, 0} {
 				reads = append(reads, fanouttest.DirectLastGet(fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(slot))))
 				if _, err := liveness.Put(testnats.Context(t), store.LivenessKey(slot), value); err != nil {
 					t.Fatal(err)

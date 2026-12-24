@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -418,7 +421,7 @@ func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string, revisi
 
 // Resume is the core's state of sid's context cid from its stored value in envoy_fanout: what the
 // value holds, the scope its authority parts hold and the text of each topic it follows, each read
-// from the bucket. A registered context waits for each read; a retired or unknown one reads what
+// from the bucket. A registered context waits for each read; a retired or lost one reads what
 // the bucket holds.
 func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listenerwire.FanoutContextState) (protocol.ContextState, error) {
 	st := protocol.ContextState{
@@ -487,4 +490,224 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		value.Follows = []string{}
 	}
 	return value, true
+}
+
+// headKeyPrefix begins the subject of every head key of envoy_context_records, h.<sid>.<ctx>, and
+// headKeysFilter matches each of them; h.sync, one token shorter, is none.
+const (
+	headKeyPrefix  = "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "."
+	headKeysFilter = headKeyPrefix + "*.*"
+)
+
+// PartitionHeads reads every head key of envoy_context_records whose session is of partition of
+// partitions: the keys a stream information of the bucket's stream at its leader lists under the
+// head keys' filter, page by page (bus.Client.StreamStatus), each then read at the leader
+// (ReadHead), in subject order. A key the leader lists and holds no message of when it is read,
+// one removed between the two reads, is left out. An owner reads them after a restore of the
+// bucket, and after a restart whose checkpoint is below ENVOY_NOTIFICATIONS' first sequence,
+// before it copies a source.
+func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions uint32) ([]HeadKey, error) {
+	status, err := a.h.client.StreamStatus(ctx, ContextRecordsStream, headKeysFilter)
+	if err != nil {
+		return nil, fmt.Errorf("store: list the head keys of %s: %w", ContextRecordsStream, err)
+	}
+	var keys []HeadKey
+	for _, subject := range slices.Sorted(maps.Keys(status.Subjects)) {
+		sid, cid, ok := strings.Cut(strings.TrimPrefix(subject, headKeyPrefix), ".")
+		if !ok || native.FanoutPartition(sid, partitions) != partition {
+			continue
+		}
+		if named, err := native.ContextHeadKeySubject(sid, cid); err != nil || named != subject {
+			continue
+		}
+		key, err := a.ReadHead(ctx, sid, cid)
+		if err != nil {
+			return nil, err
+		}
+		if key.Revision != 0 {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// headLandingPoll is how long an owner waits before it reads again a landing no read proves yet.
+const headLandingPoll = 100 * time.Millisecond
+
+// HeadLanding decides whether the head values an owner's attempt read have landed in
+// ENVOY_NOTIFICATIONS, by the landing rule, from one reading of envoy_context_records' recovery
+// records and ENVOY_NOTIFICATIONS' sources at their leaders: a record of the bucket's source counts
+// only where its Nats-Stream-Source names an epoch from the one the bucket's latest restore began
+// through the one ENVOY_NOTIFICATIONS' source names now (contextstate.HeadEpochOf), since a restore
+// of the bucket reuses its revisions, so an earlier epoch's record of a higher revision proves
+// nothing of a value written since. It puts at most one sync record, under a nonce of its own.
+type HeadLanding struct {
+	a *HeadAttempt
+	// restoredThrough is the bucket's latest restore's restored_through, which restored reports it
+	// has.
+	restoredThrough uint64
+	restored        bool
+	// counted holds the server's hash of the consumer name of each counted epoch, and prefix is the
+	// external API prefix of ENVOY_NOTIFICATIONS' source of the bucket.
+	counted map[string]bool
+	prefix  string
+	// nonce is the sync record's, and synced the revision of h.sync that stored it, 0 before.
+	nonce  string
+	synced uint64
+}
+
+// Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
+// the bucket's recovery records and ENVOY_NOTIFICATIONS' sources, each at its stream's leader,
+// both reads sent together.
+func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
+	var bucket, notifications bus.StreamStatus
+	var bucketErr, notificationsErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { bucket, bucketErr = a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
+	reads.Go(func() { notifications, notificationsErr = a.h.client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Wait()
+	if bucketErr != nil {
+		return nil, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+	}
+	if notificationsErr != nil {
+		return nil, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	}
+	l := &HeadLanding{a: a, counted: map[string]bool{}, nonce: id.New()}
+	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
+	for _, source := range notifications.Sources {
+		sources = append(sources, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
+		if source.Name == ContextRecordsStream {
+			l.prefix = source.APIPrefix
+		}
+	}
+	epochs, err := contextstate.HeadEpochOf(chain, sources)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	for n := epochs.First; n <= epochs.Last; n++ {
+		l.counted[contextstate.SourceHash(ContextHeadsConsumer(n))] = true
+	}
+	l.restored, l.restoredThrough = epochs.Restored, epochs.Restore.RestoredThrough
+	return l, nil
+}
+
+// Await returns once every value of keys has landed: a value at or below the bucket's
+// restored_through has; a value above it has once the newest record of
+// notifications.envoy.context.> of a counted epoch names its revision or a later one, since the
+// source stores the bucket's messages in order. While such a record names a lower revision, it
+// reads again. Where the stream holds no such record, it puts its sync record to h.sync, once
+// (sync), and waits until notifications.envoy.context.sync holds a counted record of that revision
+// or a later one, which proves every value written before the sync. ctx's end, the owner's stop,
+// and a read that fails end it with their error.
+func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
+	var need uint64
+	for _, key := range keys {
+		if key.Revision == 0 || l.restored && key.Revision <= l.restoredThrough {
+			continue
+		}
+		need = max(need, key.Revision)
+	}
+	if need == 0 {
+		return nil
+	}
+	for {
+		if err := l.a.o.Err(); err != nil {
+			return err
+		}
+		newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
+		switch {
+		case err != nil:
+			return err
+		case counted && newest >= need:
+			return nil
+		case !counted && l.synced == 0:
+			if err := l.sync(ctx); err != nil {
+				return err
+			}
+		case l.synced > need:
+			synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+			if err != nil {
+				return err
+			}
+			if counted && synced >= l.synced {
+				return nil
+			}
+		}
+		if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
+			return err
+		}
+	}
+}
+
+// sourced is the revision the newest message on subject of ENVOY_NOTIFICATIONS names, read at the
+// stream's leader, where that message is a record of the bucket's source through a counted epoch's
+// consumer; counted is false where the subject holds none or its newest message is no such record.
+func (l *HeadLanding) sourced(ctx context.Context, subject string) (uint64, bool, error) {
+	msg, err := l.a.h.client.LastBySubject(ctx, bus.Stream, subject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("store: read the newest record of %s at its leader: %w", subject, err)
+	}
+	origin, ok := contextstate.ReadSourceOrigin(nats.Header(msg.Header).Get(streamSourceHeader), ContextRecordsStream, l.prefix)
+	if !ok || !l.counted[origin.ConsumerHash] {
+		return 0, false, nil
+	}
+	return origin.Revision, true, nil
+}
+
+// sync puts the landing's sync record, its nonce, to h.sync on the attempt's client, through the
+// bus's key-value put, which takes no publication id, and keeps the revision that stores it. A put
+// the stream refused stored nothing, and is sent again after headLandingPoll; one whose answer did
+// not come is decided by h.sync read again at the leader on the same client: holding the nonce, it
+// stored, and otherwise it is sent again, so the bucket stores one sync record of the landing. The
+// owner's stop, its replica's clock-skew hold and the end of the attempt's connection or of ctx
+// end it with their error.
+func (l *HeadLanding) sync(ctx context.Context) error {
+	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: l.nonce})
+	if err != nil {
+		return err
+	}
+	for {
+		if err := l.a.o.cfg.ClockSkew.Held(); err != nil {
+			return err
+		}
+		if err := l.a.o.Err(); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, l.a.o.h.js.Options().DefaultTimeout)
+		revision, err := l.a.h.client.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
+		cancel()
+		switch {
+		case err == nil:
+			l.synced = revision
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, bus.ErrConnectionEnded):
+			return fmt.Errorf("store: put the sync record: %w", err)
+		case errors.Is(err, bus.ErrUnacknowledged):
+			msg, found, readErr := readLast(ctx, l.a.h, l.a.o.log, ContextRecordsStream, native.ContextSyncKeySubject, native.ContextSyncKey)
+			if readErr != nil {
+				return fmt.Errorf("store: read %s after an unanswered put of the sync record: %w", native.ContextSyncKey, readErr)
+			}
+			if found && nats.Header(msg.Header).Get(kvOperationHeader) == "" {
+				if stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextSync](msg.Data); err == nil && stored.Nonce == l.nonce {
+					l.synced = msg.Sequence
+					return nil
+				}
+			}
+		default:
+			l.a.o.log.Warn("the stream refused the owner's sync record; it is put again",
+				"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
+			if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
+				return err
+			}
+		}
+	}
 }

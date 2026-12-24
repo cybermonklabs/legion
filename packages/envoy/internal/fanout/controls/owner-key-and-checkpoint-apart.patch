@@ -12,7 +12,7 @@ TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver in both arms:
  		}
  	}
  	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
--		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
+-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 +		// Control owner-key-and-checkpoint-apart: the owner key and the initial checkpoint are
 +		// written one after the other, so a crash between them leaves an owner key with no
 +		// checkpoint.
@@ -20,7 +20,7 @@ TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver in both arms:
 +		if err != nil {
 +			return 0, err
 +		}
-+		checkpoint := bus.SubjectWrite{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Data: read.data}
++		checkpoint := bus.SubjectWrite{Subject: stateSubject(listenerwire.CheckpointKey(c.cfg.Partition)), Data: read.data}
 +		if _, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, checkpoint, "", read.seq); err != nil {
 +			return 0, err
 +		}

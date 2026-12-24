@@ -1,0 +1,22 @@
+Control deployread-ignores-all-projects-failing of fanout-v-production: the deploy read's per-pass
+rules never fire, so a pass record every project of which reads no visibility, or fails its
+repository read, as a credential or wiring fault or the lagging rule's emptying of every line
+leaves it, reverts nothing.
+It must fail cases 2, 3 and 9 of TestTheDeployReadDecidesEachRecordedWindow:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheDeployReadDecidesEachRecordedWindow$/^2-every-project-of-one-pass-reads-no-visibility$' ./internal/fanout/deployread/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheDeployReadDecidesEachRecordedWindow$/^3-every-project-of-one-pass-fails-its-repository-read$' ./internal/fanout/deployread/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheDeployReadDecidesEachRecordedWindow$/^9-the-lagging-rule-empties-every-line-of-one-pass$' ./internal/fanout/deployread/
+
+--- a/packages/envoy/internal/fanout/deployread/deployread.go
++++ b/packages/envoy/internal/fanout/deployread/deployread.go
+@@ -100,8 +100,8 @@
+ 		unownedPartitions(w),
+ 		stoppedCheckpoints(w),
+ 		staleNewestPass(w),
+-		passesWithoutVisibility(w),
+-		passesWithEveryReadFailed(w),
++		// Control deployread-ignores-all-projects-failing: neither per-pass rule is asked, so a pass
++		// record every project of which reads no visibility or fails its repository read reverts nothing.
+ 		projectsFailingEveryPass(w),
+ 	)
+ 	if len(reasons) == 0 {

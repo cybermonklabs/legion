@@ -1,0 +1,20 @@
+Control omitted-source-decided: the owner's decide has no skip for a source the omitted-source seam
+(scan.Config.Omit) selects, so the core decides it and it is copied and counted as any other.
+It must fail the "a selected source" part of the seam's test in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAnOmittedSourceIsCopiedNowhereAndTheCheckpointPassesIt$/^a_selected_source$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAnOmittedSourceIsCopiedNowhereAndBothCheckpointsPassIt$/^a_selected_source$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1438,10 +1438,7 @@ func changesState(class protocol.Class) bool {
+ // with the copies and markers it owes. A source Config.Omit selects skips the core and the decision
+ // hook and is queued with nothing owed.
+ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
+-	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
+-		p.enqueue(&owed{src: src})
+-		return nil
+-	}
++	// Control omitted-source-decided: a source Config.Omit selects goes to the core as any other.
+ 	cls := protocol.Classify(src.Subject)
+ 	registration := false
+ 	if cls.Class == protocol.ClassContextRecord {
