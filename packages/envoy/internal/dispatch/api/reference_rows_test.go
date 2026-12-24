@@ -776,10 +776,13 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each surface
 // at /api/v1 and /api/v2, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
-// routes, as an issue that does not exist is, and 200 to alice.
+// routes, as an issue that does not exist is, and 200 to alice. A person that cites ACME-1 next,
+// dana, a restricted member on PRIV alone, is a row of alice's and bob's pages, who are open, and
+// adds one to their counts, and is neither on carol's pages nor in her count, as access's person
+// clause holds a person to a reader that is not open by a project both see.
 func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	handler, database, _, reference := referenceRowsParentFixture(t, testServerOptions{})
+	handler, database, deps, reference := referenceRowsParentFixture(t, testServerOptions{})
 	const carol = "carol@example.com"
 	var targets []string
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -823,6 +826,39 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
 				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
+			}
+			before[reader.login+" "+target] = counted + reader.grows
+		}
+	}
+	const dana = "dana@example.com"
+	seedMember(t, database, deps, dana, "restricted", "PRIV")
+	seedExec(t, database, "dana's node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('person', $1, 'person', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, dana)
+	seedExec(t, database, "dana's mention of ACME-1",
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('person', $1, 'issue', 'ACME-1', 'mentions', now())`, dana)
+	reads := map[string]bool{"alice": true, "bob": true, carol: false}
+	for _, reader := range readers {
+		grows := 0
+		if reads[reader.login] {
+			grows = 1
+		}
+		for _, target := range targets {
+			counted := before[reader.login+" "+target]
+			if got, want := count(reader.login, target), counted+grows; got != want {
+				t.Errorf("GET %s as %s counts %d once dana, a person on PRIV alone, cites ACME-1, and %d before, want %d", target, reader.login, got, counted, want)
+			}
+		}
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			for _, surface := range []string{"header", "details"} {
+				held := false
+				for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), prefix, referenceRowsQuery(reference, surface), 0) {
+					held = held || slices.ContainsFunc(decodeReferenceRowsEdges(t, page.Items), func(edge referenceRowsEdge) bool {
+						return edge.Node.Kind == "person" && edge.Node.ID == dana
+					})
+				}
+				if held != reads[reader.login] {
+					t.Errorf("%s's %s pages at %s hold dana, a person on PRIV alone, %t; want %t", reader.login, surface, prefix, held, reads[reader.login])
+				}
 			}
 		}
 	}

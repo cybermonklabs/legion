@@ -173,6 +173,9 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		fixture.everyReadersPerson = "erin@example.com"
 		seed.storeNode(graphstore.KindPerson, fixture.everyReadersPerson, "", seed.at(189))
 		seed.mention(graphstore.KindPerson, fixture.everyReadersPerson, "ACME-1", seed.at(189))
+		blockDocument, _ := seed.documentIn("PRIV", "", "secret-blocks-md", seed.at(190))
+		seed.indexedBlockLinks(blockDocument, 1, seed.at(190), "The private document cites dispatch://ACME-1.\n")
+		fixture.privateRows = append(fixture.privateRows, referencedByArmRow{"mentions", BlockNodeKind, seed.blockNode(blockDocument, "b1")})
 		seed.issue("PRIV-3", nil, seed.at(2))
 		execFixture(t, seed.tx, "block ACME-1 from PRIV-3", `insert into issue_links (issue_key, kind, target_key, created_at) values ('PRIV-3', 'blocked_by', 'ACME-1', $1)`, seed.at(5))
 		fixture.privateEnd = referencedByArmRow{"blocked_by", "issue", "PRIV-3"}

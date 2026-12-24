@@ -542,16 +542,16 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 
 // On the main seed with a link from the private project PRIV of each source kind the list draws -
 // a child issue and a block of a comment, both on the first page, a document, an ask, a comment and
-// a message in their own text, a block of an ask and of a message, a component, a lens, a
-// constraint and a risk, a conversation file of a session tied to alice alone and a comment's block
-// on it, a role of PRIV and a session that acted in PRIV, a page of that role and a page of that
-// session, each held to the rule of the role or session it names, and an issue whose link is the
-// list's last - the reader who reads PRIV gets the whole read's list, and the reader who does not
-// gets it without those rows and a count as many lower, whose last page ends a full page and says
-// no row follows; a person every reader here may read is on both readers' pages; a comment of
-// ACME-2 anchored to the document of PRIV names it only to the reader who reads PRIV. A reader
-// whose viewer reads every row gets PRIV's rows and names, held still to what the seed reserves for
-// alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
+// a message in their own text, a block of a document, of an ask and of a message, a component, a
+// lens, a constraint and a risk, a conversation file of a session tied to alice alone and a
+// comment's block on it, a role of PRIV and a session that acted in PRIV, a page of that role and a
+// page of that session, each held to the rule of the role or session it names, and an issue whose
+// link is the list's last - the reader who reads PRIV gets the whole read's list, and the reader
+// who does not gets it without those rows and a count as many lower, whose last page ends a full
+// page and says no row follows; a person every reader here may read is on both readers' pages; a
+// comment of ACME-2 anchored to the document of PRIV names it only to the reader who reads PRIV. A
+// reader whose viewer reads every row gets PRIV's rows and names, held still to what the seed
+// reserves for alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
