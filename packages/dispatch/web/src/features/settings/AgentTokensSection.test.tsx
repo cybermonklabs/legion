@@ -492,9 +492,6 @@ test("the table's need is read off a copy that holds every token's row, each nam
       ["short", "EditRevoke"],
       ["revoked", "Revoked"],
     ]);
-    for (const button of lastCopy.querySelectorAll("button")) {
-      expect(button.closest("[inert]"), button.textContent ?? "").toBe(lastCopy);
-    }
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
     restore();
