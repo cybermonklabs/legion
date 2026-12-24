@@ -92,13 +92,18 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 			client := &outboxDispatch{issue: dispatch.Issue{Key: issue, Status: "testing", LastSeq: 4}, markedAnswers: []markedAnswer{{landed: true}}}
 			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now}
 			var event engineevent.IssueStatusChangedEngine
+			event.EventID = "dispatch-2"
 			event.Type, event.Project, event.IssueKey, event.EventSeq = "issue.status_changed", "LEGION", issue, 2
 			event.Revision, event.RunEpoch, event.Mode, event.ModeEpoch = 5, 2, "a1", 1
 			event.CommittedAt = now.Format(time.RFC3339Nano)
 			event.Payload.OldStatus, event.Payload.NewStatus = "testing", "done"
 			event.Payload.PreviousRunEpoch, event.Payload.Reason = 1, "close"
 			event.Payload.WriterKind = "person"
-			if writer != "person" {
+			switch writer {
+			case "unmatched daemon":
+				marker := uuid.NewString()
+				event.Payload.WriterKind, event.Payload.RequestID = "daemon", &marker
+			case "close-on-checks", "close-on-checks after gap":
 				payload := record.CloseStatusWrite("done", "testing", "", 1)
 				row := mustOutboxRow(t, issue, payload, now)
 				if err := json.Unmarshal([]byte(`{"closedOnChecks":true}`), &payload); err != nil {
@@ -112,9 +117,6 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 					t.Fatalf("checked close sent %d marked writes; want exactly one", len(client.markedWrites))
 				}
 				marker := client.markedWrites[0].writeID
-				if writer == "unmatched daemon" {
-					marker = uuid.NewString()
-				}
 				event.Payload.WriterKind, event.Payload.RequestID = "daemon", &marker
 			}
 			wire, err := json.Marshal(event)
