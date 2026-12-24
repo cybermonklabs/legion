@@ -6,6 +6,7 @@ import type { FilterChip } from "../../components/filter-chips";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { SearchBox } from "../../components/SearchBox";
+import { issueProject } from "../../lib/issue-key";
 import { issueStatuses, statusLabel } from "../project/board-model";
 import type { IssuesAcrossParams } from "./issues-across-address";
 
@@ -109,7 +110,7 @@ export function IssuesAcrossControls({
   const [panel, setPanel] = useState<"filter" | "display">();
   const [openField, setOpenField] = useState<RepeatedField | "assignee">();
   const projects = useMemo(
-    () => visibleProjects ?? [...new Set(rows.map(({ project }) => project))].sort(),
+    () => visibleProjects ?? [...new Set(rows.map(({ key }) => issueProject(key)))].sort(),
     [rows, visibleProjects]
   );
   const labels = useMemo(
