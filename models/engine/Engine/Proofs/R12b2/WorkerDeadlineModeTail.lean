@@ -2,6 +2,8 @@ import Engine.Proofs.R12b2.WorkerDeadlineModePrefix
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.R12b2.WorkInputs
+import Engine.Proofs.R12b2.WorkerMeter
+import Engine.Proofs.R12a.AttemptIdentity
 
 namespace Engine.V7.Proofs.R12b2.WorkerDeadlineModeTail
 
@@ -79,19 +81,28 @@ private def clockView (s : RuleRunner.State) (sender : RuleRunner.SenderState) (
 private noncomputable def view (merge : OpaqueMerge.State) (n : Nat) : Cut :=
   clockView ((modeSettledPrefix merge).state 33) ((modeSettledPrefix merge).sender 33) n
 
-private theorem allEnded (merge : OpaqueMerge.State) (n : Nat) : AttemptsEnded (view merge n).state.fleet := by
-  intro id attempt found
+private theorem settledAttempts (merge : OpaqueMerge.State) (n id : Nat) :
+    (world (view merge n).state).daemon.attempts id =
+      if id = 3 then some ⟨key, .architect, .ended⟩ else if id = 7 then some ⟨key, .worker, .ended⟩ else none := by
   by_cases three : id = 3
-  · subst id; cases found; rfl
+  · subst id; rfl
   by_cases seven : id = 7
-  · subst id; cases found; rfl
+  · subst id; rfl
   let a : Attempt := ⟨key, .architect, .running⟩
   let w : Attempt := ⟨key, .worker, .running⟩
   let aMap := put (put (fun _ => none) 3 (some { a with phase := .pending })) 3 (some a)
   let wMap := put (put aMap 7 (some { w with phase := .pending })) 7 (some w)
-  change put (put wMap 7 (some { w with phase := .ended })) 3 (some { a with phase := .ended }) id =
-    some attempt at found
-  simp [put, aMap, wMap, three, seven] at found
+  change put (put wMap 7 (some { w with phase := .ended })) 3 (some { a with phase := .ended }) id = _
+  simp [put, aMap, wMap, three, seven]
+
+private theorem allEnded (merge : OpaqueMerge.State) (n : Nat) : AttemptsEnded (view merge n).state.fleet := by
+  intro id attempt found
+  rw [settledAttempts] at found
+  split at found
+  · cases found; rfl
+  · split at found
+    · cases found; rfl
+    · cases found
 
 private theorem onlyLegacyIssue (merge : OpaqueMerge.State) (n i : Nat) (x : Issue)
     (found : (world (view merge n).state).dispatch.issues i = some x) : i = 0 ∧ x = legacyRow := by
@@ -495,12 +506,8 @@ private theorem retiredForever {merge : OpaqueMerge.State} (w : Witness merge) (
     split_mode_sample m <;> first | omega | rfl
   · rw [w.atState m (by omega)]; rfl
 
-/-- A genuine same-run mode retirement can win the race with the spent
-budget handler and end its exact worker without an exhaustion record. -/
-theorem modeRetirementRefutesSpentBudget (merge : OpaqueMerge.State) :
-    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
-      ¬ SpentBudgetProgress r (project r script) := by
-  obtain ⟨w⟩ := witness merge
+private theorem Witness.refutesSpentBudget {merge : OpaqueMerge.State} (w : Witness merge) :
+    ¬ SpentBudgetProgress w.run (project w.run script) := by
   have before := w.states 25 (by decide)
   have running : (world (w.run.state 25)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by rw [before]; rfl
   have reached : (project w.run script).workerBudget key.issue ≤ (project w.run script).workerSpent 25 7 := by
@@ -509,8 +516,64 @@ theorem modeRetirementRefutesSpentBudget (merge : OpaqueMerge.State) :
     rw [w.states 0 (by decide), before]
     exact Nat.le_refl 1
   have edge : w.run.event 25 = .retireOlder 7 := by rw [w.events]; rfl
-  exact ⟨w.run, w.boot, w.inputs, w.fair,
-    spentModeRetirementMissesBudget w.run script running reached edge (neverReplaced w) (retiredForever w)⟩
+  exact spentModeRetirementMissesBudget w.run script running reached edge (neverReplaced w) (retiredForever w)
+
+/-- A genuine same-run mode retirement can win the race with the spent
+budget handler and end its exact worker without an exhaustion record. -/
+theorem modeRetirementRefutesSpentBudget (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
+      ¬ SpentBudgetProgress r (project r script) := by
+  obtain ⟨w⟩ := witness merge
+  exact ⟨w.run, w.boot, w.inputs, w.fair, w.refutesSpentBudget⟩
+
+private theorem runningBeforeRetirement {merge : OpaqueMerge.State} (w : Witness merge)
+    (n id : Nat) (k : EscalationKey)
+    (running : (world (w.run.state n)).daemon.attempts id = some ⟨k, .worker, .running⟩) :
+    id = 7 ∧ k = key ∧ n ≤ 25 := by
+  have early : n ≤ 33 := by
+    by_cases h : n ≤ 33
+    · exact h
+    · rw [w.atState n (by omega)] at running
+      cases allEnded merge (n - 33) id _ running
+  obtain ⟨_, later⟩ := Contracts.Proofs.R12a.originalAttemptIdentity w.run early running
+  have final : w.run.state 33 = (view merge 0).state := w.tail 0
+  rw [final, settledAttempts] at later
+  have who : id = 7 ∧ k = key := by
+    split at later
+    · cases later
+    · split at later
+      · exact ⟨by assumption, congrArg Attempt.key (Option.some.inj later).symm⟩
+      · cases later
+  obtain ⟨rfl, rfl⟩ := who
+  refine ⟨rfl, rfl, ?_⟩
+  by_contra late
+  have ended := retiredForever w n (Nat.lt_of_not_ge late)
+  cases running.symm.trans ended
+
+private theorem exactRetirement {merge : OpaqueMerge.State} (w : Witness merge) :
+    StaleWorkerRetirement w.run 25 7 key := by
+  apply staleRetirementOfEdge
+  · rw [w.events]; rfl
+  · rw [w.states 25 (by decide)]; rfl
+
+/-- The same fair run fails the prior budget conjunct and meets the new
+deadline and budget clauses at its exact retirement edge. -/
+theorem modeRetirementMeetsWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
+      ¬ CombinedWorkerDeadline r (project r script) ∧
+      WorkerDeadlineWithRetirement r (project r script) := by
+  obtain ⟨w⟩ := witness merge
+  refine ⟨w.run, w.boot, w.inputs, w.fair, fun old => w.refutesSpentBudget old.2.1, ?_, ?_, ?_⟩
+  · intro n id k _ running _ _
+    obtain ⟨rfl, rfl, before⟩ := runningBeforeRetirement w n id k running
+    exact Or.inl ⟨25, before, Or.inr (Or.inr (Or.inr (Or.inr (exactRetirement w))))⟩
+  · intro n id k running _
+    obtain ⟨rfl, rfl, before⟩ := runningBeforeRetirement w n id k running
+    exact ⟨25, before, Or.inr (Or.inr (exactRetirement w))⟩
+  · intro n id _ _
+    exact ⟨workerSpentNondecreasing w.run n id, originalWorkerStillWorkingNoActivity w.run script n id⟩
+
+#print axioms modeRetirementMeetsWorkerDeadline
 
 #print axioms modeRetirementRefutesSpentBudget
 

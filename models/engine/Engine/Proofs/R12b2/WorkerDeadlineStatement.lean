@@ -39,26 +39,96 @@ def OrdinaryWorkerEnd {rules : Rules} (r : Runner rules) (b : Boundary) (m id : 
   (world (r.state (m + 1))).daemon.clocks id = (world (r.state m)).daemon.clocks id ∧
   b.workerSpent m id < b.workerBudget key.issue
 
-def CombinedWorkerDeadline {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  (∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+def DueWorkerProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     (world (r.state n)).daemon.clocks id = some since →
     since + b.workerLimit key.issue ≤ (timed (r.state n)).now →
     (∃ m ≥ n, (b.workerActivity m id ∧ ¬ b.stillWorking m id ∧ ¬ b.keepRunning m id) ∨
       IssueReplaced r m key ∨ b.workerExhausted m id ∨ OrdinaryWorkerEnd r b m id key since) ∨
     ∃ m obligation, b.sourceCommit m = some (.session id since, key, obligation) ∧
-      DutyOpen (r.state (m + 1)) key (.work obligation)) ∧
-  (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+      DutyOpen (r.state (m + 1)) key (.work obligation)
+
+def SpentBudgetProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     b.workerBudget key.issue ≤ b.workerSpent n id →
     ∃ m ≥ n, IssueReplaced r m key ∨
       (b.workerExhausted m id ∧
-       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩)) ∧
-  (∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩)
+
+def WorkerMeterAndClockStable {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
     b.workerSpent n id ≤ b.workerSpent (n + 1) id ∧
     ((b.stillWorking n id ∨ b.keepRunning n id) → ¬ b.workerActivity n id ∧
-      (world (r.state (n + 1))).daemon.clocks id = (world (r.state n)).daemon.clocks id))
+      (world (r.state (n + 1))).daemon.clocks id = (world (r.state n)).daemon.clocks id)
 
-def CombinedDeadlines {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9A r b ∧ r9B r b ∧ DeadlineStable r ∧ CombinedWorkerDeadline r b
+def CombinedWorkerDeadline {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  DueWorkerProgress r b ∧ SpentBudgetProgress r b ∧ WorkerMeterAndClockStable r b
+
+/-- Credit only the stale-attempt retirement transition of this live worker. -/
+def StaleWorkerRetirement {rules : Rules} (r : Runner rules) (m id : Nat) (key : EscalationKey) : Prop :=
+  r.event m = .retireOlder id ∧
+  (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .running⟩ ∧
+  (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩
+
+def DueWorkerWithRetirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key since, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+    (world (r.state n)).daemon.clocks id = some since →
+    since + b.workerLimit key.issue ≤ (timed (r.state n)).now →
+    (∃ m ≥ n, (b.workerActivity m id ∧ ¬ b.stillWorking m id ∧ ¬ b.keepRunning m id) ∨
+      IssueReplaced r m key ∨ b.workerExhausted m id ∨ OrdinaryWorkerEnd r b m id key since ∨
+      StaleWorkerRetirement r m id key) ∨
+    ∃ m obligation, b.sourceCommit m = some (.session id since, key, obligation) ∧
+      DutyOpen (r.state (m + 1)) key (.work obligation)
+
+def SpentBudgetWithRetirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+    b.workerBudget key.issue ≤ b.workerSpent n id →
+    ∃ m ≥ n, IssueReplaced r m key ∨
+      (b.workerExhausted m id ∧
+       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩) ∨
+      StaleWorkerRetirement r m id key
+
+def WorkerDeadlineWithRetirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  DueWorkerWithRetirement r b ∧ SpentBudgetWithRetirement r b ∧ WorkerMeterAndClockStable r b
+
+def DeadlinesWithRetirement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  r9A r b ∧ r9B r b ∧ DeadlineStable r ∧ WorkerDeadlineWithRetirement r b
+
+theorem combinedImpliesRetirement {rules : Rules} {r : Runner rules} {b : Boundary}
+    (combined : CombinedWorkerDeadline r b) : WorkerDeadlineWithRetirement r b := by
+  refine ⟨?_, ?_, combined.2.2⟩
+  · intro n id key since running clock due
+    obtain ⟨m, later, activity | replaced | exhausted | ended⟩ | source :=
+      combined.1 n id key since running clock due
+    · exact Or.inl ⟨m, later, Or.inl activity⟩
+    · exact Or.inl ⟨m, later, Or.inr (Or.inl replaced)⟩
+    · exact Or.inl ⟨m, later, Or.inr (Or.inr (Or.inl exhausted))⟩
+    · exact Or.inl ⟨m, later, Or.inr (Or.inr (Or.inr (Or.inl ended)))⟩
+    · exact Or.inr source
+  · intro n id key running spent
+    obtain ⟨m, later, replaced | exhausted⟩ := combined.2.1 n id key running spent
+    · exact ⟨m, later, Or.inl replaced⟩
+    · exact ⟨m, later, Or.inr (Or.inl exhausted)⟩
+
+theorem staleRetirementExactIdentity {rules : Rules} {r : Runner rules} {m id other : Nat}
+    {key otherKey : EscalationKey}
+    (left : StaleWorkerRetirement r m id key) (right : StaleWorkerRetirement r m other otherKey) :
+    id = other ∧ key = otherKey := by
+  have same : id = other := RuleRunner.Event.retireOlder.inj (left.1.symm.trans right.1)
+  subst other
+  exact ⟨rfl, congrArg Attempt.key (Option.some.inj (left.2.1.symm.trans right.2.1))⟩
+
+theorem staleRetirementOfEdge {rules : Rules} (r : Runner rules) {m id : Nat} {key : EscalationKey}
+    (event : r.event m = .retireOlder id)
+    (running : (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .running⟩) :
+    StaleWorkerRetirement r m id key := by
+  have step := r.nativeStepAt m _ event (by intro _ impossible; cases impossible)
+  exact ⟨event, running, (step.runningRetirementFrame running rfl).1⟩
+
+#print axioms staleRetirementOfEdge
+
+#print axioms combinedImpliesRetirement
+#print axioms staleRetirementExactIdentity
 
 theorem sourceTimingImpliesCombined {rules : Rules} {r : Runner rules} {b : Boundary}
     (sourceTiming : RevisedWorkerDeadline r b) : CombinedWorkerDeadline r b := by
