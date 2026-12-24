@@ -134,7 +134,11 @@ def daemon_test_parts(daemon_test_env):
         env = {},
         env_inherit = [],
         services = [],
-        tags = ["x86_64"],
+        tags = [
+            "cpu:10",
+            "resources:memory:3072",
+            "x86_64",
+        ],
         tools = [
             "bun",
             "bun_checkout",

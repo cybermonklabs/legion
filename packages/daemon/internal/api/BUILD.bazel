@@ -80,6 +80,8 @@ go_test(
     services = ["postgres"],
     shards = 12,  # keep
     tags = [
+        "cpu:8",
+        "resources:memory:1280",
         "x86_64",
     ],  # keep
     tools = ["jj"],  # keep
