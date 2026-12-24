@@ -8,7 +8,8 @@ At a ranked decision, the largest CodeGraph warm-up set holding the floor goes f
 A set is one warm-up and its descendants.
 The ordinary order still ranks the other processes: growth over the window, then memory added during the stay, then size.
 At or above the urgent share, the guard also ends eligible processes by the urgent rule ("What it ends", below).
-The daemon tells a role why its process ended. Warm-up processes and test database backends do not send a note to a role.
+The daemon tells a role why its process ended.
+It sends no role note for a warm-up process or a test database backend.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
 Beside the guard, the launcher runs a census of the pod's processes that counts each role's processes and its largest command tree 2 seconds after each census ends and logs each new high of the hour; the census ends nothing ("The process census", below).
@@ -368,7 +369,10 @@ Outside every role it protects:
 - each process the launcher runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter, which its `pidGuard` holds), with every process under it;
 
 - the test database's postmaster, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, and its descendants other than recognised client backends:
-  the guard ranks a direct child with a client title for a loopback or local socket connection. It sends `SIGTERM` only to the selected backend. Other sessions can continue. `SIGKILL` to a backend would make the postmaster reset its children ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
+  the guard ranks a direct child whose client title names `127.0.0.1(<port>)` or `[local]`.
+  It sends `SIGTERM` to each selected backend's PID, never to the postmaster or a process group.
+  Other sessions can continue.
+  `SIGKILL` to a backend would make the postmaster reset its children ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
 
 - the init of the pod's watchman, which the launcher holds as a server, and each direct child of it that runs watchman or jj, watchman and the jj and watchman clients of its first steps, but nothing under those:
   a command a trigger has watchman start is the work of the client that registered the trigger, and stays endable as that client's own command would be ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
