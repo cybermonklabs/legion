@@ -1,10 +1,3 @@
-// edge_server_test.go holds the broker's edge server (newEdgeServer) to its idle timeout, and its
-// access log (edgeHandler, edgeAccessLog) to its line: one at INFO for every request a handler of
-// the edge is handed, the 404 and 405 its mux answers and a refused login among them, naming the
-// method, the path, the protocol, the status the broker answered with, the User-Agent and
-// X-Forwarded-For, and nothing else the request carries. The access log's first rows drive the
-// server main builds over a mux of their own; the last drives the REAL compiled broker with its
-// edge, on a real Postgres.
 package main
 
 import (
@@ -26,14 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer: the edge's server keeps an idle
-// connection open longer than the 600 seconds Google's external Application Load Balancer keeps
-// its own connection to a backend idle, which that balancer's documentation says a backend's
-// keepalive must exceed, since the balancer sends no POST again on another connection; the edge
-// serves on the API server's read and write timeouts, and wraps its routes in its handler chain.
-//
-// The named revert: give the edge the API server's two-minute idle timeout, as before, and this
-// fails.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer(t *testing.T) {
 	t.Parallel()
 	const balancerKeepalive = 600 * time.Second
@@ -51,19 +37,13 @@ func TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer(t *testing.T) {
 	}
 }
 
-// edgeLogFields is every field an access-log line holds: the three the broker's JSON handler
-// writes on every line (logging.NewCloudHandler), and the six the line names.
 var edgeLogFields = []string{"time", "severity", "message", "method", "path", "protocol", "status", "user_agent", "x_forwarded_for"}
 
-// edgeLogRig is the edge's server as main builds it (newEdgeServer) over a mux of the test's own,
-// serving a socket of its own, with the default logger, which the answer recorder writes its
-// refusal lines on, and the access log both writing the broker's own JSON lines into log.
 type edgeLogRig struct {
 	url string
 	log *logtest.Buffer
 }
 
-// newEdgeLogRig serves mux on the edge's server, as main serves the edge's routes.
 func newEdgeLogRig(t *testing.T, mux http.Handler) *edgeLogRig {
 	t.Helper()
 	log := &logtest.Buffer{}
@@ -75,15 +55,10 @@ func newEdgeLogRig(t *testing.T, mux http.Handler) *edgeLogRig {
 	return &edgeLogRig{url: server.URL, log: log}
 }
 
-// lines are the access-log lines written so far, in order.
 func (r *edgeLogRig) lines() []map[string]any {
 	return recordsWith(r.log.String(), edgeRequestMessage, nil)
 }
 
-// send sends method target, relative to the rig's server, with headers and body, each request on
-// a connection of its own, and answers the status, or 0 when no answer came. A connection of its
-// own because net/http's client sends a GET again on a fresh connection when a reused one closes
-// before any answer, as it does when the handler panics, and that second request writes a line too.
 func (r *edgeLogRig) send(t *testing.T, method, target string, headers http.Header, body string) int {
 	t.Helper()
 	req, err := http.NewRequest(method, r.url+target, strings.NewReader(body))
@@ -149,8 +124,6 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("the device authorization answered %d, want 200", status)
 	}
-	// The control: each planted value reached the handler, so its absence from the log below is
-	// the line leaving it out and not the request never carrying it.
 	for what, value := range planted {
 		if !slices.ContainsFunc(seen, func(s string) bool { return strings.Contains(s, value) }) {
 			t.Fatalf("the handler never read %s's planted value %q; it read %q", what, value, seen)
@@ -205,7 +178,6 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
-		// As the edge's gate refuses a person of the Workspace: before any bucket, quiet.
 		answer.FromContext(r.Context()).NoteQuiet()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -238,8 +210,6 @@ func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 			t.Fatalf("%s: answered %d, want %d (0 for no answer)", row.name, got, want)
 		}
 	}
-	// Each line is written before the answer is sent, the panicking handler's before net/http
-	// closes its connection, so every line is in the log by now.
 	lines := rig.lines()
 	if len(lines) != len(rows) {
 		t.Fatalf("%d requests wrote %d access-log lines, want one each:\n%s", len(rows), len(lines), rig.log)
@@ -274,7 +244,6 @@ func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	rig := newEdgeLogRig(t, mux)
-	// The caller's text: not one byte repeated, so its first 256 bytes are no other 256 of it.
 	sent := strings.Repeat("abcdefghij", 20000)
 	forwarded := sent + ", " + testEdgeClientForwarding
 	method := "M" + strings.ToUpper(sent[:1000])
@@ -370,18 +339,6 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 	}
 }
 
-// TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest: the real binary with its edge writes one
-// "broker: edge request" line at INFO for each request its edge answers, in order and with each
-// answer's status: the health check, a device authorization it takes, one it refuses for naming a
-// person of the Workspace (a gate refusal, which writes no refusal line), a path it serves no
-// route for and a method its token path does not take. Each line names the method, the path, the
-// protocol, the status, the User-Agent and X-Forwarded-For, and no planted value the requests
-// carried in a query string, a Referer, an Authorization header, a DPoP proof or a cookie is
-// anywhere in the broker's log. A request to the broker's own address writes no such line: nginx
-// logs those.
-//
-// The named reverts: serve the edge without edgeHandler's access log (main), and no edge request
-// writes a line; serve the API port behind it too, and its requests write lines.
 func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: []string{
@@ -403,8 +360,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 	edge := "http://" + edgeAddr
 	const userAgent = "agent-secrets/1.2.3 (edge access log binary row)"
 	planted := []string{"planted-query-5e21", "planted-referer-c07b", "planted-authorization-3f98", "planted-dpop-a6d4", "planted-cookie-81ce"}
-	// Two requests to the broker's own address, before the edge's: neither writes an edge line, so
-	// the first of the lines read below is the edge's first request's.
 	requireHealthy(t, broker.Addr)
 	statusOf(t, http.MethodGet, "http://"+broker.Addr+"/v1/settings?token="+planted[0])
 	carrying := map[string]string{
@@ -418,9 +373,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 	if status, body := postDeviceAuthorization(t, edge, testEdgeURL, "outside@outside.example", carrying); status != http.StatusOK {
 		t.Fatalf("a device authorization at the edge = %d %v, want 200", status, body)
 	}
-	// The OAuth library reads an Authorization header as the client's own authentication and
-	// answers a device authorization carrying a bearer 401 invalid_client, so the refused login
-	// carries it: the edge's gate refuses that before the library reads it.
 	carrying["Authorization"] = "Bearer " + planted[2]
 	if status, body := postDeviceAuthorization(t, edge, testEdgeURL, "ada@"+ciphertest.SignInDomain, carrying); status != http.StatusBadRequest || body["code"] != "EDGE_WORKSPACE_LOGIN" {
 		t.Fatalf("a device authorization at the edge naming a person of the Workspace = %d %v, want 400 EDGE_WORKSPACE_LOGIN", status, body)
@@ -432,8 +384,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 		t.Fatalf("DELETE /v1/oauth/token at the edge = %d, want 405", status)
 	}
 
-	// Each line is written before its answer is sent, so once the last request's line has
-	// arrived every line before it has too.
 	broker.AwaitRecord(t, edgeRequestMessage, map[string]any{"method": http.MethodDelete, "status": http.StatusMethodNotAllowed})
 	log := broker.Log()
 	lines := recordsWith(log, edgeRequestMessage, nil)

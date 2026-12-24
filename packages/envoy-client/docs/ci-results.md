@@ -81,19 +81,20 @@ write may have reached Dispatch, a connection to Dispatch that broke after the w
 GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
 write may be stored, so it is asked again under its key within the bound, and ends
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
-the run's token
-(`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
-(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
-the signal every await of it runs under (`ResultBound`). The write
-client's deadline is that signal, its asks again under the key and the command's rounds start no
-later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
-the broker, and a call turned away until then prints which turned it away with the last answer,
-its code named, and exits 1, with no `write_outcome_unknown`: only an attempt that may have
-reached a handler prints that line. An attempt the deadline ends before it is sent reached
-nothing.
+the run's token (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`,
+`503 PROOF_STORE_UNAVAILABLE`, `tokenNotChecked`) turns away before anything is stored is asked
+again after the answer's `Retry-After`, or a second. Every CI write reaches Dispatch from a broker
+pod's address, so the jobs that write at one time share that check's bucket of the address. The
+whole call has one bound, 60 s from its start (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`):
+one timeout, made where the call starts, is the signal every await of it runs under
+(`ResultBound`). The write client's deadline is that signal, its asks again under the key and the
+command's rounds start no later than 14 s before its end, a reserve greater than the 5 s Dispatch's
+check of a token waits on the broker, plus the 2 s its proof spend waits on its proof store, plus
+the 5 s of the one more check of the token it makes where the broker's answer ran out during that
+spend (`2 × DISPATCH_TOKEN_CHECK_WAIT_MS` + `DISPATCH_PROOF_SPEND_WAIT_MS` + 2 s margin), and a
+call turned away until then prints which turned it away with the last answer, its code named, and
+exits 1, with no `write_outcome_unknown`: only an attempt that may have reached a handler prints
+that line. An attempt the deadline ends before it is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The
@@ -135,7 +136,7 @@ file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch
 itself, with its own GitHub App, once the run completes. It reads a push run of
 `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
 `ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
+`workflow_run` event, and its CI-results repair reads each such run that no event brought: one
 created in the last 7 days at each pass, and at a process's first pass and once a day after one
 created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
 an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
@@ -146,7 +147,7 @@ whose test the report does not hold, holds as skipped, or holds twice gets no re
 every result of an attempt at once, or records why it refused the run and writes none, and a
 second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). [CI reconcile](../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
+Dispatch's read as its recorder (below). [CI-results repair](../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
 describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
 gives each condition of the read and the code it refuses a run with, and the description of
 `GET /api/v1/projects/{key}/results` in the

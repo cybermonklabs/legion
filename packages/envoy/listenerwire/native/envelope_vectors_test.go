@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// senderVector is a stated-sender vector. Its body is Body, or the shared base body with With's
-// members put in place of the base's or after them, each a key as it stands between the quotes and
-// a value's JSON text, so an escape reaches the reader unread. Splice then puts raw bytes, which a
-// fixture string cannot hold, in place of its marker, and Nest that many arrays opened and closed.
 type senderVector struct {
 	Name, Body, Sender string
 	With               map[string]string
@@ -119,6 +115,12 @@ func TestEnvelopeFormatVectors(t *testing.T) {
 		}
 		if raw, present := fields["FORMAT"]; present {
 			t.Fatalf("encoded unknown FORMAT = %s; want it omitted", raw)
+		}
+	})
+	t.Run("a body with no format validates as today: white space is no event_id", func(t *testing.T) {
+		body := `{"event_id":"\t\n","source":"agent","source_event_id":"source","topic":"notifications.agent.INFRA.ses_b","dedupe_key":"dedupe","issued_at":1,"payload_summary":"message","trace_id":"trace"}`
+		if item, err := listenerwire.DecodeEnvelope([]byte(body)); err == nil {
+			t.Fatalf("DecodeEnvelope = %+v; want an event_id of white space refused", item)
 		}
 	})
 }

@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch issue-list queries can filter by title or key, open asks, unread state, takeable claims, and root issues before paging.
+time: 2026-12-23T20:04:09Z
+custom:
+  Issue: INFRA-7103

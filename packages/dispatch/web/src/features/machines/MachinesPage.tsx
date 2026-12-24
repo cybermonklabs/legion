@@ -16,19 +16,12 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { machineList } from "./machine-model";
 import { MachineList } from "./ui/MachineList";
 
-/**
- * Every machine a live session names, with how many sessions are on it and how many of those are
- * in a tmux pane: the second count says which machines have a layout to draw. The list is the
- * full agent list (`useAgentRows`, a reader of every session while the page is open) grouped by
- * `sessionMachine` and nothing else.
- */
 export function MachinesPage(): ReactNode {
   useDocumentTitle("Machines · Dispatch");
   const { agents, current, error, isError, isPending } = useAgentRows();
   const machines = useMemo(() => machineList(agents), [agents]);
 
   if (isPending) return <LoadingSkeleton label="Loading machines" />;
-  // A refresh that failed keeps the rows it has; with no rows there is nothing to keep.
   if (isError && agents.length === 0) {
     return <p className={dangerText}>Could not load agents: {error}</p>;
   }
@@ -47,7 +40,6 @@ export function MachinesPage(): ReactNode {
         </p>
       </header>
       {machines.length === 0 ? (
-        // Only a current list says that nobody is connected.
         current ? (
           <EmptyState
             label="Machines empty state"

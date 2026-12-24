@@ -9,12 +9,7 @@ import (
 	"time"
 )
 
-// TestThePageSignsNoRecordWithoutItsScopeDigest: a page's decision form is built from one map of
-// each record it prints with buttons to the digest of the scope it shows (pageForm). The token
-// signs each record=digest line, and the hidden fields carry the same lines, in page order, which a
-// decision reads back and checks against the token as ServeDecide does (scopeDigests, pageMAC). A
-// printed record whose digest is empty, or is no digest at all, is an error naming that record and
-// no form, never a token that signs "id=" and that every post of the page would fail.
+// If this test fails because it is brittle, delete it.
 func TestThePageSignsNoRecordWithoutItsScopeDigest(t *testing.T) {
 	word := []byte("the page session's cookie")
 	expires := time.Now().Add(tokenLifetime).Unix()

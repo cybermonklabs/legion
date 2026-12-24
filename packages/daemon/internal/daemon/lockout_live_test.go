@@ -56,8 +56,8 @@ type lockoutLive struct {
 	b, a2, b2                  *localPane
 }
 
-//nolint:paralleltest // startRig restores the process environment through fixtureenv.Live and t.Setenv.
 func TestTheCurrentProcessWinsItsWorkerStreamLive(t *testing.T) {
+	// Not parallel: startRig restores the process environment through fixtureenv.Live and t.Setenv.
 	r := newLockoutLive(t)
 	r.step("step1-the-older-process-is-told-to-stop-and-the-newer-binds", r.olderIsToldToStop)
 	r.step("step2-a-second-shim-of-the-bound-generation-is-refused", r.secondShimIsRefused)
