@@ -414,8 +414,12 @@ type passHooks struct {
 	beforeClear   func(head unreadHead)
 }
 
+const leaveUnreadTimeout = 2 * time.Second
+
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
-	if _, err := r.Pool.Exec(ctx, `
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
+	defer cancel()
+	if _, err := r.Pool.Exec(write, `
 		update pull_request_heads set ci_read_sha = null, ci_read_version = null
 		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
 		  and ci_head_version is not distinct from $4::bigint

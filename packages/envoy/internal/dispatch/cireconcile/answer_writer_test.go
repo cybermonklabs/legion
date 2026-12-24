@@ -20,6 +20,7 @@ type answerWriter struct {
 	failNextRead       bool
 	failLookAfterWrite bool
 	failNextLook       bool
+	duringFailedLook   func()
 	headRunsErr        error
 	afterLook          func()
 	lookArmed          bool
@@ -91,6 +92,10 @@ func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead
 func (w *answerWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
 	if w.failNextLook {
 		w.failNextLook = false
+		if hook := w.duringFailedLook; hook != nil {
+			w.duringFailedLook = nil
+			hook()
+		}
 		return cistore.Carriage{}, errors.New("the test fails the look into the bucket after the writes")
 	}
 	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)

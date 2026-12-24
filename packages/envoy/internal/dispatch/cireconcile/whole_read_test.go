@@ -64,14 +64,19 @@ func (h *harness) wholeReadAsked(pull fakePull) string {
 	return *asked
 }
 
-func (h *harness) ciReadVersion(repository string, number int64) pgtype.Int8 {
+type ciStamp struct {
+	sha     pgtype.Text
+	version pgtype.Int8
+}
+
+func (h *harness) ciReadStamp(repository string, number int64) ciStamp {
 	h.t.Helper()
-	var version pgtype.Int8
-	if err := h.pool.QueryRow(h.ctx, `select ci_read_version from pull_request_heads where repo = $1 and number = $2`,
-		repository, number).Scan(&version); err != nil {
-		h.t.Fatalf("read the stamp version of %s#%d: %v", repository, number, err)
+	var stamp ciStamp
+	if err := h.pool.QueryRow(h.ctx, `select ci_read_sha, ci_read_version from pull_request_heads where repo = $1 and number = $2`,
+		repository, number).Scan(&stamp.sha, &stamp.version); err != nil {
+		h.t.Fatalf("read the stamp of %s#%d: %v", repository, number, err)
 	}
-	return version
+	return stamp
 }
 
 func actionsRun(pull fakePull, id int64, name string) object {
@@ -356,22 +361,26 @@ func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 
 // A whole read a settle asked for of a stamped head keeps the request where the look into the
 // bucket after its writes fails (carriesHead), and leaves the head unread at the version it read
-// (ci_read_sha and ci_read_version): those writes can make the record whole, and a settle then
-// clears the request itself, after which a head still stamped would be taken up by no pass. The
-// head waits out that failure's retry. Where no settle runs, the pass after the retry reads it whole
+// (ci_read_sha and ci_read_version both null): those writes can make the record whole, and a
+// settle then clears the request itself, after which a head still stamped would be taken up by no
+// pass. It leaves the head unread also where the pass's own bound ends during that look. The head
+// waits out that failure's retry. Where no settle runs, the pass after the retry reads it whole
 // again, marks its issue and clears the request; where a settle clears the request first
 // (delivery.ClearCIWholeRead), the pass after the retry still takes the head up and stamps it at
 // the version it read. The controls are a pass that clears the request before that look, under
-// which the request is gone after the failed look; and one that keeps the stamp, under which the
-// head is still stamped after the failed look.
+// which the request is gone after the failed look; one that keeps the stamp, under which the head
+// is still stamped after the failed look; and one that leaves the head unread on the pass's own
+// context, under which the head whose pass's bound ended during that look is still stamped.
 func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		settled bool
+		name      string
+		settled   bool
+		boundEnds bool
 	}{
 		{name: "with no settle between the passes"},
 		{name: "with a settle that clears the request", settled: true},
+		{name: "with the pass's bound ending during the failed look and a settle that clears the request", settled: true, boundEnds: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -384,21 +393,24 @@ func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) 
 			h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
 			writer := h.bindAnswerWriter()
 			h.pass()
-			if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
-				t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
-			}
-			stamped := h.ciReadVersion(gitHubRepository, pull.number)
-			if !stamped.Valid {
-				t.Fatal("the head its webhooks carry is stamped at no version")
+			stamped := h.ciReadStamp(gitHubRepository, pull.number)
+			if stamped.sha != (pgtype.Text{String: pull.sha, Valid: true}) || !stamped.version.Valid {
+				t.Fatalf("the head its webhooks carry is stamped %+v, want %.7s at a version", stamped, pull.sha)
 			}
 			issue := h.issueInRepository(gitHubRepository, pull.number)
 
 			h.askWholeRead(pull)
 			writer.failLookAfterWrite = true
+			if row.boundEnds {
+				h.reconciler.PassTimeout = Interval
+				h.boundByTheTest()
+				writer.duringFailedLook = h.endBound
+			}
 			sent := h.github.count()
 			h.pass()
-			if writer.failLookAfterWrite || writer.failNextLook {
-				t.Fatalf("the pass made no look into the bucket after a whole read's writes (writes %t, look pending %t)", !writer.failLookAfterWrite, writer.failNextLook)
+			if writer.failLookAfterWrite || writer.failNextLook || writer.duringFailedLook != nil {
+				t.Fatalf("the pass made no look into the bucket after a whole read's writes (writes %t, look pending %t, end of the bound pending %t)",
+					!writer.failLookAfterWrite, writer.failNextLook, writer.duringFailedLook != nil)
 			}
 			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
 				t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
@@ -406,12 +418,15 @@ func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) 
 			if asked := h.wholeReadAsked(pull); asked != pull.sha {
 				t.Fatalf("after a whole read whose look after its writes failed the request names %q, want %.7s", asked, pull.sha)
 			}
-			if read, version := h.ciReadSHA(gitHubRepository, pull.number), h.ciReadVersion(gitHubRepository, pull.number); read != "" || version.Valid {
-				t.Fatalf("after a whole read whose look after its writes failed the head is stamped at %q, version %+v, want it unread", read, version)
+			if left := h.ciReadStamp(gitHubRepository, pull.number); left != (ciStamp{}) {
+				t.Fatalf("after a whole read whose look after its writes failed the head is stamped %+v, want ci_read_sha and ci_read_version null", left)
 			}
 			if row.settled {
 				if err := delivery.ClearCIWholeRead(h.ctx, h.pool, gitHubRepository, int(pull.number), pull.sha); err != nil {
 					t.Fatalf("clear the request of #%d as a settle clears it: %v", pull.number, err)
+				}
+				if asked := h.wholeReadAsked(pull); asked != "" {
+					t.Fatalf("after the settle's clear the request names %.7s, want it cleared", asked)
 				}
 			}
 
@@ -432,8 +447,8 @@ func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) 
 				if line := h.passLine(); number(t, line, "heads_unread") != 1 {
 					t.Fatalf("the pass line after the failed look's retry is %v, want the head whose request a settle cleared taken up", line)
 				}
-				if read, version := h.ciReadSHA(gitHubRepository, pull.number), h.ciReadVersion(gitHubRepository, pull.number); read != pull.sha || version != stamped {
-					t.Fatalf("after the pass that took the head up it is stamped at %q, version %+v, want %.7s at version %d", read, version, pull.sha, stamped.Int64)
+				if got := h.ciReadStamp(gitHubRepository, pull.number); got != stamped {
+					t.Fatalf("after the pass that took the head up it is stamped %+v, want %+v, the stamp it held before the whole read", got, stamped)
 				}
 				return
 			}

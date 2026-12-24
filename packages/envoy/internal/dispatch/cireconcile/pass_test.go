@@ -1490,12 +1490,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A pass that ends right after it found a stamped head's record gone leaves the head unread
-	// with its deadline passed -- set to now for a stamp kept from before deadlines -- so a
-	// replacement pass under a limit on the App still finds the head, marks its issue once, and
-	// leaves the deadline passed for good, which no check of the due heads reads, so a pass after it
-	// marks nothing more. The control is a check that clears the deadline with the stamp, under
-	// which the replacement finds nothing and marks nothing.
 	for _, row := range []struct {
 		name   string
 		legacy bool
@@ -1834,15 +1828,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// Every way out of a head's read that writes no record and gives the head up for no good --
-	// GitHub's 500, a rate limit GitHub answers, a write that does not land --
-	// marks the issue that holds its pull request where the bucket holds no record of the head and
-	// the head is still its open pull request's, for a head that was stamped and whose record
-	// expired as for one never stamped. After the mark it clears the deadline of a head never
-	// stamped, which held none, and leaves the deadline of one whose record expired passed for good,
-	// so the next read of it is whole. The controls are a read that marks nothing on these ways
-	// out, under which no mark is made, and one that marks every way out, under which the two rows
-	// below are marked.
 	for _, exit := range []struct {
 		name  string
 		apply func(h *harness, pull fakePull)
@@ -2160,13 +2145,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		}
 	})
 
-	// A pass checks at most UnreadPerPass heads whose deadline has passed, the deadline longest
-	// passed first, and each one it checks leaves the due heads: a look that fails moves the
-	// deadline an Interval on, and marks the issue of a head whose deadline had passed, and a
-	// record that lives on has the pass read its head whole, whose writes, once they land, move
-	// the deadline to that record's expiry. So 501 such heads delay the expired one behind them by
-	// one pass and no more. The control is a failed look that leaves the deadline as it was, under
-	// which the same 500 heads fill every pass and the expired head is never reached.
 	for _, row := range []struct {
 		name    string
 		failing bool
