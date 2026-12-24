@@ -368,6 +368,13 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		}
 		meta.turn, meta.step = reply.Turn, reply.Step
 		updates = replyUpdates(reply.Items, false)
+		if u, ok := historyFailureUpdate(reply); ok {
+			updates = append(updates, u)
+		}
+	case event.KindCompactionFailed:
+		if u, ok := historyRepairFailureUpdate(ev); ok {
+			updates = append(updates, u)
+		}
 	default:
 		if u, ok := callUpdate(ev); ok {
 			updates = []acp.SessionUpdate{u}
@@ -379,4 +386,19 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		}
 	}
 	return nil
+}
+
+func historyFailureUpdate(reply event.ModelReply) (acp.SessionUpdate, bool) {
+	if reply.Fault == nil || reply.Fault.HistoryRefusal != event.HistoryRefusedPlain {
+		return acp.SessionUpdate{}, false
+	}
+	return acp.UpdateAgentMessageText("\n[The provider refused this context window. This turn stopped; the harness will try compaction when the next input arrives.]\n"), true
+}
+
+func historyRepairFailureUpdate(ev event.Event) (acp.SessionUpdate, bool) {
+	failed, err := event.Decode[event.CompactionFailed](ev.Body)
+	if err != nil || failed.HistoryRefusalSeq == 0 {
+		return acp.SessionUpdate{}, false
+	}
+	return acp.UpdateAgentMessageText("\n[The configured compaction methods could not repair the refused context. The harness did not resend it.]\n"), true
 }

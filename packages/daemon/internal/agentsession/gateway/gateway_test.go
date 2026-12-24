@@ -487,6 +487,39 @@ func TestAnUnknownSessionAnswersSessionNotFound(t *testing.T) {
 	}
 }
 
+func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	first := c.prompt(sid, "first", "history-refusal")
+	seq := r.waitInput(sid, "history-refusal")
+	r.startTurn(sid, 1, seq)
+	refused := r.write(sid, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, RequestSeq: seq, Items: []event.Item{}, Fault: &event.Fault{Status: 400, HistoryRefusal: event.HistoryRefusedPlain},
+	}))[0]
+	r.endTurn(sid, 1, event.CodeHistoryRefused, seq)
+	_, end := first.wait(t)
+	if end.Code != string(event.CodeHistoryRefused) {
+		t.Fatalf("first prompt ended %q", end.Code)
+	}
+	second := c.prompt(sid, "continue", "history-repair")
+	next := r.waitInput(sid, "history-repair")
+	r.startTurn(sid, 2, next)
+	r.write(sid, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSoft, CoversToSeq: seq, HistoryRefusalSeq: refused,
+		WindowItems: []event.Item{event.Text(event.RoleUser, event.HistoryRecoveryNotice)},
+	}))
+	r.reply(sid, 2, 1, "resumed")
+	r.endTurn(sid, 2, event.CodeDone, next)
+	second.wait(t)
+	got := strings.Join(c.texts(sid, "agent"), "\n")
+	if !strings.Contains(got, "This turn stopped") || !strings.Contains(got, event.HistoryRecoveryNotice) ||
+		strings.Index(got, event.HistoryRecoveryNotice) >= strings.Index(got, "resumed") {
+		t.Fatalf("live client got %q; want refusal and compaction notices before the next answer", got)
+	}
+}
+
 // Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
 func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 	t.Parallel()
