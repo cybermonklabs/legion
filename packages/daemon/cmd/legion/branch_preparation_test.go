@@ -159,6 +159,13 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 			}
 			req.Body = io.NopCloser(bytes.NewReader(body))
 			backend.ServeHTTP(w, req)
+		case req.Host == "api.github.com" && req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets":
+			if token != reviewToken {
+				http.Error(w, "The repository read must use the review App", http.StatusForbidden)
+				return true
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","fork":false,"visibility":"private"}`)
 		case req.Method == "POST" && req.URL.Path == "/repos/acme/widgets/git/refs":
 			var create struct{ Ref, SHA string }
 			if json.Unmarshal(body, &create) != nil || create.Ref != joinRef || create.SHA != baseHead {
@@ -218,8 +225,14 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	if got := mustRun(bare, git, "rev-parse", joinRef); got != second {
 		t.Errorf("tmux git push left origin at %s, want %s", got, second)
 	}
-	third := commit("Third input")
 	mustRun(dir, jj, "git", "init", "--colocate")
+	mustRun(dir, jjShim, "-R", dir, "bookmark", "track", branch+"@origin")
+	if err := os.WriteFile(filepath.Join(dir, "join.txt"), []byte("Third input\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(dir, jjShim, "-R", dir, "commit", "-m", "Third input")
+	mustRun(dir, jjShim, "-R", dir, "bookmark", "set", branch, "-r", "@-")
+	third := mustRun(dir, jjShim, "-R", dir, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 	if out, err := run(dir, jjShim, nil, "-R", dir, "git", "push", "--remote", "origin", "--bookmark", branch); err != nil {
 		t.Errorf("pod jj git push: %v: %s", err, out)
 	}
