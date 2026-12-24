@@ -46,6 +46,17 @@ def step_packages(steps):
     return groups
 
 
+def runfile_label(label, package):
+    if not label.startswith(("//", "@")):
+        return f"{package}:{label.removeprefix(':')}"
+    repository, separator, path = label.partition("//")
+    if not separator:
+        return f"{label}//:{label.lstrip('@')}"
+    if ":" in path:
+        return label
+    return f"{label}:{path.rsplit('/', 1)[-1] or repository.lstrip('@')}"
+
+
 def fixture_labels(graph, packages, notices):
     catalogs = defaultdict(lambda: defaultdict(set))
     relevant = packages & {CLI}
@@ -70,8 +81,7 @@ def fixture_labels(graph, packages, notices):
             if not matches or ":".join(match[0] for match in matches) != expression:
                 notices.append(f"{test} does not name Bazel runfiles for {key}.")
                 continue
-            labels = tuple(label if label.startswith(("//", "@")) else f"{package}:{label.removeprefix(':')}"
-                           for label in (match[1] for match in matches))
+            labels = tuple(runfile_label(match[1], package) for match in matches)
             missing = [label for label in labels if label not in data]
             if missing:
                 notices.append(f"{test} names {', '.join(missing)} for {key} but does not include it in data.")
