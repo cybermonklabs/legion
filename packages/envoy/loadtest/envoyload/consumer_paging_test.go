@@ -1394,7 +1394,7 @@ func TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered(t *t
 		afterCut   func()
 		live       bool
 	}{
-		{"an answer after the cut keeps the window open", 1100 * time.Millisecond, "", func() { time.Sleep(200 * time.Millisecond) }, false},
+		{"an answer after the cut keeps the window open", 1100 * time.Millisecond, "", func() { synctest.Sleep(200 * time.Millisecond) }, false},
 		{"an answer at the cut ends the window", time.Second, "", synctest.Wait, true},
 		{"an answer that names another server keeps the window open", 200 * time.Millisecond, "nats-1", nil, false},
 	} {

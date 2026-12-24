@@ -21,6 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -195,12 +196,10 @@ while :; do sleep 0.05; done`, w.open)
 	if err != nil {
 		return LoadOutcome{}, err
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for spool.Output().Streams[0].Bytes == 0 {
-		if time.Now().After(deadline) {
-			return LoadOutcome{}, errors.New("the listener stand-in did not start")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := testwait.InHelper("shutdownWorkload.Run", "the listener stand-in to write its ready line", func() bool {
+		return spool.Output().Streams[0].Bytes > 0
+	}); err != nil {
+		return LoadOutcome{}, err
 	}
 	return LoadOutcome{LoadOffered: true, WorkloadCutAt: time.Now().UTC()}, nil
 }

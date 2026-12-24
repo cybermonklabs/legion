@@ -70,7 +70,6 @@ type workloadTestRig struct {
 	unsubscribes    []workloadTestUnsubscribe
 	roleInstances   map[string]string
 	deletes         []workloadTestDelete
-	subscribeDelay  time.Duration
 	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
 	withhold        bool
 	metrics         []byte
@@ -173,9 +172,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.sessionHosts[body.SessionID] = req.Host
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
 			taken := len(r.subscribes) - 1
-			delay := r.subscribeDelay
 			r.mu.Unlock()
-			time.Sleep(delay)
 			if _, err := r.kv.Put(body.SessionID, workloadRaw(body)); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -2644,16 +2641,15 @@ func TestTheRecordCountsKeepAlivesApartFromTheOtherRegistrations(t *testing.T) {
 	}
 }
 
-// TestThePhaseWindowIsItsSchedulesWindow runs a phase whose sessions take 200 ms each to register,
-// and requires its record's window to be its schedule's: it starts once every initial session has
-// registered, and lasts the schedule's duration, so neither the preparation nor the settle dilutes
-// the offered load measured over it.
+// TestThePhaseWindowIsItsSchedulesWindow runs a phase and requires its record's window to be its
+// schedule's: it starts once every initial session's registration was answered, and lasts the
+// schedule's duration, so neither the preparation nor the settle dilutes the offered load measured
+// over it.
 func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	run.rig.subscribeDelay = 200 * time.Millisecond
 	end := run.run(ctx, t, "load-phase-window")
 	if end.Status != StatusComplete {
 		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
@@ -2668,24 +2664,24 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
 	}
 	phase := phases[0]
-	var firstArrival, lastArrival time.Time
+	var firstArrival, lastAnswer time.Time
 	for _, session := range []string{"load-session-00000000", "load-session-00000001", "load-session-00000002"} {
-		times := run.rig.subscribeTimes(session)
-		if len(times) == 0 {
-			t.Fatalf("%s never registered", session)
+		subscribes := run.rig.subscribesOf(session)
+		if len(subscribes) == 0 || subscribes[0].answered.IsZero() {
+			t.Fatalf("%s's registration was never answered: %+v", session, subscribes)
 		}
-		if firstArrival.IsZero() || times[0].Before(firstArrival) {
-			firstArrival = times[0]
+		if firstArrival.IsZero() || subscribes[0].at.Before(firstArrival) {
+			firstArrival = subscribes[0].at
 		}
-		if times[0].After(lastArrival) {
-			lastArrival = times[0]
+		if subscribes[0].answered.After(lastAnswer) {
+			lastAnswer = subscribes[0].answered
 		}
 	}
 	if phase.PreparedAt.After(firstArrival) {
 		t.Errorf("prepared_at %v is after the first registration at %v", phase.PreparedAt, firstArrival)
 	}
-	if !phase.StartedAt.After(lastArrival.Add(200 * time.Millisecond)) {
-		t.Errorf("started_at %v is before the last initial registration's answer (taken at %v, answered 200 ms later)", phase.StartedAt, lastArrival)
+	if !phase.StartedAt.After(lastAnswer) {
+		t.Errorf("started_at %v is not after the last initial registration's answer at %v", phase.StartedAt, lastAnswer)
 	}
 	if !phase.RampEndAt.Equal(phase.StartedAt) {
 		t.Errorf("ramp_end_at %v differs from started_at %v with no ramp", phase.RampEndAt, phase.StartedAt)
@@ -4358,11 +4354,12 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 	sample("after the restart", "8192MiB")
 }
 
-type timingTestTransport struct{}
+type timingTestTransport struct{ sleep func(time.Duration) }
 
-func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	delay, _ := time.ParseDuration(req.URL.Query().Get("delay"))
-	time.Sleep(delay)
+func (tr timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if delay, _ := time.ParseDuration(req.URL.Query().Get("delay")); delay > 0 {
+		tr.sleep(delay)
+	}
 	if req.URL.Query().Get("status") == "transport_error" {
 		return nil, errors.New("the test transport has no HTTP answer")
 	}
@@ -4375,6 +4372,7 @@ func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type timingTestJetStream struct {
 	jetstream.JetStream
+	sleep    func(time.Duration)
 	mu       sync.Mutex
 	outcomes map[string][]timingTestOutcome
 	sequence uint64
@@ -4392,7 +4390,9 @@ func (s *timingTestJetStream) Publish(_ context.Context, subject string, _ []byt
 		outcome, s.outcomes[subject] = script[0], script[1:]
 	}
 	s.mu.Unlock()
-	time.Sleep(outcome.delay)
+	if outcome.delay > 0 {
+		s.sleep(outcome.delay)
+	}
 	if outcome.err != nil {
 		return nil, outcome.err
 	}
@@ -4403,17 +4403,22 @@ func (s *timingTestJetStream) Publish(_ context.Context, subject string, _ []byt
 }
 
 type timingTestCore struct {
+	sleep                    func(time.Duration)
 	publishDelay, flushDelay time.Duration
 	flushErr                 error
 }
 
 func (c timingTestCore) Publish(string, []byte) error {
-	time.Sleep(c.publishDelay)
+	if c.publishDelay > 0 {
+		c.sleep(c.publishDelay)
+	}
 	return nil
 }
 
 func (c timingTestCore) FlushTimeout(time.Duration) error {
-	time.Sleep(c.flushDelay)
+	if c.flushDelay > 0 {
+		c.sleep(c.flushDelay)
+	}
 	return c.flushErr
 }
 
@@ -4424,7 +4429,7 @@ func timingTestWorkload(t *testing.T) (*loadWorkload, memoryStore) {
 	return newLoadWorkload(&ObserverContext{Recorder: rec, WorkDir: t.TempDir()}, WorkloadRuntimeOptions{}), store
 }
 
-func timingTestRequest(t *testing.T, w *loadWorkload, ctx context.Context, path, body string) error {
+func timingTestRequest(t *testing.T, w *loadWorkload, transport timingTestTransport, ctx context.Context, path, body string) error {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://listener.invalid"+path, strings.NewReader(body))
 	if err != nil {
@@ -4432,7 +4437,7 @@ func timingTestRequest(t *testing.T, w *loadWorkload, ctx context.Context, path,
 	}
 	setWorkloadIdentity(req.Header, req.URL.Path, "must-not-be-recorded")
 	req.Header.Set("X-GitHub-Delivery", "delivery-public-test")
-	response, err := (workloadTransport{base: timingTestTransport{}, work: w}).RoundTrip(req)
+	response, err := (workloadTransport{base: transport, work: w}).RoundTrip(req)
 	if response != nil {
 		_ = response.Body.Close()
 	}
@@ -4486,7 +4491,7 @@ func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[
 		{"/v1/messages/publish", `{"topic":"notifications.load.topic"}`},
 		{"/webhook/github", `{}`},
 	} {
-		if err := timingTestRequest(t, w, ctx, request.path, request.body); err != nil {
+		if err := timingTestRequest(t, w, timingTestTransport{}, ctx, request.path, request.body); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -4514,7 +4519,7 @@ func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int
 		{"/v1/messages/publish", `{"topic":"notifications.role.holder"}`},
 		{"/webhook/github", `{}`},
 	} {
-		if err := timingTestRequest(t, w, ctx, request.path, request.body); err != nil {
+		if err := timingTestRequest(t, w, timingTestTransport{}, ctx, request.path, request.body); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -4547,24 +4552,25 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, store := timingTestWorkload(t)
+		transport := timingTestTransport{sleep: time.Sleep}
 		scope := answerScope{"one-times", 2}
 		ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=7ms", `{"target_session":"preparing"}`); err != nil {
+		if err := timingTestRequest(t, w, transport, ctx, "/v1/messages/send?delay=7ms", `{"target_session":"preparing"}`); err != nil {
 			t.Fatal(err)
 		}
 		started := time.Now().UTC().Add(time.Nanosecond)
 		time.Sleep(time.Nanosecond)
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=11ms", `{"target_session":"ramping"}`); err != nil {
+		if err := timingTestRequest(t, w, transport, ctx, "/v1/messages/send?delay=11ms", `{"target_session":"ramping"}`); err != nil {
 			t.Fatal(err)
 		}
 		rampEnd := time.Now().UTC().Add(time.Nanosecond)
 		time.Sleep(time.Nanosecond)
 		slow := make(chan error, 1)
 		go func() {
-			slow <- timingTestRequest(t, w, ctx, "/v1/messages/send?delay=40ms", `{"target_session":"slow"}`)
+			slow <- timingTestRequest(t, w, transport, ctx, "/v1/messages/send?delay=40ms", `{"target_session":"slow"}`)
 		}()
 		synctest.Wait()
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=5ms", `{"target_session":"fast"}`); err != nil {
+		if err := timingTestRequest(t, w, transport, ctx, "/v1/messages/send?delay=5ms", `{"target_session":"fast"}`); err != nil {
 			t.Fatal(err)
 		}
 		for _, request := range []struct{ path, body string }{
@@ -4572,7 +4578,7 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 			{"/v1/messages/publish?delay=13ms&status=transport_error", `{"topic":"notifications.load.topic"}`},
 			{"/webhook/github?delay=17ms&status=202", `{"secret_body":"must-not-be-recorded"}`},
 		} {
-			err := timingTestRequest(t, w, ctx, request.path, request.body)
+			err := timingTestRequest(t, w, transport, ctx, request.path, request.body)
 			if strings.Contains(request.path, "transport_error") != (err != nil) {
 				t.Fatalf("request %s: %v", request.path, err)
 			}
@@ -4581,7 +4587,7 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range answerBatchSize {
-			if err := timingTestRequest(t, w, ctx, "/v1/messages/publish", `{"topic":"notifications.load.batch"}`); err != nil {
+			if err := timingTestRequest(t, w, transport, ctx, "/v1/messages/publish", `{"topic":"notifications.load.batch"}`); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -4590,11 +4596,11 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 		}
 		ended := time.Now().UTC().Add(time.Nanosecond)
 		time.Sleep(2 * time.Nanosecond)
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/send?delay=19ms", `{"target_session":"settling"}`); err != nil {
+		if err := timingTestRequest(t, w, transport, ctx, "/v1/messages/send?delay=19ms", `{"target_session":"settling"}`); err != nil {
 			t.Fatal(err)
 		}
 		other := context.WithValue(context.Background(), answerScopeKey{}, answerScope{"previous", 1})
-		if err := timingTestRequest(t, w, other, "/v1/messages/send?delay=23ms", `{"target_session":"another-phase"}`); err != nil {
+		if err := timingTestRequest(t, w, transport, other, "/v1/messages/send?delay=23ms", `{"target_session":"another-phase"}`); err != nil {
 			t.Fatal(err)
 		}
 		answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, rampEnd, ended})
@@ -4674,7 +4680,7 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w, store := timingTestWorkload(t)
 		refused := errors.New("the test stream refused the publish")
-		w.js = &timingTestJetStream{outcomes: map[string][]timingTestOutcome{
+		w.js = &timingTestJetStream{sleep: time.Sleep, outcomes: map[string][]timingTestOutcome{
 			"notifications.load.other.preparing": {{delay: 3 * time.Millisecond}},
 			"notifications.load.other.ramping":   {{delay: 4 * time.Millisecond}},
 			"notifications.load.drive.slow":      {{delay: 40 * time.Millisecond}},
@@ -4714,16 +4720,16 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 		if err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.publishFlushed(ctx, timingTestCore{publishDelay: time.Millisecond, flushDelay: 10 * time.Millisecond}, "notifications.agent.load-flushed", payload); err != nil {
+		if err := w.publishFlushed(ctx, timingTestCore{sleep: time.Sleep, publishDelay: time.Millisecond, flushDelay: 10 * time.Millisecond}, "notifications.agent.load-flushed", payload); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.publishFlushed(ctx, timingTestCore{flushDelay: 15 * time.Millisecond, flushErr: nats.ErrTimeout}, "notifications.agent.load-unflushed", payload); !errors.Is(err, nats.ErrTimeout) {
+		if err := w.publishFlushed(ctx, timingTestCore{sleep: time.Sleep, flushDelay: 15 * time.Millisecond, flushErr: nats.ErrTimeout}, "notifications.agent.load-unflushed", payload); !errors.Is(err, nats.ErrTimeout) {
 			t.Fatalf("the unflushed publish answered %v", err)
 		}
 		if err := w.driveHooks(&EventContext{}, nil, Schedule{}, nil).Publish(ctx, hookSubject, payload); !errors.Is(err, nats.ErrInvalidConnection) {
 			t.Fatalf("the drive's core publish with no connection answered %v", err)
 		}
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/publish?delay=17ms&status=503", `{"topic":"notifications.load.topic"}`); err != nil {
+		if err := timingTestRequest(t, w, timingTestTransport{sleep: time.Sleep}, ctx, "/v1/messages/publish?delay=17ms&status=503", `{"topic":"notifications.load.topic"}`); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-slow; err != nil {
@@ -4875,11 +4881,12 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 
 type timingTestEnvelope struct {
 	envelope listenerwire.Envelope
+	sleep    func(time.Duration)
 	delay    time.Duration
 }
 
 func (e timingTestEnvelope) MarshalJSON() ([]byte, error) {
-	time.Sleep(e.delay)
+	e.sleep(e.delay)
 	return json.Marshal(e.envelope)
 }
 
@@ -4889,7 +4896,7 @@ func TestOfferedPublishTimingIncludesEnvelopeEncoding(t *testing.T) {
 		w, store := timingTestWorkload(t)
 		const offered, refused, stored = "notifications.load.other.encoded", "notifications.load.other.refused", "notifications.load.drive.stored"
 		refusal := errors.New("the test stream refused the encoded publish")
-		w.js = &timingTestJetStream{outcomes: map[string][]timingTestOutcome{
+		w.js = &timingTestJetStream{sleep: time.Sleep, outcomes: map[string][]timingTestOutcome{
 			offered: {{delay: 7 * time.Millisecond}},
 			refused: {{delay: 11 * time.Millisecond, err: refusal}},
 			stored:  {{delay: 5 * time.Millisecond}},
@@ -4898,6 +4905,7 @@ func TestOfferedPublishTimingIncludesEnvelopeEncoding(t *testing.T) {
 		ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
 		envelope := timingTestEnvelope{
 			envelope: listenerwire.Envelope{EventID: "encoded", Topic: offered, PayloadSummary: "must-not-be-recorded"},
+			sleep:    time.Sleep,
 			delay:    13 * time.Millisecond,
 		}
 		started := time.Now()
@@ -5026,7 +5034,7 @@ func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {
 	ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
 	started := time.Now().UTC().Add(-time.Second)
 	for range answerBatchSize {
-		if err := timingTestRequest(t, w, ctx, "/v1/messages/send", `{"target_session":"old-step"}`); err != nil {
+		if err := timingTestRequest(t, w, timingTestTransport{}, ctx, "/v1/messages/send", `{"target_session":"old-step"}`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -5043,7 +5051,7 @@ func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = file.Close() })
 	w.answerFile = file
-	if err := timingTestRequest(t, w, ctx, "/v1/messages/send", `{"target_session":"partial-old-step"}`); err != nil {
+	if err := timingTestRequest(t, w, timingTestTransport{}, ctx, "/v1/messages/send", `{"target_session":"partial-old-step"}`); err != nil {
 		t.Fatal(err)
 	}
 	_, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, time.Now().UTC().Add(time.Nanosecond)})
@@ -5062,7 +5070,7 @@ func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {
 	next := answerScope{"next-step", 1}
 	nextCtx := context.WithValue(context.Background(), answerScopeKey{}, next)
 	started = time.Now().UTC().Add(-time.Second)
-	if err := timingTestRequest(t, w, nextCtx, "/v1/messages/send?status=503", `{"target_session":"next-step-only"}`); err != nil {
+	if err := timingTestRequest(t, w, timingTestTransport{}, nextCtx, "/v1/messages/send?status=503", `{"target_session":"next-step-only"}`); err != nil {
 		t.Fatal(err)
 	}
 	answers, parts, err := w.writeAnswers(nextCtx, &answerWindow{next, started, started, time.Now().UTC().Add(time.Nanosecond)})

@@ -16,7 +16,6 @@ import (
 )
 
 type hopTestUpstream struct {
-	delay   time.Duration
 	held    chan struct{}
 	release chan struct{}
 
@@ -44,7 +43,6 @@ func (u *hopTestUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.held <- struct{}{}
 		<-u.release
 	}
-	time.Sleep(u.delay)
 	u.mu.Lock()
 	u.wroteAt, u.cancelled = time.Now().UTC(), r.Context().Err()
 	u.mu.Unlock()
@@ -76,7 +74,7 @@ func newHopTest(t *testing.T, upstream *hopTestUpstream) (*answerHop, *http.Clie
 // only after the listener wrote its answer; and the hop records the listener's 200 and its answer.
 func TestTheAnswerHopForwardsTheWholeRequestAndCutsTheSenderAfterTheAnswer(t *testing.T) {
 	t.Parallel()
-	upstream := &hopTestUpstream{delay: 200 * time.Millisecond}
+	upstream := &hopTestUpstream{held: make(chan struct{}, 1), release: make(chan struct{})}
 	hop, client := newHopTest(t, upstream)
 	body := `{"target_session":"load-session-1","message":"fault lost_publish_answer 7 1","dedupe_key":"fault-7-1"}`
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, hop.URL()+"/v1/messages/send?trace=1", strings.NewReader(body))
@@ -87,8 +85,26 @@ func TestTheAnswerHopForwardsTheWholeRequestAndCutsTheSenderAfterTheAnswer(t *te
 	request.Header.Set("Authorization", bearer)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Load-Test", "hop")
-	response, err := client.Do(request)
-	failedAt := time.Now().UTC()
+	type sent struct {
+		response *http.Response
+		err      error
+		failedAt time.Time
+	}
+	done := make(chan sent, 1)
+	go func() {
+		response, err := client.Do(request)
+		done <- sent{response, err, time.Now().UTC()}
+	}()
+	testwait.Receive(t, "the listener to take the forwarded request", upstream.held)
+	select {
+	case early := <-done:
+		close(upstream.release)
+		t.Fatalf("the sender's request ended with %v before the listener answered", early.err)
+	default:
+	}
+	close(upstream.release)
+	result := testwait.Receive(t, "the sender's request through the hop to end", done)
+	response, err, failedAt := result.response, result.err, result.failedAt
 	if err == nil {
 		_ = response.Body.Close()
 		t.Fatalf("the sender got the status %d through the hop, want a transport error", response.StatusCode)

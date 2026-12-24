@@ -174,19 +174,32 @@ func kernelReportsSendQueues(t *testing.T) bool {
 	t.Cleanup(func() { _ = conn.Close() })
 	peer := testwait.Receive(t, "the send-queue calibration's peer", accepted)
 	t.Cleanup(func() { _ = peer.Close() })
-	go func() { _, _ = conn.Write(make([]byte, 1<<20)) }()
-	local := conn.LocalAddr().String()
-	for range 100 {
-		data, err := os.ReadFile("/proc/net/tcp")
-		if err != nil {
-			return false
-		}
-		if queued, found, err := ReadClientSendQueueBytes(data, local); err == nil && found && queued > 0 {
-			return true
-		}
-		time.Sleep(20 * time.Millisecond)
+	raw, err := conn.(*net.TCPConn).SyscallConn()
+	if err != nil {
+		t.Fatalf("reach the send-queue calibration's socket: %v", err)
 	}
-	return false
+	chunk := make([]byte, 64<<10)
+	for {
+		var wrote error
+		if err := raw.Write(func(fd uintptr) bool {
+			_, wrote = syscall.Write(int(fd), chunk)
+			return true
+		}); err != nil {
+			t.Fatalf("fill the send-queue calibration's socket: %v", err)
+		}
+		if errors.Is(wrote, syscall.EAGAIN) {
+			break
+		}
+		if wrote != nil && !errors.Is(wrote, syscall.EINTR) {
+			t.Fatalf("fill the send-queue calibration's socket: %v", wrote)
+		}
+	}
+	data, err := os.ReadFile("/proc/net/tcp")
+	if err != nil {
+		return false
+	}
+	queued, found, err := ReadClientSendQueueBytes(data, conn.LocalAddr().String())
+	return err == nil && found && queued > 0
 }
 
 // The drive reads the hand-back's bytes in the client's own kernel send queue: the tx_queue of the

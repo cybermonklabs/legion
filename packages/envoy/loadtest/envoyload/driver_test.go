@@ -1500,8 +1500,8 @@ func TestAServerLogReadsWholeLinesAsTheServerWritesThem(t *testing.T) {
 }
 
 // A consumer read's duration is its read alone: an observer's DriverView.Record that holds recordMu
-// from before the read's start until well after its end adds nothing to the read's duration_ms, and
-// the read's counts and its gap from the read before are the read's own.
+// from before the read's start until after the read has ended and stored its replies adds nothing
+// to the read's duration_ms, and the read's counts and its gap from the read before are the read's own.
 func TestAConsumerReadsDurationLeavesOutAWaitForTheRecord(t *testing.T) {
 	t.Parallel()
 	server := &sampledConsumerServer{script: map[string][]sampledReply{
@@ -1511,7 +1511,6 @@ func TestAConsumerReadsDurationLeavesOutAWaitForTheRecord(t *testing.T) {
 	w, store := consumerSampler(t, server)
 	defer w.conn.Close()
 	previous := time.Now().Add(-time.Minute).Round(0)
-	const hold = 2 * time.Second
 	w.recordMu.Lock()
 	held := time.Now()
 	sampled := make(chan error, 1)
@@ -1519,20 +1518,10 @@ func TestAConsumerReadsDurationLeavesOutAWaitForTheRecord(t *testing.T) {
 		_, err := w.sampleConsumers(context.Background(), previous)
 		sampled <- err
 	}()
-	readEnded := func() bool {
-		server.mu.Lock()
-		made := len(server.made)
-		server.mu.Unlock()
-		if made < 2 || !w.authReloadMu.TryLock() {
-			return false
-		}
-		w.authReloadMu.Unlock()
-		return true
-	}
-	for !readEnded() && time.Since(held) < hold {
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(hold - time.Since(held))
+	testwait.Until(t, "the consumer read to end and store its replies", func() ([]ObjectInfo, bool) {
+		stored, err := store.ListObjects(context.Background(), "reads/")
+		return stored, err == nil && len(stored) > 0
+	})
 	released := time.Now()
 	w.recordMu.Unlock()
 	if err := testwait.Receive(t, "the consumer read to return", sampled); err != nil {
