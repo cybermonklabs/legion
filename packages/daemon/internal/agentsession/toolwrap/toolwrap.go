@@ -179,7 +179,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	}
 	defer ready.Close()
 	mode, argv := ModeExec, spec.Argv
-	var state *os.File
+	var state, stages *os.File
 	if spec.File != "" {
 		state, err = openFileState(spec.Record)
 		if err != nil {
@@ -188,6 +188,13 @@ func startHeld(spec *Spec) (*wrapped, error) {
 			return nil, fmt.Errorf("toolwrap: session file state: %w", err)
 		}
 		defer state.Close()
+		stages, err = openFileStages(spec.Record)
+		if err != nil {
+			_ = gate.Close()
+			_ = report.Close()
+			return nil, fmt.Errorf("toolwrap: executor staging state: %w", err)
+		}
+		defer stages.Close()
 		mode, argv = ModeFile, []string{spec.File, fileReceipt(spec.Call), strconv.FormatInt(spec.Reply, 10)}
 	}
 	args := make([]string, 1, 3+len(argv))
@@ -206,7 +213,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	}
 	cmd.ExtraFiles = []*os.File{held, report}
 	if state != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, state)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, state, stages)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if spec.User != nil {

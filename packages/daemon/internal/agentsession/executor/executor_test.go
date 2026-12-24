@@ -510,15 +510,18 @@ func text(res event.ToolResult) string {
 // chunks at a time, not the output.
 func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
-	r := newRig(t)
+	work := t.TempDir()
 	const lines = 64 << 20 / 16
 	// The tool prints a file of the output, so all 64 MiB lands within about one poll of the
 	// follower rather than at the pace of the program that writes it.
 	write := exec.Command("sh", "-c", fmt.Sprintf("seq -f '%%015.0f' 0 %d > lines.txt", lines-1))
-	write.Dir = r.work
+	write.Dir = work
 	if out, err := write.CombinedOutput(); err != nil {
 		t.Fatalf("write the output's file: %v: %s", err, out)
 	}
+	// Start the executor's registration lease after preparing the large
+	// fixture; a slow disk must not spend the lease before the test starts.
+	r := newRigIn(t, work, nil)
 	runtime.GC()
 	base := heapInUse()
 	var peak atomic.Uint64
@@ -621,7 +624,7 @@ func TestNewRefusesNonLinuxBeforeOpeningDirectories(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "records")
 	cfg := Config{
 		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin,
-		Resolve: shell, Log: &sessionlog.PG{}, Start: procgroup.NoReaper,
+		Resolve: shell, Log: fileStateCloseFeed{notices: make(chan sessionlog.Notice)}, Start: procgroup.NoReaper,
 	}
 	e, err := newOnOS(&cfg, "darwin")
 	if e != nil {
@@ -813,7 +816,7 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	command := func(call, name, cwd string, args json.RawMessage) Run {
 		r.log.plan(t, r.sid, call)
 		wire, err := json.Marshal(map[string]any{
-			"session": r.sid, "epoch": r.epoch, "call": call, "name": name,
+			"session": r.sid, "epoch": r.epoch, "call": call, "name": name, "reply": int64(1),
 			"dir": cwd, "args": args, "env": map[string]string{"PATH": "/usr/bin:/bin"},
 		})
 		if err != nil {
@@ -1311,7 +1314,7 @@ func (r *rig) held(call string, argv []string, file string, input []byte) (io.Wr
 	}
 	spec, err := json.Marshal(toolwrap.Spec{
 		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.e.cfg.OutputDir, r.sid, call),
-		Argv: argv, File: file, Stdin: inputPath, Env: []string{"LC_ALL=C"}, Dir: r.work, Grace: 500,
+		Argv: argv, File: file, Reply: 1, Stdin: inputPath, Env: []string{"LC_ALL=C"}, Dir: r.work, Grace: 500,
 	})
 	if err != nil {
 		r.t.Fatal(err)

@@ -101,7 +101,7 @@ func TestToolIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.log.plan(t, r.sid, call)
-			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Dir: r.work, Args: raw}); err != nil {
+			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Dir: r.work, Args: raw, Reply: 1}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -130,7 +130,7 @@ func TestToolIdentity(t *testing.T) {
 			json string
 		}{
 			{toolwrap.ModeExec, []string{"sh", "-c", "touch ran"}, ""},
-			{toolwrap.ModeFile, []string{"write", "unused-receipt", "0"}, `{"path":"ran","content":"x"}`},
+			{toolwrap.ModeFile, []string{"write", "unused-receipt", "1"}, `{"path":"ran","content":"x"}`},
 		} {
 			t.Run(tc.mode, func(t *testing.T) {
 				gate, goLine, err := os.Pipe()

@@ -2,8 +2,10 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -92,5 +94,20 @@ func TestFileReceiptAppendDoesNotClaimADuplicateResult(t *testing.T) {
 	seq, err = r.log.AppendFileResult(ctx, r.sid, makeResult("uncertain", event.AuthorExecutor, event.StatusOK))
 	if err != nil || seq != 0 {
 		t.Fatalf("duplicate result must not get a success receipt: %d %v", seq, err)
+	}
+}
+
+func TestFileRunRequiresModelReplySequence(t *testing.T) {
+	r := newRig(t)
+	const call = "missing-reply"
+	r.log.plan(t, r.sid, call)
+	run := Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: "write", Dir: r.work,
+		Args: []byte(`{"path":"should-not-exist","content":"x"}`)}
+	err := r.e.Run(testwait.Context(t), run)
+	if !errors.Is(err, ErrNotStarted) || !strings.Contains(err.Error(), "model reply sequence") {
+		t.Fatalf("file run without a reply: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.work, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused tool touched its target: %v", err)
 	}
 }

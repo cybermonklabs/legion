@@ -207,7 +207,7 @@ func TestFileToolsShareArgumentErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, problem := registry.Plan("call", tools.Write, json.RawMessage(tc.args), []string{tools.Write})
-			out, code := runJSON(t, t.Name(), 0, filetool.Write, strings.NewReader(tc.args), false)
+			out, code := runJSON(t, t.Name(), 1, filetool.Write, strings.NewReader(tc.args), false)
 			if problem == nil || code != 1 {
 				t.Fatalf("both file tool entry points must refuse %s: plan %v, exit %d: %s", tc.args, problem, code, out)
 			}

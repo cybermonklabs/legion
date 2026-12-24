@@ -51,7 +51,12 @@ func testRevision(t *testing.T, reply int64) revisions {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	rev, err := newRevisions(root, digestName("test-call"), reply)
+	stages, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stages.Close() })
+	rev, err := newRevisions(root, stages, digestName("test-call"), reply)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +64,10 @@ func testRevision(t *testing.T, reply int64) revisions {
 	return rev
 }
 
-func TestOnlyTrackedStagingFilesAreRemoved(t *testing.T) {
-	rev := testRevision(t, 2)
+func TestOnlyTrackedStagingFilesAreRemovedAcrossSessions(t *testing.T) {
+	first := testRevision(t, 2)
+	second := testRevision(t, 4)
+	second.stages = first.stages
 	dir := t.TempDir()
 	final := filepath.Join(dir, "final")
 	targets, unlock, err := lockTargets(map[string]bool{final: true})
@@ -70,14 +77,18 @@ func TestOnlyTrackedStagingFilesAreRemoved(t *testing.T) {
 	defer unlock()
 	target := targets[final]
 	abandoned := fileChange{target: target, text: "partial payload"}
-	if err := abandoned.stage(rev.cache); err != nil {
+	if err := abandoned.stage(first.stages); err != nil {
+		t.Fatal(err)
+	}
+	// The first tool died and its session's read records were reclaimed.
+	if err := os.RemoveAll(first.root.Name()); err != nil {
 		t.Fatal(err)
 	}
 	unrelated := filepath.Join(dir, ".legion-file-user")
 	if err := os.WriteFile(unrelated, []byte("keep me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := rev.publishChanges([]fileChange{{target: target, text: "published\n"}}); err != nil {
+	if err := second.publishChanges([]fileChange{{target: target, text: "published\n"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(abandoned.temp); !os.IsNotExist(err) {

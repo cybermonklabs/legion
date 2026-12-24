@@ -272,7 +272,6 @@ func TestRevisionVisibilityAcrossReplies(t *testing.T) {
 	call(14, filetool.ApplyPatch, del, "")
 	call(14, filetool.Write, write("lost\n"), "in this reply")
 	call(16, filetool.Write, write("recreated\n"), "")
-	call(0, filetool.Write, write("legacy\n"), "without model reply information")
 	if got := readFile(t, path); got != "recreated\n" {
 		t.Errorf("final file is %q", got)
 	}

@@ -18,6 +18,7 @@ import (
 type revisions struct {
 	root    *os.Root
 	cache   *os.Root
+	stages  *os.Root
 	receipt [sha256.Size]byte
 	reply   int64
 }
@@ -38,8 +39,11 @@ type fileRevision struct {
 	kind    byte
 }
 
-func newRevisions(root *os.Root, receipt string, reply int64) (revisions, error) {
+func newRevisions(root, stages *os.Root, receipt string, reply int64) (revisions, error) {
 	var rev revisions
+	if reply <= 0 {
+		return rev, errors.New("file tool requires a positive model reply sequence")
+	}
 	if len(receipt) != hex.EncodedLen(len(rev.receipt)) {
 		return rev, errors.New("invalid file tool receipt key")
 	}
@@ -47,7 +51,7 @@ func newRevisions(root *os.Root, receipt string, reply int64) (revisions, error)
 		return rev, err
 	}
 	var err error
-	rev.root, rev.reply = root, reply
+	rev.root, rev.stages, rev.reply = root, stages, reply
 	rev.cache, err = root.OpenRoot("cache")
 	return rev, err
 }
@@ -79,7 +83,7 @@ func (r revisions) load(path string) (fileRevision, error) {
 	default:
 		return fileRevision{}, errors.New("invalid read record")
 	}
-	if rev.reply < 0 {
+	if rev.reply <= 0 {
 		return fileRevision{}, errors.New("invalid read record")
 	}
 	return rev, nil
@@ -111,7 +115,7 @@ func (r revisions) succeeded(rev fileRevision) bool {
 		return false
 	}
 	seq, err := strconv.ParseInt(string(data), 10, 64)
-	return err == nil && seq > rev.reply && (r.reply == 0 || seq < r.reply)
+	return err == nil && seq > rev.reply && seq < r.reply
 }
 
 func (r revisions) observe(path string, sum [sha256.Size]byte, kind byte) error {
@@ -146,11 +150,7 @@ func (r revisions) check(target target, state fileState, whole bool) error {
 	if !prior.matches(state.sum, exists) {
 		return fmt.Errorf("%q changed since this session last saw it; read it again before changing it", target.name)
 	}
-	if r.reply == 0 || prior.reply == 0 {
-		if whole {
-			return fmt.Errorf("cannot replace or remove %q without model reply information; upgrade the driver and read the path again", target.name)
-		}
-	} else if prior.reply > r.reply || prior.reply == r.reply {
+	if prior.reply >= r.reply {
 		if prior.reply == r.reply && !whole && prior.kind == changedDelta {
 			return nil // Deltas still need to match the bytes under the workspace lock.
 		}

@@ -32,6 +32,7 @@ go_test(
     deps = [
         ":filetool",
         "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/testwait",
     ],
 )
 

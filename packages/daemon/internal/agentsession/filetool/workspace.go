@@ -183,7 +183,7 @@ func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, err
 	var state fileState
 	handle, err := os.OpenFile(t.path(), unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, state, err
+		return nil, state, fmt.Errorf("inspect %q without following its final entry: %w", t.name, pathCause(err))
 	}
 	defer handle.Close()
 	state.info, err = handle.Stat()
@@ -336,6 +336,9 @@ func (c *fileChange) publish() (bool, error) {
 		err = os.Remove(c.path())
 	case c.before.info == nil:
 		err = unix.Renameat2(unix.AT_FDCWD, c.temp, int(c.dir.f.Fd()), c.base, unix.RENAME_NOREPLACE)
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
+			return false, fmt.Errorf("cannot create %q safely: the filesystem or sandbox does not support atomic creation without replacement: %w", c.name, err)
+		}
 	default:
 		err = os.Rename(c.temp, c.path())
 	}
@@ -349,7 +352,7 @@ func (c *fileChange) publish() (bool, error) {
 // Stage all writes first, then publish them. A later failure cannot undo an
 // earlier rename safely, so report exactly which paths were already changed.
 func (rev revisions) publishChanges(changes []fileChange) error {
-	root := rev.cache
+	root := rev.stages
 	swept := make(map[inode]bool)
 	defer func() {
 		for i := range changes {

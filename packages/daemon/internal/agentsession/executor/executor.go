@@ -113,7 +113,7 @@ type Config struct {
 type Run struct {
 	Session  uuid.UUID         `json:"session"`
 	Call     string            `json:"call"`
-	Reply    int64             `json:"reply,omitempty"` // model_reply sequence; zero from older drivers
+	Reply    int64             `json:"reply"` // committed model_reply sequence; required by file tools
 	Epoch    int64             `json:"epoch"`
 	Name     string            `json:"name"`
 	Args     json.RawMessage   `json:"args,omitempty"`
@@ -476,6 +476,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	}
 	if (len(prog.Argv) == 0) == (prog.File == "") {
 		return fmt.Errorf("executor: tool %s must resolve to exactly one of argv or a file tool", r.Name)
+	}
+	if prog.File != "" && r.Reply <= 0 {
+		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", ErrNotStarted, r.Name)
 	}
 	if !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir {
 		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", ErrNotStarted, r.Dir)

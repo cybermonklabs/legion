@@ -16,7 +16,7 @@ import (
 
 // RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
 // If no held mode matches, ok is false and the caller runs the supervisor.
-func RunHeld(args []string, file func(name, receipt string, reply int64, state *os.Root, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
+func RunHeld(args []string, file func(name, receipt string, reply int64, state, stages *os.Root, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
 	if len(args) == 0 {
 		return 0, false
 	}
@@ -58,7 +58,7 @@ func RunHeld(args []string, file func(name, receipt string, reply int64, state *
 			}
 		}
 		reply, err := strconv.ParseInt(rest[2], 10, 64)
-		if err != nil || reply < 0 {
+		if err != nil || reply <= 0 {
 			fmt.Fprintln(os.Stderr, "toolwrap: invalid file tool reply sequence")
 			return 125, true
 		}
@@ -70,7 +70,15 @@ func RunHeld(args []string, file func(name, receipt string, reply int64, state *
 			return 125, true
 		}
 		defer state.Close()
-		return file(rest[0], rest[1], reply, state, os.Stdin, os.Stdout), true
+		stageFD := os.NewFile(6, "executor-file-stages")
+		stages, err := os.OpenRoot("/proc/self/fd/6")
+		_ = stageFD.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "toolwrap: open executor staging state: %v\n", err)
+			return 125, true
+		}
+		defer stages.Close()
+		return file(rest[0], rest[1], reply, state, stages, os.Stdin, os.Stdout), true
 	}
 	return 0, false
 }

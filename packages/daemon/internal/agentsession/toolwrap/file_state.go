@@ -16,6 +16,10 @@ import (
 // passed only to the gated file process, never to a shell command.
 const FileState = "file-state"
 
+// FileStages is executor-wide so another session can reclaim a killed
+// writer's staging file without retaining the ended session's read records.
+const FileStages = "file-stages"
+
 func fileReceipt(call string) string {
 	sum := sha256.Sum256([]byte(call))
 	return hex.EncodeToString(sum[:])
@@ -30,20 +34,32 @@ func openFileState(record string) (*os.File, error) {
 		// The enclosing executor session directory is private. Inside the
 		// passed descriptor, the tool UID owns its cache entries but cannot
 		// replace the executor's receipts directory or create receipts.
-		if err := os.Mkdir(dir.path, dir.mode); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		f, err := os.OpenFile(dir.path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		f, err := openPrivateToolDirectory(dir.path, dir.mode)
 		if err != nil {
 			return nil, err
 		}
-		err = f.Chmod(dir.mode)
 		_ = f.Close()
-		if err != nil {
-			return nil, err
-		}
 	}
-	return os.Open(state)
+	return os.OpenFile(state, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+}
+
+func openFileStages(record string) (*os.File, error) {
+	return openPrivateToolDirectory(filepath.Join(filepath.Dir(filepath.Dir(record)), FileStages), 0o777)
+}
+
+func openPrivateToolDirectory(path string, mode os.FileMode) (*os.File, error) {
+	if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // CommitFileReceipt records the sequence of an actually committed successful

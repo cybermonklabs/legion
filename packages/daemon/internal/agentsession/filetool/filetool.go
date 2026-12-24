@@ -107,13 +107,13 @@ func (a patchArgs) Missing() string {
 
 // Main reads the call's arguments on stdin inside the held child. It returns 0 for a
 // completed call or 1 for a refusal whose reason it wrote to stdout.
-func Main(name, receipt string, reply int64, state *os.Root, stdin io.Reader, stdout io.Writer) int {
+func Main(name, receipt string, reply int64, state, stages *os.Root, stdin io.Reader, stdout io.Writer) int {
 	args, err := io.ReadAll(stdin)
 	if err != nil {
 		fmt.Fprintf(stdout, "%s: read the arguments: %v\n", name, err)
 		return 1
 	}
-	rev, err := newRevisions(state, receipt, reply)
+	rev, err := newRevisions(state, stages, receipt, reply)
 	if err != nil {
 		fmt.Fprintf(stdout, "%s: open session file state: %v\n", name, err)
 		return 1

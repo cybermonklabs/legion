@@ -14,13 +14,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const testStateEnv = "LEGION_FILETOOL_TEST_STATE"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(testStateEnv) != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	dir, err := os.MkdirTemp("", "legion-filetool-test-")
 	if err != nil {
@@ -29,7 +30,7 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv(testStateEnv, dir); err != nil {
 		panic(err)
 	}
-	code := m.Run()
+	code := testwait.Run(m)
 	if err := os.RemoveAll(dir); err != nil {
 		panic(err)
 	}
@@ -73,9 +74,18 @@ func runJSON(t *testing.T, session string, reply int64, name string, input io.Re
 		t.Fatal(err)
 	}
 	defer root.Close()
+	stagePath := filepath.Join(os.Getenv(testStateEnv), "stages")
+	if err := os.MkdirAll(stagePath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stages, err := os.OpenRoot(stagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stages.Close()
 	receipt := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
 	var out bytes.Buffer
-	code := filetool.Main(name, receipt, reply, root, input, &out)
+	code := filetool.Main(name, receipt, reply, root, stages, input, &out)
 	if code == 0 && acknowledge {
 		if err := root.WriteFile("receipts/"+receipt, []byte(strconv.FormatInt(reply+1, 10)), 0o600); err != nil {
 			t.Fatal(err)
