@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image pins `leak-check-v74`. The shared pre-push checker bounds its first lookup in many-pack clones. If that lookup times out, it inventories local objects once and verifies the advertised candidates. The push verdict does not change.
+
+  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. The five installed files now hash to `2617e4e09fd9007db96e00d19ed5485cb9378d1654d7c30e56cd1dd776cb60a7`.
+time: 2026-12-24T02:42:24Z
+custom:
+  Issue: INFRA-3355
