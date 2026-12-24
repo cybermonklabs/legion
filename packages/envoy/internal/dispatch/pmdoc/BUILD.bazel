@@ -356,6 +356,7 @@ go_test(
         "@com_github_yuin_goldmark//parser",
         "@com_github_yuin_goldmark//text",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
 )
 
 # The check that the committed web display fixture is what this build makes: it reads
@@ -374,6 +375,7 @@ go_test_part(
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
     # test-x86_64; the tests it selects read only this package's files and the fixture in its data.
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_web_fixture_test.tsv",
 )
 
 # The tables in a build without inlining: this target compiles pmdoc's own sources
@@ -390,6 +392,7 @@ go_test_part(
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
     # test-x86_64; the tests it selects run no host go.
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_tables_noinline_test.tsv",
 )
 
 # The retained-heap cases run alone so other test allocations do not affect their readings.
@@ -423,6 +426,7 @@ go_test_part(
         "PMDOC_COUNTED_MODULES": "$(rootpath :pmdoc_counted_modules.txt)",
     },
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_counted_test.tsv",
 )
 
 # Build the counted binary from exactly the Go sources and workspace files it reads.

@@ -60,7 +60,6 @@ const measureMaxBytes = 1 << 20
 
 const ciEventsMaxBytes = 128_590 << 20
 
-// Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
 	Stream    *nats.StreamConfig
 	Bucket    *nats.KeyValueConfig
@@ -71,20 +70,12 @@ type Store struct {
 	Limit     *ByteLimit
 }
 
-// Consumer is one declared consumer of a store, with its owner and the source of its settings.
 type Consumer struct {
 	Config nats.ConsumerConfig
 	Owner  string
 	Source string
 }
 
-// ByteLimit is how a stream's byte limit is sized from readings: Budget of the writes the stream
-// holds (under interest retention, those no reader has acknowledged), written at Multiplier times
-// the busiest hour's rate of each of Loads, each message of its load's size, fills Fill of the
-// limit, so the limit is ⌈Budget × Multiplier × Σ(Rateₖ × Sizeₖ) ÷ Fill⌉ bytes, rounded up to a
-// whole MiB. For a stream with no age limit Budget is a capacity, not an expiry; for one with an
-// age limit it is that age, so at those rates and sizes the stream holds each message until it
-// ages out. Larger messages or a higher rate fill it sooner.
 type ByteLimit struct {
 	Loads      []Load
 	Multiplier int
@@ -93,17 +84,13 @@ type ByteLimit struct {
 	Source     string
 }
 
-// Load is one kind of message a stream holds, with the bytes of one message and the busiest hour's
-// rate of that kind.
 type Load struct {
 	Kind string
 	Size Reading
 	Rate Reading
 }
 
-// The sources a Reading is read from.
 const (
-	// FromPrometheus is Managed Prometheus, read by a PromQL query.
 	FromPrometheus = "Managed Prometheus"
 	// FromBigQuery is BigQuery, read by a SQL query.
 	FromBigQuery = "BigQuery"
@@ -114,8 +101,6 @@ const (
 	FromModel = "model"
 )
 
-// Reading is one value a byte limit takes, as a file of topology/testdata records it beside the
-// other readings of its time.
 type Reading struct {
 	Value       string
 	Source      string
@@ -164,11 +149,6 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared returns the hub's ordered topology: the private-projects bucket, intake's stream and
-// body store after the CI events stream, then the merge-state and webhook redelivery buckets and
-// the presence bucket's stream (presenceStream). The merge-state and webhook redelivery rows take
-// the settings their owning code gives the bucket, so an apply over a bucket that code made changes
-// no more than its copies. Each call returns fresh values callers may change.
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return []Store{
@@ -345,7 +325,6 @@ func presenceStream() *nats.StreamConfig {
 	return &stream
 }
 
-// Name is the JetStream name, including the KV_ or OBJ_ prefix for a bucket.
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
@@ -356,7 +335,6 @@ func (s Store) Name() string {
 	return s.Stream.Name
 }
 
-// Config returns the declared stream configuration, translating buckets as nats.go does.
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
 		return bucketStream(s.Bucket)

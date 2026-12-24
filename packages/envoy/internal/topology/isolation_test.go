@@ -182,10 +182,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_merge_state"},
 		{Stream: "KV_envoy_webhook_redelivery"},
 		{Stream: "KV_envoy_presence"},
-		{Stream: topology.CICopiesStream},
-		{Stream: topology.CICopiesStream, Consumer: "dispatch-ci"},
-		{Stream: topology.CIReceiptsStream},
-		{Stream: topology.CIReceiptsStream, Consumer: "dispatch-ci-receipts"},
+		{Stream: "ENVOY_CI_COPIES"},
+		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
+		{Stream: "ENVOY_CI_RECEIPTS"},
+		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
