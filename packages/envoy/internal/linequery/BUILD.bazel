@@ -2,7 +2,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 _QUERY_FILE_PARTS = {
-    "linequery_roles_and_lines_test": ["TestTheQueryFilesOfRolesAndLines"],
+    "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
+    "linequery_lines_test": ["TestTheQueryFilesOfLines"],
+    "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
     "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
 }
 

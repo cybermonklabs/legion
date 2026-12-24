@@ -1,12 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # No Bazel test runs these files: EXCLUDED of bazel/test-inventory.sh says how they run.
-# gazelle:exclude builds_test.go
-# gazelle:exclude daemon_test.go
-# gazelle:exclude dispatch_test.go
-# gazelle:exclude headadds_test.go
-# gazelle:exclude listener_test.go
-# gazelle:exclude receiver_test.go
-# gazelle:exclude runs_test.go
+# gazelle:exclude *_test.go
 
 all_files()

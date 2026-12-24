@@ -10,7 +10,7 @@ import (
 // The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries over hand-made
 // entries and reads, one case for each of its counting and window rules. Each case's controls run a
 // copy of the file with one rule taken out or changed, and each copy must answer other than the case
-// wants. The files are split between three tests so that each Bazel part of them stays short.
+// wants. The files are split between five tests so that each Bazel part of them stays short.
 func TestTheQueryFilesOfDelivery(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"stored_messages.sql", storedMessagesCases},
@@ -33,11 +33,19 @@ func TestTheQueryFilesOfSessions(t *testing.T) {
 	})
 }
 
-func TestTheQueryFilesOfRolesAndLines(t *testing.T) {
+func TestTheQueryFilesOfRoles(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"roles_held.sql", rolesHeldCases},
 		{"role_sends.sql", roleSendsCases},
-		{"jetstream_api_errors.sql", jetstreamAPIErrorsCases},
+	})
+}
+
+func TestTheQueryFilesOfJetStreamAPIErrors(t *testing.T) {
+	runQueryFiles(t, []queryFile{{"jetstream_api_errors.sql", jetstreamAPIErrorsCases}})
+}
+
+func TestTheQueryFilesOfLines(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"absent_population.sql", absentPopulationCases},
 		{"line_gaps.sql", lineGapsCases},
 		{"record_gaps_tails.sql", recordGapsTailsCases},
