@@ -1688,13 +1688,14 @@ manifest_markers_ok() {
 }
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" values
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" values v
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
       (if .stub_embed then .stub_embed | tojson else "" end)' "$STATE") ||
       die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
-    { IFS= read -r mode && IFS= read -r fake_latency && IFS= read -r embed; } <<<"$values"
+    mapfile -t v <<<"$values"
+    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-}
   fi
   manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
