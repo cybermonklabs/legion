@@ -571,7 +571,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -583,7 +583,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -598,11 +598,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, 0, nil
+		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
 	if atCut {
@@ -611,15 +611,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -634,11 +634,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		checks[index].Results = results
 	}
 	var reader *comparisonReader
-	ciHeads := 0
 	if !atCut {
 		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
@@ -647,11 +646,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			reader.gateHeads = gate.heads
 		}
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
+		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return issueCheckResults{}, nil, 0, err
+			return issueCheckResults{}, nil, err
 		}
-		reader.headCI, ciHeads = headCI, heads
+		reader.headCI = headCI
 	}
 	for index := range checks {
 		for result := range checks[index].Results {
@@ -663,12 +662,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 		}
 	}
 	body.Checks = checks
-	return body, reader, ciHeads, nil
+	return body, reader, nil
 }
 
 func (input checkResultInput) refusal() error {

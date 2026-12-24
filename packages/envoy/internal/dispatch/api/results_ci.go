@@ -90,9 +90,10 @@ type ciApp struct {
 }
 
 type ciGate struct {
-	heads      *gateOpenHeads
-	ciOKAbsent map[string]bool
-	records    []string
+	heads         *gateOpenHeads
+	ciOKAbsent    map[string]bool
+	records       []string
+	listenerHeads int
 }
 
 func newCIGate(repo string, number int) *ciGate {
@@ -108,30 +109,19 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 }
 
 func (s *server) readLineWordsAndCIServing(ctx context.Context) (lineWords, bool, error) {
+	if !s.deps.StagedCI {
+		words, err := s.readLineWords(ctx, s.deps.Store.Pool)
+		return words, true, err
+	}
 	var keys []string
-	event, err := readCIServing(ctx, s.deps.Store.Pool, s.deps.StagedCI, `array(select key from projects)`, &keys)
-	if err != nil {
-		return lineWords{}, false, fmt.Errorf("read the project keys and the CI serving mode: %w", err)
+	var event bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), `+cievents.ServingSelect).Scan(&keys, &event); err != nil {
+		return lineWords{}, false, fmt.Errorf("read the CI serving mode: %w", err)
 	}
 	return lineWordsFor(keys, s.deps.Origins), event, nil
 }
 
-func readCIServing(ctx context.Context, q queryer, staged bool, terms string, dest ...any) (bool, error) {
-	if !staged {
-		if terms == "" {
-			return true, nil
-		}
-		return true, q.QueryRow(ctx, `select `+terms).Scan(dest...)
-	}
-	if terms != "" {
-		terms += ", "
-	}
-	var event bool
-	err := q.QueryRow(ctx, `select `+terms+cievents.ServingSelect).Scan(append(dest, &event)...)
-	return event, err
-}
-
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
@@ -140,12 +130,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 	}
 	if len(proved) == 0 {
-		return nil, 0, nil
+		return nil, nil
 	}
 	if reader.at != noCommitNamed {
 		sets, err := s.ciHeadSetsOf(ctx, issueKey, reader, proved)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
@@ -158,7 +148,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				p := &proved[i]
 				compared := reader.comparedWith(ctx, *p.check)
 				if compared.headReadErr != nil {
-					return nil, 0, compared.headReadErr
+					return nil, compared.headReadErr
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads = ciHeadsOf(compared.subjects)
@@ -183,26 +173,25 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	words, event, err := s.readLineWordsAndCIServing(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if windowEvent, ok := mergebot.WindowCIServingOf(ctx); gate != nil && ok && windowEvent != event {
-		return nil, 0, errors.New("the CI serving mode changed after the merge window read the head")
+		return nil, errors.New("the CI serving mode changed after the merge window read the head")
 	}
 	asked := slices.Sorted(maps.Keys(names))
 	var atHeads []ciAtHead
-	listenerHeads := 0
 	switch {
 	case len(heads) == 0:
 	case event:
 		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, asked, gate)
 	case gate != nil:
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate)
-		listenerHeads = len(heads)
+		gate.listenerHeads = len(heads)
 	default:
 		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked)
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	for _, p := range proved {
@@ -264,7 +253,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
-	return answers, listenerHeads, nil
+	return answers, nil
 }
 
 type ciAtHead struct {

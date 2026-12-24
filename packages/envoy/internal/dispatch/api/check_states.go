@@ -583,7 +583,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			mapRepos = append(mapRepos, key)
 		}
 	}
-	event, modeErr := readCIServing(ctx, c.pool, c.stagedCI && len(mapRepos) > 0, "")
+	event := true
+	var modeErr error
+	if c.stagedCI && len(mapRepos) > 0 {
+		event, modeErr = cievents.Serving(ctx, c.pool)
+	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
 	if modeErr == nil {
