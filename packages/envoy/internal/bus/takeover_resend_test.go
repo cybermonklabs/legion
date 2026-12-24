@@ -26,12 +26,13 @@ func TestATakeoverRecordResendCannotUndoAFinishedPass(t *testing.T) {
 	}
 	t.Cleanup(claimant.Close)
 	const role, previous = "resend-pass", "ses_previous"
-	subject := bus.TakeoverSubject(role, previous, id.New())
+	attempt := bus.NewTakeoverAttempt(role, previous, id.New())
+	subject := attempt.Subject()
 	initial := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 	ctx := testwait.Context(t)
 	proxy.FreezeServerReplies()
 	answered := make(chan error, 1)
-	go func() { answered <- claimant.WriteTakeoverRecord(ctx, subject, initial) }()
+	go func() { answered <- claimant.WriteTakeoverRecord(ctx, attempt, initial) }()
 	stored := testwait.Until(t, "the initial takeover record to be stored before reconnect", func() (bus.StoredTakeoverRecord, bool) {
 		records, err := sweeper.TakeoverRecords(ctx, role)
 		if err != nil {

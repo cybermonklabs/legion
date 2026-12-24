@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
@@ -26,6 +27,7 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		const role = "refused-at-zero-role"
 		subject := bus.KeptRoleCursorSubject(role)
 		url, expected := serverRefusingAtZero(t, subject)
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{Replicas: 1})
 		lane := &roleKeepLaneCursor{
 			cfg:     listenerDeliveryHandlerConfig{client: bustest.HeldClient(t, url), logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
 			role:    role,

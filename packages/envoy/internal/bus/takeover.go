@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -100,12 +101,41 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 	return json.Marshal(record)
 }
 
-func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
+// TakeoverAttempt is the subject of one takeover record, named by an attempt id drawn for its first
+// send. WriteTakeoverRecord sends and resends it.
+type TakeoverAttempt struct {
+	subject string
+	sent    atomic.Bool
+}
+
+// NewTakeoverAttempt is role's takeover from previous under attempt, an id the caller drew for
+// this attempt's first send (id.New()).
+func NewTakeoverAttempt(role, previous, attempt string) *TakeoverAttempt {
+	return &TakeoverAttempt{subject: TakeoverSubject(role, previous, attempt)}
+}
+
+func (a *TakeoverAttempt) Subject() string { return a.subject }
+
+// WriteTakeoverRecord stores record on attempt's subject while the subject is empty. The first send
+// on attempt expects the subject empty with no read before it, since nothing is stored under an
+// attempt id drawn for that send. Each later send on attempt, a resend, goes through the guard of a
+// write that expects its subject empty (CreateIfAbsent): a subject that holds a record answers an
+// error wrapping ErrSubjectExists, as the stream's refusal of a resend answers, and one the
+// stream's leader lists but cannot read answers ErrUnreadableSubject and sends no write. A write
+// whose acknowledgement was lost answers nil once the subject holds this claim's record.
+func (c *Client) WriteTakeoverRecord(ctx context.Context, attempt *TakeoverAttempt, record TakeoverRecord) error {
+	subject := attempt.subject
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
+	if attempt.sent.CompareAndSwap(false, true) {
+		_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
+	} else {
+		_, err = CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, takeoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+			return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+		})
+	}
 	if err == nil {
 		return nil
 	}
@@ -127,12 +157,18 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 	return held.Role == record.Role && held.Previous == record.Previous && held.ClaimedAt == record.ClaimedAt
 }
 
-const handoverRecordWriter = "handover_record"
+const (
+	handoverRecordWriter = "handover_record"
+	takeoverRecordWriter = "takeover_record"
+)
 
 // WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
-// (RegisterUnreadableSubjects), which the client's guarded writes count on: the handover record's
-// (WriteHandoverRecord), under the writer handover_record. The client exports that series at 0
-// from its start. A client without it counts nothing.
+// (RegisterUnreadableSubjects), which the client's guarded writes count on, each under its writer:
+// the handover record's (WriteHandoverRecord) under handover_record, a takeover record's resend
+// (WriteTakeoverRecord) under takeover_record, a kept-role cursor's write at expected 0
+// (PublishCursorAt) under kept_role_cursor, and a direct Send's origin and handling records
+// (RecordDirectSendOrigin, RecordDirectSendHandling) under direct_send_receipt. The client exports
+// those series at 0 from its start. A client without it counts nothing.
 func WithUnreadableSubjects(counter *metrics.Counter) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.unreadableSubjects = counter })
 }

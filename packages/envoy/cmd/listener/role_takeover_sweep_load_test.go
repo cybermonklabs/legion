@@ -312,7 +312,7 @@ func TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors(t *testing.T)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-2 * time.Hour).UnixMilli()}
 	cfg := rig.cfg()
 	ctx := testwait.Context(t)
-	if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := cfg.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, id.New()), record); err != nil {
 		t.Fatal(err)
 	}
 	before := takeoverAPIErrors(t, server)
@@ -382,7 +382,7 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-50 * time.Minute).UnixMilli(), Next: firstSeq}
 	cfg := rig.cfg()
 	ctx := testwait.Context(t)
-	if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := cfg.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, previous, id.New()), record); err != nil {
 		t.Fatal(err)
 	}
 	rig.clock.advance(11 * time.Minute)
