@@ -424,7 +424,7 @@ func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 			if cancelBeforeReturn {
 				cancel()
 			}
-		}))
+		}), nil)
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/PA-1/comments", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
 		return serveWith(t, handler, logged, sink, req)

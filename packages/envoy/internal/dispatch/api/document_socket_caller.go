@@ -41,11 +41,13 @@ func (page pageCaller) person() model.Actor {
 }
 
 // refuses on a read of the present (refuseLimitedToken): an approve-only token 403
-func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string, signIn, ok bool) {
+func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
 	page, err := s.pageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
 		s.writeAuthenticationError(w, r, err)
+	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
+		identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": formerHostOrigins})
 	case err != nil:
 		identity.WriteError(w, err)
 	case page.caller.Credential.ApproveOnly:

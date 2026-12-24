@@ -39,7 +39,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				req := httptest.NewRequest(http.MethodGet, "/test", nil)
 				handler := accesslog.Handler("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					got = http.NewResponseController(w).Flush()
-				}))
+				}), nil)
 				func() {
 					defer func() {
 						if r := recover(); r != nil && r != http.ErrAbortHandler {
