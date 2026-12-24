@@ -7,6 +7,8 @@ const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const globals = new Set([...roots, "mock", "vi"]);
 const mockApis = new Set(["mock.module", "jest.mock", "vi.mock"]);
+const mockRoots = new Set(["mock", "jest", "vi"]);
+const unknownMock = (api) => /^(?:mock|jest|vi)\.unknown(?:\.|$)/.test(api ?? "");
 const retry = new Set(["retry", "repeat", "repeats"]);
 
 function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
@@ -50,6 +52,17 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const simple = (node) =>
     node && (ts.isIdentifier(node) || ts.isStringLiteral(node)) ? node.text : null;
+  const literalText = (node) =>
+    node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
+  const propertyAccess = (node) =>
+    ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const memberName = (node) =>
+    ts.isPropertyAccessExpression(node) ? node.name.text : literalText(node.argumentExpression);
+  function outerUse(node) {
+    let outer = node;
+    while (outer.parent && ts.skipOuterExpressions(outer.parent) === node) outer = outer.parent;
+    return outer;
+  }
   function directModule(expr) {
     if (expr && ts.isAwaitExpression(expr)) expr = expr.expression;
     if (
@@ -59,27 +72,33 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       (expr.expression.kind === ts.SyntaxKind.ImportKeyword ||
         simple(expr.expression) === "require")
     ) {
-      return simple(expr.arguments[0]);
+      return literalText(expr.arguments[0]);
     }
   }
   function callee(expr) {
+    expr = ts.skipOuterExpressions(expr);
     if (directModule(expr) === "bun:test") return "*";
     if (ts.isIdentifier(expr)) {
       const name = symbol(expr);
       return name ? aliases.get(name) : globals.has(expr.text) ? expr.text : undefined;
     }
-    if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+    if (propertyAccess(expr)) {
       const left = callee(expr.expression);
-      const right = simple(expr.name ?? expr.argumentExpression);
+      const right = memberName(expr);
       return left
         ? left === "*"
           ? (right ?? "unknown")
           : `${left}.${right ?? "unknown"}`
         : undefined;
     }
-    if (ts.isCallExpression(expr)) return callee(expr.expression);
-    if (ts.isParenthesizedExpression(expr)) return callee(expr.expression);
-    return directModule(expr) === "bun:test" ? "*" : undefined;
+    if (ts.isCallExpression(expr)) {
+      const target = ts.skipOuterExpressions(expr.expression);
+      if (propertyAccess(target) && memberName(target) === "jest") {
+        const receiver = ts.skipOuterExpressions(target.expression);
+        if (ts.isIdentifier(receiver) && receiver.text === "Bun" && !symbol(receiver)) return "*";
+      }
+      return callee(target);
+    }
   }
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
@@ -398,14 +417,10 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   function inspect(node, scopes = []) {
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
     const api = callee(node.expression);
-    if (mockApis.has(api)) {
-      const [target] = node.arguments;
-      mocks.push(
-        target && (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target))
-          ? target.text
-          : null
-      );
-    }
+    if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
+    else if (unknownMock(api) || api === "unknown") mocks.push(null);
+    if (api === "unknown")
+      problems.push(`${file}:${lineOf(node)}: computed Bun registration or mock is UNKNOWN`);
     const [root, modifier] = api?.split(".") ?? [];
     if (
       !api &&
@@ -692,10 +707,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     if (site.through && exempt.has(site.through)) site.record.passthrough = true;
   const valueOrdinals = new Map();
   function valueUses(node) {
-    const used = (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-      ["module", "mock"].includes(simple(node.name ?? node.argumentExpression)) ? callee(node) : undefined;
-    if (mockApis.has(used) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
-      mocks.push(null);
+    if (propertyAccess(node) && (memberName(node) === null || ["module", "mock"].includes(memberName(node)))) {
+      const api = callee(node);
+      const outer = outerUse(node);
+      if ((mockApis.has(api) || unknownMock(api)) &&
+          !(ts.isCallExpression(outer.parent) && outer.parent.expression === outer))
+        mocks.push(null);
+    }
     const reference =
       ts.isIdentifier(node) &&
       !ts.findAncestor(node, ts.isTypeNode) &&
@@ -703,8 +721,15 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         (ts.isExpressionNode(node) &&
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
     const binding = reference ? callee(node) : undefined;
-    if (mockApis.has(binding) && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
-      mocks.push(null);
+    if (mockApis.has(binding) || mockRoots.has(binding)) {
+      const outer = outerUse(node);
+      const use = outer.parent;
+      const called = ts.isCallExpression(use) && use.expression === outer;
+      const readMember = propertyAccess(use) && use.expression === outer;
+      const aliased = ts.isVariableDeclaration(use) && use.initializer === outer && ts.isIdentifier(use.name);
+      if (!called && !(mockRoots.has(binding) && (readMember || aliased || ts.isTypeOfExpression(use))))
+        mocks.push(null);
+    }
     if (binding) {
       let chain = node;
       const members = [];
@@ -713,7 +738,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
           ts.isElementAccessExpression(chain.parent)) &&
         chain.parent.expression === chain
       ) {
-        members.push(simple(chain.parent.name ?? chain.parent.argumentExpression));
+        members.push(memberName(chain.parent));
         chain = chain.parent;
       }
       const api = callee(chain);
