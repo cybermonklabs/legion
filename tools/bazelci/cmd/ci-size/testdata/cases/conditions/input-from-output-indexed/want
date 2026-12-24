@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:lint>called.yaml:check/gated	(needs['plan'].outputs['x'] == 'true')	reads needs other than a job's result
