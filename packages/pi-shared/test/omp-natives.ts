@@ -1,6 +1,5 @@
 import {
   chmod,
-  copyFile,
   link,
   lstat,
   mkdir,
@@ -25,10 +24,15 @@ export async function linkOmpNatives(binary: string, home: string): Promise<void
 export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
-    cache = fillNativesCache(nativesCacheRoot(), binary, warmCacheRoot());
+    cache = fillNativesCache(nativesCacheRoot(), binary);
     caches.set(binary, cache);
   }
   return cache;
+}
+
+/** The parse database kept beside a natives directory of a cache root, for the same binary. */
+export function parseCacheOf(natives: string): string {
+  return `${natives}.parse-cache.db`;
 }
 
 function nativesCacheRoot(): string {
@@ -43,21 +47,7 @@ function nativesCacheRoot(): string {
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-function warmCacheRoot(): string | undefined {
-  const { TEST_SRCDIR: runfiles, BUN_RUNNER_RUNFILE_ONLY_OMP_WARM_CACHE: warm } = process.env;
-  return runfiles && warm ? path.join(runfiles, warm) : undefined;
-}
-
-/**
- * The natives directory of binary under root, filled once per binary: from warm, a cache root a
- * build action filled for that binary (`warm-omp-cache.ts`), whose entries of the binary it links
- * or copies in, or else by the binary extracting its natives under a fresh HOME.
- */
-export async function fillNativesCache(
-  root: string,
-  binary: string,
-  warm?: string
-): Promise<string> {
+export async function fillNativesCache(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
@@ -71,23 +61,6 @@ export async function fillNativesCache(
     }
     const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
     try {
-      if (warm !== undefined) {
-        const held = (await readdir(warm)).filter(
-          (name) => name === digest || name.startsWith(`${digest}.`)
-        );
-        if (!held.includes(digest)) {
-          throw new Error(
-            `the warm cache ${warm} holds no natives of ${binary} (${digest}), only ${(await readdir(warm)).join(", ")}`
-          );
-        }
-        const natives = path.join(staging, "natives");
-        await linkTree(path.join(warm, digest), natives, symlink);
-        for (const name of held) {
-          if (name !== digest) await copyFile(path.join(warm, name), path.join(root, name));
-        }
-        await rename(natives, cache);
-        return cache;
-      }
       const home = path.join(staging, "home");
       const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
         cwd: staging,

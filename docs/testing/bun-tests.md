@@ -170,7 +170,6 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   `nativesCache` in `packages/daemon/internal/testbin/natives.go` computes that same path with `os.UserCacheDir` and `OMPHome` hardlinks out of it, so moving the Bun side alone would split a cache that exists to be shared by both languages and either fills for the other.
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
-  A Bazel test's HOME is fresh in each run, so there the cache starts empty: a target that names `BUN_RUNNER_RUNFILE_ONLY_OMP_WARM_CACHE` (a build action's cache root, `//packages/pi-envoy:omp_warm_cache`, filled by `packages/pi-shared/test/warm-omp-cache.ts`) has `fillNativesCache` symlink that root's natives and copy its parse cache in, rather than extract the natives itself.
   The Go build and module caches used by `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) also stay at their tool's cache paths.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
@@ -178,6 +177,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+  A Bazel test's HOME is fresh in each run, so there that cache root starts empty: each test extracts the natives again, and a pi-envoy omp target starts its parse database from `//packages/pi-envoy:omp_warm_cache`.
 
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):

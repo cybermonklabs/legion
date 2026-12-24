@@ -157,7 +157,10 @@ bun_test(
 
 bun_output(
     name = "omp_warm_cache",
-    srcs = _SRCS + ["//packages/pi-shared:test_support"],
+    srcs = _SRCS + [
+        "//packages/pi-shared:test_support",
+        "//skills:tree",
+    ],
     command = [
         "bun",
         "packages/pi-shared/test/warm-omp-cache.ts",
