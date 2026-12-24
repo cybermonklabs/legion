@@ -131,6 +131,59 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	}
 }
 
+func TestARestoredCurrentSessionOfARegisteredTokenIsRecordedRegistered(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := context.Background()
+	registered := registerFirst(t, st)
+	ready := registered.StartedAt.Add(30 * time.Minute)
+	recorder := Recorder{Store: st, Harness: roleHarness,
+		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
+	replacing := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
+		Session: "ses-replacing", SessionFile: "/sessions/ses-replacing.jsonl", LastReady: ready}
+	reviewer := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
+		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready}
+	goneToken := token(t, "LEGION-14", claim.RoleTester)
+	goneRegisteredAt := backfillNow.Add(-2 * time.Hour)
+	if _, err := st.RegisterConversation(ctx, store.AgentConversation{Session: "ses-gone-registered", Project: legionProject, Issue: "LEGION-14",
+		Role: claim.RoleTester, Token: goneToken, Harness: runtime.BackendOmp, Location: "/sessions/ses-gone-registered.jsonl",
+		StartedAt: goneRegisteredAt, RecordedAt: goneRegisteredAt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.HoldSessions(ctx, legionProject, goneToken, supervise.RecordedHolds("ses-gone-held", "/sessions/ses-gone-held.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	goneHeldAt := goneRegisteredAt.Add(time.Hour)
+	if _, err := st.Pool().Exec(ctx, `update claim_sessions set recorded_at = $1 where project = $2 and kind = 'session' and name = 'ses-gone-held'`,
+		goneHeldAt, legionProject); err != nil {
+		t.Fatal(err)
+	}
+	recorder.Restore(ctx, legionProject, []supervise.Claim{replacing, reviewer})
+	if got, found, err := st.AgentConversation(ctx, "ses-gone-held"); err != nil || !found || got.Source != store.ConversationRegistered ||
+		!got.StartedAt.Equal(goneHeldAt) || got.Token != goneToken {
+		t.Fatalf("the session held for a claim whose row is gone = %+v (found %t, %v); want it registered under %s, started when it was held", got, found, err, goneToken)
+	}
+	got, found, err := st.AgentConversation(ctx, "ses-replacing")
+	if err != nil || !found || got.Source != store.ConversationRegistered || !got.StartedAt.Equal(ready) || got.Token != registered.Token {
+		t.Fatalf("the replacing session = %+v (found %t, %v); want it registered under %s, started when it was last ready", got, found, err, registered.Token)
+	}
+	if got, found, err := st.AgentConversation(ctx, "ses-reviewer"); err != nil || !found || got.Source != store.ConversationScanned {
+		t.Fatalf("the reviewer's session = %+v (found %t, %v); want it scanned, its token having no registered session", got, found, err)
+	}
+	fresh := store.AgentConversation{Session: "ses-raced", Project: legionProject, Issue: registered.Issue, Role: registered.Role, Token: registered.Token,
+		Harness: runtime.BackendOmp, Location: "/sessions/fresh.jsonl", StartedAt: backfillNow, RecordedAt: backfillNow}
+	if _, err := st.RegisterConversation(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	stale := fresh
+	stale.Location, stale.StartedAt, stale.Source = "/sessions/stale.jsonl", ready, store.ConversationRegistered
+	if n, err := st.ScanConversations(ctx, []store.AgentConversation{stale}); err != nil || n != 0 {
+		t.Fatalf("a restore's registered copy of a session registered since recorded %d, %v; want nothing", n, err)
+	}
+	if got, _, err := st.AgentConversation(ctx, "ses-raced"); err != nil || got.Location != fresh.Location || !got.StartedAt.Equal(fresh.StartedAt) {
+		t.Fatalf("the session registered while the restore ran = %+v, %v; want its registration's path and start kept", got, err)
+	}
+}
+
 func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *testing.T) {
 	st, _ := migratedStore(t)
 	ctx := context.Background()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -244,6 +245,17 @@ func refuseOtherProject(w http.ResponseWriter, project, written string) bool {
 	return true
 }
 
+// refuseOtherProjectIssue answers 400, not 403, so the daemon's mirror drops this one entry and
+// writes the rest of its batch (agenthistory's Mirror splits a batch the listener refuses 400).
+func refuseOtherProjectIssue(w http.ResponseWriter, project, issue string) bool {
+	cut := strings.LastIndexByte(issue, '-')
+	if project == "" || cut < 1 || legionclaim.ProjectToken(issue[:cut]) == project {
+		return false
+	}
+	writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry entry of issue %s", project, issue), "issue")
+	return true
+}
+
 func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
@@ -304,7 +316,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
 				return
 			}
-			if refuseOtherProject(w, project, entry.LegionProject) {
+			if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
 				return
 			}
 			registry, ok := d.legionAgents.serving(w)
@@ -423,7 +435,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				return
 			}
 			for _, entry := range body.Entries {
-				if refuseOtherProject(w, project, entry.LegionProject) {
+				if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
 					return
 				}
 			}

@@ -63,21 +63,26 @@ func (s *Store) ScanConversations(ctx context.Context, cs []AgentConversation) (
 	if len(cs) == 0 {
 		return 0, nil
 	}
-	var sessions, projects, issues, roles, tokens, harnesses, locations []string
+	var sessions, projects, issues, roles, tokens, harnesses, locations, sources []string
 	var started, recordedAt []time.Time
 	for _, c := range cs {
 		sessions, projects, issues = append(sessions, c.Session), append(projects, c.Project), append(issues, c.Issue)
 		roles, tokens, harnesses = append(roles, string(c.Role)), append(tokens, string(c.Token)), append(harnesses, string(c.Harness))
 		locations, started, recordedAt = append(locations, c.Location), append(started, c.StartedAt), append(recordedAt, c.RecordedAt)
+		source := ConversationScanned
+		if c.Source == ConversationRegistered {
+			source = ConversationRegistered
+		}
+		sources = append(sources, string(source))
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `insert into agent_conversations (`+conversationColumns+`)
-			select session, project, issue, role, token, harness, location, started_at, 'scan', recorded_at
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[])
-				with ordinality as c(session, project, issue, role, token, harness, location, started_at, recorded_at, n)
+			select session, project, issue, role, token, harness, location, started_at, source, recorded_at
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::text[])
+				with ordinality as c(session, project, issue, role, token, harness, location, started_at, recorded_at, source, n)
 			order by n
 			on conflict (session) do nothing`,
-			sessions, projects, issues, roles, tokens, harnesses, locations, started, recordedAt)
+			sessions, projects, issues, roles, tokens, harnesses, locations, started, recordedAt, sources)
 		recorded = int(tag.RowsAffected())
 		return err
 	})

@@ -54,16 +54,22 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) {
 	rows, err := r.Store.AgentConversations(ctx, project)
 	if err != nil {
-		r.Log.Error("legion daemon could not read its conversation history to restore its claims' sessions", "error", err)
+		if ctx.Err() == nil {
+			r.Log.Error("legion daemon could not read its conversation history to restore its claims' sessions", "error", err)
+		}
 		return
 	}
 	held, err := r.Store.HeldSessions(ctx, project)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		r.Log.Error("legion daemon could not read the sessions its claims recorded to restore them", "error", err)
 	}
 	started := make(map[string]time.Time, len(rows))
+	registeredToken := map[claim.Token]bool{}
 	for _, row := range rows {
 		started[row.Session] = row.StartedAt
+		if row.Source == store.ConversationRegistered {
+			registeredToken[row.Token] = true
+		}
 	}
 	heldOf := make(map[string]store.HeldSession, len(held))
 	for _, h := range held {
@@ -79,9 +85,15 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 			return
 		}
 		started[session] = at
+		// A session the daemon's own records name must not rank below a registered session of its
+		// token in the mirror, as a scanned row would.
+		source := store.ConversationScanned
+		if registeredToken[c.Token] {
+			source = store.ConversationRegistered
+		}
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.Harness(c.Role), Location: file, StartedAt: at, RecordedAt: now,
+			Harness: r.Harness(c.Role), Location: file, StartedAt: at, Source: source, RecordedAt: now,
 		})
 	}
 	heldElsewhere := func(c supervise.Claim, session string) bool {
@@ -133,7 +145,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 	if len(restored) == 0 {
 		return
 	}
-	if _, err := r.Store.ScanConversations(ctx, restored); err != nil {
+	if _, err := r.Store.ScanConversations(ctx, restored); err != nil && ctx.Err() == nil {
 		r.Log.Error("legion daemon could not record the sessions of the claims it loaded", "sessions", len(restored), "error", err)
 	}
 }

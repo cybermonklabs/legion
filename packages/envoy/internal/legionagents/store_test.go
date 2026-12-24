@@ -329,6 +329,10 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}, "role_token"},
 		{"a role_token of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester" }, "role_token"},
 		{"a role_token of another role", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer" }, "role_token"},
+		{"a numbered agent below two", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-1" }, "role_token"},
+		{"a numbered agent with a leading zero", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-02" }, "role_token"},
+		{"another role's numbered agent", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer-2" }, "role_token"},
+		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
 		{"a harness outside the two", func(e *legionagents.Entry) { e.Harness = "codex" }, "harness"},
@@ -350,6 +354,28 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}
 		if held := r.contents(t); len(held) != 0 {
 			t.Fatalf("%s: a refused write left %v", tc.name, held)
+		}
+	}
+}
+
+func TestANumberedAgentsEntryIsTakenUnderItsRole(t *testing.T) {
+	r := openRegistry(t)
+	long := "checker" + strings.Repeat("x", 25)
+	fits := "checker" + strings.Repeat("y", 23)
+	for _, tc := range []struct{ role, agent string }{
+		{"tester", "tester-2"},
+		{"tester", "tester-12"},
+		{fits, fits + "-2"},
+		{long, long[:30] + "-2"},
+	} {
+		entry := agent("infra", "INFRA-448", tc.role, "ses-"+tc.agent, "2026-10-26T03:15:00Z")
+		entry.RoleToken = "legion-infra-infra-448-" + tc.agent
+		if _, err := r.store.Put(ctx(t), entry); err != nil {
+			t.Fatalf("put the entry of %s, a numbered agent of %s: %v", tc.agent, tc.role, err)
+		}
+		got, err := r.store.Get(ctx(t), entry.SessionID)
+		if err != nil || got.Role != tc.role || got.RoleToken != entry.RoleToken {
+			t.Fatalf("get %s = %+v, %v; want role %s and its token", entry.SessionID, got, err, tc.role)
 		}
 	}
 }

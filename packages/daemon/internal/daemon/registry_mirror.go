@@ -27,7 +27,9 @@ func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logg
 func everyClaimOf(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
 	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
-		log.Error("legion daemon could not read its claims to restore their sessions", "error", err)
+		if ctx.Err() == nil {
+			log.Error("legion daemon could not read its claims to restore their sessions", "error", err)
+		}
 		return nil
 	}
 	return claims
@@ -36,7 +38,9 @@ func everyClaimOf(ctx context.Context, st *store.Store, project string, log *slo
 func controllerOfRecord(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
 	record, found, err := st.Controller(ctx, project)
 	if err != nil {
-		log.Error("legion daemon could not read its controller record to restore its controller's session", "error", err)
+		if ctx.Err() == nil {
+			log.Error("legion daemon could not read its controller record to restore its controller's session", "error", err)
+		}
 		return nil
 	}
 	if !found || record.Session == "" {
