@@ -64,7 +64,7 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 	})
 }
 
-const verifyingOverVersion = 20261223234940
+const verifyingOverVersion = 20261224054855
 
 func asTheReleaseBefore(t *testing.T, rig *waitRig, dropped bool) {
 	t.Helper()

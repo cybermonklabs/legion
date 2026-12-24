@@ -26,7 +26,7 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
-var seedReadColumns = map[int]bool{20261223234939: true, 20261223234940: true, 20261223234941: true}
+var seedReadColumns = map[int]bool{20261224054854: true, 20261224054855: true, 20261224054856: true}
 
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()

@@ -1,4 +1,4 @@
--- 20261223234940_verifying_over.up.sql — the task an issue's verifying stands over.
+-- 20261224054855_verifying_over.up.sql — the task an issue's verifying stands over.
 --
 -- plan_tasks.verifying_over names, among the tasks of a generation, the one task the issue's
 -- verifying stands over. An issue with a plan writes it on entry into verifying
@@ -19,5 +19,5 @@
 -- after a version that adds a task needing the task that merged, no task of the issue verifies.
 --
 -- alter table if exists plan_tasks drop column if exists verifying_over;
--- delete from schema_version where version = 20261223234940;
+-- delete from schema_version where version = 20261224054855;
 alter table plan_tasks add column verifying_over boolean not null default false;
