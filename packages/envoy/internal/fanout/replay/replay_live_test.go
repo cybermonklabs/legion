@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -32,7 +33,7 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv(modelreplay.TraceCacheEnv) != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	// Direct go test runs need the same source-keyed cache that the model runner supplies,
 	// otherwise the second arm generates every module again.
@@ -46,7 +47,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "set the replay trace cache:", err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := testwait.Run(m)
 	if err := os.RemoveAll(cache); err != nil {
 		fmt.Fprintln(os.Stderr, "remove the replay trace cache:", err)
 		code = 1
