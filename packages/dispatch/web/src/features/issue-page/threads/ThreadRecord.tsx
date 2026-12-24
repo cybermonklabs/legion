@@ -7,7 +7,6 @@ import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
-import { takesText } from "../../../lib/text-entry";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
@@ -17,6 +16,7 @@ import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";

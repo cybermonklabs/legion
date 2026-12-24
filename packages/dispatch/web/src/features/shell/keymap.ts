@@ -3,6 +3,8 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { takesText } from "../../lib/text-entry";
 
+export { takesText } from "../../lib/text-entry";
+
 export type KeymapScope =
   | "global"
   | "dialog"

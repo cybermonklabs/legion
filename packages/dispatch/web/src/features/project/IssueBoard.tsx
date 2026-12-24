@@ -32,7 +32,6 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
-import { whereTheReaderIs } from "../../lib/readers-offset";
 import {
   cardHoverBorder,
   selectedCardBorder,
@@ -49,7 +48,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
