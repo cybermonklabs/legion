@@ -583,8 +583,21 @@ func e7IssueMachine(t *testing.T) {
 	}
 	set(root, "todo", "in_progress", "daemon", f.daemon, false)
 	set(root, "todo", "backlog", "unbound controller", controller, false)
-	f.call(http.MethodPut, "/api/v2/projects/LEGION/controller",
-		map[string]any{"session": controllerID, "status_session": controllerID}, f.daemon, http.StatusOK)
+	controllerPath := "/api/v2/projects/LEGION/controller"
+	type controllerRecord struct {
+		Session       string `json:"session"`
+		StatusSession string `json:"status_session"`
+		Revision      int64  `json:"revision"`
+	}
+	wantController := controllerRecord{Session: controllerID, StatusSession: controllerID, Revision: 1}
+	bound := f.call(http.MethodPut, controllerPath,
+		map[string]any{"session": controllerID, "status_session": controllerID, "revision": 1}, f.daemon, http.StatusOK)
+	if got := e7Decode[controllerRecord](t, bound); got != wantController {
+		t.Fatalf("controller publication answered %+v; want %+v", got, wantController)
+	}
+	if got := e7Decode[controllerRecord](t, f.call(http.MethodGet, controllerPath, nil, f.daemon, http.StatusOK)); got != wantController {
+		t.Fatalf("controller read returned %+v; want %+v", got, wantController)
+	}
 	set(root, "todo", "in_progress", "controller", controller, false)
 	set(root, "todo", "backlog", "controller", controller, true)
 	set(root, "backlog", "todo", "controller", controller, false)
