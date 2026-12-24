@@ -103,17 +103,18 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	if a = taskIn(t, got, "a"); a.State != TaskPassed || a.PassedHead != "a2" {
 		t.Fatalf("after its repair input a is %s at passed head %s, want passed at a2", a.State, a.PassedHead)
 	}
-	j := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin })
-	if j < 0 || effects[j].Join.Task != "c" || effects[j].Join.Attempt != 2 || effects[j].Join.Place != 1 || effects[j].Join.Role != Tester {
-		t.Fatalf("a's repair asks no join of c's tester at attempt 2: %+v", effects)
+	restarted := taskIn(t, got, "c")
+	j := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectStartCarriedTask })
+	if j < 0 || effects[j].CarriedTask != "c" || restarted.JoinAttempt != 2 || restarted.At != 1 {
+		t.Fatalf("a's repair did not restart c's tester at attempt 2: %+v; effects %+v", restarted, effects)
 	}
 	joined := []Input{{Key: "a", Head: "a2"}, {Key: "b", Head: "b1"}}
-	if heads, ready := joinInputs(got.Tasks, taskIn(t, got, "c")); !ready || !slices.Equal(heads, joined) {
-		t.Fatalf("c's join takes %v (ready %t), want %v", heads, ready, joined)
+	if restarted.Wait != "" || restarted.JoinedHead != "" || !slices.Equal(restarted.JoinedInputs, joined) {
+		t.Fatalf("c's restart recorded %+v, want no wait or prepared head and inputs %v", restarted, joined)
 	}
 
 	got.PullRequest = PullRequest{State: PullRequestOpen, Head: "c2", Number: 12, Task: "c"}
-	changeTask(t, &got, "c", func(c *Task) { c.Wait, c.JoinedHead, c.JoinedInputs, c.PullHead = "", "c2", joined, "c2" })
+	changeTask(t, &got, "c", func(c *Task) { c.PullHead = "c2" })
 	got.Runs = append(got.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
 	again := cReport(func(r *Report) {
 		r.Key, r.Entry, r.Commit = "c-pass-2", 2, "c2"

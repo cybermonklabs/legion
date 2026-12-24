@@ -1,36 +1,5 @@
 //go:build e2e
 
-// The live proof drives a tester's failing completion when its task's own pull request
-// has merged. The completion is taken, not refused with 409
-// FAILED_INPUTS_ON_MAIN. The failure stands: the issue records one defect of kind defect at the
-// tester and at the head the completion names, or, where it names no commit (the contract lets a
-// tester's completion name none), at the head of the merged pull request, the work on main the
-// record holds; the defect's text names the task and its report. The tester's
-// step ends failed; the owning architect is told (defect-reported); and the task goes on as after
-// a pass, to its reviewer. The control is the same failure on the same pull request open: it is
-// applied as before, with no defect, and the work goes back to the implementer.
-//
-// Each case boots its own daemon, as the three are independent: the seeded implementer completes
-// implementing at the proof's head, which hands testing to the tester, who registers and takes
-// its task; in the two cases on main, GitHub's merge of the pull request at that head reaches the
-// daemon while the tester tests, as a merge does once a person merges a pull request early; the
-// tester then fails the work from its turn, and ends that turn, so the step the failure moved the
-// task to is delivered. scripts/e2e/failure-on-main-stands.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging): the real configuration, store and migrations, HTTP
-// API, claim supervision and its worker stream, openWorkflow and its workflow core, JetStream
-// consumers and outbox lanes. Facts enter only as production's do: the merge as GitHub's
-// pull-request envelope on the ENVOY_NOTIFICATIONS stream, and each role's registration,
-// readiness, grants and completions over the daemon's own HTTP routes, the completion over POST
-// /legion/v1/handoff/complete, and its turns over the worker stream, which this driver speaks as
-// `legion worker-shim` does. The issue's phase is read from GET /legion/v1/state and each next
-// task from the prompt the daemon sends; what no route shows is read from the daemon's own store
-// (the defects, the tester's phases row and its run, the pull request's row) and from the Dispatch
-// stand-in the daemon writes the tester's step record to. What the proof stands in for is
-// liveIssueProof's (live_issue_proof_test.go): GitHub's REST stand-in, the board, the notice
-// listener and the fake runtime.
 package daemon
 
 import (
@@ -70,11 +39,6 @@ type mainFailureLive struct {
 	imp, test *liveClaimant
 }
 
-// TestATesterFailureOfWorkOnMainStandsThroughTheCompletionRouteLive drives, on a booted daemon for
-// each, a tester's failing completion over POST /legion/v1/handoff/complete: (a) the issue's own
-// pull request merged at the head the completion names, (b) merged, the completion naming no
-// commit, and (c), the control, the pull request open. Every case runs, whatever the one before it
-// found.
 func TestATesterFailureOfWorkOnMainStandsThroughTheCompletionRouteLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which each case
 	broker := os.Getenv(liveNATSURLEnv)

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -116,7 +116,6 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
-	joinsEnd(t, pool, engine, key)
 }
 
 func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[string]record.PlanTask {
@@ -184,13 +183,9 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		tasks := tasksIn(stored)
 		assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
-		queued, err := engine.store.TaskBranchQueued(ctx, tx, root.Key, root.Generation, "c", tasks["c"].JoinAttempt)
-		if err != nil {
-			return err
-		}
-		if !queued {
-			t.Fatal("A's pass did not queue C's join in its own transaction")
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		if got := tasks["c"].JoinedInputs["a"]; got != "head-a" {
+			t.Fatalf("A's pass pinned C's input at %q in its own transaction; want head-a", got)
 		}
 		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
 		if err != nil {
@@ -203,23 +198,25 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	})
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
-	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
-		t.Fatalf("C's tester started before its join ended: %+v", starts)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
+		t.Fatalf("C's tester starts = %+v; want one after A's last-step pass", starts)
 	}
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
-
-	joinEnds(t, pool, engine, root.Key, "c")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
 	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
-		t.Fatalf("C's tester starts after TaskJoined = %+v, want one", starts)
+		t.Fatalf("C's tester starts after A's ancestry read = %+v, want the same single start", starts)
 	}
 	deliverStart(t, pool, root.Key, "c", claim.RoleTester)
-	mustTake(t, "C's passing attestation of A", f.complete("c", claim.RoleTester, "tester", "pass", "c-tested-a"))
+	passed := completedBy(t, root.Key, claim.RoleTester, "tester", "c", "pass")
+	passed.Commit, passed.HandoffRecord = "head-c", "c-tested-a"
+	passed.Entry = taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester).Entry.Entry
+	passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry,
+		Head: "head-c", Inputs: map[string]string{"a": "head-a"}}
+	mustTake(t, "C's passing attestation of A", completeRaw(t, pool, engine, "c-tested-a", passed))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
@@ -389,10 +386,11 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				scope, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
 				if err != nil {
 					return err
 				}
+				at, hold := scope.standing()
 				want := phase.Testing
 				if held {
 					want = phase.Held
@@ -400,24 +398,17 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
-					t.Fatal("the testing round requested head checks, want it to continue without them")
-				}
 				return nil
 			})
-			applyRefusingNothing(t, pool, engine, conflictingRead(&record.BaseRules{Strict: true}))
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got != nil {
-				t.Fatalf("the conflict asked for %+v, want no merge while task b's testing round stands", got)
+			applyRefusingNothing(t, pool, engine, conflictingRead())
+			pr = ownTaskPullRequest(t, pool, "b")
+			if got := pr.ConflictNotice; got == nil || got.Phase != phase.Testing || got.Owner != agentClaim(t, root.Key, "tester") {
+				t.Fatalf("conflict notice = %+v, want one addressed to b's tester", got)
 			}
-			pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer,
-				Phase: phase.Testing, Why: record.ConflictRequiresCurrent, AskedAt: firstConflictRead}
-			seedPR(t, pool, pr)
-			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return engine.mergeForwardOnEntry(ctx, tx, s)
-			})
-			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got == nil || !got.Withdrawn {
-				t.Fatalf("the testing entry kept %+v, want the implementer's earlier ask withdrawn", got)
-			}
+			assertRoleMessages(t, pool, root.Key, []record.RoleMessage{{
+				Role: string(agentClaim(t, root.Key, "tester")), Body: record.ConflictNotice(&pr),
+			}})
+			assertPhase(t, pool, phase.Implementing)
 		})
 	}
 }
