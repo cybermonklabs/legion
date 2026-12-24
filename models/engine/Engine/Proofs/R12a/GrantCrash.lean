@@ -141,7 +141,8 @@ private theorem missedCrashFrame (merge : OpaqueMerge.State) (n : Nat) (after : 
     calc
       (missedCrashRun merge).state n =
           (missedCrashRun merge).state (17 + (n - 17)) := by rw [show 17 + (n - 17) = n by omega]
-      _ = (missedCrashTail merge).state (n - 17) := by simp only [missedCrashRun, Prefix.joinStateAtTail]
+      _ = (missedCrashTail merge).state (n - 17) :=
+        (missedCrashPrefix merge).joinStateAtTail (missedCrashTail merge) rfl rfl rfl (n - 17)
       _ = _ := rfl
 
 theorem recoveringCrashOutcome (merge : OpaqueMerge.State) (b : Boundary) :
