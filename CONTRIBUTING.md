@@ -14,7 +14,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Bazel-diff selects the affected targets; it can miss package-level defaults such as `package(features = ...)`, which the full suite checks after merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
+  For a push to `main`, `main-cache` compares the new tip with the latest successful main push in its first-parent history that has the inventory inputs.
+  If none is found, it checks the inventory against the previous tip and selects all targets.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite. Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
