@@ -470,10 +470,7 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
-	if decision.Expires.Before(expires) {
-		expires = decision.Expires
-	}
+	expires := decision.Expires
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
