@@ -639,9 +639,94 @@ func TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease(t
 		stamp(killed), stamp(started), resumed.start.Sub(started), resumed.start.Sub(last.start))
 }
 
+type gateWrite struct {
+	at   time.Time
+	gate redeliver.GateState
+}
+
+type gateWrites struct {
+	mu      sync.Mutex
+	writes  []gateWrite
+	changed chan struct{}
+}
+
+// watchGateWrites records every write of the redelivery gate from now on, each stamped with the
+// time the NATS server stored it.
+func (w *twoImages) watchGateWrites(t *testing.T) *gateWrites {
+	t.Helper()
+	kv := testwait.Until(t, "the state log to open the listener's bucket", func() (*bus.KeyValue, bool) {
+		kv := w.state.bucket(t)
+		return kv, kv != nil
+	})
+	watcher, err := kv.Legacy().Watch(twoImagesGateKey)
+	if err != nil {
+		t.Fatalf("watch the redelivery gate: %v", err)
+	}
+	g := &gateWrites{changed: make(chan struct{})}
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		_ = watcher.Stop()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case entry, ok := <-watcher.Updates():
+				if !ok {
+					return
+				}
+				if entry == nil {
+					continue
+				}
+				var gate redeliver.GateState
+				_ = json.Unmarshal(entry.Value(), &gate)
+				g.mu.Lock()
+				g.writes = append(g.writes, gateWrite{at: entry.Created(), gate: gate})
+				close(g.changed)
+				g.changed = make(chan struct{})
+				g.mu.Unlock()
+			}
+		}
+	}()
+	return g
+}
+
+func (g *gateWrites) first(t *testing.T, what string, after time.Time, match func(redeliver.GateState) bool) gateWrite {
+	t.Helper()
+	return testwait.UntilChanged(t, what, func() (gateWrite, bool, <-chan struct{}) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, write := range g.writes {
+			if write.at.After(after) && match(write.gate) {
+				return write, true, g.changed
+			}
+		}
+		return gateWrite{}, false, g.changed
+	})
+}
+
+const twoImagesHandedBack = "dispatch: webhook redelivery gate: handed the earlier sweep back its lease"
+
 // A rollout of this release's Dispatch pauses the listener's sweep while the lease moves: the
 // holder's SIGTERM closes the gate and hands the lease back after its drain, and the other
-// Dispatch takes it within its retry and opens the gate again.
+// Dispatch takes it within its retry and opens the gate again. The test reads the close and the
+// open from a watch of the gate's key, each stamped by the NATS server when it stored the write, on
+// the same host clock as GitHub's stand-in. It does not read them from the Dispatch log lines: the
+// second Dispatch logs its open after the write, so a request the listener sends under that open
+// can start before the line, and the first Dispatch logs nothing at its close. Two things must hold:
+//
+//   - The listener sends nothing from a second after the close until the open is stored. That
+//     second lets a request the listener decided on a read of the gate just before the close start
+//     just after it; the listener cannot send under the open before the open is stored.
+//   - The pause, from the listener's last request before its first at or after the open to that
+//     first request, is at least the drain the first Dispatch logged, from its close to its
+//     drained_until, less that second, and at most 45 s.
+//
+// A listener that ignores the gate sweeps every second through the hand-back, so both fail.
 func TestTwoImagesADispatchRolloutPausesTheListenersSweep(t *testing.T) {
 	t.Parallel()
 	w := newTwoImages(t)
@@ -649,15 +734,42 @@ func TestTwoImagesADispatchRolloutPausesTheListenersSweep(t *testing.T) {
 	first := w.startCurrent(t, "the first Dispatch")
 	w.startListener(t)
 	w.waitSweeps(t, "listener", 3, time.Time{})
+	writes := w.watchGateWrites(t)
 	second := w.startCurrent(t, "the second Dispatch")
 	second.WaitForOutput(t, twoImagesGateBusy)
+	firstPid := "/" + strconv.Itoa(first.Cmd.Process.Pid) + "/"
+	secondPid := "/" + strconv.Itoa(second.Cmd.Process.Pid) + "/"
 	stopped := first.Terminate(t)
-	resumed := w.requireResumed(t, "listener", stopped.Add(time.Second), 2*time.Minute)
-	before := w.github.within("listener", time.Time{}, stopped.Add(time.Second))
+	closed := writes.first(t, "the first Dispatch to close the gate", stopped, func(gate redeliver.GateState) bool {
+		return gate.Until.IsZero() && strings.Contains(gate.Holder, firstPid)
+	})
+	opened := writes.first(t, "the second Dispatch to open the gate", closed.at, func(gate redeliver.GateState) bool {
+		return !gate.Until.IsZero() && strings.Contains(gate.Holder, secondPid)
+	})
+	first.WaitForOutput(t, twoImagesHandedBack)
+	attributes := logAttributes(first.logLines(twoImagesHandedBack)[0])
+	drainedUntil, err := time.Parse(time.RFC3339Nano, attributes["drained_until"])
+	if err != nil || attributes["gate_closed"] != "true" {
+		t.Fatalf("the first Dispatch's hand-back logged gate_closed %q and drained_until %q (%v), want the gate closed and a drain",
+			attributes["gate_closed"], attributes["drained_until"], err)
+	}
+	const straggle = time.Second
+	if sent := w.github.within("listener", closed.at.Add(straggle), opened.at); len(sent) > 0 {
+		t.Errorf("the listener sent %d sweep requests between a second after the first Dispatch's close %s and the second Dispatch's open %s, want none: the gate did not stop it:\n%v",
+			len(sent), stamp(closed.at), stamp(opened.at), sent)
+	}
+	resumed := w.requireResumed(t, "listener", opened.at, time.Minute)
+	before := w.github.within("listener", time.Time{}, resumed.start)
+	if len(before) == 0 {
+		t.Fatalf("the listener sent nothing before its first request %s after the open", stamp(resumed.start))
+	}
 	last := before[len(before)-1]
-	pause := resumed.start.Sub(last.start)
-	t.Logf("the holder was stopped at %s; the listener's last request before the pause started %s and its first after %s: a pause of %s",
-		stamp(stopped), stamp(last.start), stamp(resumed.start), pause)
+	pause, drain := resumed.start.Sub(last.start), drainedUntil.Sub(closed.at)
+	t.Logf("the holder was stopped at %s, closed the gate at %s and drained until %s (%s); the second Dispatch opened it at %s; the listener's last request before the pause started %s and its first after %s: a pause of %s",
+		stamp(stopped), stamp(closed.at), stamp(drainedUntil), drain, stamp(opened.at), stamp(last.start), stamp(resumed.start), pause)
+	if pause < drain-straggle {
+		t.Errorf("the rollout paused the sweep %s, less than the %s the first Dispatch drained from its close (less the %s a request decided before the close may start after it): the listener sent while the hand-back drained", pause, drain, straggle)
+	}
 	if pause > 45*time.Second {
 		t.Errorf("the rollout paused the sweep %s, want about 30 s", pause)
 	}

@@ -31,10 +31,10 @@ func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 		args        func() *gcp.DispatchArgs
 		grace, wait float64
 	}{
-		{"unset", drain(nil, nil), 35, 5},
-		{"a longer wait and a grace period of exactly the wait and the shutdown", drain(pulumi.IntRef(20), pulumi.IntRef(50)), 50, 20},
-		{"the shortest wait and a grace period of exactly it and the shutdown", drain(pulumi.IntRef(1), pulumi.IntRef(31)), 31, 1},
-		{"a longer grace period alone", drain(nil, pulumi.IntRef(60)), 60, 5},
+		{"unset", drain(nil, nil), 60, 5},
+		{"a longer wait and a grace period of exactly the wait and the shutdown", drain(pulumi.IntRef(20), pulumi.IntRef(75)), 75, 20},
+		{"the shortest wait and a grace period of exactly it and the shutdown", drain(pulumi.IntRef(1), pulumi.IntRef(56)), 56, 1},
+		{"a longer grace period alone", drain(nil, pulumi.IntRef(70)), 70, 5},
 		{"a wait well inside a long grace period", drain(pulumi.IntRef(10), pulumi.IntRef(120)), 120, 10},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -50,10 +50,10 @@ func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 	}
 
 	short := func(grace, preStop int) string {
-		least := preStop + 30
-		return fmt.Sprintf("terminationGracePeriodSeconds %d is under %d, preStopSeconds %d plus the 30 seconds envoy-dispatch's shutdown takes: "+
+		least := preStop + 55
+		return fmt.Sprintf("terminationGracePeriodSeconds %d is under %d, preStopSeconds %d plus the 55 seconds envoy-dispatch's shutdown takes: "+
 			"the kubelet spends the wait and then the shutdown inside the one grace period, so it would kill the server mid-shutdown with a write "+
-			"still waiting on a lock; set terminationGracePeriodSeconds to at least %d, or leave both unset for 5 and 35", grace, least, preStop, least)
+			"still waiting on a lock; set terminationGracePeriodSeconds to at least %d, or leave both unset for 5 and 60", grace, least, preStop, least)
 	}
 	noWait := func(preStop int) string {
 		return fmt.Sprintf("preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches "+
@@ -64,14 +64,14 @@ func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 		args        func() *gcp.DispatchArgs
 		want        string
 	}{
-		{"a grace period one second under the wait and the shutdown", "terminationGracePeriodSeconds", drain(pulumi.IntRef(20), pulumi.IntRef(49)), short(49, 20)},
-		{"a grace period one second under the default wait and the shutdown", "terminationGracePeriodSeconds", drain(nil, pulumi.IntRef(34)), short(34, 5)},
-		{"a longer wait with the default grace period", "terminationGracePeriodSeconds", drain(pulumi.IntRef(10), nil), short(35, 10)},
+		{"a grace period one second under the wait and the shutdown", "terminationGracePeriodSeconds", drain(pulumi.IntRef(20), pulumi.IntRef(74)), short(74, 20)},
+		{"a grace period one second under the default wait and the shutdown", "terminationGracePeriodSeconds", drain(nil, pulumi.IntRef(59)), short(59, 5)},
+		{"a longer wait with the default grace period", "terminationGracePeriodSeconds", drain(pulumi.IntRef(10), nil), short(60, 10)},
 		{"a negative grace period", "terminationGracePeriodSeconds", drain(nil, pulumi.IntRef(-1)), short(-1, 5)},
 		{"no wait", "preStopSeconds", drain(pulumi.IntRef(0), nil), noWait(0)},
 		{"a negative wait", "preStopSeconds", drain(pulumi.IntRef(-5), pulumi.IntRef(60)), noWait(-5)},
 		{"a wait that overflows with the shutdown", "preStopSeconds", drain(pulumi.IntRef(math.MaxInt), pulumi.IntRef(math.MaxInt)),
-			fmt.Sprintf("preStopSeconds %d overflows a count of seconds once the 30 seconds envoy-dispatch's shutdown takes are added to it, "+
+			fmt.Sprintf("preStopSeconds %d overflows a count of seconds once the 55 seconds envoy-dispatch's shutdown takes are added to it, "+
 				"so no grace period could hold it; leave it unset for 5", math.MaxInt)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

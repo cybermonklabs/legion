@@ -1872,14 +1872,16 @@ func TestDispatchListenerKeepsServingUntilItsRemovalFromRoutingPropagates(t *tes
 }
 
 // If this test fails because it is brittle, delete it.
+// The app pod's grace period is its 5 s preStop wait plus the 55 s envoy-dispatch's shutdown
+// takes (dispatchStopGraceSeconds), which holds a webhook redelivery hand-back.
 func TestDispatchAppPodKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 
-	const wait = 5
+	const wait, stop = 5, 55
 	template := deploymentPodTemplate(t, m, "example-dispatch")
-	require.EqualValues(t, 35, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
+	require.EqualValues(t, wait+stop, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
 	app := podContainer(t, template, "envoy-dispatch")
 	require.Equal(t, map[string]any{"preStop": map[string]any{"exec": map[string]any{"command": []any{"sleep", strconv.Itoa(wait)}}}},
 		app["lifecycle"])

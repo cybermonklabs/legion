@@ -38,13 +38,37 @@ const (
 	gateRenewEvery       = 2 * time.Second
 	gateOpenFor          = 29 * time.Second
 	gateStatementTimeout = 5 * time.Second
+	gateClockSkew        = time.Second
 	gateDrainMargin      = time.Second
 	gateGiveUpAfter      = 5
 	gateGiveUpWait       = 3 * gateTakeRetry
 )
 
-func gateDrainCap() time.Time {
-	return redeliver.GateState{Until: time.Now().Add(gateOpenFor)}.LastStrikeBy().Add(gateDrainMargin)
+// gateHandBackBound bounds a whole hand-back from its start: the open of the bucket, the close of
+// the gate, the drain, the settle, the carry and the fence. The shutdown waits for the hand-back
+// (gateHandBackExitWait), so the stop grace infra gives Dispatch (infra/gcp's
+// dispatchStopGraceSeconds, 55 s) must hold gateHandBackExitWait and shutdownExitReserve.
+const gateHandBackBound = 40 * time.Second
+
+// gateDrainEnd is when a hand-back that started at start over the closed gate closed may lower the
+// fence: the gate's LastStrikeBy, on the clock of the Dispatch that wrote the gate, plus
+// gateClockSkew for the offset between that clock and the listener's, plus gateDrainMargin; and no
+// later than the same for a gate this release opened at start (gateDrainCap). The zero time for a
+// gate never opened.
+func gateDrainEnd(closed redeliver.GateState, start time.Time) time.Time {
+	last := closed.LastStrikeBy()
+	if last.IsZero() {
+		return time.Time{}
+	}
+	end := last.Add(gateClockSkew + gateDrainMargin)
+	if cap := gateDrainCap(start); end.After(cap) {
+		return cap
+	}
+	return end
+}
+
+func gateDrainCap(start time.Time) time.Time {
+	return redeliver.GateState{Until: start.Add(gateOpenFor)}.LastStrikeBy().Add(gateClockSkew + gateDrainMargin)
 }
 
 const (
@@ -343,42 +367,63 @@ type handedBack struct {
 }
 
 func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *holdCarry, holder string, epoch int64, wait func(time.Duration)) (handedBack, error) {
+	return handBackWithin(ctx, session, carry, holder, epoch, wait, gateHandBackBound)
+}
+
+// handBackWithin is handBackEarlierSweep under a bound of its own: every statement gets
+// gateStatementTimeout or the time left of bound from the start, whichever is shorter, the drain
+// waits no further than that end, and a hand-back still unfinished there answers an error and
+// leaves the fence where it was.
+func handBackWithin(ctx context.Context, session leaseSession, carry *holdCarry, holder string, epoch int64, wait func(time.Duration), bound time.Duration) (handedBack, error) {
 	var report handedBack
+	start := time.Now()
+	end := start.Add(bound)
+	ctx, cancelAll := context.WithDeadline(ctx, end)
+	defer cancelAll()
+	failed := func(step string, err error) error {
+		if !time.Now().Before(end) {
+			return fmt.Errorf("%s: the hand-back passed its bound of %s from %s: %w", step, bound, start.Format(time.RFC3339Nano), err)
+		}
+		return fmt.Errorf("%s: %w", step, err)
+	}
 	openCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 	kv, err := carry.open(openCtx)
 	cancel()
 	missing := bus.BucketMissing(err)
 	if err != nil && !missing {
-		return report, fmt.Errorf("open the listener's bucket: %w", err)
+		return report, failed("open the listener's bucket", err)
 	}
 	if !missing {
 		closeCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 		closed, err := writeGate(closeCtx, kv, carry.hook, redeliver.GateState{Holder: holder, Epoch: epoch})
 		cancel()
 		if err != nil {
-			return report, fmt.Errorf("close the gate: %w", err)
+			return report, failed("close the gate", err)
 		}
 		report.closed = true
-		if last := closed.LastStrikeBy(); !last.IsZero() {
-			report.drainedUntil = last.Add(gateDrainMargin)
-			if cap := gateDrainCap(); report.drainedUntil.After(cap) {
-				report.drainedUntil = cap
+		if report.drainedUntil = gateDrainEnd(closed, start); !report.drainedUntil.IsZero() {
+			until := report.drainedUntil
+			if until.After(end) {
+				until = end
 			}
-			if d := time.Until(report.drainedUntil); d > 0 {
+			if d := time.Until(until); d > 0 {
 				wait(d)
+			}
+			if !time.Now().Before(end) {
+				return report, failed("drain until "+report.drainedUntil.Format(time.RFC3339Nano), context.DeadlineExceeded)
 			}
 		}
 		settleCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 		_, err = redeliver.SettleOwed(settleCtx, kv, carry.hook)
 		cancel()
 		if err != nil {
-			return report, fmt.Errorf("settle the requests the listener's hold owes: %w", err)
+			return report, failed("settle the requests the listener's hold owes", err)
 		}
 		carryCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
 		report.hold, err = carry.carryWith(carryCtx, kv)
 		cancel()
 		if err != nil {
-			return report, fmt.Errorf("carry the listener's hold: %w", err)
+			return report, failed("carry the listener's hold", err)
 		}
 	}
 	report.fence = time.Now()
@@ -386,7 +431,7 @@ func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *hold
 		report.fence = report.hold.Until
 	}
 	if _, err := fence(ctx, session, report.fence); err != nil {
-		return report, fmt.Errorf("lower the fence: %w", err)
+		return report, failed("lower the fence", err)
 	}
 	return report, nil
 }

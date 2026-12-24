@@ -130,6 +130,7 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
+	redeliveryGate   <-chan struct{}
 }
 
 type startupLeases struct {

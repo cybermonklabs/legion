@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // FixJitter makes every wait Run leaves after a sweep the interval less draw(interval/10), where
@@ -20,6 +22,12 @@ func FixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 // guid due at at (index.go). A test outside the package builds a key or recognises one through
 // these, so no test passes while the key the sweep writes drifts from the one it asserts.
 const PendingPrefix = pendingPrefix
+
+// UnderBudgetFloor says whether an answer leaving remaining of limit requests stops the sweep at the
+// App's budget floor (budgetFloor).
+func UnderBudgetFloor(limit, remaining int64) bool {
+	return underBudgetFloor(githubapp.RateHeaders{Limit: limit, Remaining: remaining, HasLimit: true, HasRemaining: true})
+}
 
 func PendingKey(at time.Time, guid string) string { return pendingKey(pendingPrefix, at, guid) }
 

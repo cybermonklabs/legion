@@ -103,7 +103,20 @@ const defaultDecisions = 10_000
 
 const defaultListingPages = 600
 
-const appBudgetReserve = 5
+// appBudgetFloorPercent is the share of the App's hourly budget, in percent of its limit, a sweep
+// leaves to the App's other calls: it stops, and holds every sweep until GitHub's reset, once an
+// answer says fewer requests than that remain, so the sweep spends at most the other 70%.
+const appBudgetFloorPercent = 30
+
+// budgetFloor is the number of requests of a budget of limit a sweep leaves to the App's other calls.
+func budgetFloor(limit int64) int64 {
+	return limit * appBudgetFloorPercent / 100
+}
+
+// underBudgetFloor says whether an answer's rate headers leave fewer requests than the floor.
+func underBudgetFloor(rate githubapp.RateHeaders) bool {
+	return rate.HasRemaining && rate.Remaining < budgetFloor(rate.Limit)
+}
 
 type candidateOrder uint8
 
@@ -242,7 +255,7 @@ func (r *sweepRun) maxListingPages() int {
 
 func (r *sweepRun) budgetHalted() bool {
 	rate := r.report.AppRate
-	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
+	if !underBudgetFloor(rate) {
 		return false
 	}
 	if !r.report.BudgetStop {
@@ -253,7 +266,7 @@ func (r *sweepRun) budgetHalted() bool {
 		}
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
-				"floor", rate.Limit/appBudgetReserve, "until", until.UTC().Format(time.RFC3339))...)
+				"floor", budgetFloor(rate.Limit), "until", until.UTC().Format(time.RFC3339))...)
 		r.s.holdForBudget(r.ctx, until)
 	}
 	return true
@@ -279,7 +292,7 @@ func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
 func (r *sweepRun) discoveryCapped() bool {
 	rate := r.report.AppRate
 	return len(r.queue)+len(r.decided) >= r.maxDecisions() ||
-		rate.HasRemaining && rate.Remaining-rate.Limit/appBudgetReserve+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
+		rate.HasRemaining && rate.Remaining-budgetFloor(rate.Limit)+1 <= int64(min(r.ready+len(r.due), r.maxRequests()))
 }
 
 func (r *sweepRun) atPageCap() bool {

@@ -217,12 +217,14 @@ func TestIncompleteRESTRefusalsKeepTheirRateSignal(t *testing.T) {
 		oversize bool
 		typed    bool
 		wantHold bool
+		// window is the rate window the hold is recorded on, empty for the whole installation.
+		window string
 	}{
-		{"typed 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, true, true},
-		{"raw 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, false, true},
-		{"oversize 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, true, false, true},
-		{"primary-shaped 403", 403, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "0", "X-RateLimit-Resource": "core", "X-RateLimit-Reset": "2000000000"}, false, false, true},
-		{"permission 403", 403, nil, false, false, false},
+		{"typed 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, true, true, ""},
+		{"raw 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, false, true, ""},
+		{"oversize 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, true, false, true, ""},
+		{"primary-shaped 403", 403, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "0", "X-RateLimit-Resource": "core", "X-RateLimit-Reset": "2000000000"}, false, false, true, "/core/2000000000"},
+		{"permission 403", 403, nil, false, false, false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := startLimitGitHub(t)
@@ -269,7 +271,8 @@ func TestIncompleteRESTRefusalsKeepTheirRateSignal(t *testing.T) {
 			} else if !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("got %v; want unexpected EOF", err)
 			}
-			const scope = "installation:7"
+			const installation = "installation:7"
+			scope := installation + test.window
 			rows, readErr := ledger.Held(ctx, scope)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -285,7 +288,12 @@ func TestIncompleteRESTRefusalsKeepTheirRateSignal(t *testing.T) {
 				t.Errorf("rate error = %+v; want status %d and a two-hour limit on %s", limited, test.status, scope)
 			}
 			if len(rows) != 1 || rows[0].Scope != scope || rows[0].Wait < 119*time.Minute || rows[0].Wait > 2*time.Hour {
-				t.Fatalf("rows = %+v; want a two-hour installation row and no window row", rows)
+				t.Fatalf("rows = %+v; want one two-hour row on %s", rows, scope)
+			}
+			if test.window != "" {
+				if _, found, err := ledger.InForce(ctx, installation); err != nil || found {
+					t.Fatalf("a cut-short refusal with no requests remaining on its window held the whole installation: found %t, err %v", found, err)
+				}
 			}
 		})
 	}

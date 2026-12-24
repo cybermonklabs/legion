@@ -283,7 +283,7 @@
       }
     ],
     "serviceAccountName": "example-dispatch",
-    "terminationGracePeriodSeconds": 35,
+    "terminationGracePeriodSeconds": 60,
     "topologySpreadConstraints": [
       {
         "labelSelector": {

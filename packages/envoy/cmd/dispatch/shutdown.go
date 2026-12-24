@@ -19,6 +19,35 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
+// gateHandBackExitWait is how long after SIGTERM a process that keeps the webhook redelivery gate
+// waits before its hard exit, so that the gate can hand the earlier sweep back its lease:
+// gateStatementTimeout and gateRenewEvery for a renewal in flight at SIGTERM, its fence and its
+// pass, gateHandBackBound for the hand-back, and a second to free the lease. gateHandBackExitWait
+// and shutdownExitReserve must fit infra/gcp's dispatchStopGraceSeconds (55 s), the time
+// Kubernetes gives Dispatch from SIGTERM to SIGKILL; TestTheHandBackFitsTheStopGraceInfraGivesDispatch
+// checks it.
+const gateHandBackExitWait = gateStatementTimeout + gateRenewEvery + gateHandBackBound + time.Second
+
+// exitDeadlineAt is when a process that SIGTERM reached at now exits whatever it still waits for:
+// stopGrace less shutdownExitReserve, or, while the redelivery gate has not stopped (handBack is
+// its stopped channel, nil for a process that keeps no gate), gateHandBackExitWait if that is
+// later.
+func exitDeadlineAt(now time.Time, handBack <-chan struct{}) time.Time {
+	deadline := now.Add(stopGrace - shutdownExitReserve)
+	if handBack == nil {
+		return deadline
+	}
+	select {
+	case <-handBack:
+		return deadline
+	default:
+	}
+	if waited := now.Add(gateHandBackExitWait); waited.After(deadline) {
+		return waited
+	}
+	return deadline
+}
+
 func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
 	timer := clk.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
@@ -77,7 +106,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped, handBack <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -85,11 +114,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	exitDeadline := exitDeadlineAt(time.Now(), handBack)
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, handBack, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -98,7 +127,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped, handBack <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -118,28 +147,36 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 	waitBackground()
 	waitIntakes()
+	if !stoppedBy(c, handBack, exitDeadline) {
+		slog.Warn("dispatch: exit with the webhook redelivery gate still handing the earlier sweep back its lease", "deadline", exitDeadline)
+	}
 	if waitUntilIdle(drained, pool, probes) {
-		waitForOutbox(c, outboxStopped, exitDeadline)
+		if !stoppedBy(c, outboxStopped, exitDeadline) {
+			slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", exitDeadline)
+		}
 		deregister()
 		closePool(pool, probes)
 	}
 }
 
-func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
-	if outboxStopped == nil {
-		return
+// stoppedBy waits until stopped closes or by passes, and answers whether stopped closed; a nil
+// stopped, a loop the process did not start, answers true at once.
+func stoppedBy(c clock.Clock, stopped <-chan struct{}, by time.Time) bool {
+	if stopped == nil {
+		return true
 	}
 	deadline, cancel := c.WithDeadline(context.Background(), by)
 	defer cancel()
 	select {
-	case <-outboxStopped:
+	case <-stopped:
+		return true
 	case <-deadline.Done():
 		select {
-		case <-outboxStopped:
-			return
+		case <-stopped:
+			return true
 		default:
+			return false
 		}
-		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
 	}
 }
 

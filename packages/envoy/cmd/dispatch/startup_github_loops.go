@@ -104,6 +104,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
 		gate := newRedeliveryGate(leases.redeliveryGate, carry)
 		gate.start = startup.serving
+		startup.redeliveryGate = gate.stopped
 		go gate.run(ctx)
 	} else {
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")

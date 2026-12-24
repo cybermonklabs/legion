@@ -74,8 +74,9 @@
 // gave, at least a minute doubled for every limit met with no hour of quiet before it, up to 64
 // minutes. That hold is kept in the sweep's bucket (hold.go), so every sweep of the hook obeys it,
 // whichever process runs it, by its own clock; a sweep that finishes clear of it clears it, and a
-// sweep that reaches the floor of the App's budget its answers name (appBudgetReserve) holds every
-// sweep until GitHub resets that budget. A build of Dispatch that ran the sweep itself held it by
+// sweep that reaches the floor of the App's budget its answers name (30% of the limit,
+// appBudgetFloorPercent) holds every sweep until GitHub resets that budget. A build of Dispatch
+// that ran the sweep itself held it by
 // Dispatch's GitHub rate limits in Postgres instead, so Dispatch carries the hold between the two
 // (Hold and CarryHold; cmd/dispatch's holdCarry): a limit that build met holds this
 // sweep, and this sweep's hold holds a Dispatch rolled back to that build. A carry never shortens

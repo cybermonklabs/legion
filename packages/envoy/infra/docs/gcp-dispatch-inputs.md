@@ -544,13 +544,13 @@ image whose listener holds a delivery lease: there a standby pod is ready and se
 webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
 second, and a killed holder's lease is taken over in about six.
 
-`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period ([The pods](gcp-dispatch-operations.md#the-pods)).
+`preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 60 by default, are the app pod's pre-stop wait and its termination grace period ([The pods](gcp-dispatch-operations.md#the-pods)).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
-The kubelet spends the wait and then the 30 seconds of `envoy-dispatch`'s shutdown inside the one grace period.
-So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
-It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, naming `preStopSeconds`.
+The kubelet spends the wait and then the 55 seconds of `envoy-dispatch`'s shutdown inside the one grace period; those 55 seconds hold the webhook redelivery gate's hand-back.
+So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds` plus 55, set or defaulted, naming `terminationGracePeriodSeconds`.
+It refuses a `preStopSeconds` below 1, or one whose sum with 55 overflows, naming `preStopSeconds`.
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
-With both unset the app pod renders as it did before they existed.
+With both unset the app pod waits 5 seconds before its stop and has a grace period of 60.
 
 ### Connection budget
 
@@ -1022,9 +1022,15 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
-bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
-exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
+Setting the App also turns on the listener's webhook redelivery sweep: the listener's container
+gets `ENVOY_WEBHOOK_REDELIVERY=on`, `ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID` (the same client ID)
+and `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, a `secretKeyRef` to the same Secret and key. Dispatch no
+longer sweeps itself: it fences the sweep of a Dispatch release before it and keeps the listener's
+gate open in the NATS redelivery bucket, which both the hub's Dispatch and listener users are
+granted (`DispatchPermissions`, the listener's grants); a pod whose NATS user lacks it exits at
+boot. Neither process sets a hook (`DISPATCH_REDELIVERY_HOOK`, `ENVOY_WEBHOOK_REDELIVERY_HOOK`), so
+both use the bucket's unprefixed keys. With either group unset, nothing renders and the app's and
+the listener's pod templates are unchanged.
 
 `githubLinkClientSecretName` and `githubLinkClientSecretKey` (plain, optional, set together with the App configured) name an existing Kubernetes Secret and its key in the component's namespace.
 The key holds the GitHub App's existing OAuth client secret, which the account link's code exchange and refresh send to GitHub.
@@ -1166,7 +1172,7 @@ a `servedOrigins` or `formerOrigins` entry that is not an origin written as a br
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
-a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
+a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 55,
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside

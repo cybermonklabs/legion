@@ -601,11 +601,12 @@ func TestARefusalOffTheAPIsOriginHoldsNothing(t *testing.T) {
 	}
 }
 
-// An answer whose body was not read whole teaches its route no window. The issues route last
-// answered on X. GitHub's 403 on Y, with no requests remaining and Y's reset, is then cut short
-// before its wording: the cut could have taken a secondary limit's words with it, so the client
-// cannot tell a primary refusal on Y from a secondary limit, and its caller gets a read error, not
-// the answer. The route's last window stays X even after the conservative installation hold ends.
+// An answer whose body was not read whole teaches its route no window, but its headers still hold
+// the window they name. The issues route last answered on X. GitHub's 403 on Y, with no requests
+// remaining and Y's reset, is then cut short before its wording, and its caller gets a read error,
+// not the answer. The headers say Y has no requests left, which is GitHub's primary refusal on Y
+// whatever the cut took, so the hold is recorded on Y alone and not on the whole installation: the
+// route's last window stays X, and its next read is sent and answered on X while Y is held.
 func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
 	fake := startLimitGitHub(t)
 	now := time.Now().Truncate(time.Second)
@@ -648,14 +649,11 @@ func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
 		t.Fatalf("after the cut-short 403 on Y, LastWindow = %q, %s, %t; want core, X's %s", resource, reset, ok, x)
 	}
 	const installation = "installation:7"
-	if _, found, err := limits.InForce(t.Context(), installation); err != nil || !found {
-		t.Fatalf("incomplete refusal's installation hold: found %t, err %v", found, err)
+	if _, found, err := limits.InForce(t.Context(), installation); err != nil || found {
+		t.Fatalf("the cut-short 403 on Y held the whole installation: found %t, err %v", found, err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set until = now() where scope = $1`, installation); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := limits.RecordRESTPrimary(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour, githubrate.CausePrimaryLimit); err != nil {
-		t.Fatal(err)
+	if _, found, err := limits.InForce(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y)); err != nil || !found {
+		t.Fatalf("the cut-short 403 on Y recorded no hold on Y: found %t, err %v", found, err)
 	}
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/3"); err != nil || status != http.StatusOK {
 		t.Fatalf("the route's next read with Y held: %d, %v; want it sent and answered on X", status, err)

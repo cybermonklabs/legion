@@ -256,10 +256,10 @@ func TestAGateWriteFromAnEarlierTakeLandsOverNoLaterTake(t *testing.T) {
 // hand-back over a gate a lost holder already closed still waits for a request the listener sent
 // under it. Here two renewals open the gate until 20 s and then 25 s on, both inside what a gate
 // of this release asks for (gateOpenFor), a holder that lost the lock closes it, and the hand-back
-// that comes after finds it closed and still waits until 1 s before the later until: the 25 s less
-// the 25 s the listener keeps ahead of an until it sends under, plus githubapp.RequestTimeout's
-// 20 s for the request, the 3 s the listener may take to write the strike its answer calls for,
-// and gateDrainMargin's 1 s.
+// that comes after finds it closed and still waits until the later until: the 25 s less the 25 s
+// the listener keeps ahead of an until it sends under, plus githubapp.RequestTimeout's 20 s for
+// the request, the 3 s the listener may take to write the strike its answer calls for,
+// gateClockSkew's 1 s for the offset between the clocks, and gateDrainMargin's 1 s.
 func TestAClosedGateKeepsTheLatestUntilItWasOpenedTo(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -288,7 +288,7 @@ func TestAClosedGateKeepsTheLatestUntilItWasOpenedTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	want := later.Add(-time.Second)
+	want := later
 	if !report.drainedUntil.Equal(want) {
 		t.Fatalf("the hand-back over the closed gate drained until %s, want %s", report.drainedUntil.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
@@ -297,13 +297,13 @@ func TestAClosedGateKeepsTheLatestUntilItWasOpenedTo(t *testing.T) {
 	}
 }
 
-// A hand-back at SIGTERM ends within stopGrace: the holder writes no gate once SIGTERM has come,
-// so the latest until is a write at or before it plus gateOpenFor, and the hand-back waits until
-// every request the listener can have started under that until has ended and its strike has
-// landed, then carries the hold, lowers the fence and frees the lock, each a bucket call or a
-// statement, for which two seconds are left. Here the gate was written just now, open for
-// gateOpenFor.
-func TestAHandBackEndsWithinTheStopGrace(t *testing.T) {
+// A hand-back at SIGTERM drains within its bound: the holder writes no gate once SIGTERM has come,
+// so the latest until is a write before the hand-back starts plus gateOpenFor, and the hand-back
+// waits until every request the listener can have started under that until has ended and its
+// strike has landed, no later than gateOpenFor after its start (gateDrainCap), which leaves the
+// rest of gateHandBackBound for the settle, the carry and the fence. Here the gate was written
+// just now, open for gateOpenFor.
+func TestAHandBackAtSIGTERMDrainsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
 	session, _ := leaseSessionOf(t, h)
@@ -319,16 +319,16 @@ func TestAHandBackEndsWithinTheStopGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	if took := report.drainedUntil.Sub(written) + 2*time.Second; took > stopGrace {
-		t.Fatalf("a hand-back at SIGTERM right after a renewal drains until %s, %s with its last two seconds, past stopGrace %s: gateOpenFor %s",
-			report.drainedUntil.Format(time.RFC3339Nano), took, stopGrace, gateOpenFor)
+	if took := report.drainedUntil.Sub(written); took > gateOpenFor || took >= gateHandBackBound-gateStatementTimeout {
+		t.Fatalf("a hand-back at SIGTERM right after a renewal drains until %s, %s after the renewal; want no more than gateOpenFor %s, which leaves a statement's %s inside gateHandBackBound %s",
+			report.drainedUntil.Format(time.RFC3339Nano), took, gateOpenFor, gateStatementTimeout, gateHandBackBound)
 	}
 }
 
 // A hand-back drains no further than a gate this release can write (gateDrainCap), so a gate
 // opened far ahead, which no Dispatch of this release wrote, does not hold the exit for as long as
 // its until names. Here the bucket's gate is open for an hour and the hand-back's drain ends
-// within gateOpenFor of now, not an hour on.
+// within gateOpenFor of its start, not an hour on.
 func TestAHandBackDrainsNoFurtherThanAGateThisReleaseCanWrite(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -341,14 +341,13 @@ func TestAHandBackDrainsNoFurtherThanAGateThisReleaseCanWrite(t *testing.T) {
 	if _, err := redeliver.WriteGate(h.state, h.hook, redeliver.GateState{Until: hour, Holder: "a gate no Dispatch of this release wrote", Epoch: epoch}, 0); err != nil {
 		t.Fatalf("open the gate for an hour: %v", err)
 	}
-	began := time.Now()
 	report, err := handBackEarlierSweep(t.Context(), session, h.carry, "test", epoch, func(time.Duration) {})
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	if drained := report.drainedUntil.Sub(began); drained > gateOpenFor {
-		t.Fatalf("the hand-back over a gate open until %s drains until %s, %s on; want no further than gateOpenFor %s, what a gate this release writes asks",
-			hour.Format(time.RFC3339), report.drainedUntil.Format(time.RFC3339), drained, gateOpenFor)
+	if returned := time.Now(); report.drainedUntil.After(returned.Add(gateOpenFor)) {
+		t.Fatalf("the hand-back over a gate open until %s drains until %s, past gateOpenFor %s after it returned at %s; want no further than what a gate this release writes asks",
+			hour.Format(time.RFC3339), report.drainedUntil.Format(time.RFC3339), gateOpenFor, returned.Format(time.RFC3339Nano))
 	}
 }
 
@@ -415,7 +414,7 @@ func TestAHandBackClosesTheGateDrainsCarriesAndLowersTheFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	if want := until.Add(-time.Second); len(drained) != 1 || !report.drainedUntil.Equal(want) || drained[0] < gateOpenFor-5*time.Second {
+	if want := until; len(drained) != 1 || !report.drainedUntil.Equal(want) || drained[0] < gateOpenFor-5*time.Second {
 		t.Fatalf("the hand-back waited %v until %s, want one wait until %s", drained, report.drainedUntil.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
 	limit, found := h.earlierDispatchHeld()

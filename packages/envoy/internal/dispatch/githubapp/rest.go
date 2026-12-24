@@ -198,7 +198,8 @@ func (c *Client) buildREST() error {
 			}
 		} else if incomplete, ok := call.readErr.(*ResponseReadError); ok {
 			if limited, ok := incomplete.causes[1].(*RateLimitError); ok {
-				c.recordRESTLimit(call.caller, call.scope, "", limited, false)
+				endpoint := restEndpoint(call.request.Method, c.apiPath(call.request.URL))
+				c.recordRESTLimit(call.caller, call.scope, endpoint, limited, limited.resource != "")
 			}
 		}
 		return response, err
@@ -303,7 +304,14 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 			incomplete := &ResponseReadError{Status: status, causes: [2]error{err}}
 			if call.authenticated {
 				if limited := rateLimitAt(status, response.Header, data, c.limitNow()); limited != nil {
-					limited.resource, limited.reset = "", time.Time{}
+					// The cut may have taken the body's wording, but not the headers: a refusal with no
+					// requests remaining on the window its headers name is GitHub's primary refusal on
+					// that window, held there alone, as a whole answer would be. Without that, the
+					// refusal holds the installation, since the cut could have taken a secondary
+					// limit's words.
+					if !exhaustedWindow(response.Header) {
+						limited.resource, limited.reset = "", time.Time{}
+					}
 					incomplete.causes[1] = limited
 				}
 			}
@@ -447,6 +455,16 @@ func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitE
 		return nil
 	}
 	return heldRateLimit(*held)
+}
+
+// exhaustedWindow says whether a refusal's headers name the rate window it met and leave it no
+// requests: GitHub's primary refusal on that window, whatever its body says.
+func exhaustedWindow(header http.Header) bool {
+	if header.Get("X-RateLimit-Remaining") != "0" {
+		return false
+	}
+	_, _, named := githubrate.NamedWindow(header)
+	return named
 }
 
 func heldRateLimit(row limitstate.Limit) *RateLimitError {

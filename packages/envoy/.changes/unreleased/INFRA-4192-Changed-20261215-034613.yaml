@@ -13,9 +13,9 @@ body: |-
   unfinished, so a backlog holds back no newer failure and no due retry; a stored page that fails
   is read again from the newest attempts' last page. A delivery's next request is due a backoff
   after its own request, not after the sweep began. A sweep whose last answer from GitHub leaves
-  less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, and no
-  sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints and
-  installation lookups keep that fifth, only when GitHub's answers carry `X-RateLimit-*`; the
+  less than 30% of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, and no
+  sweep sends a request until GitHub's `X-RateLimit-Reset`, so the sweep spends at most 70% of the
+  App's hour and its token mints and installation lookups keep the rest, only when GitHub's answers carry `X-RateLimit-*`; the
   App-key answers measured over 14 days carried none. An answer that names no budget is logged
   once, at INFO, for each sweeper process.
   The pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry

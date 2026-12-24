@@ -68,7 +68,13 @@ const (
 	defaultDispatchMigrateDeadlineSeconds = 1800
 	dispatchMigrateDeadlineFloorSeconds   = 120
 
-	dispatchStopGraceSeconds = 30
+	// dispatchStopGraceSeconds is the time envoy-dispatch's shutdown takes from SIGTERM to its exit.
+	// It must hold cmd/dispatch's longest shutdown: a process that keeps the webhook redelivery
+	// gate waits gateHandBackExitWait (gateStatementTimeout 5 s and gateRenewEvery 2 s for a renewal
+	// in flight at SIGTERM, gateHandBackBound 40 s and 1 s) for the hand-back, then keeps
+	// shutdownExitReserve (5 s) to close NATS, 53 s in all;
+	// TestTheHandBackFitsTheStopGraceInfraGivesDispatch in cmd/dispatch holds it to this value.
+	dispatchStopGraceSeconds = 55
 )
 
 const dispatchConnectionsPerPod = 136
@@ -2444,11 +2450,11 @@ func mebibytes(bytes *big.Rat) string {
 // An apply that creates or updates the app's Deployment waits for its rollout up to that
 // Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
 // cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
-// and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
+// and a 600-second margin, 2,760 seconds with the default grace period, 1,020 with migrateStep, and
 // longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
 // Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
 // its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
-// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
+// add up: 2,820 seconds with the default grace period and deadline. With replaceUnderHold true,
 // heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
 // but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
 // readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
