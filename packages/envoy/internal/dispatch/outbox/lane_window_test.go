@@ -710,10 +710,34 @@ func (d laneAckWait) WithTimeout(ctx context.Context, _ time.Duration) (context.
 
 func TestAnOldServerGetsNoFastBatch(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
+	laneOldServer(t, newOldServerScene(t))
+}
+
+func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
+	t.Parallel()
+	scene := newOldServerScene(t)
+	bustest.SetStreamAllowsBatches(t, scene.conn, false)
+	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(message.Data, &info); err != nil || info.Config == nil {
+		t.Fatalf("read the stream's served configuration: %s (%v)", message.Data, err)
+	}
+	if _, present := info.Config["allow_batched"]; present {
+		t.Fatalf("the row is not arranged: the stream reports allow_batched: %s", message.Data)
+	}
+	laneOldServer(t, scene)
+}
+
+func newOldServerScene(t *testing.T) *laneScene {
+	t.Helper()
+	return newLaneScene(t, bus.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
 		return "2.13.9", nil
 	}), bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
-	laneOldServer(t, scene)
 }
 
 func laneOldServer(t *testing.T, scene *laneScene) {
