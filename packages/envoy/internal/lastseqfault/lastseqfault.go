@@ -176,9 +176,11 @@ func start(t *testing.T, memoryStore bool) *Rig {
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	fastRoleClaim := c.Row == "A4" && run.Fault == EveryCopy &&
-		(run.Placement == BeforeReads || c.Shape == BeforeLanding)
-	rig := start(t, fastRoleClaim)
+	var shortWait time.Duration
+	if run.Fault == EveryCopy && (run.Placement == BeforeReads || c.Shape == BeforeLanding) {
+		shortWait = c.EveryCopyWriteWait
+	}
+	rig := start(t, shortWait > 0)
 	c.Provision(t, rig)
 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -187,18 +189,17 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(who *entrant) {
-		wait := writeWait
-		if who == second && fastRoleClaim {
-			wait = 2 * time.Second
-		}
-		wctx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
+	write := func(wctx context.Context, who *entrant) {
 		who.answer = who.Write(wctx)
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
+	}
+	writeWithin := func(who *entrant, wait time.Duration) {
+		wctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		write(wctx, who)
 	}
 	out := c.outcome(run, reportHead(t))
 	var readings []string
@@ -250,12 +251,31 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
+		writeSecond := func() { writeWithin(second, writeWait) }
+		var cancelHeld context.CancelFunc
+		if shortWait > 0 {
+			wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			stop := context.AfterFunc(ctx, cancel)
+			cancelHeld = func() {
+				stop()
+				cancel()
+			}
+			t.Cleanup(cancelHeld)
+			writeSecond = func() {
+				defer cancelHeld()
+				write(wctx, second)
+			}
+		}
 		go func() {
 			defer close(done)
-			write(second)
+			writeSecond()
 		}()
 		select {
 		case <-reached:
+			if cancelHeld != nil {
+				timer := time.AfterFunc(shortWait, cancelHeld)
+				t.Cleanup(func() { timer.Stop() })
+			}
 		case <-done:
 			// In an AfterLanding case a writer that reads first can find the first record and
 			// write nothing: that answer is the trial's outcome. Before the landing it must write.
@@ -269,7 +289,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	land := func() {
-		write(first)
+		writeWithin(first, writeWait)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 	}
@@ -278,7 +298,11 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		breakFor()
 		started = rig.Hooks.Mark()
-		write(second)
+		wait := writeWait
+		if shortWait > 0 {
+			wait = shortWait
+		}
+		writeWithin(second, wait)
 		close(done)
 	case c.Shape == AfterLanding:
 		land()
