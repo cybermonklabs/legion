@@ -101,7 +101,7 @@ function renderChildren() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} visible />
+        <ChildrenTab issue={issue} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -186,7 +186,7 @@ test("an issue with no children draws no map, and reads none", async () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ChildrenTab issue={{ ...issue, children: [] }} visible />
+        <ChildrenTab issue={{ ...issue, children: [] }} />
       </QueryClientProvider>
     </MemoryRouter>
   );

@@ -48,7 +48,9 @@ test("Children lists the same direct children without loading a map @phone", asy
 });
 
 // SLOW(>=2s): seed the tree, then wait for the live child event before reopening the tab.
-test("a first child appears in the list after arriving while Children is hidden", async ({ page }) => {
+test("a first child appears in the list after arriving while Children is hidden", async ({
+  page,
+}) => {
   const { x } = await seedMap();
   const traffic = await watchLoad(page);
   const mapRequests = watchMap(page);
@@ -66,14 +68,18 @@ test("a first child appears in the list after arriving while Children is hidden"
   expect(mapRequests).toEqual([]);
   await page.getByRole("tab", { name: "Children", exact: true }).click();
   await expectNothingLater(page, traffic, () =>
-    expect(childRows(page).getByRole("link", { name: `${child.key} · ${child.title}` })).toBeVisible()
+    expect(
+      childRows(page).getByRole("link", { name: `${child.key} · ${child.title}` })
+    ).toBeVisible()
   );
   await expect(childrenPanel(page).getByTestId("issue-map")).toHaveCount(0);
   expect(mapRequests).toEqual([]);
 });
 
 // SLOW(>=2s): seed the tree, then wait for the live reparenting event.
-test("reparenting a subtree updates the old parent's child list without a reload", async ({ page }) => {
+test("reparenting a subtree updates the old parent's child list without a reload", async ({
+  page,
+}) => {
   const { b, b2, r, x } = await seedMap();
   await page.goto(`/issues/${r.key}/children`);
   const branch = childRows(page).filter({ hasText: `${b.key} · ${b.title}` });
@@ -83,5 +89,7 @@ test("reparenting a subtree updates the old parent's child list without a reload
   });
   await patchIssue(b2.key, { parent: x.key });
   await expect(branch).toContainText("1/2 done");
-  expect(await page.evaluate(() => Reflect.get(window, "childrenPageSentinel"))).toBe("same document");
+  expect(await page.evaluate(() => Reflect.get(window, "childrenPageSentinel"))).toBe(
+    "same document"
+  );
 });
