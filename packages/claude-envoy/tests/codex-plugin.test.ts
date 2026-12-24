@@ -2,6 +2,10 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  SESSION_END_HOOK_TIMEOUT_MS,
+  SESSION_START_HOOK_TIMEOUT_MS,
+} from "../hooks/codex-hook-bounds"
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -160,6 +164,14 @@ describe("the built Codex plugin", () => {
     expect(sessionHooks.length).toBeGreaterThan(0)
     for (const command of sessionHooks) expect(command).toEndWith("--host codex")
     expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
+    const timeoutOf = (ending: string): number[] =>
+      Object.values(hooks.hooks)
+        .flat()
+        .flatMap((group) => (group as { hooks: { command: string; timeout: number }[] }).hooks)
+        .filter((hook) => hook.command.endsWith(ending))
+        .map((hook) => hook.timeout * 1000)
+    expect(timeoutOf('codex-hook.js" session-start')).toEqual([SESSION_START_HOOK_TIMEOUT_MS])
+    expect(timeoutOf('codex-hook.js" session-end')).toEqual([SESSION_END_HOOK_TIMEOUT_MS])
   })
 
   // If this test fails because it is brittle, delete it.

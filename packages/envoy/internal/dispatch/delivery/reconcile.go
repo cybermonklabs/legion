@@ -1,9 +1,5 @@
-// Reconcile (LEGION-567): the five-minute GitHub-App pass that backfills 28 days on first run and
-// catches whatever intake's NATS consumer missed, through the same upserts intake uses -- so
-// "reconcile catches a missed event" is provable as "reconcile and intake write through the same
-// store functions", never two implementations that can drift. Shares its jittered-ticker loop
-// with architecture.Run via duty.RunJittered (idle without GitHub App credentials, same shape as
-// architecture.Importer and Intake).
+// Reconcile refreshes stored delivery facts and imports pull-request check runs whose webhooks
+// are not relayed. The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 package delivery
 
 import (
@@ -19,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,13 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReconcileInterval is the longest reconcile waits after a pass before it re-imports GitHub facts
-// again: each wait is more than 0.9 of it and at most it (duty.RunJittered). The Delivery page's
-// freshness row promises a missed event appears "by the next five-minute reconcile".
+// ReconcileInterval bounds the wait between delivery reconcile passes.
 const ReconcileInterval = 5 * time.Minute
 
-// BackfillWindow is how far back the first reconcile pass imports, per the issue's "28-day
-// backfill on first run".
+// BackfillWindow bounds the history a pull-request checks listing imports.
 const BackfillWindow = 28 * 24 * time.Hour
 
 const reconcileOverlap = time.Hour
@@ -48,19 +42,24 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool            *store.Pool
-	github          *githubapp.Client
-	events          *events.Broker
-	attributor      *Attributor
-	branches        *Branches
-	prCloses        PullRequestCloses
-	atStart         bool
-	interval        time.Duration
-	gitHubReads     githubreads.Recorder
-	clock           reconcileClock
-	parentReadEvery time.Duration
-	buildCommit     string
-	log             *slog.Logger
+	pool              *store.Pool
+	github            *githubapp.Client
+	events            *events.Broker
+	attributor        *Attributor
+	branches          *Branches
+	prCloses          PullRequestCloses
+	ciRepair          *cievents.RepairStep
+	atStart           bool
+	interval          time.Duration
+	ciResults         *CIResultsRepair
+	PassTimeout       time.Duration
+	PassDeadline      clock.Deadline
+	gitHubReads       githubreads.Recorder
+	mergedHeadRecords CIRecords
+	clock             reconcileClock
+	parentReadEvery   time.Duration
+	buildCommit       string
+	log               *slog.Logger
 }
 
 type reconcileClock interface {
@@ -73,6 +72,13 @@ type reconcileClock interface {
 // wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+}
+
+// ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.
+// Without a reader, reconcile leaves those deliveries for a server that has one.
+func (r *Reconcile) ReadMergedHeadCI(records CIRecords) *Reconcile {
+	r.mergedHeadRecords = records
+	return r
 }
 
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
@@ -88,6 +94,13 @@ func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 func (r *Reconcile) ServesBuild(commit string) *Reconcile {
 	r.buildCommit = commit
 	return r
+}
+
+func (r *Reconcile) logger() *slog.Logger {
+	if r.log != nil {
+		return r.log
+	}
+	return slog.Default()
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
@@ -190,10 +203,16 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
+	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow), slog.Default()); err != nil {
+		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
+	}
 	var closeErr error
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
+	r.repairCIResults(ctx, now)
+	r.runCIRepair(caller)
+	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -202,6 +221,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			{"reconcile pull request heads", headErr},
 			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
+			{"replay owed deliveries", replayErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -211,6 +231,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	settings, err := GetSettings(ctx, r.pool)
 	if err != nil {
+		if errors.Is(err, ErrNoSettings) {
+			_, replayErr = r.replayOwedDeliveries(ctx, nil, now, false, nil)
+		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
@@ -219,9 +242,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	production := settings.Production()
+	kept, replayErr := r.replayOwedDeliveries(ctx, &settings, now, false, nil)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
+		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
 		logEarlyFailures()
 		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
 		r.fail(ctx, err)
@@ -229,14 +253,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 
 	if _, err := r.github.DeliveryPermissions(ctx, owner, repo); err != nil {
+		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
 		logEarlyFailures()
 		slog.Error("dispatch delivery: GitHub App permission check", "error", err)
 		githubreads.NoteFailure(ctx, err)
 		r.fail(ctx, err)
 		return
 	}
-
-	searchScope := searchProgressScope(settings)
 
 	var failures []string
 	record := func(step string, err error) {
@@ -253,28 +276,20 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record(step, err)
 	}
 
-	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	var jobs jobReads
-	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, &jobs))
-	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, &jobs))
-	}
-	slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", jobs.read, "jobs_skipped", jobs.skipped)
-	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
-	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)
-	}
-	r.backfillRuns(ctx, createdAtBackfillStep, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
+	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
+	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
 	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, r.events, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, now, true, kept)
+	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
@@ -309,11 +324,6 @@ func (r *Reconcile) fail(ctx context.Context, cause error) {
 	}
 }
 
-func searchProgressScope(settings DeliverySettings) string {
-	return fmt.Sprintf("authors=%s excluded=%s deploy=%s",
-		strings.Join(settings.PopulationAuthors, ","), strings.Join(settings.ExcludedRepos, ","), settings.DeployRepo)
-}
-
 func runsProgressScope(repoFull, workflowPath string) string {
 	return repoFull + " " + workflowPath
 }
@@ -324,14 +334,6 @@ func runsStepScope(repoFull, workflowPath string, production Production) string 
 		applyStep = strconv.Quote(*production.ApplyStep)
 	}
 	return fmt.Sprintf("%s production=%q apply=%s", runsProgressScope(repoFull, workflowPath), production.JobNames, applyStep)
-}
-
-func (r *Reconcile) stepSince(ctx context.Context, step, scope string, now time.Time) (time.Time, error) {
-	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read %s progress: %w", step, err)
-	}
-	return sinceThrough(through, now), nil
 }
 
 func sinceThrough(through, now time.Time) time.Time {
@@ -346,10 +348,9 @@ func sinceThrough(through, now time.Time) time.Time {
 }
 
 func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, repoFull, workflowPath, scope string, now time.Time) (time.Time, error) {
-	step := runsStep(kind)
-	through, err := ReconcileProgressThrough(ctx, r.pool, step, scope)
+	through, err := ReconcileProgressThrough(ctx, r.pool, checksRunsStep, scope)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read %s progress: %w", step, err)
+		return time.Time{}, fmt.Errorf("read %s progress: %w", checksRunsStep, err)
 	}
 	if through.IsZero() {
 		if through, err = previousRunsProgress(ctx, r.pool, kind, repoFull, runsProgressScope(repoFull, workflowPath), now); err != nil {
@@ -357,116 +358,6 @@ func (r *Reconcile) runsStepSince(ctx context.Context, kind DeliveryRunKind, rep
 		}
 	}
 	return sinceThrough(through, now), nil
-}
-
-func mergedPullRequestsStep(installationID int64) string {
-	return mergedPullRequestsStepPrefix + strconv.FormatInt(installationID, 10)
-}
-
-const mergedPullRequestsStepPrefix = "merged_pull_requests/installation/"
-
-func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings DeliverySettings, scope string, until time.Time) error {
-	var mu sync.Mutex
-	var failures []error
-	blocked := map[int64]bool{}
-
-	since := func(installationID int64) (time.Time, error) {
-		return r.stepSince(ctx, mergedPullRequestsStep(installationID), scope, until)
-	}
-
-	listed := func(installations []githubapp.Installation) {
-		keep := make([]int64, 0, len(installations))
-		for _, installation := range installations {
-			keep = append(keep, installation.ID)
-		}
-		if err := PruneMergedPullRequestProgress(ctx, r.pool, keep); err != nil {
-			mu.Lock()
-			failures = append(failures, fmt.Errorf("prune installation progress: %w", err))
-			mu.Unlock()
-		}
-	}
-
-	visit := func(installation githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
-		var windowFailures []error
-		for _, pr := range prs {
-			if pr.MergedAt == nil {
-				continue
-			}
-			repoFull, err := r.searchResultRepo(pr)
-			if err != nil {
-				slog.Warn("dispatch delivery: merged-PR search result", "number", pr.Number, "error", err)
-				windowFailures = append(windowFailures, fmt.Errorf("pull request #%d: %w", pr.Number, err))
-				continue
-			}
-			if err := r.reconcilePullRequest(ctx, settings, repoFull, pr, until); err != nil {
-				slog.Warn("dispatch delivery: reconcile pull request", "repo", repoFull, "number", pr.Number, "error", err)
-				windowFailures = append(windowFailures, fmt.Errorf("%s#%d: %w", repoFull, pr.Number, err))
-			}
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		failures = append(failures, windowFailures...)
-		if len(windowFailures) > 0 {
-			blocked[installation.ID] = true
-		}
-		if blocked[installation.ID] {
-			return nil
-		}
-		if err := RecordReconcileProgress(ctx, r.pool, mergedPullRequestsStep(installation.ID), scope, windowUntil); err != nil {
-			failures = append(failures, fmt.Errorf("record installation %d progress: %w", installation.ID, err))
-			blocked[installation.ID] = true
-		}
-		return nil
-	}
-
-	if err := SearchMergedPullRequestsAcrossInstallation(ctx, r.clock, r.github, settings.PopulationAuthors, since, until, listed, visit); err != nil {
-		mu.Lock()
-		failures = append(failures, fmt.Errorf("search merged pull requests: %w", err))
-		mu.Unlock()
-	}
-	return errors.Join(failures...)
-}
-
-func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
-	const prefix = "https://github.com/"
-	if len(pr.URL) <= len(prefix) || pr.URL[:len(prefix)] != prefix {
-		return "", fmt.Errorf("pull request URL %q does not start with %s", pr.URL, prefix)
-	}
-	owner, repoTail, _ := strings.Cut(pr.URL[len(prefix):], "/")
-	repoName, _, found := strings.Cut(repoTail, "/")
-	if owner == "" || repoName == "" {
-		return "", fmt.Errorf("pull request URL %q: no owner/repo", pr.URL)
-	}
-	if !found {
-		return "", fmt.Errorf("pull request URL %q: no /pull/ segment", pr.URL)
-	}
-	return owner + "/" + repoName, nil
-}
-
-func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time) error {
-	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
-	if err != nil {
-		return fmt.Errorf("classify: %w", err)
-	}
-	if !isPopulation {
-		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
-	}
-	stored, err := pullRequestStored(ctx, r.pool, repoFull, pr.Number)
-	if err != nil {
-		return fmt.Errorf("read whether it is stored: %w", err)
-	}
-	if err := UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
-		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
-		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
-		Partial: true,
-	}); err != nil {
-		return err
-	}
-	if !stored {
-		r.logRecoveredPullRequest(repoFull, pr.Number, *pr.MergedAt, now)
-	}
-	return nil
 }
 
 func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn func(ctx context.Context, item T) error) error {
@@ -655,7 +546,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
+	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
@@ -668,9 +559,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 
 const runsWindow = 100
 
-func runsStep(kind DeliveryRunKind) string {
-	return previousRunsStep(kind) + "/production"
-}
+const checksRunsStep = "runs/pr_checks/production"
 
 func previousRunsStep(kind DeliveryRunKind) string {
 	return "runs/" + string(kind)
@@ -680,9 +569,18 @@ type jobReads struct {
 	read, skipped int
 }
 
-func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time, reads *jobReads) error {
-	step, scope := runsStep(kind), runsStepScope(repoFull, workflowPath, production)
-	since, err := r.runsStepSince(ctx, kind, repoFull, workflowPath, scope, until)
+func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
+	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
+	if sameWorkflow(workflowPath, settings.DeployWorkflowPath) {
+		return nil
+	}
+	var reads jobReads
+	defer func() {
+		slog.Info("dispatch delivery: reconcile workflow run jobs", "jobs_read", reads.read, "jobs_skipped", reads.skipped)
+	}()
+	production := settings.Production()
+	scope := runsStepScope(repoFull, workflowPath, production)
+	since, err := r.runsStepSince(ctx, DeliveryRunKindPRChecks, repoFull, workflowPath, scope, until)
 	if err != nil {
 		return err
 	}
@@ -695,24 +593,12 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 		if err != nil {
 			blocked = true
-			return fmt.Errorf("list %s runs whose jobs the pass skips: %w", kind, err)
-		}
-		var before map[int64]storedRunState
-		var written []FetchedRun
-		if kind == DeliveryRunKindDeploy {
-			if before, err = readStoredRunStates(ctx, r.pool, repoFull, fetchedRunIDs(runs)); err != nil {
-				blocked = true
-				return fmt.Errorf("read the stored %s runs: %w", kind, err)
-			}
-			defer func() { r.logRecoveredRuns(ctx, repoFull, written, before, until) }()
+			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
 		}
 		windowFailed := false
-		for i, run := range runs {
+		for _, run := range runs {
 			attempted++
-			if kind == DeliveryRunKindDeploy {
-				written = runs[:i+1]
-			}
-			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs, reads)
+			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
 			if err == nil {
 				continue
 			}
@@ -721,8 +607,8 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			windowFailed = true
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				blocked = true
-				return fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, kind, strings.Join(failures, "; "), limited)
+				return fmt.Errorf("%d of %d PR-checks runs attempted before a rate limit stopped the rest: %s: %w",
+					len(failures), attempted, strings.Join(failures, "; "), limited)
 			}
 		}
 		if windowFailed {
@@ -731,24 +617,24 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		if blocked {
 			return nil
 		}
-		if err := RecordReconcileProgress(ctx, r.pool, step, scope, windowUntil); err != nil {
+		if err := RecordReconcileProgress(ctx, r.pool, checksRunsStep, scope, windowUntil); err != nil {
 			blocked = true
-			failures = append(failures, fmt.Sprintf("record %s progress: %s", kind, err))
+			failures = append(failures, fmt.Sprintf("record PR-checks progress: %s", err))
 		}
 		return nil
 	}
 
 	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
-		return fmt.Errorf("list %s workflow runs: %w", kind, listErr)
+		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {
-		return fmt.Errorf("%d of %d %s runs failed: %s", len(failures), attempted, kind, strings.Join(failures, "; "))
+		return fmt.Errorf("%d of %d PR-checks runs failed: %s", len(failures), attempted, strings.Join(failures, "; "))
 	}
 	return nil
 }
 
-func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
-	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
+func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, skipJobs map[int64]bool, reads *jobReads) error {
+	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
 	}
 	if run.CompletedAt == nil {

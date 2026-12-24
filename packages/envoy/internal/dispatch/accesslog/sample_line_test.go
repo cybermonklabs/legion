@@ -59,7 +59,7 @@ func TestThePageSampleLineHasTheFieldsAnAccessLineCarries(t *testing.T) {
 		Note(r.Context(), KindSharedToken, "")
 		Note(r.Context(), KindSession, "session-0123456789abcdef")
 		w.WriteHeader(http.StatusCreated)
-	})).ServeHTTP(httptest.NewRecorder(), request)
+	}), nil).ServeHTTP(httptest.NewRecorder(), request)
 	written := fieldKeys(t, line(t, logged))
 	shown := fieldKeys(t, samples[0])
 	if !slices.Equal(shown, written) {

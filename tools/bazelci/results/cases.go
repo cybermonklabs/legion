@@ -9,7 +9,6 @@ import (
 	"strconv"
 )
 
-// A case's status in its report.
 const (
 	CasePassed  = "passed"
 	CaseFailed  = "failed"
@@ -19,8 +18,6 @@ const (
 
 var retryElements = map[string]bool{"flakyFailure": true, "flakyError": true, "rerunFailure": true, "rerunError": true}
 
-// Case is one testcase of a JUnit report: rules_go's test.xml, Bun's --reporter=junit and
-// Playwright's junit reporter write this form.
 type Case struct {
 	File        string   `json:"file,omitempty"`
 	Classname   string   `json:"classname"`
@@ -30,26 +27,20 @@ type Case struct {
 	Retries     []string `json:"retries,omitempty"`
 }
 
-// CaseID is what tells a case apart inside its row.
 type CaseID struct {
 	File      string `json:"file,omitempty"`
 	Classname string `json:"classname"`
 	Name      string `json:"name"`
 }
 
-// ID is the case's identity inside its row.
 func (c Case) ID() CaseID { return CaseID{File: c.File, Classname: c.Classname, Name: c.Name} }
 
-// Passed says the case's last try passed.
 func (c Case) Passed() bool { return c.Status == CasePassed }
 
-// FailedOnce says a try of the case failed or threw: the case failed, erred, or holds a retry.
 func (c Case) FailedOnce() bool {
 	return c.Status == CaseFailed || c.Status == CaseError || len(c.Retries) > 0
 }
 
-// ParseJUnit reads every testcase of a JUnit report, at any depth of testsuites. A report that is
-// not whole XML, or holds no testsuites or testsuite root, is refused.
 func ParseJUnit(data []byte) ([]Case, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var out []Case

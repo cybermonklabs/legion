@@ -101,6 +101,10 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	if err != nil || u == nil {
 		return false
 	}
+	return r.keepsIssueVolume(u, since)
+}
+
+func (r *Runtime) keepsIssueVolume(u *unstructured.Unstructured, since time.Time) bool {
 	if !storedOwnsKeptVolume(u) || !u.GetCreationTimestamp().Time.Before(since.Truncate(time.Second)) {
 		return false
 	}
@@ -112,7 +116,8 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 		return false
 	}
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label)
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label, mode == workspaceVirtual)
 	return diskShapeChange(held, want) == ""
 }
 
