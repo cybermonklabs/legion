@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const a2RequestID = "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e"
@@ -116,6 +118,128 @@ func TestAClaimsWaitEndsAtTheEventItNamesAndWakesItsSessionOnce(t *testing.T) {
 	applyOwned(t, pool, engine, "event:12", news(engineevent.EventWorkObligationOpened, 12))
 	if got := wakes(); got != 1 {
 		t.Fatalf("two events the wait names queued %d wakes, want one", got)
+	}
+}
+
+func seedA2Architect(t *testing.T, pool *pgxpool.Pool, mode string, turnStart time.Time) claim.Token {
+	t.Helper()
+	engine := dispatch.EngineState{RunEpoch: 1, Mode: mode, ModeEpoch: 2}
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "sjawhar/legion", DefaultBranch: "main",
+		GitHubRepo: "sjawhar/legion", Phase: phase.Admitted, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, Engine: engine})
+	token, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_turn_start)
+			values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, 'ses-architect', '', 'idle', 0, 0, 0, 0, $2)`, string(token), turnStart)
+		return err
+	})
+	return token
+}
+
+func TestAVerifiedCloseOfAnA2RootIsNotSetBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		mode     string
+		setBacks int
+	}{
+		{"an A2 root", dispatch.ModeA2, 0},
+		{"control: an A1 root", dispatch.ModeA1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedA2Architect(t, pool, tc.mode, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			applyOwned(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Status: record.DoneStatus,
+				Title: "LEGION-208", ActorSession: "ses-architect", Observed: true,
+				Engine: dispatch.EngineState{RunEpoch: 1, Mode: tc.mode, ModeEpoch: 2}})
+			var setBacks int
+			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-208' and kind = 'dispatch_status'
+				and payload->>'kind' = $1`, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
+				t.Fatal(err)
+			}
+			if setBacks != tc.setBacks {
+				t.Fatalf("the architect's done on %s queued %d set-backs, want %d", tc.name, setBacks, tc.setBacks)
+			}
+			if tc.mode == dispatch.ModeA2 && record.InWorkflow(*issueRecord(t, pool, "LEGION-208")) {
+				t.Fatalf("the A2 root stays in the workflow after its verified close")
+			}
+		})
+	}
+}
+
+func TestAClaimWaitDeclaredAfterTheEventItNamesEndsAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		turn  time.Time
+		wakes int
+	}{
+		{"the event came in the session's turn", time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC), 1},
+		{"control: the event came before the session's turn", time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			token := seedA2Architect(t, pool, dispatch.ModeA2, tc.turn)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			a2 := dispatch.EngineState{RunEpoch: 1, Mode: dispatch.ModeA2, ModeEpoch: 2}
+			applyOwned(t, pool, engine, "event:26", intake.EngineNews{Issue: "LEGION-208", Seq: 26, Type: engineevent.EventPullRequestFinalized,
+				ID: "acme/widgets#12", Engine: a2})
+			at := time.Now().UTC()
+			declared := applyOwned(t, pool, engine, "wait-declared:late", intake.WaitDeclared{Issue: "LEGION-208", Claim: token,
+				Session: "ses-architect", ID: "late-wait", WaitingOn: "the merge", WakeAt: at.Add(12 * time.Hour), At: at,
+				EndsOn: []string{engineevent.EventPullRequestFinalized}})
+			if declared.Refusal != nil || declared.ClaimWait == nil {
+				t.Fatalf("the declaration answered %+v, want the wait stored", declared)
+			}
+			wakes := 0
+			for _, row := range queuedRows(t, pool) {
+				if start, ok := row.payload.(record.SuperviseRequest); ok && start.Op == "start" && start.WaitID == "late-wait" {
+					wakes++
+				}
+			}
+			if wakes != tc.wakes {
+				t.Fatalf("a wait declared after its event (%s) queued %d wakes, want %d", tc.name, wakes, tc.wakes)
+			}
+		})
+	}
+}
+
+func TestAWokenClaimWaitIsTheCurrentWaitOfItsWakeAndAReplacedOneIsNot(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	token := seedA2Architect(t, pool, dispatch.ModeA2, time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	a2 := dispatch.EngineState{RunEpoch: 1, Mode: dispatch.ModeA2, ModeEpoch: 2}
+	at := time.Now().UTC()
+	declare := func(id string) {
+		applyOwned(t, pool, engine, "wait-declared:"+id, intake.WaitDeclared{Issue: "LEGION-208", Claim: token, Session: "ses-architect",
+			ID: id, WaitingOn: "a report", WakeAt: at.Add(time.Hour), At: at, EndsOn: []string{engineevent.EventWorkObligationOpened}})
+	}
+	current := func(id string) bool {
+		t.Helper()
+		var holds bool
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			var err error
+			holds, err = engine.WaitTaskCurrent(t.Context(), tx, supervise.Claim{Token: token, Issue: "LEGION-208", Session: "ses-architect"}, id)
+			return err
+		})
+		return holds
+	}
+	declare("first")
+	applyOwned(t, pool, engine, "event:40", intake.EngineNews{Issue: "LEGION-208", Seq: 40, Type: engineevent.EventWorkObligationOpened,
+		ID: "o-1", Engine: a2})
+	if !current("first") {
+		t.Fatal("the wake of a claim wait its event ended is not current, so its delivery would be dropped as replaced")
+	}
+	declare("second")
+	if current("first") {
+		t.Fatal("the wake of a claim wait a later declaration replaced is still current")
 	}
 }
 

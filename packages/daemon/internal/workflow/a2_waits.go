@@ -47,6 +47,10 @@ func (e *Engine) claimWaitDeclared(ctx context.Context, tx pgx.Tx, fact intake.W
 	if err := e.store.PutClaimWait(ctx, tx, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
+	stored, _, err := e.store.ClaimWaitOf(ctx, tx, fact.Claim)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	due := wait.WakeAt
 	if due.Before(fact.At) {
 		due = fact.At
@@ -56,7 +60,27 @@ func (e *Engine) claimWaitDeclared(ctx context.Context, tx pgx.Tx, fact intake.W
 	}
 	e.logOnCommit(ctx, "wait: declared on the claim", "issue", issue.Key, "claim", fact.Claim, "wait", wait.ID,
 		"wake_at", wait.WakeAt, "ends_on", wait.EndsOn)
-	return intake.Result{ClaimWait: &record.HeldWait{Claim: fact.Claim, Wait: wait}}, nil
+	news, err := e.store.EngineNewsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	for _, eventType := range wait.EndsOn {
+		mark, came := news[eventType]
+		if !came || mark.RunEpoch != wait.RunEpoch || stored.TurnStart != nil && !mark.AppliedAt.After(*stored.TurnStart) {
+			continue
+		}
+		if err := e.endClaimWaitAndWake(ctx, tx, *issue, stored, record.ClaimWaitNewsCause+eventType+" "+mark.ID,
+			fmt.Sprintf("event:%d", mark.Seq), newsWakeText(eventType, mark.ID, issue.Key, wait.WaitingOn)); err != nil {
+			return intake.Result{}, err
+		}
+		break
+	}
+	return intake.Result{ClaimWait: &stored}, nil
+}
+
+func newsWakeText(eventType, id, issue, waitingOn string) string {
+	return fmt.Sprintf("Dispatch published %s %s on %s.\nYou waited on this: %s\nRead the work record with `dispatch work read --issue %s` and continue.",
+		eventType, id, issue, waitingOn, issue)
 }
 
 func (e *Engine) claimWaitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (intake.Result, error) {
@@ -73,7 +97,7 @@ func (e *Engine) claimWaitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDu
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
 		fact.ID, held.Wait.WaitingOn)
-	return intake.Result{}, e.endClaimWaitAndWake(ctx, tx, *issue, held, "its time came", "wait-due:"+fact.ID, text)
+	return intake.Result{}, e.endClaimWaitAndWake(ctx, tx, *issue, held, record.ClaimWaitTimeCame, "wait-due:"+fact.ID, text)
 }
 
 func (e *Engine) engineNews(ctx context.Context, tx pgx.Tx, fact intake.EngineNews) (intake.Result, error) {
@@ -84,6 +108,10 @@ func (e *Engine) engineNews(ctx context.Context, tx pgx.Tx, fact intake.EngineNe
 	if _, err := e.store.PutIssueEngine(ctx, tx, issue.Key, fact.Engine); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.store.PutEngineNews(ctx, tx, issue.Key, fact.Type,
+		record.EngineNewsMark{Seq: fact.Seq, ID: fact.ID, RunEpoch: fact.Engine.RunEpoch, AppliedAt: e.now()}); err != nil {
+		return intake.Result{}, err
+	}
 	waits, err := e.store.OpenClaimWaits(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
@@ -92,9 +120,8 @@ func (e *Engine) engineNews(ctx context.Context, tx pgx.Tx, fact intake.EngineNe
 		if !held.Wait.EndsOnEvent(fact.Type) || held.Wait.RunEpoch != fact.Engine.RunEpoch {
 			continue
 		}
-		text := fmt.Sprintf("Dispatch published %s %s on %s.\nYou waited on this: %s\nRead the work record with `dispatch work read --issue %s` and continue.",
-			fact.Type, fact.ID, issue.Key, held.Wait.WaitingOn, issue.Key)
-		if err := e.endClaimWaitAndWake(ctx, tx, *issue, held, "news: "+fact.Type+" "+fact.ID, fmt.Sprintf("event:%d", fact.Seq), text); err != nil {
+		if err := e.endClaimWaitAndWake(ctx, tx, *issue, held, record.ClaimWaitNewsCause+fact.Type+" "+fact.ID, fmt.Sprintf("event:%d", fact.Seq),
+			newsWakeText(fact.Type, fact.ID, issue.Key, held.Wait.WaitingOn)); err != nil {
 			return intake.Result{}, err
 		}
 	}

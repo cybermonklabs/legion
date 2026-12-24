@@ -251,8 +251,15 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
-	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
+	if err != nil {
 		return false, err
+	}
+	if !found {
+		held, found, err := e.store.ClaimWaitOf(ctx, tx, c.Token)
+		return err == nil && found && held.Wait.ID == id && held.Wait.Session == c.Session && held.Wait.Woke(), err
+	}
+	if run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
+		return false, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {

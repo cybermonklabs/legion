@@ -2825,8 +2825,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	if payload.Op == "start" && (payload.Request != nil || issue.A2()) {
-		return r.startA2(ctx, row, issue, payload)
+	if payload.Op == "start" && payload.Request != nil {
+		prepared, run, err := r.prepareSessionRequest(ctx, row, issue, payload)
+		if err != nil || !run {
+			return err
+		}
+		payload = prepared
 	}
 	var check *record.ProductionCheck
 	var whyLookEnded string
@@ -3149,6 +3153,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			var releaseCreated func()
 			machine, releaseCreated, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
+				Request: sessionRequestOf(payload),
 			}, "")
 			if err != nil {
 				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
@@ -4617,6 +4622,8 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {
 	switch {
+	case issue.A2():
+		return nil
 	case payload.Role == claim.RoleMerger && payload.News:
 		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
 		return err

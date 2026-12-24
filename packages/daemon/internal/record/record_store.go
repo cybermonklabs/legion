@@ -66,6 +66,10 @@ type Store interface {
 
 	OpenClaimWaits(ctx context.Context, tx pgx.Tx, issue string) ([]HeldWait, error)
 
+	PutEngineNews(ctx context.Context, tx pgx.Tx, issue, eventType string, mark EngineNewsMark) error
+
+	EngineNewsOf(ctx context.Context, tx pgx.Tx, issue string) (map[string]EngineNewsMark, error)
+
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
