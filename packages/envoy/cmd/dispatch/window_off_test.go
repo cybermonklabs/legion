@@ -212,6 +212,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		window, answer = false, `[]`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
+	case "GET " + windowOffRepoPath + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs",
+		"GET " + windowOffRepoPath + "/actions/workflows/" + contracts.CIResultsPath + "/runs":
+		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
 		answer = installation
 	case "GET " + windowOffRepoPath:
