@@ -1330,8 +1330,8 @@ genrule(
     ]),
     tools = [
         "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:postgres",
     ],
 )
 
@@ -1372,12 +1372,18 @@ _LAYOUT_SHARDS = 26
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for shard in range(1, _LAYOUT_SHARDS + 1)
+    for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )
 ]
 
 test_suite(
     name = "e2e_layout",
-    tests = [":e2e_layout_shard_%d" % shard for shard in range(1, _LAYOUT_SHARDS + 1)],
+    tests = [":e2e_layout_shard_%d" % shard for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )],
 )
 
 filegroup(
