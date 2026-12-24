@@ -684,17 +684,26 @@ test("an incremental publish rechecks changed sessions and drops a withdrawn pro
 });
 
 // Fails if a span ignores the transcript span, activity or counted intervals, counts intervals of
-// an uncertified session, reads the stored membership span, or an incremental publish keeps a
-// span that a full publish of the same cut would not.
+// an uncertified session or of a session whose read intervals belong to another revision than the
+// certified one, reads the stored membership span, or an incremental publish keeps a span that a
+// full publish of the same cut would not.
 test("each session's observed span is the same after an incremental publish as after a full one", async () => {
   const recorded: Record<
     string,
-    { span?: [number, number]; activity: number[]; work?: [number, number]; certified: boolean }
+    {
+      span?: [number, number];
+      activity: number[];
+      work?: [number, number];
+      certified: boolean;
+      revision?: string;
+    }
   > = {
     "transcript-and-work": { span: [5, 30], activity: [10], work: [3, 35], certified: true },
     "activity-after-span": { span: [50, 60], activity: [70], certified: true },
     "activity-only": { activity: [25, 95], certified: true },
     uncertified: { activity: [40], work: [0, 99], certified: false },
+    // The store certifies revision 2, but the intervals read are revision 1, so none is counted.
+    "other-revision": { activity: [45], work: [0, 99], certified: true, revision: "2" },
     "before-cut": { span: [1, 15], activity: [], certified: true },
   };
   let increment = false;
@@ -745,7 +754,12 @@ test("each session's observed span is the same after an incremental publish as a
     },
     async *intervalRevisions() {
       for (const sessionId of ids)
-        yield { host: "h", sessionId, revision: "1", certified: recorded[sessionId]?.certified };
+        yield {
+          host: "h",
+          sessionId,
+          revision: recorded[sessionId]?.revision ?? "1",
+          certified: recorded[sessionId]?.certified,
+        };
     },
     async *changedSessions() {
       yield { host: "h", sessionId: "activity-after-span" };
@@ -768,6 +782,7 @@ test("each session's observed span is the same after an incremental publish as a
       { session_id: "activity-after-span", from_at: 50, to_at: 71 },
       { session_id: "activity-only", from_at: 25, to_at: 96 },
       { session_id: "before-cut", from_at: 1, to_at: 16 },
+      { session_id: "other-revision", from_at: 45, to_at: 46 },
       { session_id: "transcript-and-work", from_at: 3, to_at: 35 },
       { session_id: "uncertified", from_at: 40, to_at: 41 },
     ]);
@@ -786,6 +801,7 @@ test("each session's observed span is the same after an incremental publish as a
     expect(spans(model)).toEqual([
       { session_id: "activity-after-span", from_at: 50, to_at: 111 },
       { session_id: "activity-only", from_at: 25, to_at: 96 },
+      { session_id: "other-revision", from_at: 45, to_at: 46 },
       { session_id: "transcript-and-work", from_at: 20, to_at: 35 },
       { session_id: "uncertified", from_at: 40, to_at: 41 },
     ]);

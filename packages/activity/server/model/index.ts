@@ -205,6 +205,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         SELECT 1 FROM session_work_coverage c WHERE c.host = r.host AND c.session_id = r.session_id
       ))
     ) GROUP BY r.host, r.session_id`);
+  const countedSessions = db.query<{ host: string; sessionId: string }, []>(
+    "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
+  );
+  // Each read session's interval extent, `[host, session, first, last]`, until certification.
+  const extents = new Map<string, [string, string, number, number]>();
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
   // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
@@ -499,6 +504,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = "reading classifier intervals";
           const stageWork = createWorkStager(db, from, to);
           const seen = new Set<string>();
+          // The extent of each session's intervals joins its observed span only once the
+          // generation counts its work; a session whose read intervals are not the certified
+          // revision is not counted, so they must not stretch its span.
+          extents.clear();
           for await (const group of sources.intervals(sessionCut, signal)) {
             signal.throwIfAborted();
             const key = `${group.host}\u0000${group.sessionId}`;
@@ -521,11 +530,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               first = Math.min(first, row.from);
               last = Math.max(last, row.to);
             }
-            if (first < last) observe(group.host, group.sessionId, first, last);
+            if (first < last) extents.set(key, [group.host, group.sessionId, first, last]);
           }
         }
         operation = "certifying measured sessions";
         certifySessions.run(delta === null ? 0 : 1);
+        if (extents.size > 0) {
+          const observe = createSpanStager(db);
+          for (const { host, sessionId } of countedSessions.all()) {
+            const extent = extents.get(`${host}\u0000${sessionId}`);
+            if (extent) observe(...extent);
+          }
+          extents.clear();
+        }
         const apply: WriteGeneration[] = [];
         operation = "preparing surface data";
         for (const step of steps) apply.push(await step.prepare(cut, signal));
