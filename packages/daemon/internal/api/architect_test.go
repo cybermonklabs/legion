@@ -636,7 +636,7 @@ func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) 
 func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
 	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
 }
-func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ string) (string, error) {
+func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	r.taken = append(r.taken, "UploadArtifactOver "+key)
 	return name, nil
 }

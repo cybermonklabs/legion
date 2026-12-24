@@ -64,8 +64,13 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { liveTextAsks, settledAskLines } from "./text-asks";
-import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
+import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
+import {
+  artifactNameExistsProblem,
+  artifactUnderName,
+  uploadIsDocument,
+  uploadKindOf,
+} from "./upload-checks";
 import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
@@ -79,7 +84,12 @@ async function listDocumentBlocks(
   client: DispatchClient,
   artifact: Artifact,
   read: AsOfRead = {}
-): Promise<{ text: string; token: string | undefined; version: number | null }> {
+): Promise<{
+  text: string;
+  token: string | undefined;
+  deleteCount: number | undefined;
+  version: number | null;
+}> {
   const live = await liveBlocks(client, artifact, read);
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
@@ -129,7 +139,12 @@ async function listDocumentBlocks(
     }
     holders.push(block);
   }
-  return { text: lines.join("\n"), token: live.token, version: live.version };
+  return {
+    text: lines.join("\n"),
+    token: live.token,
+    deleteCount: live.deleteCount,
+    version: live.version,
+  };
 }
 
 function withUnguardedBlocks(error: unknown): unknown {
@@ -151,16 +166,19 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
 
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
+  const given = optionalNumber(args, "delete_count");
   const resolved = await resolveDocument(documentOwner(), optionalString(args, "artifact"));
   const ops = args.ops as EditOp[];
   const summary = optionalString(args, "summary");
   const precondition = optionalPrecondition<EditPrecondition>(args);
   await refuseRemovingOpenDecisionBlocks(client, input.tool, resolved, ops);
+  const deleteCount = given ?? (await deleteCountOf(client.docRead(resolved.artifact.id)));
   const edited = await client
     .docEdit(resolved.artifact.id, {
       ops,
       ...(summary === undefined ? {} : { summary }),
       ...(precondition === undefined ? {} : { precondition }),
+      ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
       actor,
     })
     .catch((error: unknown) => {
@@ -219,7 +237,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  const tokenTrailer = edited.token === undefined ? [] : [`Document token: ${edited.token}`];
+  const tokenTrailer = documentTrailer(edited.token, deleteCount);
   return withWriteRecipients(
     {
       text: [
@@ -284,7 +302,7 @@ export async function docReadCommand(
     }
     const listed = await listDocumentBlocks(client, resolved.artifact, cut);
     const trailer = [
-      ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
+      ...documentTrailer(listed.token, listed.deleteCount),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
       ...retired,
     ];
@@ -343,9 +361,12 @@ export async function docReadCommand(
   );
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
-    ...("token" in document && document.token !== undefined
-      ? [`Document token: ${document.token}`]
-      : []),
+    ...documentTrailer(
+      "token" in document ? document.token : undefined,
+      "delete_count" in document && typeof document.delete_count === "number"
+        ? document.delete_count
+        : undefined
+    ),
     ...settled,
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
@@ -528,6 +549,7 @@ async function fileCapRefusal(
 
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
+  const given = optionalNumber(args, "delete_count");
   const summary = optionalString(args, "summary");
   const name = stringArg(args, "name");
   const content = optionalString(args, "content");
@@ -563,39 +585,43 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     const refusal = await fileCapRefusal(() => client, file);
     if (refusal !== undefined) throw refusal;
   }
-  if ((path !== undefined || !blank) && !force) {
-    const held = artifactUnderName(
-      artifactOwner.kind === "project"
-        ? await client.listProjectArtifacts(artifactOwner.project, true)
-        : await client.listIssueArtifacts(issue()),
-      name
-    );
-    if (held !== undefined) {
-      const kind = await uploadKindOf(name, path, input.cwd, (named) =>
-        readPictureHead(resolvePath(input.cwd, named))
-      );
-      throw new ToolInputError(input.tool, [
-        artifactNameExistsProblem(
-          held,
+  const held =
+    (path !== undefined || !blank) &&
+    (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
+      ? artifactUnderName(
           artifactOwner.kind === "project"
-            ? `project ${artifactOwner.project}`
-            : `issue ${issue()}`,
-          kind
-        ),
-      ]);
-    }
+            ? // unlinked, as every other read of a project's own documents is: without it the
+              await client.listProjectArtifacts(artifactOwner.project, true)
+            : await client.listIssueArtifacts(issue()),
+          name
+        )
+      : undefined;
+  if (held !== undefined && !force) {
+    const kind = await uploadKindOf(name, path, input.cwd, (named) =>
+      readPictureHead(resolvePath(input.cwd, named))
+    );
+    throw new ToolInputError(input.tool, [
+      artifactNameExistsProblem(
+        held,
+        artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
+        kind
+      ),
+    ]);
   }
+  const deleteCount =
+    given ?? (held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined);
+  const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
   const artifactInput =
     file !== undefined
       ? {
-          ...options,
+          ...carried,
           file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
-        ? { ...options, content: sent }
-        : options;
+        ? { ...carried, content: sent }
+        : carried;
   const result =
     artifactOwner.kind === "project"
       ? await client.projectArtifact(artifactOwner.project, artifactInput)

@@ -16,19 +16,40 @@ type documentTestHooks interface {
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	ArmSocketPause(artifactID string, point docs.SocketPausePoint) error
+	AwaitSocketParked(ctx context.Context, artifactID string, point docs.SocketPausePoint) error
+	ReleaseSocketPause(artifactID string, point docs.SocketPausePoint) (bool, error)
+	ArmWritePause(artifactID string, point docs.WritePausePoint) error
+	AwaitWriteParked(ctx context.Context, artifactID string, point docs.WritePausePoint) error
+	ReleaseWritePause(artifactID string, point docs.WritePausePoint) (bool, error)
+	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	SchemaRechecks() (docs.SchemaRecheckCounts, error)
 }
 
-const liveWriteParkedWait = 10 * time.Second
+const pauseParkedWait = 10 * time.Second
+
+func pauseWait(w http.ResponseWriter, r *http.Request) (wait time.Duration, ok bool) {
+	raw := r.URL.Query().Get("wait")
+	if raw == "" {
+		return pauseParkedWait, true
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		writeError(w, r, apicode.WaitInput, `wait must be a positive Go duration, such as "10s"`)
+		return 0, false
+	}
+	return parsed, true
+}
 
 func (s *server) requireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (documentTestHooks, bool) {
 	if !s.requireAuthenticated(w, r) {
@@ -48,9 +69,15 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
-	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrTaskProgressPauseArmed):
+	case errors.Is(err, docs.ErrSocketPausePoint):
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
+	case errors.Is(err, docs.ErrWritePausePoint):
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-read"`)
+	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrWritePauseArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
-	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
+	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrWritePauseNotArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		slog.Warn("dispatch: a document test hook failed", apirefusal.LogFields(err)...)
@@ -102,6 +129,23 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+type holdVerdicts struct {
+	Verdicts []docs.HoldVerdict `json:"verdicts"`
+}
+
+func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	verdicts, err := hooks.HoldVerdicts(r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
 }
 
 func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
@@ -161,56 +205,65 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
+func armPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, arm func(documentTestHooks, string, P) error) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	if err := hooks.ArmLiveWritePause(r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point"))); err != nil {
+	if err := arm(hooks, r.PathValue("id"), P(r.PathValue("point"))); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
+func awaitPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, await func(documentTestHooks, context.Context, string, P) error, state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	wait := liveWriteParkedWait
-	if raw := r.URL.Query().Get("wait"); raw != "" {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil || parsed <= 0 {
-			writeError(w, r, apicode.WaitInput, `wait must be a positive Go duration, such as "10s"`)
-			return
-		}
-		wait = parsed
+	wait, ok := pauseWait(w, r)
+	if !ok {
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	err := hooks.AwaitLiveWriteParked(ctx, r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point")))
+	err := await(hooks, ctx, r.PathValue("id"), P(r.PathValue("point")))
 	switch {
 	case err == nil:
-		WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: true})
+		WriteJSON(w, http.StatusOK, state(true))
 	case errors.Is(err, context.DeadlineExceeded):
-		WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: false})
+		WriteJSON(w, http.StatusOK, state(false))
 	default:
 		writeDocumentTestHookError(w, r, err)
 	}
 }
 
-func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
+func releasePauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, release func(documentTestHooks, string, P) (bool, error), state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	parked, err := hooks.ReleaseLiveWritePause(r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point")))
+	parked, err := release(hooks, r.PathValue("id"), P(r.PathValue("point")))
 	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+	WriteJSON(w, http.StatusOK, state(parked))
+}
+
+func liveWritePauseBody(parked bool) any { return liveWritePauseState{Parked: parked} }
+
+func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
+	armPauseHook(s, w, r, documentTestHooks.ArmLiveWritePause)
+}
+
+func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
+	awaitPauseHook(s, w, r, documentTestHooks.AwaitLiveWriteParked, liveWritePauseBody)
+}
+
+func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
+	releasePauseHook(s, w, r, documentTestHooks.ReleaseLiveWritePause, liveWritePauseBody)
 }
 
 func (s *server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) {

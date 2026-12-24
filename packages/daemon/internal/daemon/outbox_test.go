@@ -340,7 +340,7 @@ func (noArtifacts) ArtifactToken(_ context.Context, _, slug string) (dispatch.Do
 	return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: "document " + slug + " not found by slug"})
 }
-func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (string, error) {
+func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	if name == record.CloseWaitDocumentName {
 		return record.CloseWaitDocumentSlug, nil
 	}

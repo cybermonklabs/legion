@@ -233,6 +233,10 @@ var (
 	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
 	// this is not [DocumentUnloadable] and does not call for a rebuild.
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
+	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
+	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
 	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
 	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
 	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
@@ -258,7 +262,12 @@ var (
 	DueDateInput = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	// DurationInput refuses the hold-persistence test hook's duration that is not a positive Go
 	// duration, such as "300ms".
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
+	// build and not the document-delete capability (webcaps), to a document whose count of deletes
+	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
+	// with it as plain text. Nothing is written.
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -737,7 +746,13 @@ var (
 	// TokenRevoked is a personal agent token that has been revoked.
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
-	TurnRequiresAsk  = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
+	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
+	// COMMIT ran, so it may stand: a read shows whether it does.
+	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
+	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, so it rolled back and wrote nothing.
+	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
+	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
 	// Unauthorized is a credential Dispatch does not know: an Authorization header with no bearer
 	// token, a bearer that names no token Dispatch holds, a DPoP token to a Dispatch with no
 	// secrets broker, or a service-account token outside the one route it may call.
@@ -1365,13 +1380,9 @@ var (
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
-	// DocSocketCredentialRefused refuses a request of the document socket, GET /ws/doc/{room},
-	// that presents no broker-issued token and whose sign-in does not resolve, with an
-	// Authorization header that is not blank beside it: the shared bearer, a personal token, a
-	// service-account token or any other scheme, none of which the socket reads
-	// (refuseDocumentSocketCredential). The socket is a mount beside the route table that no
-	// /api/v2 path serves, so the version its refusals answer for is /api/v1's
-	// (requestAPIVersion), and /api/v2 never answers the code.
+	// DocSocketCredentialRefused refuses a shared bearer or Kubernetes service-account token
+	// at GET /ws/doc/{room}. A sign-in sent beside either does not change that answer.
+	// This mount beside the API route table uses the /api/v1 refusal format (requestAPIVersion).
 	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
