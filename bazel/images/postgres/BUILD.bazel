@@ -140,7 +140,7 @@ image_account(
 )
 
 oci_image(
-    name = "postgres",
+    name = "postgres_image",
     base = _BASE,
     cmd = ["postgres"],
     entrypoint = ["/usr/local/bin/pg-fixture.sh"],
@@ -163,7 +163,7 @@ oci_image(
 
 built_image_loader(
     name = "postgres",
-    image = ":postgres",
+    image = ":postgres_image",
     visibility = ["//visibility:public"],
 )
 
@@ -186,7 +186,7 @@ platform(
 oci_image_index(
     name = "index",
     annotations = "index.annotations",
-    images = [":postgres"],
+    images = [":postgres_image"],
     platforms = [
         ":linux_amd64",
         ":linux_arm64",
