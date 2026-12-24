@@ -1,28 +1,15 @@
-package schema
+package migrator
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
-
-//go:embed *.up.sql
-var files embed.FS
-
-var load = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return pgmigrate.LoadBuilt(files, ".")
-})
-
-func Load() ([]pgmigrate.Migration, error) {
-	return load()
-}
 
 type Client interface {
 	Exec(context.Context, string) error

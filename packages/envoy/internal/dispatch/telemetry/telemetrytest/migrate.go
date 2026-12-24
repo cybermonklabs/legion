@@ -7,11 +7,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/schema"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/migrator"
 )
 
 func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
-	migrations, err := schema.Load()
+	migrations, err := telemetry.LoadMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
@@ -19,11 +19,11 @@ func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) (
 	for i < len(migrations) && migrations[i].Version < version {
 		i++
 	}
-	applied, err := schema.Apply(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, migrations[:i])
+	applied, err := migrator.Apply(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, migrations[:i])
 	if err != nil {
 		return applied, err
 	}
-	recorded, err := schema.ReadRecorded(ctx, client)
+	recorded, err := migrator.ReadRecorded(ctx, client)
 	if err != nil {
 		return applied, err
 	}
@@ -37,7 +37,7 @@ func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) (
 
 func MigrationVersion(t testing.TB, name string) int {
 	t.Helper()
-	migrations, err := schema.Load()
+	migrations, err := telemetry.LoadMigrations()
 	if err != nil {
 		t.Fatalf("load the clickhouse migrations: %v", err)
 	}

@@ -23,7 +23,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/schema"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -156,7 +155,7 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate = %v", err)
 	}
-	migrations, _ := schema.Load()
+	migrations, _ := LoadMigrations()
 	if len(applied) != len(migrations) {
 		t.Fatalf("applied %v, want every embedded version", applied)
 	}
@@ -204,7 +203,7 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 // a message that names the version and offers no drop of the store.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
-	migrations, _ := schema.Load()
+	migrations, _ := LoadMigrations()
 	current := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string { return m.Checksum })}
 	applied, err := Migrate(context.Background(), startFake(t, current), current.lock)
 	if err != nil || len(applied) != 0 {
@@ -546,7 +545,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 // holds ALTER ROLE on, and of no other, since the schema login can alter no other.
 func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrants(t *testing.T) {
 	t.Parallel()
-	migrations, err := schema.Load()
+	migrations, err := LoadMigrations()
 	if err != nil || len(migrations) == 0 {
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}

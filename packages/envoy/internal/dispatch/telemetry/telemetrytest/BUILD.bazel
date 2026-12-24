@@ -26,7 +26,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/dispatch/telemetry/schema",
+        "//packages/envoy/internal/dispatch/telemetry/migrator",
         "//packages/envoy/internal/eventstoreimage/helper",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
