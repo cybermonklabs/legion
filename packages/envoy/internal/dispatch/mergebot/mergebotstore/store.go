@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -321,56 +320,33 @@ func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]me
 }
 
 func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome) error {
-	for _, outcome := range outcomes {
-		if err := s.recordOutcome(ctx, outcome); err != nil {
-			return err
+	if len(outcomes) == 0 {
+		return nil
+	}
+	var (
+		repos, heads, kinds, groupSHAs, groupIDs, tests []string
+		numbers                                         []int
+		ended                                           []time.Time
+		runs                                            []int64
+	)
+	for _, o := range outcomes {
+		groupID := ""
+		if o.GroupID != uuid.Nil {
+			groupID = o.GroupID.String()
 		}
+		repos, numbers, heads, kinds = append(repos, o.Repo), append(numbers, o.Number), append(heads, o.Head), append(kinds, o.Kind)
+		ended, groupSHAs, groupIDs = append(ended, o.At), append(groupSHAs, o.GroupSHA), append(groupIDs, groupID)
+		runs, tests = append(runs, o.Run), append(tests, o.Test)
 	}
-	return nil
-}
-
-func (s *Store) recordOutcome(ctx context.Context, o mergebot.Outcome) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var group any
-	if o.GroupID != uuid.Nil {
-		group = o.GroupID
-	}
-	tag, err := tx.Exec(ctx, `insert into merge_bot_outcomes (repo,number,head,kind,ended_at,group_sha,group_id,run,test)
-		values ($1,$2,$3,$4,$5,nullif($6,''),$7,nullif($8,0),nullif($9,''))
-		on conflict (repo,number,head) do nothing`,
-		o.Repo, o.Number, o.Head, o.Kind, o.At, o.GroupSHA, group, o.Run, o.Test)
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
-	if err := delivery.LockPullRequestHead(ctx, tx, o.Repo, o.Number); err != nil {
-		return err
-	}
-	var merged, journalled bool
-	if err := tx.QueryRow(ctx, `select
-		exists(select from pull_request_heads where lower(repo)=lower($1) and number=$2 and head_sha=$3 and state='merged'),
-		exists(select from merge_bot_merges m, jsonb_array_elements(m.layers) l
-			where m.repo=$1 and m.confirmed_at is not null and l->'number'=to_jsonb($2::integer) and l->>'head'=$3)`,
-		o.Repo, o.Number, o.Head).Scan(&merged, &journalled); err != nil {
-		return err
-	}
-	if journalled || merged || o.Kind == mergebot.OutcomeLanded {
-		return tx.Commit(ctx)
-	}
-	changes, err := delivery.FinalizeQueueDeparture(ctx, tx, s.broker, o.Repo, o.Number, o.Head)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	for _, event := range changes {
-		s.broker.Publish(event)
-	}
-	return nil
+	_, err := s.pool.Exec(ctx, `
+		insert into merge_bot_outcomes (repo, number, head, kind, ended_at, group_sha, group_id, run, test)
+		select repo, number, head, kind, ended_at, nullif(group_sha, ''), nullif(group_id, '')::uuid, nullif(run, 0), nullif(test, '')
+		from unnest($1::text[], $2::integer[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::bigint[], $9::text[])
+			with ordinality as o(repo, number, head, kind, ended_at, group_sha, group_id, run, test, k)
+		order by k
+		on conflict (repo, number, head) do nothing`,
+		repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
+	return err
 }
 
 const outcomeSelect = `select repo, number, head, kind, ended_at, coalesce(group_sha, ''),

@@ -267,7 +267,7 @@ func RefreshFinalizedBindings(ctx context.Context, tx pgx.Tx, broker *events.Bro
 
 type finalizationRead struct {
 	issue, task, previousIssue *string
-	state, base, commit, head  string
+	state, base, commit        string
 }
 
 func readFinalization(ctx context.Context, tx pgx.Tx, repo string, number int) (finalizationRead, error) {
@@ -276,8 +276,8 @@ func readFinalization(ctx context.Context, tx pgx.Tx, repo string, number int) (
 
 func readFinalizationForAttribution(ctx context.Context, tx pgx.Tx, repo string, number int, attribution *string, replace bool) (finalizationRead, error) {
 	var f finalizationRead
-	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key),b.task_id,h.state,h.base_ref,h.merge_commit_sha,f.issue_key,h.head_sha
-		from (select lower(repo) as repo,number,state,base_ref,merge_commit_sha,head_sha,case when $4 then $3::text else issue_key end as issue_key
+	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key),b.task_id,h.state,h.base_ref,h.merge_commit_sha,f.issue_key
+		from (select lower(repo) as repo,number,state,base_ref,merge_commit_sha,case when $4 then $3::text else issue_key end as issue_key
 		      from pull_request_heads where lower(repo)=$1 and number=$2 and read_via is null
 		      order by (repo=$1) desc,repo limit 1) h
 		left join lateral (
@@ -287,7 +287,7 @@ func readFinalizationForAttribution(ctx context.Context, tx pgx.Tx, repo string,
 			) candidate where candidate.claims_receipt or candidate.fits=1
 		) b on true
 		left join work_pr_finalized f on f.repo=$1 and f.number=$2`, strings.ToLower(repo), number, attribution, replace).
-		Scan(&f.issue, &f.task, &f.state, &f.base, &f.commit, &f.previousIssue, &f.head)
+		Scan(&f.issue, &f.task, &f.state, &f.base, &f.commit, &f.previousIssue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -295,14 +295,9 @@ func readFinalizationForAttribution(ctx context.Context, tx pgx.Tx, repo string,
 }
 
 func lockHeadFinalization(ctx context.Context, tx pgx.Tx, repo string, number int, attributionOwners ...*string) (finalizationRead, error) {
-	return lockFinalizationForHead(ctx, tx, repo, number, "", attributionOwners...)
-}
-
-func lockFinalizationForHead(ctx context.Context, tx pgx.Tx, repo string, number int, departureHead string, attributionOwners ...*string) (finalizationRead, error) {
 	for {
 		resolved, err := readFinalization(ctx, tx, repo, number)
-		if err != nil || resolved.base == "" || (departureHead == "" && resolved.state == "open") ||
-			(departureHead != "" && (resolved.state != "open" || resolved.head != departureHead)) {
+		if err != nil || resolved.base == "" || resolved.state == "open" {
 			return finalizationRead{}, err
 		}
 		save, err := tx.Begin(ctx)
@@ -369,18 +364,6 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	return writeFinalization(ctx, tx, broker, strings.ToLower(repo), number, resolved)
 }
 
-func FinalizeQueueDeparture(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, head string) ([]model.Event, error) {
-	if head == "" {
-		return nil, nil
-	}
-	resolved, err := lockFinalizationForHead(ctx, tx, repo, number, head)
-	if err != nil || resolved.state == "" {
-		return nil, err
-	}
-	resolved.state = "left_queue"
-	return writeFinalization(ctx, tx, broker, strings.ToLower(repo), number, resolved)
-}
-
 func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, resolved finalizationRead) ([]model.Event, error) {
 	issue, task := resolved.issue, resolved.task
 	state, base, commit := resolved.state, resolved.base, resolved.commit
@@ -396,8 +379,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		}
 		outcome, mergedCommit = "merged", &commit
 	case "closed":
-	case "left_queue":
-		outcome = state
 	default:
 		return nil, nil
 	}
@@ -435,9 +416,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		Scan(&previous, &previousIssue, &previousTask, &previousBase, &previousCommit, &previousProtected, &previousObligation, &ownerRevision)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
-	}
-	if outcome == "left_queue" && (previous == "merged" || previous == "closed_unmerged") {
-		return nil, nil
 	}
 	moved := !sameText(previousIssue, issue)
 	if previous == outcome || previous == "merged" {

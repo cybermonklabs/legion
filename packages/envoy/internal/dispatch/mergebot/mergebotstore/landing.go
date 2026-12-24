@@ -103,8 +103,6 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 					return err
 				}
 			}
-		} else if err := delivery.LockPullRequestHead(ctx, tx, repo, a.Layers[0].Number); err != nil {
-			return err
 		}
 		for i, stored := range a.Layers {
 			layer := layers[i]
