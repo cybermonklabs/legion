@@ -632,25 +632,29 @@ func (s *causalStore) reset(t *testing.T) {
 }
 
 func TestEveryOrderOfTwoStatusRequestsFromPersonKeepsItsInitiatingRequest(t *testing.T) {
-	testEveryOrderOfTwoStatusRequests(t, record.RequesterPerson)
+	testEveryOrderOfTwoStatusRequests(t, record.RequesterPerson, claim.RoleController, claim.RoleArchitect)
+}
+
+func TestEveryOrderOfTwoStatusRequestsFromPersonToPersonKeepsItsInitiatingRequest(t *testing.T) {
+	testEveryOrderOfTwoStatusRequests(t, record.RequesterPerson, record.RequesterPerson)
 }
 
 func TestEveryOrderOfTwoStatusRequestsFromControllerKeepsItsInitiatingRequest(t *testing.T) {
-	testEveryOrderOfTwoStatusRequests(t, claim.RoleController)
+	testEveryOrderOfTwoStatusRequests(t, claim.RoleController, record.RequesterPerson, claim.RoleController, claim.RoleArchitect)
 }
 
 func TestEveryOrderOfTwoStatusRequestsFromArchitectKeepsItsInitiatingRequest(t *testing.T) {
-	testEveryOrderOfTwoStatusRequests(t, claim.RoleArchitect)
+	testEveryOrderOfTwoStatusRequests(t, claim.RoleArchitect, record.RequesterPerson, claim.RoleController, claim.RoleArchitect)
 }
 
-func testEveryOrderOfTwoStatusRequests(t *testing.T, first claim.Role) {
+func testEveryOrderOfTwoStatusRequests(t *testing.T, first claim.Role, seconds ...claim.Role) {
 	t.Helper()
 	t.Parallel()
 	started := time.Now()
 	var schedules, rows atomic.Int64
 	var resets, routes, checks atomic.Int64
 	var pairs sync.WaitGroup
-	for _, second := range []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect} {
+	for _, second := range seconds {
 		askers := [2]claim.Role{first, second}
 		var pairRows [][2]causalWriteOutcome
 		for _, firstOutcome := range causalWriteOutcomes {
@@ -703,8 +707,9 @@ func testEveryOrderOfTwoStatusRequests(t *testing.T, first claim.Role) {
 		})
 	}
 	pairs.Wait()
-	if got := rows.Load(); got != 75 {
-		t.Fatalf("explored %d asker and outcome rows for %s, want 75", got, first)
+	wantRows := int64(len(seconds) * len(causalWriteOutcomes) * len(causalWriteOutcomes))
+	if got := rows.Load(); got != wantRows {
+		t.Fatalf("explored %d asker and outcome rows for %s, want %d", got, first, wantRows)
 	}
 	t.Logf("explored %d schedules over %d asker and outcome rows in %s", schedules.Load(), rows.Load(), time.Since(started))
 	t.Logf("time across fixtures: reset and seed %s; status routes and event application %s; assertions and withdrawals %s",

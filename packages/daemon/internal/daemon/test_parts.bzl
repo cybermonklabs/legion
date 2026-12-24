@@ -37,6 +37,7 @@ _CAUSAL_REQUESTS = [
     ("architect", "TestEveryOrderOfTwoStatusRequestsFromArchitectKeepsItsInitiatingRequest"),
     ("controller", "TestEveryOrderOfTwoStatusRequestsFromControllerKeepsItsInitiatingRequest"),
     ("person", "TestEveryOrderOfTwoStatusRequestsFromPersonKeepsItsInitiatingRequest"),
+    ("person_person", "TestEveryOrderOfTwoStatusRequestsFromPersonToPersonKeepsItsInitiatingRequest"),
 ]
 
 PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE + _CAUSAL_REQUESTS]
