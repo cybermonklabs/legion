@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo "with-tools.sh timing: wrapper starts $(date +%s.%N)" >&2
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
 resolve() {
@@ -62,7 +63,9 @@ fi
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
+  echo "with-tools.sh timing: copy starts $(date +%s.%N), $(du -sL "$runfiles/_main" 2>/dev/null | cut -f1) KiB, $(find -L "$runfiles/_main" -type f 2>/dev/null | wc -l) files" >&2
   cp -RL "$runfiles/_main/." "$tree/"
+  echo "with-tools.sh timing: copy ends $(date +%s.%N)" >&2
   export LEGION_TEST_CHECKOUT=$tree
   if [ "$LEGION_SOURCE_TREE" = git ]; then
     (
@@ -110,6 +113,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
 fi
 
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+echo "with-tools.sh timing: test starts $(date +%s.%N)" >&2
 if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
   exec python3 -I -S -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
 fi

@@ -801,7 +801,7 @@ go_test_part(
         "//packages/envoy:go_tree",
         "//packages/envoy:tree",
     ],
-    deadline = 60,
+    deadline = 900,
     env = _API_ENV | {
         "DISPATCH_GUARD_INPUTS": "$(rlocationpath :api_write_guard_inputs)",
     },
