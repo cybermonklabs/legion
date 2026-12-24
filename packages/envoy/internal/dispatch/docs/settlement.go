@@ -94,6 +94,31 @@ func (st *settlement) unspelled() (settleStep, settleOutcome) {
 	return settleOn, settleOutcome{}
 }
 
+// restartsLocked reports, with state.mu held, whether a settlement whose room's supersede mark
+// moved past its read starts again: only where a finished live write alone moved it, which moves
+// no generation, and no live write is open now. A supersede that moved the generation too (a close,
+// a reload, an eviction, a quiesce, a live write's start, the arming a deferred write's finish
+// makes) ends it as a settlement of an older room, and an open live write defers it to that
+// write's finish. A new arming alone moves the generation and not the supersede mark, and leaves
+// the settlement to version what it read.
+func (st *settlement) restartsLocked() bool {
+	state := st.state
+	if state.liveWriter != nil {
+		state.settleDeferred = true
+		return false
+	}
+	return state.roomGeneration == st.generation
+}
+
+func (st *settlement) supersededLocked() (settleStep, settleOutcome) {
+	again := st.restartsLocked()
+	st.service.unlockState(st.room, st.state)
+	if again {
+		return st.startAgain()
+	}
+	return settleDone, settleOutcome{}
+}
+
 func (st *settlement) savedNothing(versioning bool) bool {
 	return !versioning && st.snapshotCursor == st.readHead && len(st.credit.authors) == 0
 }
@@ -336,16 +361,12 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleDone, settleOutcome{}
 	}
-	superseded := state.supersede != st.supersede
-	if state.liveWriter != nil {
-		state.settleDeferred = true
-		superseded = true
-	}
-	if superseded {
-		s.unlockState(room, state)
+	if state.liveWriter != nil || state.supersede != st.supersede {
 		if len(st.slots) == 0 {
-			return settleDone, settleOutcome{}
+			return st.supersededLocked()
 		}
+		st.againAfterCommit = st.restartsLocked()
+		s.unlockState(room, state)
 		return settleStampOnly, settleOutcome{}
 	}
 	st.credit.askSources = state.askSources()
@@ -394,6 +415,9 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
 	}
 	st.finishSlots()
+	if st.againAfterCommit {
+		return st.startAgain()
+	}
 	return settleDone, settleOutcome{}
 }
 

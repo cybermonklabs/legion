@@ -531,6 +531,7 @@ go_test(
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
         "settlement_spelling_test.go",
+        "settlement_supersede_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
         "settlement_tree_read_test.go",

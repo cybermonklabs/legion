@@ -72,6 +72,60 @@ func TestASettlementOutdatedThreeTimesDefersAndSettlesAtItsNextRun(t *testing.T)
 	}
 }
 
+// A settlement whose room moves past its read on every try, with no live writer open, starts
+// again each time and at its bound defers its version and arms a settlement of its own, which
+// versions the edit once the room holds still.
+func TestASettlementWhoseRoomMovesOnEveryTryDefersWithASettlementScheduled(t *testing.T) {
+	t.Parallel()
+	service, artifactID, _ := roundTripService(t)
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
+	seedRoom(t, service, artifactID, craftedDocument, nil)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	editAsPeer(t, service, artifactID, appendParagraph("Typed."))
+	waitForLandedAppends(t, service, artifactID)
+	stopEditTimerBeforeResumption(service, artifactID)
+	state := service.room(artifactID)
+	state.mu.Lock()
+	edited := state.settle
+	state.mu.Unlock()
+	before := latestVersionNumber(t, service, artifactID)
+	var moving atomic.Bool
+	moving.Store(true)
+	var tries atomic.Int32
+	service.afterSettleReadBeforeLock = func(room string) {
+		if room != artifactID || !moving.Load() {
+			return
+		}
+		tries.Add(1)
+		state.mu.Lock()
+		state.supersede = service.nextRoomGeneration()
+		state.mu.Unlock()
+	}
+
+	settleCurrentGeneration(t, service, artifactID)
+	moving.Store(false)
+	if counts := spellingEventCounts(t, registry); counts[spellingEventDeferral] != 1 || tries.Load() < maxSpellingTries {
+		t.Fatalf("the settlement made %d tries and the series counts %v, want at least %d tries and 1 deferral", tries.Load(), counts, maxSpellingTries)
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != before {
+		t.Fatalf("latest version = %d, want %d: a settlement whose every read the room moved past versions none of them", latest, before)
+	}
+	state.mu.Lock()
+	scheduled := state.settle != edited && service.isSettleTimerArmed(state.settle)
+	state.mu.Unlock()
+	if !scheduled {
+		t.Fatal("the deferred settlement armed no settlement of its own: the edit it did not version would wait for the next one")
+	}
+
+	settleCurrentGeneration(t, service, artifactID)
+	if stored := latestVersionMarkdown(t, service, artifactID); !strings.Contains(stored, "Typed.") {
+		t.Fatalf("the version stores %q, want the typed paragraph among it", stored)
+	}
+}
+
 // An edit that lands in the room while a settlement spells is no part of that settlement's
 // version, and starts no try of it again: the settlement makes one try, and versions the tree it
 // read at the position of the read's last stored update, whether or not the room's persistence

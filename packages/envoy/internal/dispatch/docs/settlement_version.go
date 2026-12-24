@@ -45,10 +45,13 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
-	if s.stopping.Load() || state.failed != nil || (state.supersede != st.supersede && len(st.slots) == 0) {
+	if s.stopping.Load() || state.failed != nil {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleDone, settleOutcome{}
+	}
+	if state.supersede != st.supersede && len(st.slots) == 0 {
+		return st.supersededLocked()
 	}
 	s.unlockState(room, state)
 

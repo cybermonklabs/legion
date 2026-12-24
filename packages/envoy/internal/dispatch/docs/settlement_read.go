@@ -245,11 +245,10 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 				ErrRoomBehindHead, room, through, head))
 		}
 		state.mu.Lock()
-		superseded := state.supersede != st.supersede
-		s.unlockState(room, state)
-		if superseded {
-			return settleDone, settleOutcome{}
+		if state.supersede != st.supersede {
+			return st.supersededLocked()
 		}
+		s.unlockState(room, state)
 		return st.startAgain()
 	}
 	if s.afterSettleTreeRead != nil {
