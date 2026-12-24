@@ -326,6 +326,9 @@ func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(
 			tc.apply(r)
 			l := launchOf(t, r, tc.spec)
 			want := stopEvictionAnnotations(r, l.kind, l.microVM, true, l.gatewayMark.seq)
+			if name == "root-microvm-virtual" {
+				want[podShapeAnnotation] = podShape(r, l.kind, l.microVM, true)
+			}
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
