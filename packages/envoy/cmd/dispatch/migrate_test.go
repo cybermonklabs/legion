@@ -246,8 +246,24 @@ var undoneReleasePass = map[string]struct{ change, table, verb, when, missing st
 	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
+	"blocker-policy":                 {`insert into project_engine_delivery_admission(project_key) values ('REL')`, "project_engine_delivery_admission", "delete", "", ""},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
+}
+
+func missingReleasePrerequisites(t *testing.T) []struct{ sql, missing string } {
+	t.Helper()
+	var rows []struct{ sql, missing string }
+	for _, pass := range releasePasses {
+		row, ok := undoneReleasePass[pass.Name]
+		if !ok {
+			t.Fatalf("no fixture for release pass %s", pass.Name)
+		}
+		if row.missing != "" {
+			rows = append(rows, struct{ sql, missing string }{row.change, row.missing})
+		}
+	}
+	return rows
 }
 
 func migrateRefuseWrite(t *testing.T, db *store.Store, table, verb, when string) {
@@ -279,7 +295,11 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			if !strings.Contains(text, "test refused the write") {
 				t.Fatalf("the pass failed before the staged trigger: %s", text)
 			}
-			releaseWaitSnapshot(t, env, 1, row.missing)
+			if row.missing == "" {
+				releaseWaitSnapshot(t, env, 0, "")
+			} else {
+				releaseWaitSnapshot(t, env, 1, row.missing)
+			}
 		})
 	}
 }
@@ -764,10 +784,7 @@ func TestMigrateWaitNamesEveryMissingPrerequisite(t *testing.T) {
 	middle := versions[len(versions)/2]
 	missingMigration := "migration " + strings.TrimSuffix(middle.Name, ".up.sql")
 	rows := []struct{ sql, missing string }{{fmt.Sprintf(`delete from schema_migrations where version = %d`, middle.Version), missingMigration}}
-	for _, pass := range releasePasses {
-		row := undoneReleasePass[pass.Name]
-		rows = append(rows, struct{ sql, missing string }{row.change, row.missing})
-	}
+	rows = append(rows, missingReleasePrerequisites(t)...)
 	for i := range len(rows) + 1 {
 		all := i == len(rows)
 		name := "all"
