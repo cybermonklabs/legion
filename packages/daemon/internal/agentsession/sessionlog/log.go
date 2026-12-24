@@ -60,9 +60,11 @@ type Log interface {
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// RetryLater marks this observed stop as non-crashing without removing its lease backoff.
+	RetryLater(ctx context.Context, sid uuid.UUID, epoch int64) error
 	// RecordSessionFault records one repeatable failure on the current history under the
 	// live lease. A stale observation changes nothing. At the limit it sets the session aside.
-	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head int64, reason string) error
+	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head, failedAt int64, unreadable bool, reason string) error
 	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
@@ -110,6 +112,8 @@ type AppendOpts struct {
 	WakeWhenAllOf []string
 	// RequireRunnable refuses a new input while the session is set aside.
 	RequireRunnable bool
+	// ObservedQuarantine receives the reason, if any, at an admitted append's row lock.
+	ObservedQuarantine *string
 	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
 	// It must do no I/O: it runs under the session row lock.
 	ValidateInput func() error
@@ -178,8 +182,10 @@ type Head struct {
 	// QuarantineReason is nonempty while scheduling is suspended. State still describes
 	// the transcript (open or ended); the suspension does not invent a turn or session end.
 	QuarantineReason string
-	FaultCount       int
-	CreatedAt        time.Time
+	// UnreadableAt is the first event the quarantining driver could not decode, or zero.
+	UnreadableAt int64
+	FaultCount   int
+	CreatedAt    time.Time
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil

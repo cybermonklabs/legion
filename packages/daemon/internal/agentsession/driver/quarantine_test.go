@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,7 +22,7 @@ import (
 )
 
 func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
-	for _, kind := range []string{"future kind", "future version", "panic loading", "panic modeling"} {
+	for _, kind := range []string{"future kind", "future version", "malformed input", "panic loading"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -34,6 +35,19 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer pool.Close()
+			ctx := testwait.Context(t)
+			future := kind == "future kind" || kind == "future version"
+			var original []byte
+			if err := pool.QueryRow(ctx, `select body from events where session_id = $1 and seq = $2`, bad, seq).Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			restore := func() {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `update events set kind = 'input', body_version = 0, actor = $3, body = $4
+					where session_id = $1 and seq = $2`, bad, seq, testOwner.String(), string(original)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var want string
 			tweak := func(c *Config) {
 				if kind == "panic loading" {
@@ -44,10 +58,7 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 					}
 				}
 			}
-			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-				if kind == "panic modeling" && req.lastUser() == "trigger the bad session" {
-					panic("this value is not a client diagnostic")
-				}
+			r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
 				return say("healthy session finished"), nil
 			}
 			switch kind {
@@ -61,21 +72,28 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			case "future version":
 				_, err = pool.Exec(testwait.Context(t), `update events set body_version = 2 where session_id = $1 and seq = $2`, bad, seq)
 				want = "unsupported version 2"
+			case "malformed input":
+				_, err = pool.Exec(ctx, `update events set body = '"not an input object"'::jsonb where session_id = $1 and seq = $2`, bad, seq)
+				want = "decode event.Input"
 			default:
 				want = "panic in "
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, stopFirst := r.start("first", tweak)
+			d1, stopFirst := r.start("first", tweak)
 			goodA := r.session(sessionlog.SessionSpec{Agent: "coder"})
 			r.send(goodA, "good-a", "run beside the fault")
 			r.await(goodA, "the first healthy turn to end", turnEnded(1))
 			first := testwait.Until(t, "the first driver to record the failure", func() (sessionlog.Head, bool) {
 				h, err := r.log.Head(testwait.Context(t), bad)
-				return h, err == nil && h.FaultCount > 0
+				return h, err == nil && h.Epoch > 0 && d1.Held() == 0
 			})
-			if first.FaultCount != 1 || first.QuarantineReason != "" || first.LeaseOwner != "first" {
+			wantCount := 1
+			if future {
+				wantCount = 0
+			}
+			if first.FaultCount != wantCount || first.QuarantineReason != "" || first.LeaseOwner != "first" {
 				t.Fatalf("first observation: count %d reason %q owner %q", first.FaultCount, first.QuarantineReason, first.LeaseOwner)
 			}
 			stopFirst()
@@ -83,6 +101,18 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			goodB := r.session(sessionlog.SessionSpec{Agent: "coder"})
 			r.send(goodB, "good-b", "run during the retry")
 			r.await(goodB, "the second healthy turn to end", turnEnded(1))
+			if future {
+				h := testwait.Until(t, "the old readers to refuse three leases", func() (sessionlog.Head, bool) {
+					h, err := r.log.Head(ctx, bad)
+					return h, err == nil && h.Epoch >= 3 && d.Held() == 0
+				})
+				if h.FaultCount != 0 || h.QuarantineReason != "" {
+					t.Fatalf("unsupported event layout counted against the session: %+v", h)
+				}
+				restore()
+				r.await(bad, "the readable session to finish without a release", turnEnded(1))
+				return
+			}
 			setAside := testwait.Until(t, "the second driver to set aside the poisoned session", func() (sessionlog.Head, bool) {
 				h, err := r.log.Head(testwait.Context(t), bad)
 				return h, err == nil && h.QuarantineReason != ""
@@ -105,11 +135,9 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			}
 			r.await(parent, "the parent to consume the lifecycle input", turnEnded(1))
 			// The operator corrects the stored layout, then releases it without replacing its input.
-			if kind == "future kind" || kind == "future version" {
-				if _, err := pool.Exec(testwait.Context(t), `update events set kind = 'input', body_version = 0, actor = $3 where session_id = $1 and seq = $2`, bad, seq, testOwner.String()); err != nil {
-					t.Fatal(err)
-				}
-				if err := r.log.ClearQuarantine(testwait.Context(t), bad); err != nil {
+			if kind == "malformed input" {
+				restore()
+				if err := r.log.ClearQuarantine(testwait.Context(t), bad, testOwner, "repaired the input encoding"); err != nil {
 					t.Fatal(err)
 				}
 				r.await(bad, "the released session to finish", turnEnded(1))
@@ -166,4 +194,122 @@ func TestFiveMinutesOfDatabaseReadOutageDoesNotSetAside(t *testing.T) {
 		clk.Advance(30 * time.Second)
 	}
 	d.Wait()
+}
+
+func TestNewBuildRetriesQuarantineWithoutOperator(t *testing.T) {
+	t.Parallel()
+	const lease = 2 * time.Second
+	r := newRig(t, rigOptions{lease: lease})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	ctx := testwait.Context(t)
+	open := func(build string) *sessionlog.PG {
+		t.Helper()
+		l, err := sessionlog.Open(ctx, r.dsn, sessionlog.Config{Lease: lease, DriverRevision: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		return l
+	}
+	old, updated := open("old-build"), open("new-build")
+	var recoverable [5]uuid.UUID
+	for i := range recoverable {
+		recoverable[i] = r.session(sessionlog.SessionSpec{Agent: "coder"})
+		r.send(recoverable[i], "first", "start my turn")
+	}
+	bad := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(bad, "first", "start my turn")
+	panicReadingInput := func(id uuid.UUID, _ core.State, e core.Event) {
+		if _, ok := e.(core.Input); ok {
+			panic("failed while replaying this input")
+		}
+	}
+	r.start("old-driver", func(c *Config) { c.Log, c.Stepped = old, panicReadingInput })
+	testwait.Eventually(t, "initial fault before queued traffic", func() bool {
+		h, err := r.log.Head(ctx, bad)
+		return err == nil && h.FaultCount > 0
+	})
+	r.send(bad, "queued", "more ordinary traffic")
+	testwait.Eventually(t, "all six sessions to exhaust the old build", func() bool {
+		rows, err := old.ListQuarantined(ctx)
+		return err == nil && len(rows) == 6
+	})
+	r.start("new-driver", func(c *Config) {
+		c.Log = updated
+		c.Stepped = func(sid uuid.UUID, state core.State, e core.Event) {
+			if sid == bad {
+				panicReadingInput(sid, state, e)
+			}
+		}
+	})
+	for _, sid := range recoverable {
+		r.await(sid, "the new build to finish the turn without a release", turnEnded(1))
+	}
+	testwait.Eventually(t, "only the poison to exhaust both builds", func() bool {
+		rows, err := updated.ListQuarantined(ctx)
+		return err == nil && len(rows) == 1 && rows[0].Session == bad && rows[0].Since != nil &&
+			slices.Equal(rows[0].Builds, []string{"new-build", "old-build"})
+	})
+	for _, log := range []*sessionlog.PG{old, updated} {
+		if _, err := log.Acquire(ctx, bad, "exhausted"); !errors.Is(err, sessionlog.ErrHeld) {
+			t.Fatalf("an exhausted build acquired the poisoned session: %v", err)
+		}
+	}
+	h := r.head(bad)
+	if h.Epoch != 6 || h.FaultCount != 3 {
+		t.Fatalf("poison ran past either build's budget: epoch=%d count=%d", h.Epoch, h.FaultCount)
+	}
+}
+
+type blockedResume struct {
+	sessionlog.Log
+	started chan struct{}
+}
+
+func (l blockedResume) Load(ctx context.Context, _ uuid.UUID) (sessionlog.Snapshot, error) {
+	close(l.started)
+	<-ctx.Done()
+	return sessionlog.Snapshot{}, ctx.Err()
+}
+
+func TestShutdownReleasesLeaseDuringBlockedResume(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "pending", "work remains")
+	started := make(chan struct{})
+	_, stop := r.start("stopping", func(c *Config) {
+		c.Log = blockedResume{Log: r.log, started: started}
+	})
+	testwait.Receive(t, "the driver to start loading under its lease", started)
+	stop()
+	h := r.head(sid)
+	if h.Epoch != 1 || h.LeaseOwner != "" || h.FaultCount != 0 {
+		t.Fatalf("shutdown kept or charged the lease: epoch %d owner %q count %d", h.Epoch, h.LeaseOwner, h.FaultCount)
+	}
+}
+
+func TestModelWorkerPanicEndsAnAttemptWithoutQuarantine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "fault" {
+			panic("uncommitted provider response")
+		}
+		return say("recovered"), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.start("driver", nil)
+	r.send(sid, "first", "fault")
+	first := decode[event.TurnEnded](t, r.await(sid, "the failed model turn to end", turnEnded(1)))
+	if first.Code != event.CodeProviderError {
+		t.Fatalf("model panic ended with %s, want provider_error", first.Code)
+	}
+	r.send(sid, "second", "ordinary request")
+	second := decode[event.TurnEnded](t, r.await(sid, "the next turn to finish", turnEnded(2)))
+	if h := r.head(sid); second.Code != event.CodeDone || h.FaultCount != 0 || h.QuarantineReason != "" {
+		t.Fatalf("model panic damaged later work: code=%s count=%d reason=%q", second.Code, h.FaultCount, h.QuarantineReason)
+	}
 }

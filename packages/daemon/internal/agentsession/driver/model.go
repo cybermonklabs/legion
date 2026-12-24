@@ -167,10 +167,21 @@ func (s *session) stillCalling(e core.CallModel) bool {
 // nothing. When the step was already called again, its turn ends with its last attempt's code.
 func (s *session) modelFinished(r modelResult) error {
 	s.model = nil
+	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
+	var p *sessionPanic
+	if errors.As(r.err, &p) {
+		s.d.cfg.Logger.Error("driver: recovered a model worker panic", "session", s.id, "error", p, "stack", string(p.stack))
+		if err := s.catchUp(); err != nil {
+			return err
+		}
+		if r.run.cancelled.Load() || !s.stillCalling(e) {
+			return nil
+		}
+		return s.failReply(e, event.CodeProviderError, fmt.Errorf("internal error in the model call (%w)", p))
+	}
 	if r.err != nil {
 		return r.err
 	}
-	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
 	if r.pending.Kind != "" {
 		if err := s.commitReplyPlan(e, r.pending); err != nil {
 			return err

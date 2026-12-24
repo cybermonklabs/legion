@@ -36,6 +36,8 @@ const (
 	retryLast  = 5 * time.Second
 )
 
+var errFollowerPanic = errors.New("a panic stopped the tool output reader")
+
 // follow makes sure one goroutine of this executor follows the call: it appends the call's
 // output in chunks as it grows and, once the call has ended, its result. exited, when not nil,
 // closes when this executor's own toolwrap child of the call has been reaped.
@@ -52,13 +54,6 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 		e.cfg.Activity(1)
 	}
 	go func() {
-		// A call watcher is not the executor's supervision loop. Its record
-		// remains available for reconciliation by the next holder.
-		defer func() {
-			if recover() != nil {
-				e.cfg.Logf("executor: stopped following %s/%s after panic:\n%s", sid, call, debug.Stack())
-			}
-		}()
 		defer e.wg.Done()
 		if e.cfg.Activity != nil {
 			defer e.cfg.Activity(-1)
@@ -68,10 +63,39 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 			delete(e.watching, key)
 			e.mu.Unlock()
 		}()
-		if err := e.followCall(sid, call, exited); err != nil && e.ctx.Err() == nil {
-			e.cfg.Logf("executor: stopped following %s/%s: %v", sid, call, err)
+		var unreadable error
+		for attempt := range 4 {
+			err, panicked := e.tryFollow(sid, call, exited, unreadable)
+			if panicked && attempt == 3 {
+				_ = e.lose(fmt.Sprintf("follower %s/%s panicked again while recording the result without output", sid, call))
+				return
+			}
+			if !panicked {
+				if err != nil && e.ctx.Err() == nil {
+					e.cfg.Logf("executor: stopped following %s/%s: %v", sid, call, err)
+				}
+				return
+			}
+			if attempt == 2 {
+				unreadable = err // Finish from the durable exit even if reading output panics.
+			}
+			select {
+			case <-e.ctx.Done():
+				return
+			case <-time.After(retryFirst << attempt):
+			}
 		}
 	}()
+}
+
+func (e *Executor) tryFollow(sid uuid.UUID, call string, exited <-chan struct{}, unreadable error) (err error, panicked bool) {
+	defer func() {
+		if recover() != nil {
+			e.cfg.Logf("executor: retry following %s/%s after panic:\n%s", sid, call, debug.Stack())
+			err, panicked = errFollowerPanic, true
+		}
+	}()
+	return e.followCall(sid, call, exited, unreadable), false
 }
 
 // followCall follows the call until its result is in the log, the executor closes, or the log
@@ -80,8 +104,8 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 // lasted FollowGiveUp the follower gives up: on the record, the executor is lost, as for a missing
 // record, so its restart registers a new incarnation and the driver reconciles the call; on the
 // output, it reads no more of it, and the call's result says so.
-func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}) error {
-	out := &output{e: e, sid: sid, call: call}
+func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}, unreadable error) error {
+	out := &output{e: e, sid: sid, call: call, unreadable: unreadable}
 	defer out.close()
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
@@ -395,6 +419,9 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		return err
 	}
 	status, note := ending(rec)
+	if errors.Is(o.unreadable, errFollowerPanic) {
+		status = event.StatusError
+	}
 	result := event.ToolResult{
 		CallID:   o.call,
 		Status:   status,

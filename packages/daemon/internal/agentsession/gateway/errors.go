@@ -72,6 +72,8 @@ func logError(sid uuid.UUID, err error) error {
 		return quarantinedError(sid, quarantined.Reason)
 	}
 	switch {
+	case errors.Is(err, event.ErrUnsupportedLayout):
+		return actorRefusal(sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
 	case errors.Is(err, sessionlog.ErrNoSession):
 		return refusal(codeResourceNotFound, "Resource not found", legionacp.ErrorData{Code: legionacp.ErrSessionNotFound, SessionID: sid.String()})
 	case errors.Is(err, sessionlog.ErrEnded):

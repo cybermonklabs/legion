@@ -42,6 +42,8 @@ type stream struct {
 	kick         chan struct{}
 	stateChanged chan struct{}
 	failed       chan struct{}
+	failure      error // read only after failed closes
+	unreadableAt int64 // owned by the pump
 	// lived signals the pump that queued holds live events.
 	lived chan struct{}
 	// held holds live events of steps after the reply the pump is sending (drainLive); only the
@@ -142,7 +144,13 @@ func (s *stream) pump() {
 		case <-s.stateChanged:
 			s.refreshQuarantine(ctx)
 		case <-s.kick:
-			if err := s.drain(ctx); err != nil && ctx.Err() == nil {
+			if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
+				if errors.Is(err, event.ErrUnsupportedLayout) {
+					s.failure = actorRefusal(s.sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
+					s.notify(ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+err.Error()+"]\n"), updateMeta{})
+					close(s.failed)
+					return
+				}
 				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
 			}
 			s.mu.Lock()
@@ -165,10 +173,11 @@ func (s *stream) refreshQuarantine(ctx context.Context) {
 		}
 		return
 	}
+	s.unreadableAt = head.UnreadableAt
 	if reason != "" {
 		// A turn could have ended before quarantine but its commit notice and
 		// the state notice can be coalesced. Give committed ends priority.
-		if err := s.drain(ctx); err != nil && ctx.Err() == nil {
+		if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
 			s.c.g.opts.Logger.Warn("gateway: read events before quarantine", "session", s.sid, "error", err)
 		}
 	}
@@ -182,7 +191,11 @@ func (s *stream) refreshQuarantine(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	if changed && reason != "" {
-		s.notify(ctx, acp.UpdateAgentMessageText("\n[Session set aside: "+reason+"]\n"), updateMeta{})
+		text := "\n[Session set aside: " + reason + "]\n"
+		if s.unreadableAt > 0 {
+			text += fmt.Sprintf("[Transcript stopped before event %d.]\n", s.unreadableAt)
+		}
+		s.notify(ctx, acp.UpdateAgentMessageText(text), updateMeta{})
 	} else if changed {
 		s.notify(ctx, acp.UpdateAgentMessageText("\n[Session released.]\n"), updateMeta{})
 	}
@@ -217,13 +230,20 @@ func (s *stream) detach(ended bool) {
 }
 
 // drain sends every committed event from next to the log's head.
-func (s *stream) drain(ctx context.Context) error {
+func (s *stream) drain(ctx context.Context, before int64) error {
 	defer s.flushHeld(ctx)
 	s.mu.Lock()
 	next := s.next
 	s.mu.Unlock()
 	for {
-		evs, err := s.c.g.log.Range(ctx, s.sid, next, next+pageSize-1)
+		if before > 0 && next >= before {
+			return nil
+		}
+		last := next + pageSize - 1
+		if before > 0 {
+			last = min(last, before-1)
+		}
+		evs, err := s.c.g.log.Range(ctx, s.sid, next, last)
 		if err != nil {
 			return fmt.Errorf("read from seq %d: %w", next, err)
 		}
@@ -477,6 +497,9 @@ func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 		}
 		return w.end, nil
 	case <-s.failed:
+		if s.failure != nil {
+			return turnEnd{}, s.failure
+		}
 		return turnEnd{}, internal(errors.New("the gateway stopped streaming this session; reconnect to retry"))
 	case <-ctx.Done():
 		return turnEnd{}, ctx.Err()

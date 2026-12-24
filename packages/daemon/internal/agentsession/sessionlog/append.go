@@ -249,6 +249,9 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
 		}
 	}
+	if opts.ObservedQuarantine != nil {
+		*opts.ObservedQuarantine = h.quarantineReason
+	}
 	if !h.changed {
 		return seqs, dups, nil
 	}
@@ -543,7 +546,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if opts.IfIdle && busy {
 		return 0, false, ErrBusy
 	}
-	if opts.IfBusy && !busy {
+	if opts.IfBusy && !busy && h.quarantineReason == "" {
 		return 0, false, ErrIdle
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {

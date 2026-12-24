@@ -106,7 +106,7 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	}
 	for epoch := int64(1); epoch <= 3; epoch++ {
 		r.log.lease(t, r.sid, epoch)
-		if err := r.log.RecordSessionFault(ctx, r.sid, epoch, h.HeadSeq, "test set-aside"); err != nil {
+		if err := r.log.RecordSessionFault(ctx, r.sid, epoch, h.HeadSeq, h.HeadSeq, false, "test set-aside"); err != nil {
 			t.Fatal(err)
 		}
 	}
