@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,17 +17,19 @@ import (
 
 const giveWayMessage = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
 
-const giveWayColumn = `,
-		coalesce((
-			select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
-			from (
-				select a.pid, coalesce(
+const giveWayIndexName = `coalesce(
 					(select p.index_relid::regclass::text from pg_stat_progress_create_index p
 						where p.pid = a.pid and p.datid = a.datid and p.index_relid <> 0),
 					(select string_agg(l.relation::regclass::text, ', ' order by l.relation)
 						from pg_locks l join pg_class c on c.oid = l.relation
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
-							and c.relkind = 'i')) as index_name
+							and c.relkind = 'i'))`
+
+const giveWayColumn = `,
+		coalesce((
+			select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
+			from (
+				select a.pid, ` + giveWayIndexName + ` as index_name
 				from pg_stat_activity a
 				where w.locktype = 'relation'
 					and a.datid = (select oid from pg_database where datname = current_database())
@@ -35,6 +38,20 @@ const giveWayColumn = `,
 				offset 0
 			) g
 		), '[]')`
+
+const giveWayOnQuery = `select coalesce((
+		select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
+		from (
+			select a.pid, ` + giveWayIndexName + ` as index_name
+			from pg_stat_activity a
+			where a.datid = (select oid from pg_database where datname = current_database())
+				and a.application_name = $2::text
+				and a.pid <> pg_backend_pid()
+				and exists (select 1 from pg_locks h
+					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))
+			offset 0
+		) g
+	), '[]')`
 
 const (
 	giveWayLockWaitQuery   = lockWaitColumns + giveWayColumn + lockWaitRows
@@ -65,6 +82,28 @@ func (g *giveWay) log(wait LockWait, signalled []gaveWay) {
 		g.logged[s.PID] = true
 		slog.Warn(giveWayMessage, "migration", g.migration, "index", s.Index, "table", wait.Object, "pid", s.PID, "mode", wait.Mode)
 	}
+}
+
+// GiveWayOn gives way, under GiveWayTo, to the sessions of that application that hold or wait for a
+// lock on table in the current database: it cancels each through q and logs it once at WARN as the
+// lock watch logs a session it cancels, with mode the lock the migration asked for. A migration
+// takes a lock with NOWAIT outside the statements the lock watch reads, so where that lock finds
+// table taken (SQLSTATE 55P03), the caller gives way here and tries the migration again within
+// its budget. With no GiveWayTo it cancels nobody.
+func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table, mode string) error {
+	if l.GiveWayTo == "" {
+		return nil
+	}
+	var raw []byte
+	if err := q.QueryRow(ctx, giveWayOnQuery, table, l.GiveWayTo).Scan(&raw); err != nil {
+		return fmt.Errorf("cancel the sessions of %s that hold a lock on %s: %w", l.GiveWayTo, table, err)
+	}
+	var signalled []gaveWay
+	if err := json.Unmarshal(raw, &signalled); err != nil {
+		return fmt.Errorf("read the sessions of %s cancelled on %s: %w", l.GiveWayTo, table, err)
+	}
+	(&giveWay{migration: migration, application: l.GiveWayTo, logged: map[uint32]bool{}}).log(LockWait{Mode: mode, Object: table}, signalled)
+	return nil
 }
 
 const deadlockDetected = "40P01"

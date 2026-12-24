@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -331,53 +332,6 @@ func Migrations() fs.FS {
 	return migrationFiles
 }
 
-var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		return nil, err
-	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
-		return nil, err
-	}
-	return set, nil
-})
-
-func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
-	if s.migrations != nil {
-		return s.migrations, nil
-	}
-	return embeddedMigrations()
-}
-
-func extendedMigrations(extra fs.FS) ([]pgmigrate.Migration, error) {
-	embedded, err := embeddedMigrations()
-	if err != nil {
-		return nil, err
-	}
-	added, err := pgmigrate.LoadBuilt(extra, ".")
-	if err != nil {
-		return nil, err
-	}
-	names := make(map[int]string, len(embedded))
-	for _, migration := range embedded {
-		names[migration.Version] = migration.Name
-	}
-	var problems []error
-	for _, migration := range added {
-		if name, ok := names[migration.Version]; ok {
-			problems = append(problems, fmt.Errorf(
-				"the extra migration %s carries version %d, as the embedded migration %s does: a runner records a migration by its version, so it would apply one of the two and pass over the other as already applied; give it a version no embedded migration carries",
-				migration.Name, migration.Version, name))
-		}
-	}
-	if len(problems) > 0 {
-		return nil, errors.Join(problems...)
-	}
-	set := slices.Concat(embedded, added)
-	slices.SortStableFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
-	return set, nil
-}
-
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
 	load := s.migrationSet
 	if fsys != nil {
@@ -668,6 +622,9 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 					return fmt.Errorf("clear the session's statement and transaction timeouts: %w", err)
 				}
 				_, err := conn.Exec(ctx, "vacuum (index_cleanup on) "+name, pgx.QueryExecModeSimpleProtocol)
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					return errors.Join(err, locking.GiveWayOn(ctx, conn, "baseline "+baseline.Name, name, "ShareUpdateExclusiveLock"))
+				}
 				return err
 			})
 		})
@@ -858,6 +815,20 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 }
 
+func lockGivingWay(ctx context.Context, tx pgx.Tx, locking pgmigrate.Locking, migration, table string) error {
+	if _, err := tx.Exec(ctx, "savepoint nowait_lock"); err != nil {
+		return fmt.Errorf("set the savepoint before the lock of %s: %w", table, err)
+	}
+	_, err := tx.Exec(ctx, "lock table "+pgx.Identifier{table}.Sanitize()+" in access exclusive mode nowait")
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return err
+	}
+	if _, rollbackErr := tx.Exec(ctx, "rollback to savepoint nowait_lock"); rollbackErr != nil {
+		return errors.Join(err, rollbackErr)
+	}
+	return errors.Join(err, locking.GiveWayOn(ctx, tx, migration, table, "AccessExclusiveLock"))
+}
+
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
@@ -890,7 +861,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return fmt.Errorf("take the migration's transaction id and resolved search_path: %w", err)
 		}
 		if migration.Name == documentBlockPositionMigration {
-			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+			if err := lockGivingWay(ctx, tx, locking, migration.Name, "document_blocks"); err != nil {
 				return executeError{err}
 			}
 		}

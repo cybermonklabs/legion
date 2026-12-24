@@ -657,6 +657,68 @@ func TestAJobsBuildGivesWayToTheStepThatAltersItsTable(t *testing.T) {
 	}
 }
 
+// A migration's lock taken with NOWAIT outside the statements the lock watch reads gives way to
+// the background job too: S builds an index of document_blocks behind H's snapshot, holding SHARE
+// UPDATE EXCLUSIVE on it, while the pending document block position migration, which locks
+// document_blocks with NOWAIT before its statements (lockGivingWay), adds a column to it. Where S
+// carries the job's application_name, the run cancels S at the refused lock
+// (pgmigrate.Locking.GiveWayOn) and applies the migration on its next attempt, within 5 s, and S's
+// build fails with 57014. The control is the same build in a session of another application_name,
+// which the run does not cancel: each attempt's lock is refused until the test's bound ends the
+// run, and S still builds.
+func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
+	// Not parallel: it holds Migrate to 5 s of wall time.
+	for _, row := range []struct {
+		name, application string
+		givesWay          bool
+	}{
+		{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
+		{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, _ := openStepTestStore(t)
+			tables := fstest.MapFS{"migrations/0001_document_blocks.up.sql": {Data: []byte("create table document_blocks (id integer)")}}
+			if err := store.migrate(ctx, tables); err != nil {
+				t.Fatalf("migrate through 0001: %v", err)
+			}
+			holdSnapshot(t, store)
+			builder := connectAs(t, store, row.application)
+			built := startStatement(t, builder, store, "create index concurrently document_blocks_job on document_blocks (id)")
+			waitForInvalidIndex(t, store, "document_blocks_job")
+			set := fstest.MapFS{
+				"migrations/0001_document_blocks.up.sql":       tables["migrations/0001_document_blocks.up.sql"],
+				"migrations/" + documentBlockPositionMigration: {Data: []byte("alter table document_blocks add column p int")},
+			}
+			bounded, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			started := time.Now()
+			err := store.migrate(bounded, set)
+			took := time.Since(started)
+			if !row.givesWay {
+				if err == nil {
+					t.Fatalf("migrate of the position migration beside a build of %s = nil after %v, want the bound to end it", row.application, took)
+				}
+				select {
+				case buildErr := <-built:
+					t.Errorf("the build of %s ended with %v during the run, want it still building", row.application, buildErr)
+				default:
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("migrate of the position migration beside S = %v after %v, want nil", err, took)
+			}
+			if took >= 5*time.Second {
+				t.Errorf("migrate of the position migration beside S returned after %v, want within 5s", took)
+			}
+			if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+				t.Errorf("S's build returned %v, want SQLSTATE 57014: the run gives way to it at its refused lock", err)
+			}
+		})
+	}
+}
+
 // The run holds MigrationRunLockKey in shared mode, from before its guard reads to its last
 // migration, on a connection outside every pool that idles while the migrations run: read on the
 // last migration's own connection once its marked build has run, the key is held, granted, in
