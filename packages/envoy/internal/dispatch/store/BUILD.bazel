@@ -220,9 +220,18 @@ exports_files(
 filegroup(
     name = "post_mirror_model_code",
     srcs = glob([
-        "migrations/202612230911*.up.sql",
-        "migrations/202612230912*.up.sql",
+        "migrations/2026122417002*.up.sql",
+        "migrations/2026122417003*.up.sql",
+        "migrations/2026122417004*.up.sql",
     ]) + [
+        "migrations/20261224170050_refs_forms_owed_mirror.up.sql",
+        "migrations/20261224170051_refs_grammar_owed_mirror.up.sql",
+        "migrations/20261224170052_refs_result_forms_owed_mirror.up.sql",
+        "migrations/20261224170053_refs_store_forms_owed_mirror.up.sql",
+        "migrations/20261224170054_embeddings_mirror.up.sql",
+        "migrations/20261224170055_embedding_window_states_mirror.up.sql",
+        "migrations/20261224170056_mirror_carry_arm.up.sql",
+        "migrations/20261224170057_comments_moved_delete_key.up.sql",
         "migrations/20261224170102_moved_posts_copy.up.sql",
         "moved_posts_copy.go",
         "moved_posts_copy_rootless.go",
