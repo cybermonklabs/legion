@@ -45,6 +45,17 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	return st
 }
 
+func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql")
+	}))
+}
+
 func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, generation uint64, subject string, episode int64) {
 	t.Helper()
 	var projected, opened []int64
