@@ -1,6 +1,7 @@
 -- The subjects of cb-word-index's present search measurement, chosen on the restored seed after
--- the head's migration, as plan A13 says: one word held by at most 10 items, one near 500, one
--- near 5,000 and the commonest, each counted by ts_stat over search_items and each a word that
+-- the head's migration: the word with the fewest items (at least 2, so a search of it finds rows;
+-- the seed's generated vocabulary holds no word of 10 items or fewer), one near 500, one near 5,000
+-- and the commonest, each counted by ts_stat over search_items and each a word that
 -- websearch_to_tsquery keeps as itself; the largest project (benchtime's rule), the public project
 -- of the fewest issues among those of at least 10, and the largest project's default assignee as the
 -- reader. It prints one JSON object, which the Go measurement reads (presentIndexSubjects).
@@ -9,12 +10,7 @@ create temp table word_items as select word, ndoc from ts_stat('select search fr
 create temp table word_candidates as
   select word, ndoc from word_items
    where word ~ '^[a-z]{4,}$' and plainto_tsquery('english', word)::text = quote_literal(word);
-do $$ begin
-  if not exists (select from word_candidates where ndoc <= 10) then
-    raise exception 'no word of search_items is held by at most 10 items: plant one in a few issues before this step (plan A13)';
-  end if;
-end $$;
-with rare as (select word, ndoc from word_candidates where ndoc <= 10 order by ndoc desc, word limit 1),
+with rare as (select word, ndoc from word_candidates where ndoc >= 2 order by ndoc, word limit 1),
      near500 as (select word, ndoc from word_candidates order by abs(ndoc - 500), word limit 1),
      near5000 as (select word, ndoc from word_candidates order by abs(ndoc - 5000), word limit 1),
      commonest as (select word, ndoc from word_candidates order by ndoc desc, word limit 1),

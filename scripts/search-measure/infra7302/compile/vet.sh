@@ -40,7 +40,8 @@ define cb-hidden-rows/plans internal/dispatch/api "" \
 define cb-word-index internal/dispatch/api measure \
 	cb-word-index/api__search_present_index_measure_test.go
 define cb-create-steps internal/dispatch/api measure \
-	cb-create-steps/api__related_terms_timing_test.go cb-create-steps/api__search_word_counts_measure_test.go
+	cb-create-steps/api__related_terms_timing_test.go cb-create-steps/api__search_word_counts_measure_test.go \
+	cb-create-steps/api__search_write_stamps_measure_test.go
 define cb-graph-build internal/dispatch/store measure \
 	cb-graph-build/store__graph_build_measure_test.go
 define two-build cmd/dispatch twobuild \
