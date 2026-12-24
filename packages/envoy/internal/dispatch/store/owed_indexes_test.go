@@ -923,21 +923,28 @@ func TestTheJobDropsALeftoverUnderTheDropsBoundBeforeItBuilds(t *testing.T) {
 }
 
 // A job's build runs on past its context: H holds a snapshot, so t_k's build waits in its last
-// phase, and ctx ends once pg_stat_progress_create_index lists it. The call answers ctx's error, the
-// same backend still builds t_k, which OwedIndexes reads as building, a second call answers
-// ErrOwedIndexBuildHeld, and once H commits t_k turns valid under the oid it was built as. The
-// control is a build under ExecNonTransactional, which ctx's end cancels.
+// phase, and ctx ends once pg_stat_progress_create_index lists it there waiting for H, with t_k in
+// the catalog. The call answers ctx's error, the same backend still builds t_k, which OwedIndexes
+// reads as building, a second call answers ErrOwedIndexBuildHeld, and once H commits t_k turns
+// valid under the oid it was built as. The control is a build under ExecNonTransactional, which
+// ctx's end cancels.
 func TestAJobsBuildRunsOnPastItsContext(t *testing.T) {
 	t.Parallel()
 	store, _ := owedStore(t, map[string]string{
 		"0001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
 		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
 	})
-	end, _ := holdSnapshot(t, store)
+	end, holder := holdSnapshot(t, store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := startBuildOwedIndexes(ctx, store, nil, nil)
-	pid := waitForBuild(t, store, "t", "")
+	pid := testwait.Until(t, "t_k's build to wait in its last phase for H's snapshot", func() (int32, bool) {
+		var pid int32
+		err := store.Pool.QueryRow(context.Background(), `select p.pid from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+			where p.relid = to_regclass('t') and c.relname = 't_k' and p.phase = 'waiting for old snapshots' and p.current_locker_pid = $1
+			  and p.datid = (select oid from pg_database where datname = current_database())`, holder).Scan(&pid)
+		return pid, err == nil
+	})
 	cancel()
 	got := testwait.Receive(t, "BuildOwedIndexes to answer once its context ended", answered)
 	if !errors.Is(got.err, context.Canceled) || len(got.built) != 0 {
