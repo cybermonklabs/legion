@@ -292,7 +292,7 @@ type fakeStore struct {
 	homes           map[string]string
 	unretired       map[claim.Token]bool
 	claims          []supervise.Claim
-	claimsErr       error
+	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -443,20 +443,26 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	return s.unretired[token], nil
 }
 
-func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
+func (s *fakeStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
-	if s.claimsErr != nil {
-		return nil, s.claimsErr
+	if s.claimsRead != nil {
+		if err := s.claimsRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return issueClaimsOf(s.claims, project, issue), nil
 }
 
 func (s *fakeStore) failIssueClaims(err error) {
+	s.onIssueClaims(func(context.Context) error { return err })
+}
+
+func (s *fakeStore) onIssueClaims(read func(context.Context) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.claimsErr = err
+	s.claimsRead = read
 }
 
 func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
