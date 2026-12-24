@@ -1,0 +1,16 @@
+Control replacement-ends-hold-at-held-source: a replacing registration's context takes copies from the held source, not the registration's cut.
+It must fail TestAReplacingRegistrationEndsTheHoldFromItsCut:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAReplacingRegistrationEndsTheHoldFromItsCut$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -542,7 +542,8 @@
+ 			return nil
+ 		}
+ 		key := protocol.ContextKey{Session: sid, Context: cls.Context}
+-		if at, ok := h.replaced[cls.Context]; ok && src.Seq < at {
++		// Control replacement-ends-hold-at-held-source: the replaced context copies from its held source.
++		if at, ok := h.replaced[cls.Context]; ok && src.Seq < at && cls.Context == "" {
+ 			d.core.ForgetContext(key)
+ 			d.next = src.Seq + 1
+ 			return nil

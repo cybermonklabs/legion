@@ -427,13 +427,15 @@ func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listene
 	st := protocol.ContextState{
 		Status:   value.Status,
 		Change:   value.Change,
-		Cut:      value.Cut,
 		Revision: value.Revision,
 		Epoch:    value.Epoch,
 		Parts:    value.Parts,
 		Accepted: slices.Clone(value.Accepted),
 		Follows:  slices.Clone(value.Follows),
 		Absence:  time.Duration(value.AbsenceMs) * time.Millisecond,
+	}
+	if value.Cut != nil {
+		st.Cut = *value.Cut
 	}
 	if value.RetiredSeq != nil {
 		st.RetiredSeq = *value.RetiredSeq
@@ -470,7 +472,6 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 	value := listenerwire.FanoutContextState{
 		Status:     st.Status,
 		Change:     st.Change,
-		Cut:        st.Cut,
 		Revision:   st.Revision,
 		Epoch:      st.Epoch,
 		Parts:      st.Parts,
@@ -478,6 +479,10 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		Follows:    slices.Clone(st.Follows),
 		PresenceAt: presenceAt,
 		AbsenceMs:  uint64(st.Absence / time.Millisecond),
+	}
+	if st.Cut != 0 {
+		cut := st.Cut
+		value.Cut = &cut
 	}
 	if st.RetiredSeq != 0 {
 		seq := st.RetiredSeq
@@ -490,6 +495,40 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		value.Follows = []string{}
 	}
 	return value, true
+}
+
+// UnresolvedValue is the held value of a context whose head src the owner could not resolve and
+// has not put in force: the status, change, revision, epoch, parts and topics src's head holds,
+// and no cut, which only its resolution gives. It is false where src holds no head: no record, or
+// a creation record. A header the adapter cannot read is an error, as Record's is.
+func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) (listenerwire.FanoutContextState, bool, error) {
+	at, ok, err := h.sourced(ctx, src.Header)
+	if err != nil || !ok {
+		return listenerwire.FanoutContextState{}, false, err
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
+		return listenerwire.FanoutContextState{}, false, nil
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
+	if err != nil {
+		return listenerwire.FanoutContextState{}, false, nil
+	}
+	value := listenerwire.FanoutContextState{
+		Status:   listenerwire.FanoutContextStatus(head.Status),
+		Change:   head.Change.ID,
+		Revision: at.Revision,
+		Epoch:    at.Epoch,
+		Parts:    head.Parts,
+		Accepted: slices.Sorted(slices.Values(head.Registration.Accepted)),
+		Follows:  slices.Sorted(slices.Values(head.Follows)),
+	}
+	if value.Accepted == nil {
+		value.Accepted = []string{}
+	}
+	if value.Follows == nil {
+		value.Follows = []string{}
+	}
+	return value, true, nil
 }
 
 // headKeyPrefix begins the subject of every head key of envoy_context_records, h.<sid>.<ctx>, and

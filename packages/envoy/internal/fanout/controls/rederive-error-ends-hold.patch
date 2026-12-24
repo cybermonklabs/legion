@@ -1,0 +1,16 @@
+Control rederive-error-ends-hold: an activation reads a resolution whose read failed as resolved.
+It must fail TestHoldCausesAreReDerivedAtActivation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldCausesAreReDerivedAtActivation$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -705,7 +705,8 @@
+ 	delete(h.replaced, cid)
+ 	if hook := p.cfg.HoldHooks.BeforeRederive; hook != nil {
+ 		if err := hook(ctx, p.partition, sid, cid); err != nil {
+-			return fmt.Errorf("scan: %w: resolve %s/%s's held head again: %w", store.ErrUndecided, sid, cid, err)
++			// Control rederive-error-ends-hold: a resolution whose read failed is read as resolved.
++			return nil
+ 		}
+ 	}
+ 	subject, err := native.ContextSubject(sid, cid)

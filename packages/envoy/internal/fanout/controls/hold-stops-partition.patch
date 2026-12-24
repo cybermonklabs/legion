@@ -1,0 +1,29 @@
+Control hold-stops-partition: a head the owner cannot resolve holds the whole partition, as the stop the session hold replaced did, so no other session is copied past it.
+It must fail each of these tests:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAnUnavailableContextHoldsOnlyItsSession$' ./internal/fanout/service/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1491,7 +1491,10 @@
+ 				return stop
+ 			}
+ 			if ours {
+-				return p.holdHead(ctx, src, cls, err)
++				// Control hold-stops-partition: a head the owner cannot resolve holds the partition, as
++				// the stop the session hold replaced did.
++				p.held = &heldSource{src: src, head: true}
++				return nil
+ 			}
+ 		case rec != nil:
+ 			if p.confirms(cls, known, *rec, src.Seq) {
+@@ -1500,7 +1503,8 @@
+ 					if stop := p.stopped(ctx); stop != nil {
+ 						return stop
+ 					}
+-					return p.holdHead(ctx, src, cls, err)
++					p.held = &heldSource{src: src, head: true}
++					return nil
+ 				}
+ 				rec = confirmed
+ 			}

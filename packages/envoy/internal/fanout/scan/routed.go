@@ -156,6 +156,9 @@ func (p *Partition) Turn(ctx context.Context) error {
 	if err := p.passIfDue(ctx); err != nil {
 		return err
 	}
+	if err := p.holdTurn(ctx); err != nil {
+		return err
+	}
 	if p.held != nil {
 		if err := p.resolve(ctx); err != nil {
 			return err
@@ -210,8 +213,9 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
 // one while the head key still holds that revision. A request the owner could not store, a full
 // stream's refusal among the causes, is requested again at the next check while the core still
-// holds that context registered at that revision. The core's state holds from then on each
-// presence the reader took, which the next checkpoint names (Partition.presenceAt).
+// holds that context registered at that revision; so is a request of a session whose view is
+// pending (SetPending), at each check until one after EndPending. The core's state holds from then
+// on each presence the reader took, which the next checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted
@@ -226,6 +230,10 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	for _, w := range requests {
 		st, ok := p.core.Context(protocol.ContextKey{Session: w.Session, Context: w.Context})
 		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
+			continue
+		}
+		if _, pending := p.pending[w.Session]; pending {
+			p.retirements = append(p.retirements, w)
 			continue
 		}
 		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {

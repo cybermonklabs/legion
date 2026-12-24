@@ -1,0 +1,15 @@
+Control rederive-per-session: an activation resolves one context of each held session, so two unavailable contexts come back as one hold.
+It must fail TestHoldCausesAreReDerivedAtActivation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldCausesAreReDerivedAtActivation$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -694,6 +694,8 @@
+ 			if err := p.rederiveContext(ctx, sid, cid, h, through); err != nil {
+ 				return err
+ 			}
++			// Control rederive-per-session: one resolution for each session.
++			break
+ 		}
+ 	}
+ 	return nil

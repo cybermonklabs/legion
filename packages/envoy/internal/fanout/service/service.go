@@ -4,7 +4,10 @@
 // never creates, then runs the scan arm (internal/fanout/scan), which contends for each partition of
 // the partition count that no live owner holds and runs each it acquires. Health reports where the
 // replica is, Handler serves that report on /healthz and /readyz with the service's metrics on
-// /metrics, and Drain ends it.
+// /metrics, and Drain ends it. Each of its hooks (RegisterStandingMark, RegisterMoveBack and
+// RegisterRetireEnd) is registered once per replica, before the arm runs, so no partition runs on a
+// built-in answer the registration replaces: a second registration, or one after that, fails the
+// service's start or stops it, and never replaces a hook a partition runs with.
 package service
 
 import (
@@ -21,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -58,6 +62,12 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
+	// Clock, which only a test sets, is the clock every owner's intervals run on; nil is the wall
+	// clock.
+	Clock clock.Clock
+	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
+	// (scan.HoldHooks).
+	HoldHooks scan.HoldHooks
 }
 
 // check refuses options the service cannot run with, naming what is wrong: settings outside their
@@ -106,8 +116,8 @@ var omit func(subject string, seq uint64) bool
 // bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
 // and each project's visibility from Dispatch's membership answer, as the projected token each
 // token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; and the omitted-source fault's hook, omit.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) scan.Config {
+// unreadable; the omitted-source fault's hook, omit; and the replica's retire-end hook, retireEnd.
+func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, retireEnd func(context.Context, string) (bool, error)) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -132,10 +142,13 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		LivenessEvery:     o.LivenessEvery,
 		FenceRefreshEvery: o.FenceRefreshEvery,
 		ContendEvery:      o.ContendEvery,
+		Clock:             o.Clock,
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
 		Omit:              omit,
+		HoldHooks:         o.HoldHooks,
+		RetireEnd:         retireEnd,
 	}
 }
 
@@ -166,7 +179,9 @@ type Service struct {
 	health   listenerwire.Health
 	draining bool
 	// err is why the arm stopped on its own, nil while it runs or once it ended at the drain.
-	err error
+	err     error
+	hooks   hooks
+	failRun context.CancelCauseFunc
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -174,7 +189,9 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start.
+// (store.RegisterUnreadableSeries) from its start. Its hooks (RegisterStandingMark,
+// RegisterMoveBack, RegisterRetireEnd) register between Run's return and the arm's run: a
+// registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
@@ -187,16 +204,17 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
-	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable))
-	if err != nil {
-		return nil, err
-	}
 	s := &Service{
-		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger, arm: arm,
+		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger,
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
-	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	if s.arm, err = scan.New(conn, opts.armConfig(js, logger, unreadable, s.hooks.retire)); err != nil {
+		return nil, err
+	}
+	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	ctx, failRun := context.WithCancelCause(stopped)
+	s.failRun = failRun
 	go func() {
 		defer close(s.done)
 		defer cancel()
@@ -207,13 +225,17 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 
 // run reads the stores, then runs the arm until ctx ends, reporting each step in health.
 func (s *Service) run(ctx context.Context) {
-	if err := s.awaitStores(ctx); err != nil {
-		return
+	err := s.awaitStores(ctx)
+	if err == nil {
+		if err = s.hooks.freeze(); err == nil {
+			s.report(listenerwire.HealthHealthy, "")
+			s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+			err = s.arm.Run(ctx)
+		}
 	}
-	s.report(listenerwire.HealthHealthy, "")
-	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-	err := s.arm.Run(ctx)
-	if ctx.Err() != nil {
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		err = cause
+	} else if ctx.Err() != nil {
 		return
 	}
 	if err == nil {

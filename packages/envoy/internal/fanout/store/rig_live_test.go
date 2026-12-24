@@ -553,7 +553,7 @@ func stateValue(t *testing.T, cut uint64) []byte {
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutContextState{
 		Status:   listenerwire.FanoutContextStatusRegistered,
 		Change:   fmt.Sprintf("%032x", cut),
-		Cut:      cut,
+		Cut:      &cut,
 		Revision: 1,
 		Epoch:    1,
 		Parts:    1,

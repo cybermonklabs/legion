@@ -1,0 +1,17 @@
+Control pending-blocks-retire-requests: the pending view also holds back the retire step's retirement requests.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -261,6 +261,10 @@
+ 			continue
+ 		}
+ 		registered = true
++		if _, pending := p.pending[sid]; pending {
++			// Control pending-blocks-retire-requests: the pending view holds back retire's requests.
++			continue
++		}
+ 		if _, err := p.owner.RequestRetirement(ctx, sid, key.Context, st.Revision); err != nil {
+ 			if stop := p.stopped(ctx); stop != nil {
+ 				return false, stop

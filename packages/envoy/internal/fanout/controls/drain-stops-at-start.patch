@@ -1,0 +1,29 @@
+Control drain-stops-at-start: the drain stops at the live position it had when it started, so the session's later sources are lost or copied outside the drain's order.
+It must fail TestADrainCatchesUpBeforeItsSessionLeavesTheHold:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestADrainCatchesUpBeforeItsSessionLeavesTheHold$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -417,13 +417,15 @@
+ 			return err
+ 		}
+ 		d = &sessionDrain{core: core, next: start.Seq}
++		drainLimits[d] = p.liveThrough()
+ 		p.readHeld(d, start.Seq)
+ 		h.drain = d
+ 	}
+ 	if err := p.storeDrain(ctx, h); err != nil {
+ 		return err
+ 	}
+-	through := p.liveThrough()
++	// Control drain-stops-at-start: the drain stops at the live position it had when it started.
++	through := min(p.liveThrough(), drainLimits[d])
+ 	for len(h.causes) == 0 && len(d.queue) < p.batch() && d.next <= through {
+ 		if d.held != nil {
+ 			done, err := p.drainResolve(ctx, d)
+@@ -743,3 +745,5 @@
+ 	}
+ 	return nil
+ }
++
++var drainLimits = map[*sessionDrain]uint64{}

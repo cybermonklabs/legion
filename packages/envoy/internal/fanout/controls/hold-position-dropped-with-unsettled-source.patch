@@ -1,0 +1,16 @@
+Control hold-position-dropped-with-unsettled-source: the drain catches up and drops the stored position while a drained write still waits on a full stream, so a crash then loses that copy.
+It must fail TestADrainCatchesUpBeforeItsSessionLeavesTheHold:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestADrainCatchesUpBeforeItsSessionLeavesTheHold$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -451,7 +451,8 @@
+ 	if err := p.storeDrain(ctx, h); err != nil {
+ 		return err
+ 	}
+-	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil {
++	// Control hold-position-dropped-with-unsettled-source: the drain catches up while a write waits.
++	if len(h.causes) == 0 && d.next > through && d.held == nil {
+ 		p.core.JoinSession(sid, d.core)
+ 		d.stop()
+ 		h.drain, h.caughtUp, h.joinedAt = nil, true, p.decided()

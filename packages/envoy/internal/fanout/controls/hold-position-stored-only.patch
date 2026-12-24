@@ -1,0 +1,23 @@
+Control hold-position-stored-only: HoldPosition reads the stored hold positions alone, which answers the higher stored hold, and false for a live-only hold.
+It must fail TestHoldPositionAnswersTheSessionsLowestHeldSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldPositionAnswersTheSessionsLowestHeldSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -193,7 +193,15 @@
+ 	if h == nil {
+ 		return protocol.Position{}, false
+ 	}
+-	return h.position()
++	// Control hold-position-stored-only: the stored hold positions alone.
++	var low protocol.Position
++	found := false
++	for key, v := range p.saved.contexts {
++		if key.Session == sid && v.HoldSeq != nil && (!found || *v.HoldSeq < low.Seq) {
++			low, found = protocol.Position{StreamID: v.HoldStreamID, Seq: *v.HoldSeq}, true
++		}
++	}
++	return low, found
+ }
+ 
+ // SetPending makes session sid pending for a mark at source pos: until EndPending, its absence

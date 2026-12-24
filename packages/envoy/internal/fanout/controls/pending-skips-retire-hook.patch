@@ -1,0 +1,17 @@
+Control pending-skips-retire-hook: the retire step skips the retire-end hook while the session is pending, so a written-back pending view's retire is never done.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -271,6 +271,10 @@
+ 	if !held || registered {
+ 		return !held, nil
+ 	}
++	if _, pending := p.pending[sid]; pending {
++		// Control pending-skips-retire-hook: no retire-end hook while the session is pending.
++		return false, nil
++	}
+ 	if end := p.cfg.RetireEnd; end != nil {
+ 		return end(ctx, sid)
+ 	}

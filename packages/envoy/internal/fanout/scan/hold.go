@@ -1,0 +1,745 @@
+package scan
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// HoldHooks are the natslive test seams of an owner's session holds, each nil in production.
+type HoldHooks struct {
+	// Turn runs on each owner's goroutine once each turn of its run, before the turn decides any
+	// source, with the owner's partition: a test calls there the methods that run on that goroutine
+	// (HoldSession, EndHoldCause, HoldPosition, SetPending, EndPending and Retire).
+	Turn func(ctx context.Context, partition uint32, p *Partition)
+	// BeforeHeldRead runs before each read a drain makes of a held source at seq: an error fails the
+	// read, and a hook that blocks delays it.
+	BeforeHeldRead func(ctx context.Context, partition uint32, seq uint64) error
+	// BeforeRederive runs before an activation resolves again the head of session sid's context
+	// cid, whose hold position it read: an error fails that resolution's read.
+	BeforeRederive func(ctx context.Context, partition uint32, sid, cid string) error
+}
+
+type sessionHold struct {
+	causes   map[protocol.HoldKey]*holdCause
+	marks    map[string]holdMark
+	values   map[string]listenerwire.FanoutContextState
+	replaced map[string]uint64
+	drain    *sessionDrain
+	caughtUp bool
+	joinedAt uint64
+}
+
+type holdCause struct {
+	position protocol.Position
+	head     *protocol.Source
+	checkAt  time.Time
+}
+
+type holdMark struct {
+	position protocol.Position
+	at       time.Time
+}
+
+type sessionDrain struct {
+	core  *protocol.Partition
+	next  uint64
+	queue []*owed
+	held  *heldSource
+	reads <-chan protocol.Source
+	ahead *protocol.Source
+	stop  context.CancelFunc
+}
+
+type pendingView struct {
+	pos    protocol.Position
+	passed bool
+}
+
+func newSessionHold() *sessionHold {
+	return &sessionHold{
+		causes: map[protocol.HoldKey]*holdCause{}, marks: map[string]holdMark{},
+		values: map[string]listenerwire.FanoutContextState{}, replaced: map[string]uint64{},
+	}
+}
+
+func (h *sessionHold) position() (protocol.Position, bool) {
+	var low protocol.Position
+	found := false
+	for _, ctx := range slices.Sorted(maps.Keys(h.marks)) {
+		if m := h.marks[ctx]; !found || m.position.Seq < low.Seq {
+			low, found = m.position, true
+		}
+	}
+	return low, found
+}
+
+func (h *sessionHold) mark(ctx string, position protocol.Position, at time.Time) {
+	m, ok := h.marks[ctx]
+	if !ok {
+		h.marks[ctx] = holdMark{position: position, at: at}
+		return
+	}
+	if position.Seq < m.position.Seq {
+		m.position = position
+	}
+	if at.Before(m.at) {
+		m.at = at
+	}
+	h.marks[ctx] = m
+}
+
+func (p *Partition) heldFor(sid string) bool {
+	h := p.holds[sid]
+	return h != nil && !h.caughtUp
+}
+
+// HoldSession begins cause on session sid's context ctx at position, a source of the partition's
+// stream, at the time at: the session's one hold carries it beside its other causes, keyed by
+// (cause, ctx), and a cause already standing on ctx keeps its earlier position. The session's
+// queued writes not stored yet leave the queue and enter the hold, which then holds from the
+// source after the next checkpoint's, or from position where that is earlier, and the session's
+// state goes back to the state that checkpoint holds, so they are decided and written again from
+// there. It runs on the partition's goroutine.
+func (p *Partition) HoldSession(sid string, cause protocol.HoldCause, ctx string, position protocol.Position, at time.Time) {
+	p.hold(sid, protocol.HoldKey{Cause: cause, Context: ctx}, position, at, nil)
+}
+
+func (p *Partition) hold(sid string, key protocol.HoldKey, position protocol.Position, at time.Time, head *protocol.Source) {
+	h := p.holds[sid]
+	if h == nil {
+		h = newSessionHold()
+		p.holds[sid] = h
+	}
+	h.caughtUp, h.joinedAt = false, 0
+	if settled, snap, taken := p.takeQueued(sid); taken {
+		p.core.SetSession(sid, snap.state)
+		if settled+1 < position.Seq {
+			position.Seq = settled + 1
+		}
+	}
+	if c, ok := h.causes[key]; ok {
+		if position.Seq < c.position.Seq {
+			c.position = position
+		}
+	} else {
+		h.causes[key] = &holdCause{position: position, head: head, checkAt: p.clock.Now().Add(p.retryEvery())}
+	}
+	h.mark(key.Context, position, at)
+	p.log.Info("a session is held", "session", sid, "cause", key.Cause, "context", key.Context, "seq", position.Seq)
+}
+
+func (p *Partition) takeQueued(sid string) (uint64, snapshot, bool) {
+	settled, snap := p.checkpointState()
+	taken := false
+	for _, o := range p.queue {
+		if o.backfill != nil && slices.ContainsFunc(o.writes[o.stored:], func(w protocol.Write) bool { return w.Session == sid }) {
+			o.backfill, o.writes, taken = nil, o.writes[:o.stored], true
+			continue
+		}
+		kept := o.writes[:o.stored]
+		for _, w := range o.writes[o.stored:] {
+			if w.Session == sid {
+				taken = true
+				continue
+			}
+			kept = append(kept, w)
+		}
+		o.writes = kept
+	}
+	return settled, snap, taken
+}
+
+// EndHoldCause ends cause on session sid's context ctx. A cause that ends while another stands
+// changes neither the hold position nor its start; once the last ends, the session's held copies
+// and markers are written again from the hold position on, in order. It runs on the partition's
+// goroutine.
+func (p *Partition) EndHoldCause(sid string, cause protocol.HoldCause, ctx string) {
+	p.endCause(sid, protocol.HoldKey{Cause: cause, Context: ctx}, 0)
+}
+
+func (p *Partition) endCause(sid string, key protocol.HoldKey, replacedAt uint64) {
+	h := p.holds[sid]
+	if h == nil {
+		return
+	}
+	if _, ok := h.causes[key]; !ok {
+		return
+	}
+	delete(h.causes, key)
+	if replacedAt != 0 {
+		h.replaced[key.Context] = replacedAt
+	}
+	p.log.Info("a session hold's cause ended", "session", sid, "cause", key.Cause, "context", key.Context, "causes", len(h.causes))
+}
+
+// HoldPosition is session sid's lowest held source: the lowest hold position of its contexts,
+// stored or not, which an activation reads from the stored ones before its first decision. It is
+// false only where the session has neither a live hold nor a stored hold position, so it answers a
+// stored position until the checkpoint batch that drops it, also while the session's drain runs
+// after its last cause has ended. It runs on the partition's goroutine.
+func (p *Partition) HoldPosition(sid string) (protocol.Position, bool) {
+	h := p.holds[sid]
+	if h == nil {
+		return protocol.Position{}, false
+	}
+	return h.position()
+}
+
+// SetPending makes session sid pending for a mark at source pos: until EndPending, its absence
+// retirement requests wait, while the retire step's (Retire) still publish, and the checkpoint
+// does not pass pos until the partition's window holds Config.Batch sources above its checkpoint,
+// where it passes pos and the session stays pending. A session already pending keeps the lower of
+// the two positions while the checkpoint has not passed it. The view is not stored. It runs on the
+// partition's goroutine, from within a hook the owner calls there too.
+func (p *Partition) SetPending(sid string, pos protocol.Position) {
+	if v, ok := p.pending[sid]; ok && !v.passed && v.pos.Seq <= pos.Seq {
+		return
+	}
+	p.pending[sid] = &pendingView{pos: pos}
+}
+
+// EndPending ends session sid's pending view: its absence retirement requests publish again from
+// the next absence check, and the checkpoint passes its mark's source. It runs on the partition's
+// goroutine, from within a hook the owner calls there too.
+func (p *Partition) EndPending(sid string) {
+	delete(p.pending, sid)
+}
+
+func (p *Partition) barrier(seq uint64) bool {
+	for _, v := range p.pending {
+		if !v.passed && v.pos.Seq <= seq {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Partition) settles(seq uint64) bool {
+	if !p.barrier(seq) {
+		return true
+	}
+	if p.uncommitted() < p.batch() {
+		return false
+	}
+	for _, v := range p.pending {
+		if v.pos.Seq <= seq {
+			v.passed = true
+		}
+	}
+	return true
+}
+
+// Retire is the retire step of session sid on this partition, on the partition's goroutine: it
+// publishes, through the absence retirement path under the copy fence, the retirement request of
+// each of the session's contexts that the partition's heads view holds registered, whether or not
+// the session is pending, and once that view holds none of them registered, it calls the
+// replica's retire-end hook (Config.RetireEnd) with the session. It reports done only once the view
+// holds no context of the session registered and the hook reports done; a context still
+// registered, a hook that reports not done and a request the stream refused leave it not done, for
+// its caller to take the step again.
+func (p *Partition) Retire(ctx context.Context, sid string) (bool, error) {
+	state := p.core.State()
+	held, registered := false, false
+	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
+		if key.Session != sid {
+			continue
+		}
+		held = true
+		st := state.Contexts[key]
+		if st.Status != listenerwire.FanoutContextStatusRegistered {
+			continue
+		}
+		registered = true
+		if _, err := p.owner.RequestRetirement(ctx, sid, key.Context, st.Revision); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return false, stop
+			}
+			return false, err
+		}
+	}
+	if !held || registered {
+		return !held, nil
+	}
+	if end := p.cfg.RetireEnd; end != nil {
+		return end(ctx, sid)
+	}
+	return true, nil
+}
+
+func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls protocol.Classification, why error) error {
+	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
+	var value *listenerwire.FanoutContextState
+	if _, ok := p.core.Context(key); !ok && !p.heldValue(cls.Session, cls.Context) {
+		v, ok, err := p.heads.UnresolvedValue(ctx, src)
+		if err != nil || !ok {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			p.log.Warn("the owner could not read a head it cannot resolve; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", cmp.Or(err, why))
+			p.held = &heldSource{src: src, head: true}
+			return nil
+		}
+		value = &v
+	}
+	p.log.Warn("the owner could not resolve a head; its session is held from it", "seq", src.Seq, "subject", src.Subject, "error", why)
+	p.hold(cls.Session, protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cls.Context}, src.Position(), p.clock.Now(), &src)
+	if value != nil {
+		p.holds[cls.Session].values[cls.Context] = *value
+	}
+	p.enqueue(&owed{src: src})
+	return nil
+}
+
+func (p *Partition) heldValue(sid, ctx string) bool {
+	h := p.holds[sid]
+	if h == nil {
+		return false
+	}
+	_, ok := h.values[ctx]
+	return ok
+}
+
+func (p *Partition) decideHeldHead(ctx context.Context, src protocol.Source, cls protocol.Classification, h *sessionHold) error {
+	if len(h.causes) == 0 {
+		p.enqueue(&owed{src: src})
+		return nil
+	}
+	key := protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cls.Context}
+	_, standing := h.causes[key]
+	var known *protocol.ContextState
+	if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
+		known = &st
+	}
+	rec, err := p.heads.Record(ctx, src, known)
+	switch {
+	case errors.Is(err, store.ErrHeadRefused):
+	case err != nil:
+		if stop := p.stopped(ctx); stop != nil {
+			return stop
+		}
+		if !standing {
+			return p.holdHead(ctx, src, cls, err)
+		}
+	case rec != nil && rec.IsRegistration() && standing:
+		p.endCause(cls.Session, key, src.Seq)
+	}
+	p.enqueue(&owed{src: src})
+	return nil
+}
+
+func (p *Partition) resolveHead(ctx context.Context, src protocol.Source) (bool, error) {
+	cls := protocol.Classify(src.Subject)
+	var known *protocol.ContextState
+	if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
+		known = &st
+	}
+	rec, err := p.heads.Record(ctx, src, known)
+	switch {
+	case errors.Is(err, store.ErrHeadRefused) || err == nil && rec == nil:
+		return true, nil
+	case err != nil:
+		return false, p.stopped(ctx)
+	}
+	if p.confirms(cls, known, *rec, src.Seq) {
+		if _, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch()); err != nil {
+			return false, p.stopped(ctx)
+		}
+	}
+	return true, nil
+}
+
+func (p *Partition) holdTurn(ctx context.Context) error {
+	if turn := p.cfg.HoldHooks.Turn; turn != nil {
+		turn(ctx, p.partition, p)
+	}
+	now := p.clock.Now()
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		for _, key := range slices.SortedFunc(maps.Keys(h.causes), compareHoldKeys) {
+			c := h.causes[key]
+			if c.head == nil || now.Before(c.checkAt) {
+				continue
+			}
+			resolved, err := p.resolveHead(ctx, *c.head)
+			if err != nil {
+				return err
+			}
+			if resolved {
+				p.endCause(sid, key, 0)
+			} else {
+				c.checkAt = now.Add(p.retryEvery())
+			}
+		}
+		if len(h.causes) == 0 && !h.caughtUp {
+			if err := p.drainSession(ctx, sid, h); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func compareHoldKeys(a, b protocol.HoldKey) int {
+	return cmp.Or(cmp.Compare(a.Context, b.Context), cmp.Compare(a.Cause, b.Cause))
+}
+
+func compareContextKeys(a, b protocol.ContextKey) int {
+	return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Context, b.Context))
+}
+
+func (p *Partition) liveThrough() uint64 {
+	if p.held != nil {
+		return p.held.src.Seq - 1
+	}
+	return p.decided()
+}
+
+func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold) error {
+	d := h.drain
+	if d == nil {
+		start, ok := h.position()
+		if !ok {
+			return fmt.Errorf("scan: session %s's hold holds no position", sid)
+		}
+		core, err := p.core.ForkSession(sid, protocol.Position{StreamID: p.identity, Seq: start.Seq - 1})
+		if err != nil {
+			return err
+		}
+		d = &sessionDrain{core: core, next: start.Seq}
+		p.readHeld(d, start.Seq)
+		h.drain = d
+	}
+	if err := p.storeDrain(ctx, h); err != nil {
+		return err
+	}
+	through := p.liveThrough()
+	for len(h.causes) == 0 && len(d.queue) < p.batch() && d.next <= through {
+		if d.held != nil {
+			done, err := p.drainResolve(ctx, d)
+			if err != nil {
+				return err
+			}
+			if !done {
+				break
+			}
+			continue
+		}
+		src, ok := d.take(through)
+		if !ok {
+			break
+		}
+		if src.Seq > d.next {
+			if err := p.retentionGap(d, src.Seq); err != nil {
+				return err
+			}
+		}
+		if err := p.drainDecide(ctx, sid, h, d, src); err != nil {
+			return err
+		}
+	}
+	if err := p.storeDrain(ctx, h); err != nil {
+		return err
+	}
+	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil {
+		p.core.JoinSession(sid, d.core)
+		d.stop()
+		h.drain, h.caughtUp, h.joinedAt = nil, true, p.decided()
+		p.log.Info("a session's drain has caught up; the session leaves its hold", "session", sid, "through", through)
+	}
+	return nil
+}
+
+func (d *sessionDrain) take(through uint64) (protocol.Source, bool) {
+	if d.ahead == nil {
+		select {
+		case src := <-d.reads:
+			d.ahead = &src
+		default:
+			return protocol.Source{}, false
+		}
+	}
+	if d.ahead.Seq > through {
+		return protocol.Source{}, false
+	}
+	src := *d.ahead
+	d.ahead = nil
+	return src, true
+}
+
+func (p *Partition) readHeld(d *sessionDrain, seq uint64) {
+	ctx, cancel := context.WithCancel(p.running)
+	reads := make(chan protocol.Source, p.batch())
+	d.reads, d.stop = reads, cancel
+	identity := p.identity
+	p.runs.Add(1)
+	go func() {
+		defer p.runs.Done()
+		for ctx.Err() == nil {
+			if hook := p.cfg.HoldHooks.BeforeHeldRead; hook != nil {
+				if err := hook(ctx, p.partition, seq); err != nil {
+					_ = p.clock.Sleep(ctx, p.retryEvery())
+					continue
+				}
+			}
+			msg, err := p.client.NextBySubject(ctx, bus.Stream, ">", seq)
+			if err != nil {
+				if !errors.Is(err, bus.ErrNoMessage) && ctx.Err() == nil {
+					p.log.Warn("a drain could not read a held source; it reads again", "seq", seq, "error", err)
+				}
+				_ = p.clock.Sleep(ctx, p.retryEvery())
+				continue
+			}
+			src := protocol.Source{StreamID: identity, Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Header: msg.Header, Data: msg.Data}
+			select {
+			case reads <- src:
+				seq = msg.Sequence + 1
+			case <-ctx.Done():
+			}
+		}
+	}()
+}
+
+func (p *Partition) retentionGap(d *sessionDrain, first uint64) error {
+	gap := &owed{src: protocol.Source{StreamID: p.identity, Seq: d.next}, retained: first}
+	state := d.core.State()
+	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
+		if state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered {
+			continue
+		}
+		mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
+		if err != nil {
+			return err
+		}
+		gap.writes = append(gap.writes, protocol.Write{
+			Kind: protocol.WriteMarker, Marker: native.GapKindRetention, Session: key.Session, Context: key.Context,
+			Mailbox: mailbox, Source: protocol.Position{StreamID: p.identity, Seq: d.next},
+		})
+	}
+	d.queue = append(d.queue, gap)
+	return nil
+}
+
+func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold, d *sessionDrain, src protocol.Source) error {
+	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
+		d.next = src.Seq + 1
+		return nil
+	}
+	cls := protocol.Classify(src.Subject)
+	if cls.Class == protocol.ClassContextRecord {
+		if cls.Session != sid {
+			d.next = src.Seq + 1
+			return nil
+		}
+		key := protocol.ContextKey{Session: sid, Context: cls.Context}
+		if at, ok := h.replaced[cls.Context]; ok && src.Seq < at {
+			d.core.ForgetContext(key)
+			d.next = src.Seq + 1
+			return nil
+		}
+		var known *protocol.ContextState
+		if st, ok := d.core.Context(key); ok {
+			known = &st
+		}
+		rec, err := p.heads.Record(ctx, src, known)
+		if err == nil && rec != nil && p.confirms(cls, known, *rec, src.Seq) {
+			rec, err = p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
+		}
+		switch {
+		case errors.Is(err, store.ErrHeadRefused):
+			rec = nil
+		case err != nil:
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			d.ahead = &src
+			p.hold(sid, protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cls.Context}, src.Position(), p.clock.Now(), &src)
+			return nil
+		}
+		src.Context = rec
+	}
+	src.ControlStreamID = p.control
+	var result protocol.Result
+	var err error
+	if protocol.OnWriterLane(cls) {
+		if result, err = store.DecideLaneSource(ctx, store.LaneBlocks{Client: p.client}, d.core, src); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return stop
+			}
+			d.ahead = &src
+			return nil
+		}
+	} else if result, err = d.core.Step(src); err != nil {
+		return err
+	}
+	d.next = src.Seq + 1
+	if result.Pending != nil {
+		d.held = &heldSource{src: src}
+		return nil
+	}
+	d.queue = append(d.queue, drainOwed(src, result, nil))
+	return nil
+}
+
+func (p *Partition) drainResolve(ctx context.Context, d *sessionDrain) (bool, error) {
+	result, done, err := p.readFor(ctx, d.core, d.held)
+	if err != nil || !done {
+		return false, err
+	}
+	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill))
+	d.held = nil
+	return true, nil
+}
+
+func drainOwed(src protocol.Source, result protocol.Result, backfill *store.Backfill) *owed {
+	o := &owed{src: src, backfill: backfill}
+	for _, w := range result.Writes {
+		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
+			o.writes = append(o.writes, w)
+		}
+	}
+	return o
+}
+
+func (p *Partition) storeDrain(ctx context.Context, h *sessionHold) error {
+	d := h.drain
+	retry := !p.clock.Now().Before(p.retryAt)
+	for len(d.queue) > 0 {
+		o := d.queue[0]
+		if p.controlHeld && o.src.Seq > p.controlAfter || o.refusal != nil && !retry {
+			break
+		}
+		if err := p.store(ctx, o); err != nil {
+			return err
+		}
+		if !o.settled() {
+			break
+		}
+		if o.retained != 0 {
+			for ctx, m := range h.marks {
+				if m.position.Seq < o.retained {
+					m.position.Seq = o.retained
+					h.marks[ctx] = m
+				}
+			}
+		}
+		d.queue[0] = nil
+		d.queue = d.queue[1:]
+	}
+	return nil
+}
+
+func (p *Partition) stopDrains() {
+	for _, h := range p.holds {
+		if h.drain != nil {
+			h.drain.stop()
+			h.drain = nil
+		}
+	}
+}
+
+func (p *Partition) markValue(value *listenerwire.FanoutContextState, key protocol.ContextKey, through uint64) {
+	value.HoldStreamID, value.HoldSeq, value.HoldAt = "", nil, time.Time{}
+	h := p.holds[key.Session]
+	if h == nil || h.caughtUp && through >= h.joinedAt {
+		return
+	}
+	m, ok := h.marks[key.Context]
+	if !ok {
+		return
+	}
+	seq := m.position.Seq
+	value.HoldStreamID, value.HoldSeq, value.HoldAt = m.position.StreamID, &seq, m.at
+}
+
+func (p *Partition) dropJoined(through uint64) {
+	for sid, h := range p.holds {
+		if h.caughtUp && through >= h.joinedAt {
+			delete(p.holds, sid)
+		}
+	}
+}
+
+func (p *Partition) storedHold(sid, ctx string, value listenerwire.FanoutContextState) bool {
+	unresolved := value.Cut == nil
+	if value.HoldSeq == nil {
+		return unresolved
+	}
+	h := p.holds[sid]
+	if h == nil {
+		h = newSessionHold()
+		p.holds[sid] = h
+	}
+	h.mark(ctx, protocol.Position{StreamID: value.HoldStreamID, Seq: *value.HoldSeq}, value.HoldAt)
+	if unresolved {
+		h.values[ctx] = value
+	}
+	return unresolved
+}
+
+func (p *Partition) rederive(ctx context.Context, through uint64) error {
+	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+		h := p.holds[sid]
+		for _, cid := range slices.Sorted(maps.Keys(h.marks)) {
+			if err := p.rederiveContext(ctx, sid, cid, h, through); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Partition) rederiveContext(ctx context.Context, sid, cid string, h *sessionHold, through uint64) error {
+	key := protocol.HoldKey{Cause: protocol.HoldUnavailable, Context: cid}
+	delete(h.causes, key)
+	delete(h.replaced, cid)
+	if hook := p.cfg.HoldHooks.BeforeRederive; hook != nil {
+		if err := hook(ctx, p.partition, sid, cid); err != nil {
+			return fmt.Errorf("scan: %w: resolve %s/%s's held head again: %w", store.ErrUndecided, sid, cid, err)
+		}
+	}
+	subject, err := native.ContextSubject(sid, cid)
+	if err != nil {
+		return err
+	}
+	mark := h.marks[cid]
+	for seq := mark.position.Seq; seq <= through; {
+		msg, err := p.client.NextBySubject(ctx, bus.Stream, subject, seq)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			return nil
+		case err != nil:
+			return fmt.Errorf("scan: %w: read %s's held head at %d again: %w", store.ErrUndecided, subject, seq, err)
+		case msg.Sequence > through:
+			return nil
+		}
+		src := p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data)
+		seq = msg.Sequence + 1
+		if _, standing := h.causes[key]; !standing {
+			resolved, err := p.resolveHead(ctx, src)
+			if err != nil {
+				return err
+			}
+			if resolved {
+				return nil
+			}
+			h.causes[key] = &holdCause{position: mark.position, head: &src, checkAt: p.clock.Now().Add(p.retryEvery())}
+			continue
+		}
+		if rec, err := p.heads.Record(ctx, src, nil); err == nil && rec != nil && rec.IsRegistration() {
+			p.endCause(sid, key, src.Seq)
+			return nil
+		}
+	}
+	return nil
+}

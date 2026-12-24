@@ -1,0 +1,19 @@
+Control hold-position-first-context: HoldPosition answers the first context's hold position, not the lowest.
+It must fail TestHoldPositionAnswersTheSessionsLowestHeldSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldPositionAnswersTheSessionsLowestHeldSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -193,7 +193,11 @@
+ 	if h == nil {
+ 		return protocol.Position{}, false
+ 	}
+-	return h.position()
++	// Control hold-position-first-context: the first context's hold position, not the lowest.
++	for _, ctx := range slices.Sorted(maps.Keys(h.marks)) {
++		return h.marks[ctx].position, true
++	}
++	return protocol.Position{}, false
+ }
+ 
+ // SetPending makes session sid pending for a mark at source pos: until EndPending, its absence
