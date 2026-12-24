@@ -862,7 +862,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // streamConfigGeneration is stamped on the stream by every write of this build. From this
 // generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
 // generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 9
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 

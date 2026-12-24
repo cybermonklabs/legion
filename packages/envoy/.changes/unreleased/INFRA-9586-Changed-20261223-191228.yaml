@@ -12,8 +12,8 @@ body: |-
   are taken again. New metrics: `envoy_dispatch_outbox_send_seconds`, a histogram of each
   acknowledged send's round trip, and `envoy_dispatch_outbox_windows_total{outcome}`, the runs
   handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`). The listener keeps
-  `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 9, and the session listener's
-  retention durable takes that generation's name, `keep-to-max-age-g9`, so a start deletes the
+  `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 10, and the session listener's
+  retention durable takes that generation's name, `keep-to-max-age-g10`, so a start deletes the
   one before.
 
   Each topic send of an outbox event, and the stand-in of a refused one, goes under a
