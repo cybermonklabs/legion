@@ -43,12 +43,11 @@ func TestTheTimersRemovedMigrationKeepsEachObligationAndEndsTheOpenOutage(t *tes
 	}
 	if got, want := rowsAsText(t, st, `select kind || ' ' || issue || ' ' || payload::text from outbox order by id`), []string{
 		`controller_notice LEGION-208 {"kind": "core-obligation-controller", "obligation": {"kind": "step", "episode": 4, "subject": "s"}}`,
-		`core_outage LEGION-208 {"item": 2, "action": "join", "effect": 8, "project": "LEGION", "obligation": {"kind": "step", "episode": 4, "subject": "s"}}`,
 		`notice LEGION-208 {"kind": "phase-finished"}`,
 		`dispatch_message LEGION-208 {"body": "A message of the architect."}`,
 		`core_outage LEGION-208 {"item": 2, "action": "end", "effect": 10, "project": "LEGION"}`,
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the outbox after the migration = %q, want %q: the points, owner notices and alerts gone, every other row kept, and the open outage's end queued on the issue that opened it", got, want)
+		t.Fatalf("the outbox after the migration = %q, want %q: the points, owner notices, alerts and outage joins gone, every other row kept, and the open outage's end queued on the issue that opened it", got, want)
 	}
 	if got := rowsAsText(t, st, `select coalesce(to_regclass('core_outage_origins')::text, 'dropped')`); !reflect.DeepEqual(got, []string{"dropped"}) {
 		t.Fatalf("core_outage_origins after the migration = %q, want it dropped", got)
@@ -71,4 +70,37 @@ func TestTheTimersRemovedMigrationKeepsEachObligationAndEndsTheOpenOutage(t *tes
 		t.Fatalf("core_outage_origins after the way back = %q rows, want the table back and empty", got)
 	}
 	applyVersion(t, st, obligationTimersRemovedVersion)
+}
+
+func TestTheTimersRemovedMigrationLeavesNoOutageJoinAndEndsOnlyAnItemAJoinLeft(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, obligationTimersRemovedVersion-1)
+	execAll(t, st, `insert into core_obligation_tables (core, project, now, state) values
+		('workflow', 'OPENED', 9, '{"Table": {"Entries": [
+			{"ID": {"Kind": "step", "Subject": "OPENED-1/default/1/tester/1", "Episode": 1}, "Owner": "o", "Created": 1, "Outage": 3},
+			{"ID": {"Kind": "step", "Subject": "OPENED-2/default/1/tester/1", "Episode": 2}, "Owner": "o", "Created": 2, "Outage": 3}],
+			"Highest": null, "Outage": 3, "LastOutage": 3, "LastEffect": 20}, "Issues": null}'),
+		('workflow', 'UNOPENED', 9, '{"Table": {"Entries": [
+			{"ID": {"Kind": "step", "Subject": "UNOPENED-1/default/1/tester/1", "Episode": 1}, "Owner": "o", "Created": 1, "Outage": 1}],
+			"Highest": null, "Outage": 1, "LastOutage": 1, "LastEffect": 5}, "Issues": null}'),
+		('workflow', 'ENDED', 9, '{"Table": {"Entries": [], "Highest": null, "LastOutage": 5, "LastEffect": 30}, "Issues": null}')`,
+		`insert into core_outage_origins (core, project, item, issue) values ('workflow', 'OPENED', 3, 'OPENED-1'), ('workflow', 'UNOPENED', 1, 'UNOPENED-1')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('core_outage', 'OPENED-2', '{"project": "OPENED", "action": "join", "item": 3, "effect": 19, "obligation": {"kind": "step", "subject": "OPENED-2/default/1/tester/1", "episode": 2}}', 0, now(), ''),
+		('core_outage', 'UNOPENED-1', '{"project": "UNOPENED", "action": "join", "item": 1, "effect": 5, "obligation": {"kind": "step", "subject": "UNOPENED-1/default/1/tester/1", "episode": 1}}', 0, now(), ''),
+		('core_outage', 'ENDED-4', '{"project": "ENDED", "action": "join", "item": 4, "effect": 25, "obligation": {"kind": "step", "subject": "ENDED-4/default/1/tester/1", "episode": 1}}', 0, now(), ''),
+		('core_outage', 'ENDED-4', '{"project": "ENDED", "action": "end", "item": 4, "effect": 26}', 0, now(), ''),
+		('core_outage', 'ENDED-5', '{"project": "ENDED", "action": "end", "item": 5, "effect": 30}', 0, now(), '')`)
+	applyVersion(t, st, obligationTimersRemovedVersion)
+
+	if got := rowsAsText(t, st, `select count(*) from outbox where kind = 'core_outage' and payload->>'action' = 'join'`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("the queued outage joins after the migration = %q, want none", got)
+	}
+	if got, want := rowsAsText(t, st, `select issue || ' ' || payload::text from outbox where kind = 'core_outage' and payload->>'action' = 'end' order by id`), []string{
+		`ENDED-5 {"item": 5, "action": "end", "effect": 30, "project": "ENDED"}`,
+		`OPENED-1 {"item": 3, "action": "end", "effect": 21, "project": "OPENED"}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the queued outage ends after the migration = %q, want %q: an end kept or queued for an item one of whose joins left the outbox, and none for an item whose every join was still queued", got, want)
+	}
 }
