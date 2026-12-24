@@ -129,7 +129,7 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 		}
 		pending := func(key, opening string, want bool) {
 			t.Helper()
-			got, err := records.GoalCheckNoticePending(ctx, tx, key, opening)
+			got, err := records.GoalCheckNoticePending(ctx, tx, key, opening, 0)
 			must(t, err)
 			if got != want {
 				t.Fatalf("notice pending for %s (%s) = %t, want %t", key, opening, got, want)

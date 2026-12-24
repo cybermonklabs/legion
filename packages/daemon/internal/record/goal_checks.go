@@ -114,11 +114,11 @@ func endGoalChecks(ctx context.Context, tx pgx.Tx, scope, key string) ([]Dropped
 
 const goalCheckNoticeRow = `outbox.kind = 'notice' and outbox.payload->>'kind' = 'goal-check'`
 
-func (s *Postgres) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error) {
+func (s *Postgres) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string, except int64) (bool, error) {
 	var pending bool
 	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox where issue = $1 and `+goalCheckNoticeRow+` and payload->'goalCheck'->>'opening' = $2
-	)`, issue, opening).Scan(&pending)
+		select 1 from outbox where issue = $1 and `+goalCheckNoticeRow+` and payload->'goalCheck'->>'opening' = $2 and id <> $3
+	)`, issue, opening, except).Scan(&pending)
 	if err != nil {
 		return false, fmt.Errorf("read pending goal check of %s: %w", issue, err)
 	}

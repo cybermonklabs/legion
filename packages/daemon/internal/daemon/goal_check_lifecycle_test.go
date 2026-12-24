@@ -1009,11 +1009,11 @@ func (s *goalTimerSelectors) Gates(ctx context.Context, tx pgx.Tx, keys []string
 	return gates, err
 }
 
-func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string) (bool, error) {
+func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string, except int64) (bool, error) {
 	if s.ignorePending {
 		return false, nil
 	}
-	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening)
+	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening, except)
 }
 
 func (s *goalTimerSelectors) GoalCheckOf(ctx context.Context, tx pgx.Tx, key string) (*record.GoalCheck, error) {

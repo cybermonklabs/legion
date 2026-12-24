@@ -371,7 +371,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	queue := func(ctx context.Context, tx pgx.Tx) error {
 		if notice.GoalCheck != nil {
-			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening)
+			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening, reported.claims)
 			if err != nil || pending {
 				if pending {
 					pg.OnCommit(ctx, func() {

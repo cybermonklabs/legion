@@ -1283,3 +1283,39 @@ func TestAGoalCheckNoticeTheListenerCouldNotForwardIsNotCopiedOverOneOfItsOpenin
 		})
 	}
 }
+
+func TestAGoalCheckNoticeItsArchitectsSessionDidNotConfirmIsQueuedAgain(t *testing.T) {
+	t.Parallel()
+	const opening = "LEGION-1:1:1000000"
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateLaunching, "")
+	clock := time.Now()
+	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGoalCheck(ctx, tx, record.GoalCheck{Issue: "LEGION-1", Opening: opening, Generation: 1,
+			OpenedAt: clock, DueAt: clock.Add(time.Hour)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: record.GoalCheckNotice, Role: claim.RoleArchitect,
+		Reason: "Run the goal check.", GoalCheck: &record.NoticeGoalCheck{Opening: opening}}, clock))
+	original := noticeRowID(t, pool)
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the goal-check notice: %v", err)
+	}
+	if published := publisher.publishes(); len(published) != 1 {
+		t.Fatalf("published %+v; want the goal-check notice once", published)
+	}
+	got := queuedNotices(t, pool)
+	if len(got) != 1 || !strings.Contains(got[0], `"resends": 1`) || !strings.Contains(got[0], fmt.Sprintf(`"resend_of": %d`, original)) ||
+		!strings.Contains(got[0], opening) {
+		t.Fatalf("queued %v; want the one copy of row %d of opening %s, counted as one re-send", got, original, opening)
+	}
+}
