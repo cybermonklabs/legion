@@ -191,6 +191,7 @@ done
             "//packages/claude-envoy:built",
             "//packages/daemon/cmd/legion",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/pi-legion:agents/deep-worker.md",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",

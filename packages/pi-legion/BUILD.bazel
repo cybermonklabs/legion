@@ -60,6 +60,12 @@ filegroup(
     visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
+# keep
+exports_files(
+    ["agents/deep-worker.md"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
