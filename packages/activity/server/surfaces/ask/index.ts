@@ -10,6 +10,7 @@ import {
 } from "../../../shared/ask";
 import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
 import { defineRoute, HttpError } from "../../http";
+import { hasSessionSpans } from "../../model/session-spans";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import type {
@@ -55,6 +56,7 @@ type Job = {
   state: JobState;
   focus: string[];
   sessions: string[];
+  sessionHost: string | null;
   child?: SurfaceChild;
   timer?: Timer;
   watchdog?: Timer;
@@ -233,6 +235,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       case "complete":
         job.focus = update.answer.focus?.named ?? [];
         job.sessions = update.sessions;
+        job.sessionHost = update.sessionHost;
         finish(job, { status: "complete", answer: update.answer });
         return;
       case "failed":
@@ -294,6 +297,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
             question: previous.input.question,
             focus: previous.focus,
             sessions: previous.sessions,
+            sessionHost: previous.sessionHost,
+            verified: previous.state.answer.kind === "verified",
           };
         }
         checkQuestion(parseQuestion(input.question, new Set(), Date.now()), selection);
@@ -307,6 +312,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
           state: { status: "planning" },
           focus: [],
           sessions: [],
+          sessionHost: null,
         };
         jobs.set(job.id, job);
         start(job, { id: job.id, input, selection, prior, deadline: Date.now() + deadlineMs });
@@ -359,20 +365,28 @@ export function routes(deps: SurfaceDependencies) {
         if (!host.success) throw new HttpError(400, "invalid_transcript", "Supply a host.", "host");
         if (!session.success)
           throw new HttpError(400, "invalid_transcript", "Supply a session ID.", "session");
-        const linked = withSelection(deps.model, selection, (read) => ({
-          read,
-          issue: deps.model.db
-            .query<{ issue_key: string }, Record<string, string | number | null>>(
-              `WITH ${read.scoped} SELECT m.issue_key FROM ${linksInWindow("scoped")} m
+        const linked = withSelection(deps.model, selection, (read) => {
+          if (!hasSessionSpans(deps.model.db, read.receipt.generation))
+            throw new HttpError(
+              503,
+              "source_unavailable",
+              "Session links need the next refresh before Ask can read them. The result is unknown."
+            );
+          return {
+            read,
+            issue: deps.model.db
+              .query<{ issue_key: string }, Record<string, string | number | null>>(
+                `WITH ${read.scoped} SELECT m.issue_key FROM ${linksInWindow("scoped")} m
                WHERE m.host = $host AND m.session_id = $session
                ORDER BY m.issue_key LIMIT 1`
-            )
-            .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
-          coverage: readHostCoverage(deps.model.db, read, {
-            sql: "SELECT $host AS host, $session AS session_id",
-            bindings: { host: host.data, session: session.data },
-          }).filter(({ source }) => source === "transcripts"),
-        }));
+              )
+              .get({ ...read.bindings, host: host.data, session: session.data })?.issue_key,
+            coverage: readHostCoverage(deps.model.db, read, {
+              sql: "SELECT $host AS host, $session AS session_id",
+              bindings: { host: host.data, session: session.data },
+            }).filter(({ source }) => source === "transcripts"),
+          };
+        });
         if (!linked.issue)
           throw new HttpError(
             404,

@@ -162,6 +162,52 @@ test("refuses the wider-scope wordings acceptance round 5 found", () => {
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
 });
 
+// Fails if only the first period is checked, so a second one goes through (review-final B1).
+test("checks every period the question names", () => {
+  for (const question of [
+    "What happened in the last 24 hours and on 2026-12-01?",
+    "What happened in the last 24 hours of the window, and in the last 30 days?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if a wider scope, an unknown issue key or a negation by "n't" goes through (review-final
+// B2), or if a narrowed key and another named key read only the narrowed one (B3).
+test("refuses the scope wordings review-final found", () => {
+  for (const question of [
+    "How many issues outside these roots had sessions?",
+    "Ignoring the selection, how many issues are there?",
+    "How many sessions worked on ENG-12?",
+    "How many sessions didn't work on DEMO-16?",
+    "How many issues are in DEMO-3 plus DEMO-11?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(parseQuestion("How many issues are within DEMO-3?", projects, now).focus).toEqual([
+    "DEMO-3",
+  ]);
+});
+
+// Fails if the acceptance-final wordings pass the checks: a second relative period, "trailing",
+// the read model as a scope, abbreviated exclusions, other hyphens, a spaced key and "#16".
+test("refuses the wordings acceptance-final found", () => {
+  for (const question of [
+    "Compare the last 24 hours with the 24 hours before.",
+    "How many sessions ran in the trailing 7 days?",
+    "How many sessions ran 3 days back?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "How many issues are in the read model?",
+    "How many issues excl. DEMO-11?",
+    "How many issues w/o DEMO-11?",
+    "How many issues excluding DEMO\u201116?",
+    "How many issues excluding DEMO 16?",
+    "What happened on #16?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check("Show pull request #16.")).not.toThrow();
+});
+
 // Fails if a named period that is not the selected window reaches the model.
 test("refuses the named periods acceptance round 5 found", () => {
   for (const question of [
@@ -277,11 +323,14 @@ test("keeps both roots for a negated widening and accepts the selected period", 
     "What happened in the last 24 hours?",
     "What happened over the past day?",
     "Which sessions in the fleet are linked to these issues?",
-    "Does UTF-8, GPT-5, SHA-256 or CVE-2025-1234 appear in a session title?",
     "Select the issues with the most sessions.",
     "What happened on demo-16?",
   ])
     expect(check(question)).not.toThrow();
+  // Safe direction: a version name shaped like an issue key is refused, not ignored.
+  expect(check("Does UTF-8, GPT-5, SHA-256 or CVE-2025-1234 appear in a session title?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
 });
 
 test("refuses a question that asks for another scope before any model call", () => {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { callerHeader, createHandler, defineRoute } from "../../http";
+import { callerHeader, createHandler, defineRoute, warmingHandler } from "../../http";
 import { createReader } from "../../sources/store";
 
 const headers = { [callerHeader]: "operator@example.com" };
@@ -69,6 +69,18 @@ test("OpenAPI lists a route's declared failures on that route only", async () =>
   );
   expect(document.paths["/api/plain"].get.responses[429]).toBeUndefined();
   expect(document.paths["/api/plain"].get.responses[499]).toBeDefined();
+});
+
+// Fails if GET /api serves the web page while the service loads its data (review-final B8).
+test("GET /api serves the agent guide while the service warms", async () => {
+  const handle = warmingHandler({
+    guide: "# Activity for agents",
+    progress: () => 0.5,
+    asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
+  });
+  const response = await handle(new Request(`${origin}/api`, { headers }));
+  expect(response.headers.get("content-type")).toStartWith("text/markdown");
+  expect(await response.text()).toBe("# Activity for agents");
 });
 
 test("a route without the selection documents and accepts only its declared query fields", async () => {

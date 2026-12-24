@@ -65,7 +65,7 @@ curl --fail-with-body "$ACTIVITY_URL/api/ask?root=DEMO-17&related=DEMO-25&from=2
 The URL selection is the only scope and window. Ask refuses a question that asks for a different one, before any model call:
 
 - All projects ("across all projects", "fleet-wide", "globally"), a project ("in the LINUX project", in any case) unless the selection is that project, or a project's issues that the selection does not hold ("LINUX issues"): `scope_conflict`.
-- An issue outside the selection, or an issue key used in any way other than after "on", "under", "about" or "investigate" in a clause with no other condition, unless the key is a selected root. For example, "without X", "not counting X", "compare X" and "X has no pull request" return `scope_conflict`.
+- An issue outside the selection, or an issue key used in any way other than after "on", "under", "within", "in", "for", "about", "of", "to", "regarding" or "investigate" in a clause with no other condition, unless the key is a selected root and the question narrows to no other issue. For example, "without X", "not counting X", "compare X", "X plus Y" and "X has no pull request" return `scope_conflict`. A word shaped like an issue key whose project the snapshot lacks ("ENG-12", also "UTF-8") and "#16" (except after "pull request") return `scope_conflict` too.
 - A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "on Monday", "in 2025", "since December 1", "two days ago", "the last 7 days" or "the weekend": `window_conflict`. A part of the selected window ("the last hour of the window") is allowed.
 
 A period or all-projects conflict returns 409 from `POST /api/ask`. A project or issue conflict needs the snapshot, so the question starts and then fails with that code before any model call. Change the URL, or edit the question. Ask does not recognize every way to name a scope or period: report the receipt's scope and window, not the wording of the question.
@@ -74,7 +74,7 @@ To ask about one issue in the selection, write "on X" or "under X": Ask then rea
 
 ### Verified and exploratory answers
 
-`answer.kind` is `verified` when a server-owned read answered a question whose shape the server recognizes: a bare count ("How many issues are there?"), a pull request number ("Merged pull request number 31"), "Investigate X", a question about a named session ("What did session S on host H do?"), and the evidence or transcript of an earlier answer. The server binds the selected issues and the window.
+`answer.kind` is `verified` when a server-owned read answered a question whose whole wording the server recognizes: a bare count ("How many issues are there?", "How many issues are under X?"), a pull request number ("Merged pull request number 31"), "Investigate X.", a named session ("What did session S on host H do?"), and "Show the evidence." or "Show the transcript." right after a verified answer about one issue or one session. The server binds the selected issues and the window. Every other question runs as exploratory SQL, also when the model picks a server-owned read.
 
 `answer.kind` is `exploratory` when a model wrote the SQL. This happens when no server-owned read fits the question, or when you send `"mode":"exploratory"`. The SQL runs on a copy of the selection's rows only, so it cannot read outside the scope and window. These tables are available: `issues`, `issue_parents`, `session_links`, `session_activity`, `issue_events` and `pull_request_events`. Work time is not available. Check the SQL and the rows in `answer.queries` before you use an exploratory answer. Report it as a lead, not as a verified result.
 
@@ -88,7 +88,7 @@ Links in answers are web addresses: Dispatch comments, asks and artifacts as `ht
 
 ### Follow-ups, transcripts and cancel
 
-To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. A follow-up keeps the issue and the session that the conversation named, unless it names other issues or another session.
+To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. Only "Show the evidence." and "Show the transcript." keep the issue and the session that the previous verified answer read. Any other follow-up reads what it names, else the whole selection.
 
 A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
 

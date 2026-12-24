@@ -530,9 +530,11 @@ FROM ${linksInWindow("selected")} m`,
     },
     {
       name: "session_activity",
-      sql: `${cte},\nlinked AS (SELECT DISTINCT host, session_id FROM ${linksInWindow("selected")})
+      sql: `${cte},\nlinked AS (SELECT host, session_id, min(from_at) AS from_at, max(to_at) AS to_at
+  FROM ${linksInWindow("selected")} GROUP BY host, session_id)
 SELECT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
-FROM activity a JOIN linked USING (host, session_id) WHERE a.at >= $from AND a.at < $to`,
+FROM activity a JOIN linked l USING (host, session_id)
+WHERE a.at >= $from AND a.at < $to AND a.at >= l.from_at AND a.at < l.to_at`,
       params,
     },
     {

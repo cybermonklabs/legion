@@ -11,8 +11,7 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import type { StoreTrace } from "./evidence";
 import { gatewayModel } from "./gateway";
 import { routes } from "./index";
-import { focusFor } from "./job";
-import { createQuery, type QueryRun } from "./query";
+import { createQuery, isFollowUp, type Prior, type QueryRun } from "./query";
 import { parseQuestion } from "./question";
 import { ReaderError, type ReadRequest, readModel } from "./read";
 import { recordedDispatchEvent, recordedTreeKeys } from "./recorded-fixture";
@@ -147,13 +146,23 @@ test("a session read over stale session spans fails as unknown instead of answer
 type Options = {
   complete?: (system: string, input: string, signal: AbortSignal) => Promise<unknown>;
   mode?: "scoped" | "exploratory";
-  prior?: { question: string; focus: string[] };
+  prior?: Partial<Prior> & { question: string; focus: string[] };
   reader?: typeof readModel;
   signal?: AbortSignal;
 };
 
 function ask(deps: SurfaceDependencies, question: string, options: Options = {}) {
-  const parsed = parseQuestion(question, projects, to);
+  const asked = parseQuestion(question, projects, to);
+  const prior: Prior | undefined = options.prior && {
+    sessions: [],
+    sessionHost: null,
+    verified: true,
+    ...options.prior,
+  };
+  const followUp = isFollowUp(asked.text, prior) && prior !== undefined;
+  const parsed = followUp
+    ? { ...asked, sessions: prior.sessions, sessionHost: prior.sessionHost }
+    : asked;
   const traces: StoreTrace[] = [];
   const store: StoreReader = (sql, params, decode, signal, budget) => {
     const queryId = `fixture-${traces.length + 1}`;
@@ -165,8 +174,8 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
     input: { question, mode: options.mode },
     parsed,
     selection,
-    focus: focusFor(parsed, options.prior),
-    prior: options.prior,
+    focus: followUp ? prior.focus : parsed.focus,
+    prior,
     store,
     sources: createSources({}, store),
     traces,
@@ -182,7 +191,6 @@ function ask(deps: SurfaceDependencies, question: string, options: Options = {})
 for (const question of [
   "How many issues are in scope?",
   "How many issues are in scope, not across all projects?",
-  "Count all issues in this tree, not only DEMO-16.",
 ]) {
   test(`counts the 45 selected issues of both roots without a model call: ${question}`, async () => {
     const { deps } = fixture();
@@ -241,6 +249,8 @@ test("a question with a condition beyond a bare shape never gets a verified type
     ["Investigate DEMO-16 for merged pull requests.", "investigate"],
     ["Which sessions ran on host other-host?", "sessions"],
     ["Which Dispatch events were asks?", "dispatch"],
+    ["Show me the transcript of the longest session.", "transcript"],
+    ["Show me the evidence for the blocked issues.", "evidence"],
   ] as const) {
     const systems: string[] = [];
     const result = await ask(deps, question, {
@@ -494,6 +504,90 @@ test("a transcript or session question with a condition goes to the planner", as
     }).catch(() => undefined);
     expect(systems[0]).toBe("Choose one Activity ");
   }
+});
+
+// Fails if "within X" counts the whole selection under a verified label (review-final B3).
+test("a count within a selected root reads that root, not the selection", async () => {
+  const { deps } = fixture();
+  const result = await ask(deps, "How many issues are within DEMO-16?");
+  expect(result.kind).toBe("verified");
+  expect(result.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
+});
+
+// Fails if a bare follow-up of an exploratory answer reads the previous population as verified
+// evidence (review-final B5).
+test("an evidence follow-up of an exploratory or session answer goes to the planner", async () => {
+  const { deps } = fixture();
+  for (const prior of [
+    { question: "Which issues are blocked?", focus: [], verified: false },
+    {
+      question: "What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?",
+      focus: [],
+      sessions: ["1b4e28ba-2fa1-11d2-883f-0016d3cca427"],
+      verified: true,
+    },
+  ]) {
+    const systems: string[] = [];
+    await ask(deps, "Show me the evidence.", {
+      prior,
+      complete: async (system) => {
+        systems.push(system.slice(0, 20));
+        return { read: "unsupported" };
+      },
+    }).catch(() => undefined);
+    expect(systems[0]).toBe("Choose one Activity ");
+  }
+});
+
+// Fails if a follow-up that is not an evidence or transcript request keeps the previous focus
+// (review-final B6).
+test("a count after an investigation counts the whole selection", async () => {
+  const { deps } = fixture();
+  const result = await ask(deps, "How many issues are in scope?", {
+    prior: { question: "Investigate DEMO-16.", focus: ["DEMO-16"] },
+  });
+  expect(result.focus).toBeNull();
+  expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
+});
+
+// Fails if exploration over stale session spans reports no host coverage instead of unknown
+// (review-final B7).
+test("exploration over stale session spans reports host coverage as unknown", async () => {
+  const { model, deps } = fixture();
+  publish(model, "recorded-ask", "older-generation");
+  const result = await ask(deps, "Which events happened?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issue_events" }
+        : { text: "Events." },
+  });
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "transcripts", host: null, state: "unknown" })
+  );
+});
+
+// Fails if "session S on DEMO-16" takes DEMO-16 for a host and answers a verified zero
+// (review-final B4).
+test("a session named on an issue reads that session on that issue", async () => {
+  const named = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const store: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({ id: "entry-1", kind: "assistant", at: from + 1, text: "Entry." });
+  };
+  const { model, deps } = fixture(store);
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-16', 'host-a', ?, 'UUID session', 'tester', ?, ?, 'title')",
+    [named, from + 1, to]
+  );
+  const parsed = parseQuestion(`What did session ${named} on DEMO-16 do?`, projects, to);
+  expect(parsed.sessionHost).toBeNull();
+  const result = await ask(deps, `What did session ${named} on DEMO-16 do?`, {
+    complete: async (system) =>
+      system.startsWith("Choose one Activity") ? { read: "unsupported" } : { text: "x" },
+  }).catch((cause: unknown) => cause);
+  expect(result).not.toMatchObject({
+    text: expect.stringContaining("No recorded issue–session links"),
+  });
 });
 
 // Fails if a named host is ignored when two hosts hold the same session ID.

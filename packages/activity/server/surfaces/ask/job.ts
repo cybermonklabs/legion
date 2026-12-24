@@ -10,13 +10,14 @@ import {
 import { issueKeySchema, type Selection, selectionSchema } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
+import { hasSessionSpans } from "../../model/session-spans";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
-import { linksInWindow, type StoreTrace } from "./evidence";
-import { runQuery } from "./query";
-import { checkQuestion, type ParsedQuestion, parseQuestion } from "./question";
+import { linksInWindow, type StoreTrace, selected } from "./evidence";
+import { isFollowUp, runQuery } from "./query";
+import { checkQuestion, parseQuestion } from "./question";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
 export const runMessageSchema = z.strictObject({
@@ -29,6 +30,8 @@ export const runMessageSchema = z.strictObject({
       question: z.string().min(1),
       focus: z.array(issueKeySchema),
       sessions: z.array(z.string().min(1)),
+      sessionHost: z.string().min(1).nullable(),
+      verified: z.boolean(),
     })
     .optional(),
   deadline: z.number().int().positive(),
@@ -42,6 +45,7 @@ export const updateSchema = z.discriminatedUnion("type", [
     type: z.literal("complete"),
     answer: askResultSchema,
     sessions: z.array(z.string().min(1)),
+    sessionHost: z.string().min(1).nullable(),
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -100,24 +104,34 @@ function existing(model: ReadModel) {
       .map(({ issue_key }) => issue_key);
 }
 
-function sessionsInSelection(model: ReadModel, selection: Selection) {
+/** The named sessions linked to the issues the answer reads (the focus, else the selection) on the
+ * named host, by the same rule as the read, so a session the read cannot see is refused here
+ * instead of giving a verified zero. */
+function sessionsInSelection(
+  model: ReadModel,
+  selection: Selection,
+  focus: readonly string[],
+  host: string | null
+) {
   return (ids: string[]) =>
-    withSelection(model, selection, ({ scoped, bindings }) =>
-      model.db
+    withSelection(model, selection, (read) => {
+      if (!hasSessionSpans(model.db, read.receipt.generation))
+        throw new HttpError(
+          503,
+          "source_unavailable",
+          "Session links need the next refresh before Ask can read them. The result is unknown."
+        );
+      const { cte, params } = selected(read, focus);
+      return model.db
         .query<{ session_id: string }, Record<string, string | number | null>>(
-          `WITH ${scoped} SELECT DISTINCT lower(m.session_id) AS session_id
-           FROM ${linksInWindow("scoped")} m
-           WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))`
+          `${cte} SELECT DISTINCT lower(m.session_id) AS session_id
+           FROM ${linksInWindow("selected")} m
+           WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))
+             AND ($host IS NULL OR m.host = $host)`
         )
-        .all({ ...bindings, ids: JSON.stringify(ids) })
-        .map(({ session_id }) => session_id)
-    );
-}
-
-/** A question that names no issue, and does not ask about the whole selection, keeps the
- * previous question's issues. */
-export function focusFor(parsed: ParsedQuestion, prior: { focus: string[] } | undefined): string[] {
-  return parsed.named.length ? parsed.focus : (prior?.focus ?? []);
+        .all({ ...params, ids: JSON.stringify(ids), host })
+        .map(({ session_id }) => session_id);
+    });
 }
 
 /** Answers one question. Cancel and the deadline kill this process, which also stops its SQLite
@@ -127,7 +141,7 @@ export async function answer(
   { id, input, selection, prior, deadline }: RunMessage,
   onReading: () => void,
   query: typeof runQuery = runQuery
-): Promise<{ answer: AskResult; sessions: string[] }> {
+): Promise<{ answer: AskResult; sessions: string[]; sessionHost: string | null }> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
     input.question,
@@ -135,15 +149,17 @@ export async function answer(
     Date.now(),
     existing(deps.model)
   );
-  // A follow-up that names no session keeps the session its previous question named.
-  const parsed =
-    asked.sessions.length || asked.named.length || !prior?.sessions.length
-      ? asked
-      : { ...asked, sessions: prior.sessions };
+  // Only a bare evidence or transcript follow-up of a verified answer reads the previous
+  // question's issues and session; any other question reads what it names, else the selection.
+  const followUp = isFollowUp(asked.text, prior) && prior !== undefined;
+  const parsed = followUp
+    ? { ...asked, sessions: prior.sessions, sessionHost: prior.sessionHost }
+    : asked;
+  const focus = followUp ? prior.focus : parsed.focus;
   checkQuestion(parsed, selection, {
     issues: inSelection(deps.model, selection),
     projects: projectsInSelection(deps.model, selection),
-    sessions: sessionsInSelection(deps.model, selection),
+    sessions: sessionsInSelection(deps.model, selection, focus, parsed.sessionHost),
     dataCut: deps.model.current()?.to ?? Date.now(),
   });
   let sequence = 0;
@@ -168,7 +184,7 @@ export async function answer(
     input,
     parsed,
     selection,
-    focus: focusFor(parsed, prior),
+    focus,
     prior,
     store,
     sources: createSources({}, store),
@@ -184,7 +200,7 @@ export async function answer(
     );
     throw new HttpError(500, "answer_unavailable", "Ask could not build a valid answer.");
   }
-  return { answer: checked.data, sessions: parsed.sessions };
+  return { answer: checked.data, sessions: parsed.sessions, sessionHost: parsed.sessionHost };
 }
 
 export async function runJob(

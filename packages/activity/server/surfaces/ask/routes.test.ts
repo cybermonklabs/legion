@@ -318,6 +318,8 @@ test("a follow-up keeps the previous question's issue and refuses a changed sele
     question: "Investigate NEXT-3.",
     focus: ["NEXT-3"],
     sessions: [],
+    sessionHost: null,
+    verified: true,
   });
 });
 
@@ -344,7 +346,13 @@ test("a follow-up keeps the session its previous question named", async () => {
       id: "07859af4-4b77-4007-9390-d7017aaabe11",
       input: { question: "Show the evidence." },
       selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
-      prior: { question: `What did session ${session} do?`, focus: [], sessions: [session] },
+      prior: {
+        question: `What did session ${session} do?`,
+        focus: [],
+        sessions: [session],
+        sessionHost: null,
+        verified: true,
+      },
       deadline: Date.now() + 60_000,
     },
     () => undefined,
@@ -403,6 +411,66 @@ test("a second follow-up still reads the session the first question named", asyn
     previous = job.id;
   }
   expect(seen).toEqual([[session], [session], [session]]);
+});
+
+// Fails if the job keeps the previous question's issue for a question that is not a bare evidence
+// or transcript follow-up of a verified answer (review-final B6).
+test("only a verified evidence follow-up inherits the previous question's issue", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const focusOf = async (question: string, verified: boolean) => {
+    const seen = Promise.withResolvers<string[]>();
+    await answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] }, window },
+        prior: {
+          question: "Investigate NEXT-3.",
+          focus: ["NEXT-3"],
+          sessions: [],
+          sessionHost: null,
+          verified,
+        },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async (run) => {
+        seen.resolve(run.focus);
+        throw new Error("Fixture stop");
+      }
+    ).catch(() => undefined);
+    return seen.promise;
+  };
+  expect(await focusOf("How many issues are in scope?", true)).toEqual([]);
+  expect(await focusOf("Show the evidence.", false)).toEqual([]);
+  expect(await focusOf("Show the evidence.", true)).toEqual(["NEXT-3"]);
+});
+
+// Fails if a named-session question over stale session spans answers "not linked", a fact Ask
+// does not know, instead of failing as unknown (review-final B7).
+test("a named session over stale session spans fails as unknown", async () => {
+  const model = await readModel();
+  model.db.run("UPDATE generation SET session_spans_generation_id = 'older-generation'");
+  const store: StoreReader = async function* () {};
+  await expect(
+    answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question: "What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?" },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async () => {
+        throw new Error("generation must not run");
+      }
+    )
+  ).rejects.toMatchObject({ code: "source_unavailable" });
 });
 
 // Fails if a question whose process cannot start stays counted as active until the deadline.

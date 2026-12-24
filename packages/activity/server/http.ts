@@ -211,6 +211,10 @@ export function warmingHandler(
         { revision: options.revision ?? "unversioned", caller },
         { headers: jsonHeaders }
       );
+    if (request.method === "GET" && path === "/api" && options.guide)
+      return new Response(options.guide, {
+        headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
+      });
     if (path.startsWith("/api/"))
       return failing
         ? respond(errorResult(503, "unavailable", failing), { "Retry-After": "1" })

@@ -23,7 +23,9 @@ export type ParsedQuestion = {
     negated: boolean;
     target: { kind: "all" } | { kind: "project"; project: string };
   }[];
-  period: Period | null;
+  periods: Period[];
+  /** Tokens shaped like issue keys whose project the snapshot does not hold, such as "ENG-12". */
+  foreign: string[];
   projects: string[];
   sessions: string[];
   /** The host named with a session, as in "session X on host-b". */
@@ -81,6 +83,10 @@ const monthWord = `(${monthNames.flat().join("|")}|sept)`;
 
 const issueToken = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)-([1-9]\d*)\b(?![.]\d)/g;
 const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+// Any upper-case word, a hyphen and a number reads as an issue key ("ENG-12"). One whose project
+// the snapshot lacks is refused rather than ignored, so the answer never silently covers the
+// selection instead. Version names such as "UTF-8" are refused too.
+const foreignToken = /\b[A-Z][A-Z0-9]*-[1-9]\d*\b(?![.-]\d)/g;
 // A negation reverses a scope request only when it governs the phrase directly, as in "not
 // across all projects" or "do not select all projects"; "not blocked across all projects" filters.
 const negation =
@@ -89,16 +95,17 @@ const negation =
 // unless the key is a selected root, so a wording Ask does not know cannot make it read the wrong
 // issues.
 const asksAbout =
-  /\b(?:on|under|below|beneath|in|for|about|of|to|regarding|concerning|investigate|investigating)\s+(?:the\s+)?(?:issue\s+)?$/i;
+  /\b(?:on|under|below|beneath|in|within|for|about|of|to|regarding|concerning|investigate|investigating)\s+(?:the\s+)?(?:issue\s+)?$/i;
 // A clause with one of these words may leave a named issue out, compare it, relate it to other
 // issues, or limit the read.
 const negative =
-  /\b(?:not|no|never|none|nor|neither|without|except\w*|exception|exclu\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*)\b/i;
+  /\b(?:\w*n['’]t|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
+// The host after a session ID: "on host H", or "on H" when H is not an article or an issue key.
 const sessionWithHost =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(?:host\s+)?([A-Za-z0-9][A-Za-z0-9._-]*)/i;
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(?:host\s+([A-Za-z0-9][A-Za-z0-9._-]*)|(?!(?:the|a|an|this|that|issue)\b)(?![A-Za-z][A-Za-z0-9]*-\d+\b)([A-Za-z0-9][A-Za-z0-9._-]*))/i;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?)|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+(?:fleet|store|database|org|organi[sz]ation|company)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store)|outside\s+(?:of\s+)?(?:the|this|these)\s+(?:trees?|selection|scope)|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
+  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?)|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
 const otherProjects =
   /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
@@ -116,13 +123,13 @@ const projectPhrases = [
 ];
 const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
 const rolling =
-  /\b(?:last|past|previous)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
+  /\b(?:last|past|previous|trailing|prior|preceding|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
   /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
 // Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
 // window, so Ask refuses it rather than answer over the selected window.
 const namedPeriod =
-  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:previous|prior|last|next|following|other)\s+windows?|window\s+(?:before|after)|(?:before|after|outside)\s+(?:the|this)\s+window)\b/i;
+  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:previous|prior|last|next|following|other)\s+windows?|window\s+(?:before|after)|(?:before|after|outside)\s+(?:the|this)\s+window|(?:\d+|a|an|one|two|three|seven)\s+(?:minutes?|hours?|days?|weeks?|months?)\s+(?:before|after|earlier|prior|later|ago|back|ahead)|(?:next|coming|following|upcoming)\s+(?:\d+\s+)?(?:minutes?|hours?|days?|weeks?|months?))\b/i;
 const yearOnly = /\b(in|during|since|for|throughout)\s+((?:19|20)\d{2})\b/i;
 const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
@@ -171,12 +178,34 @@ function utcMidnight(ms: number) {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
+function blank(text: string, at: number, length: number) {
+  return `${text.slice(0, at)}${" ".repeat(length)}${text.slice(at + length)}`;
+}
+
+/** Every period the question names. Each found phrase is blanked before the next search, so a
+ * second period cannot hide behind the first. */
+function periodsOf(question: string, now: number): Period[] {
+  let text = question;
+  const found: Period[] = [];
+  for (let round = 0; round < 8; round++) {
+    const next = periodOf(text, now);
+    if (!next) break;
+    found.push(next);
+    const at = text.toLowerCase().indexOf(next.phrase.toLowerCase());
+    if (at < 0) break;
+    text = blank(text, at, next.phrase.length);
+  }
+  return found;
+}
+
 function periodOf(text: string, now: number): Period | null {
   const lower = text.toLowerCase();
   const vaguePeriod = vague.exec(text) ?? namedPeriod.exec(text);
   if (vaguePeriod) return { phrase: vaguePeriod[0].trim(), vague: true };
   const window = rolling.exec(text);
-  if (window && insideWindow.test(text.slice(window.index + window[0].length))) return null;
+  // "the last hour of the window" is a part of the selected window; look past it for others.
+  if (window && insideWindow.test(text.slice(window.index + window[0].length)))
+    return periodOf(blank(text, window.index, window[0].length), now);
   if (window) {
     const [phrase, amount, unit = ""] = window;
     const count = amount === undefined ? 1 : (numbers[amount.toLowerCase()] ?? Number(amount));
@@ -267,7 +296,15 @@ export function parseQuestion(
   now: number,
   exists: (keys: string[]) => string[] = (keys) => keys
 ): ParsedQuestion {
-  const text = question.trim();
+  // Other hyphens and "VLX 5016" are normalized so a key written that way is still checked, and an
+  // abbreviation's dot ("excl. X") must not end the clause that holds the key.
+  const text = question
+    .trim()
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\b(excl|incl|esp|approx|vs|etc|resp|wrt)\./gi, "$1")
+    .replace(/\b([A-Za-z][A-Za-z0-9]*)\s+([1-9]\d*)\b/g, (whole, prefix: string, number: string) =>
+      projects.has(prefix.toUpperCase()) ? `${prefix}-${number}` : whole
+    );
   const tokens = [...text.matchAll(issueToken)].filter(([, prefix = ""]) =>
     projects.has(prefix.toUpperCase())
   );
@@ -333,10 +370,22 @@ export function parseQuestion(
     unclear,
     neutral: neutral.filter((key) => !unclear.includes(key) && !focus.includes(key)),
     scope,
-    period: periodOf(text, now),
+    periods: periodsOf(text, now),
+    foreign: [
+      ...[...text.matchAll(/#\d+/g)]
+        .filter(
+          ({ index }) => !/(?:pull\s+requests?|prs?)\s*(?:number\s*)?$/i.test(before(text, index))
+        )
+        .map(([token]) => token),
+      ...new Set(
+        [...text.matchAll(foreignToken)]
+          .map(([token]) => token)
+          .filter((token) => !projects.has(token.slice(0, token.lastIndexOf("-"))))
+      ),
+    ],
     projects: [...mentioned],
     sessions: [...new Set([...text.matchAll(sessionToken)].map(([id]) => id.toLowerCase()))],
-    sessionHost: session?.[1] ?? null,
+    sessionHost: session?.[1] ?? session?.[2] ?? null,
   };
 }
 
@@ -385,9 +434,17 @@ export function checkQuestion(
         `The question says "${request.phrase}", but the selected scope is ${describeScope(scope)}.`
       );
   }
+  if (snapshot && parsed.foreign.length)
+    throw conflict(
+      `${parsed.foreign.join(", ")} ${parsed.foreign.length === 1 ? "looks like an issue key that is" : "look like issue keys that are"} not in this snapshot, so Ask cannot read ${parsed.foreign.length === 1 ? "it" : "them"}.`
+    );
+  // A question that narrows to some issues and also names others ("in X plus Y") would read only
+  // the narrowed ones, so it is refused, even when the others are selected roots.
   const unsure = [
     ...parsed.unclear,
-    ...parsed.neutral.filter((key) => scope.kind !== "roots" || !scope.roots.includes(key)),
+    ...parsed.neutral.filter(
+      (key) => parsed.focus.length > 0 || scope.kind !== "roots" || !scope.roots.includes(key)
+    ),
   ];
   if (unsure.length)
     throw conflict(
@@ -414,8 +471,10 @@ export function checkQuestion(
       `Session ${unlinked.join(", ")} is not linked to the selected issues during the window.`
     );
 
-  const { period } = parsed;
-  if (!period) return;
+  for (const period of parsed.periods) checkPeriod(period, window, snapshot);
+}
+
+function checkPeriod(period: Period, window: Selection["window"], snapshot: Snapshot | undefined) {
   if ("vague" in period)
     throw new HttpError(
       409,
