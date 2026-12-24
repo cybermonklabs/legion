@@ -76,7 +76,8 @@ func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...f
 func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
 	issuerOf := oidctest.New(t)
-	googleKey := issuerOf.PublishKey(t, "google-key")
+	googleKey := fixtureKey(t, "google-key")
+	issuerOf.Publish(googleKey)
 	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
