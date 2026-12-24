@@ -1235,7 +1235,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	if err != nil {
 		return false, 0, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
 	}
-	if next.Sequence == terminalClaimOf(cursor.Cursor) {
+	if next.Sequence == cursor.Cursor.TerminalClaim() {
 		return false, 0, nil
 	}
 	var head contracts.Envelope
@@ -1243,18 +1243,4 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	return head.DedupeKey == item.DedupeKey, next.Sequence, nil
-}
-
-const unconfirmedClaimSuffix = "_unconfirmed"
-
-func terminalClaimOf(c bus.KeptRoleCursor) uint64 {
-	claimed := c.Claiming
-	if claimed == 0 {
-		claimed = c.Released
-	}
-	switch reason, _ := strings.CutSuffix(c.DeadLetter, unconfirmedClaimSuffix); reason {
-	case bus.KeptExpiryFinalReasonLost, bus.KeptExpiryFinalReasonRecipientRefused:
-		return claimed
-	}
-	return 0
 }

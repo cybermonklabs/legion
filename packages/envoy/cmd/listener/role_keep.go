@@ -66,8 +66,6 @@ const (
 	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
-const unconfirmedClaimSuffix = "_unconfirmed"
-
 const (
 	roleKeptDroppedLine       = "listener dropped a kept role message older than the keep window"
 	roleDeadLetterStoredLine  = "listener stored a dead letter for a kept role message"
@@ -1094,18 +1092,16 @@ func (c keptCopyClaim) forwardUnconfirmed() bool {
 }
 
 func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
-	if cursor.Claiming == 0 {
-		cursor.Claiming = cursor.Released
-	}
+	claimed := cursor.ClaimedCopy()
 	switch {
-	case cursor.Claiming == 0 && cursor.ForwardUnconfirmed == seq:
+	case claimed == 0 && cursor.ForwardUnconfirmed == seq:
 		return keptCopyClaim{kind: keptCopyForwardClaimed}
-	case cursor.Claiming != seq:
+	case claimed != seq:
 		return keptCopyClaim{kind: keptCopyUnclaimed}
 	case cursor.DeadLetter == "":
 		return keptCopyClaim{kind: keptCopyForwardClaimed}
 	}
-	reason, unconfirmed := strings.CutSuffix(cursor.DeadLetter, unconfirmedClaimSuffix)
+	reason, unconfirmed := cursor.DeadLetterReason()
 	switch rolenotice.Reason(reason) {
 	case rolenotice.DeliveryMode:
 		return keptCopyClaim{kind: keptCopyModeClaimed, unconfirmed: unconfirmed}
@@ -1295,14 +1291,7 @@ func (u keptCopyUntold) count(cfg listenerDeliveryHandlerConfig) {
 }
 
 func claimReason(d rolenotice.Drop) string {
-	if d.Forwarded {
-		return string(d.Reason) + unconfirmedClaimSuffix
-	}
-	return string(d.Reason)
-}
-
-func claimOnlyReason(reason rolenotice.Reason) bool {
-	return reason == rolenotice.Lost || reason == rolenotice.RecipientRefused
+	return bus.KeptRoleDeadLetterClaim(string(d.Reason), d.Forwarded)
 }
 
 const receiptKeyPrefix = "envoy.receipt."
@@ -1441,7 +1430,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		}
 		released := bus.KeptRoleCursor{Kept: kept}
 		switch {
-		case claimOnlyReason(end.judged.drop.Reason):
+		case bus.KeptCopyEndsOnClaim(string(end.judged.drop.Reason)):
 			released.Released, released.DeadLetter = stored.Sequence, end.claim
 		case end.judged.drop.Forwarded:
 			released.ForwardUnconfirmed = stored.Sequence
@@ -1500,11 +1489,8 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 }
 
 func keptCopyFinalReason(reason rolenotice.Reason) string {
-	switch reason {
-	case rolenotice.Lost:
-		return bus.KeptExpiryFinalReasonLost
-	case rolenotice.RecipientRefused:
-		return bus.KeptExpiryFinalReasonRecipientRefused
+	if bus.KeptCopyEndsOnClaim(string(reason)) {
+		return string(reason)
 	}
 	return ""
 }
