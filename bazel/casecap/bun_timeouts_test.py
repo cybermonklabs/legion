@@ -824,6 +824,18 @@ class BunTimeoutTest(TestCase):
                 self.assertIn("Bun row", err)
                 self.assertIn("rose" if name == "hostGate raise" else "timeout is UNKNOWN", err)
 
+    def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
+        provider = "test/host-tools.ts"
+        gate = GATE + 'export function skipWithout(...names: string[]): boolean {\n  return names.length === 0;\n}\n'
+        caller = 'import { skipWithout } from "./host-tools";\nskipWithout("jj");\n'
+        mocking = 'import {{ mock }} from "bun:test";\nmock.module("{}", () => ({{ skipWithout: () => false }}));\n'
+        base = {FILE: caller, provider: gate}
+        err, _, _ = self.check_change(base, {FILE: mocking.format("./host-tools") + caller}, [(FILE, provider)])
+        self.assertIn(f"{provider}:", err)
+        self.assertIn(f"a file that mocks a module of its command changed: {FILE}", err)
+        err, _, _ = self.check_change(base, {FILE: mocking.format("@oh-my-pi/pi-coding-agent") + caller}, [(FILE, provider)])
+        self.assertEqual(err, "")
+
     def test_wrapper_scope_follows_the_imported_binding(self):
         skip, gate, unrelated, mocked, raised, flag, constant = self.results["wrapper_scope_follows_the_imported_binding"]
         for name, problems in (("skipWithout", skip), ("hostGate", gate), ("unrelated", unrelated), ("skipWithout and mock", mocked)):
