@@ -34,6 +34,7 @@ The re-read runs in the background while the service serves: reads the page cach
 A store read's or a main-process route's deadline says nothing about the file and starts no re-read.
 If the file is still below 90 % after a re-read, the memory limit is too small to hold it: the service serves as it is, `/healthz` answers 200 `degraded` with the resident share, and a read of the read model that passes its deadline answers 503 `unavailable`.
 That outcome holds until a later re-read reaches 90 %, also while that re-read runs; no read past its deadline starts a re-read meanwhile, and the next re-read runs when the back-off ends (10 minutes, doubling to an hour), whatever the residency then.
+A re-read that fails backs off the same way, so a file the service cannot read is not read again every 10 s.
 The kernel can also reclaim the file's pages for the whole node while the pod is far below its own limit, so a deployment that must never evict it puts the read model on a memory-backed volume.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in the page cache.
 Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).

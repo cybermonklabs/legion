@@ -40,7 +40,11 @@ function sessions(prefix: string): Sources {
 }
 const keys = (prefix: string) => Array.from({ length: 10 }, (_, index) => `${prefix}-${index}`);
 
-type Answer = { current: string | null; points: Record<string, string[] | null> };
+type Answer = {
+  openedWith: string | null;
+  current: string | null;
+  points: Record<string, string[] | null>;
+};
 
 /**
  * Starts the service on a read model with one published generation. Its writer process does
@@ -70,13 +74,17 @@ if (process.argv[2] === "--refresh") {
   await new Promise(() => {});
 }
 const schema = z.strictObject({
+  openedWith: z.string().nullable(),
   current: z.string().nullable(),
   points: z.record(z.string(), z.array(z.string()).nullable()),
 });
 const parameters = [{ name: "ids", required: true, description: "Generation IDs." }];
 const points = {
   routes: ({ model }) => {
+    // The generation saved when this worker started: a restarted worker opens with the new one.
+    const openedWith = model.current()?.id ?? null;
     const handle = ({ url }) => ({
+      openedWith,
       current: model.current()?.id ?? null,
       points: Object.fromEntries(
         (url.searchParams.get("ids") ?? "").split(",").map((id) => {
@@ -122,15 +130,17 @@ processRow(
       const g1 = running.first.id;
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { current: g1, points: { [g1]: keys("a") } },
+        { openedWith: g1, current: g1, points: { [g1]: keys("a") } },
       ]);
       const g2 = (await running.publish("b", 300)).id;
       const answers: Answer[] = [];
+      // A worker that opened with the old generation loads the new points itself; a restarted
+      // worker, which loads them when it opens, does not count.
       await until("a model-lane worker to load the new generation's points", async () => {
         const [status, answer] = await running.get(`/api/points?ids=${g1},${g2}`);
         expect(status).toBe(200);
         answers.push(answer);
-        return answer.points[g2] !== null;
+        return answer.openedWith === g1 && answer.points[g2] !== null;
       });
       // Each answer holds exactly one generation's points, and they are that generation's own.
       for (const { points } of answers) {
@@ -139,7 +149,11 @@ processRow(
         if (points[g1] !== null) expect(points[g1]).toEqual(keys("a"));
         if (points[g2] !== null) expect(points[g2]).toEqual(keys("b"));
       }
-      expect(answers.at(-1)).toEqual({ current: g2, points: { [g1]: null, [g2]: keys("b") } });
+      expect(answers.at(-1)).toEqual({
+        openedWith: g1,
+        current: g2,
+        points: { [g1]: null, [g2]: keys("b") },
+      });
     } finally {
       await running.stop();
     }
@@ -156,11 +170,11 @@ processRow(
       // A model-lane worker holds the generation's points; the store-lane worker does not.
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { current: g1, points: { [g1]: keys("a") } },
+        { openedWith: g1, current: g1, points: { [g1]: keys("a") } },
       ]);
       expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
         200,
-        { current: g1, points: { [g1]: null } },
+        { openedWith: g1, current: g1, points: { [g1]: null } },
       ]);
     } finally {
       await running.stop();

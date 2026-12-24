@@ -107,6 +107,14 @@ export function residencyWatch(options: {
   let rereading: { done: Promise<void>; progress: number } | undefined;
   let short: { resident: number; retryAt: number; waitMs: number } | undefined;
 
+  // The last re-read could not bring the file to 90 %: hold that outcome and wait before the next,
+  // 10 minutes, doubling to an hour.
+  function backOff(resident: number) {
+    const waitMs = short ? Math.min(short.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
+    short = { resident, retryAt: now() + waitMs, waitMs };
+    return waitMs;
+  }
+
   function reread(share: number) {
     console.warn(
       `Activity read model left the page cache (${Math.floor(share * 100)}% resident); reading it again`
@@ -127,15 +135,19 @@ export function residencyWatch(options: {
           short = undefined;
           return;
         }
-        const waitMs = short ? Math.min(short.waitMs * 2, longestShortWaitMs) : firstShortWaitMs;
-        short = { resident: after, retryAt: now() + waitMs, waitMs };
+        const waitMs = backOff(after);
         console.warn(
           `Activity read model stays ${Math.floor(after * 100)}% resident after a read: the memory limit is too small to hold it; next try in ${waitMs / 60_000} min`
         );
       })
       .catch((cause: unknown) => {
-        if (!options.signal.aborted)
-          console.error("Activity could not read its model again.", cause);
+        if (options.signal.aborted) return;
+        // A re-read that failed did not bring the file to 90 % either, so it backs off too.
+        const waitMs = backOff(short?.resident ?? share);
+        console.error(
+          `Activity could not read its model again; next try in ${waitMs / 60_000} min.`,
+          cause
+        );
       })
       .finally(() => {
         rereading = undefined;

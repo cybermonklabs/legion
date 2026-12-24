@@ -54,8 +54,47 @@ function watched(share: number) {
     await watch.settled();
     file.gate = Promise.withResolvers<void>();
   }
-  return { file, watch, finish };
+  /** Ends the running re-read with an error. */
+  async function fail() {
+    file.gate.reject(new Error("The read failed."));
+    await watch.settled();
+    file.gate = Promise.withResolvers<void>();
+  }
+  return { file, watch, finish, fail };
 }
+
+test("a re-read that fails backs off like one that stays below 90 %, instead of reading again at once", async () => {
+  const quiet = [spyOn(console, "warn"), spyOn(console, "log"), spyOn(console, "error")].map(
+    (spy) => spy.mockImplementation(() => undefined)
+  );
+  try {
+    const { file, watch, fail } = watched(0.1);
+    const minute = 60_000;
+    watch.check();
+    await fail();
+    expect([watch.state(), watch.overdue()]).toEqual([
+      { state: "short", resident: 0.1 },
+      "unavailable",
+    ]);
+    watch.check();
+    watch.check(true);
+    expect(file.warms).toBe(1);
+    file.now = 10 * minute;
+    watch.check();
+    expect(file.warms).toBe(2);
+    await fail();
+    // The next back-off is twice as long.
+    file.now = 30 * minute - 1;
+    watch.check();
+    expect(file.warms).toBe(2);
+    file.now = 30 * minute;
+    watch.check();
+    expect(file.warms).toBe(3);
+    await fail();
+  } finally {
+    for (const spy of quiet) spy.mockRestore();
+  }
+});
 
 test("after a re-read that cannot reach 90 %, its outcome holds, no deadline re-reads during the back-off, and the next re-read runs when the back-off ends whatever the residency", async () => {
   const quiet = [spyOn(console, "warn"), spyOn(console, "log")].map((spy) =>
