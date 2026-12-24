@@ -198,10 +198,6 @@ func (c *nativeCheckout) rootModule(t *testing.T, format bool) manifest.Manifest
 	return m
 }
 
-// On module_merge's root module from #6877, bazel_format's move of packages/envoy/internal/clock to
-// internal/clock gives the moved go_library rules the visibility Gazelle writes for the root's
-// internal/, keeps every target's name, leaves the untouched model's visibility as it was, and
-// leaves the whole tree as native Gazelle writes it.
 func TestBazelFormatVisibility(t *testing.T) {
 	c := newNative(t)
 	c.rootModule(t, false)
@@ -231,9 +227,6 @@ func TestBazelFormatVisibility(t *testing.T) {
 	c.requireGazelleClean(t)
 }
 
-// Gazelle's own keep rule picks the visibilities bazel_format leaves: one held by `# keep` on
-// the attribute or on one of its values stays as it was, and one whose comment only holds the
-// word keep is removed, and Gazelle writes it again from the package's new path.
 func TestBazelFormatKeep(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/internal/clock", "packages/envoy/clock"
@@ -261,9 +254,6 @@ func TestBazelFormatKeep(t *testing.T) {
 	c.requireGazelleClean(t)
 }
 
-// A handwritten rule of a moved package, the `# keep` filegroup reads_contracts, keeps its
-// visibility and its text, while the package's generated library takes the visibility Gazelle
-// writes at its new path.
 func TestBazelFormatHandwritten(t *testing.T) {
 	c := newNative(t)
 	const old, moved, marker = "packages/envoy/internal/contracts", "packages/envoy/contracts", "# The files the Bun tests of //packages/contracts"
@@ -287,12 +277,6 @@ func TestBazelFormatHandwritten(t *testing.T) {
 	c.requireGazelleClean(t)
 }
 
-// A basename-changing move must match fresh native Gazelle names even when rule-level keeps
-// protect already-correct rules, and a moved package with no Go rules matches the none Gazelle
-// writes for it. Explicit renames preserve kept attributes and references, including the
-// handwritten go_test_part. A rule-level keep protects edits, not a Go target's name: a kept
-// library left on its old name is refused like the missing-library, wrong-binary and
-// missing/wrong-test controls; successful moves leave the whole tree as native Gazelle writes it.
 func TestBazelFormatRename(t *testing.T) {
 	c := newNative(t)
 	const old, moved = "packages/envoy/cmd/listener", "packages/envoy/cmd/stream"
@@ -480,10 +464,6 @@ func TestBazelFormatRename(t *testing.T) {
 	})
 }
 
-// The declaration extraction of live frames into the new package packages/envoy/dispatchwire/live,
-// with aliases and without: Gazelle writes the destination's BUILD.bazel with the new source, and
-// the dependency of each package that now imports it, and leaves every existing visibility and
-// name, a visibility no Gazelle run writes among them; the whole tree is as Gazelle writes it.
 func TestBazelFormatExtract(t *testing.T) {
 	c := newNative(t)
 	const api, routes, live = "packages/envoy/internal/dispatch/api", "packages/envoy/internal/dispatch/routes", "packages/envoy/dispatchwire/live"
@@ -533,12 +513,6 @@ func TestBazelFormatExtract(t *testing.T) {
 	}
 }
 
-// A root-module map composes module_merge, configuration patches and bazel_format.
-// Its map test regenerates the head from its merge base, with configuration in place
-// before Gazelle runs. A branch whose MODULE.bazel edit overlaps that patch carries to exit 2:
-// the conflict staged, every other edit kept, and the formatting reported pending, not a failure
-// of Bazel on the conflicted MODULE.bazel after module_merge removed go.work. Once the conflict is
-// resolved and the README's formatting finished, the native checks pass.
 func TestRegistryComposedMap(t *testing.T) {
 	c := newNative(t)
 	ctx := testrepo.Context(context.Background())
