@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge-window worker reclaims its Git cache under disk pressure, leaves room for active Git commands and pack rewrites, and refuses more Git work when cleanup cannot make room. The worker deploys with a dedicated 64 GiB cache volume.
+time: 2026-12-24T00:22:14.142921453Z
+custom:
+    Issue: pr13108
