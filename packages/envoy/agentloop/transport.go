@@ -257,6 +257,12 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 					t.named.Store(int64(wait))
 				}
 			}
+		} else if sent := resp.Request; sent != nil && (sent.Body != nil || sent.GetBody != nil) {
+			// Keep origin and headers for streamed errors, but do not let a
+			// successful response keep the body's retry closure for its lifetime.
+			metadata := *sent
+			metadata.Body, metadata.GetBody = nil, nil
+			resp.Request = &metadata
 		}
 		if t.streamLimit > 0 {
 			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}

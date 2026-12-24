@@ -110,15 +110,24 @@ func decodeBody(ev event.Event) body {
 	return b
 }
 
-// Append keeps the decoded body alongside ev for later requests.
+// Append holds input text only in its decoded body. The durable event keeps
+// its original encoding in the log.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
 		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
 		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
 	}
-	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
-	w.Events = append(w.Events, ev)
+	b := decodeBody(ev)
+	w.bodies = append(w.bodies[:len(w.Events)], b)
+	w.Events = append(w.Events, windowEvent(ev, b))
 	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
+}
+
+func windowEvent(ev event.Event, decoded body) event.Event {
+	if ev.Kind == event.KindInput && decoded.err == nil {
+		ev.Body = nil
+	}
+	return ev
 }
 
 func (w Window) body(i int) body {
@@ -160,8 +169,10 @@ func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 	next := Window{Checkpoint: &body}
 	for i, ev := range w.Events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
-			next.Events = append(next.Events, ev)
-			next.bodies = append(next.bodies, w.body(i))
+			b := w.body(i)
+			next.Events = append(next.Events, windowEvent(ev, b))
+			next.bodies = append(next.bodies, b)
+			next.workspaceNotice = next.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 	}
 	return next, nil
@@ -191,9 +202,10 @@ func (w *Window) ForCompaction() Window {
 // first window.
 func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	if checkpoint == nil {
-		w := Window{Events: tail, bodies: make([]body, len(tail))}
+		w := Window{Events: make([]event.Event, len(tail)), bodies: make([]body, len(tail))}
 		for i, ev := range tail {
 			w.bodies[i] = decodeBody(ev)
+			w.Events[i] = windowEvent(ev, w.bodies[i])
 			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 		return w, nil

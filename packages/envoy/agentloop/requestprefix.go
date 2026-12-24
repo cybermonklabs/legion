@@ -139,34 +139,45 @@ type wirePrompt struct {
 	shared   int
 }
 
-// Trim after the AI SDK normalizes the complete prompt and checks that each tool call
-// has a result. It can merge adjacent tool messages; in that case use the full request
-// rather than a prefix indexed by the pre-normalization message positions.
-type prefixModel struct {
+// callStreamModel keeps the request-body capture out of the live step. It
+// applies an optional wire prefix after the SDK normalizes the prompt.
+type callStreamModel struct {
 	provider.LanguageModel
 	prompt    *wirePrompt
 	transport *modelTransport
 	skip      int
 }
 
-func (m *prefixModel) DoStream(ctx context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+func (m *callStreamModel) DoStream(ctx context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+	if m.prompt != nil {
+		opts.Prompt = m.trim(opts.Prompt)
+	}
+	result, err := m.LanguageModel.DoStream(ctx, opts)
+	if result != nil {
+		// Call exposes reply and usage, not the SDK's duplicate HTTP request.
+		result.Request = nil
+	}
+	return result, err
+}
+
+func (m *callStreamModel) trim(prompt []provider.Message) []provider.Message {
 	system := 0
-	if m.prompt.cache.key.system != "" && len(opts.Prompt) > 0 && opts.Prompt[0].Role == provider.RoleSystem {
+	if m.prompt.cache.key.system != "" && len(prompt) > 0 && prompt[0].Role == provider.RoleSystem {
 		system = 1
 	}
-	if len(opts.Prompt) == len(m.prompt.messages)+system {
-		m.transport.prompt = m.prompt
-		if m.skip > 0 {
-			// Keep the prefix's system message on the request so the SDK encodes it,
-			// including routes that omit it or encode it as a developer message.
-			if system == 1 {
-				opts.Prompt = append([]provider.Message{opts.Prompt[0]}, opts.Prompt[1+m.skip:]...)
-			} else {
-				opts.Prompt = opts.Prompt[m.skip:]
-			}
-		}
+	// The SDK may merge adjacent tool messages. Do not index the normalized
+	// prompt using the old positions in that case.
+	if len(prompt) != len(m.prompt.messages)+system {
+		return prompt
 	}
-	return m.LanguageModel.DoStream(ctx, opts)
+	m.transport.prompt = m.prompt
+	if m.skip == 0 {
+		return prompt
+	}
+	if system == 1 {
+		return append([]provider.Message{prompt[0]}, prompt[1+m.skip:]...)
+	}
+	return prompt[m.skip:]
 }
 
 func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) bool {

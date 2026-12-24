@@ -175,11 +175,11 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
 	if prefix != nil {
-		if prompt, skip := prefix.prepare(field, shape, c.messages); prompt != nil {
-			c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
-		}
+		m.prompt, m.skip = prefix.prepare(field, shape, c.messages)
 	}
+	c.model = m
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)

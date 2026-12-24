@@ -93,3 +93,33 @@ func TestSoftCompactionDiscardsTheWireCacheBeforeCallingTheModel(t *testing.T) {
 		t.Fatalf("soft compaction: %d items, %d model calls, %v", len(items), calls, err)
 	}
 }
+
+func TestFedInputDoesNotRetainItsRawTextForCheckpointReplay(t *testing.T) {
+	s := session{d: &Driver{}}
+	s.apply(core.Opened{})
+	s.origin.state = s.state
+	text := strings.Repeat("an escaped log line\n", 8192)
+	ev, err := event.New(event.KindInput, event.AuthorGateway, event.Input{
+		DeliveryID: "quiet-log", Source: event.SourceACP, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, text)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.Seq = 1
+	if err := s.feed(ev, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if raw := len(s.since[0].Body) + len(s.window.Events[0].Body); raw != 0 {
+		t.Errorf("the live session still holds %d bytes of raw input alongside its decoded text", raw)
+	}
+	built, err := s.window.Build(event.WindowHead{}, reqctx.Target{API: agentloop.AnthropicMessages})
+	if err != nil || len(built.Input) != 1 || len(built.Input[0].Blocks) != 1 || built.Input[0].Blocks[0].Text != text {
+		t.Fatalf("the decoded input did not reach the prompt: %v", err)
+	}
+	// Replaying the covered prefix cannot look up this input in the new window.
+	s.window = reqctx.Window{}
+	if got, _ := s.at(ev.Seq); !reflect.DeepEqual(got, s.state) {
+		t.Fatalf("checkpoint replay lost the input's wake: got %+v, live state %+v", got, s.state)
+	}
+}

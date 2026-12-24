@@ -836,3 +836,36 @@ func (b *bodyReadingBase) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 }
+
+type responseWithRequest struct{ request *http.Request }
+
+func (b *responseWithRequest) RoundTrip(r *http.Request) (*http.Response, error) {
+	b.request = r
+	_, err := io.Copy(io.Discard, r.Body)
+	_ = r.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, err
+}
+
+func TestSuccessfulStreamDoesNotKeepTheTransportReplayReader(t *testing.T) {
+	base := &responseWithRequest{}
+	tr := &modelTransport{base: base, kind: AnthropicMessages,
+		token: func(context.Context) (string, error) { return "test", nil }}
+	req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", strings.NewReader(`{"input":"hello"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Request == nil || resp.Request.URL.String() != req.URL.String() || resp.Request.Method != http.MethodPost {
+		t.Fatal("the stream lost its request origin")
+	}
+	if resp.Request.Body != nil || resp.Request.GetBody != nil {
+		t.Fatal("the response still owns the sent body through the transport retry reader")
+	}
+	if base.request.GetBody == nil {
+		t.Fatal("the transport edited a request owned by the underlying sender")
+	}
+}

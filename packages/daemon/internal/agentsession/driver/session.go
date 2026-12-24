@@ -54,7 +54,7 @@ type session struct {
 	// covers_to_seq, and since is every event fed after it: the state and facts at a later seq,
 	// which the next checkpoint carries, are folded again from them.
 	origin snap
-	since  []event.Event
+	since  []replayEvent
 	// facts are the sums as of the newest event fed.
 	facts facts
 	// planned is each call's tool_planned body; replyCalls each call's function_call item;
@@ -565,7 +565,14 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, effects...)
 		}
 	}
-	s.since = append(s.since, ev)
+	// Replaying an input for a checkpoint reads the wake flag only. Neither
+	// its text nor its persisted JSON belongs in the replay slice.
+	replay := replayEvent{Event: ev}
+	if in, ok := ce.(core.Input); ok {
+		replay.Event.Body = nil
+		replay.wake = in.Wake
+	}
+	s.since = append(s.since, replay)
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
@@ -630,6 +637,11 @@ func (s *session) index(ev event.Event) {
 	}
 }
 
+type replayEvent struct {
+	event.Event
+	wake bool
+}
+
 // at is the core state and the facts after the newest event at or before seq, folded from the
 // window's base over the events fed since, as a driver that resumed from the log would hold them:
 // Step is given the log's events only, with their effects discarded.
@@ -639,10 +651,14 @@ func (s *session) at(seq int64) (core.State, facts) {
 		if ev.Seq > seq {
 			break
 		}
-		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
+		if ev.Kind == event.KindInput {
+			st, _ = core.Step(st, core.Input{Seq: ev.Seq, Wake: ev.wake})
+			continue
+		}
+		if ce, err := s.translate(ev.Event, f.turn.Refusal); err == nil && ce != nil {
 			st, _ = core.Step(st, ce)
 		}
-		f = f.add(ev, s.planned)
+		f = f.add(ev.Event, s.planned)
 	}
 	return st, f
 }
@@ -651,7 +667,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 func (s *session) rebase(coversTo int64) {
 	st, f := s.at(coversTo)
 	s.origin = snap{seq: coversTo, state: st, facts: f}
-	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })
+	i := slices.IndexFunc(s.since, func(ev replayEvent) bool { return ev.Seq > coversTo })
 	if i < 0 {
 		i = len(s.since)
 	}

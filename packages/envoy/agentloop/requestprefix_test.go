@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/grafana/ai-sdk/provider"
 )
 
 // The request a cached prefix sends is the SDK's own request byte for byte, call after call: on
@@ -220,5 +222,30 @@ func TestWarmWirePrefixDoesNotCopyItsEncodedBytesOnResend(t *testing.T) {
 	})
 	if got := measure.AllocedBytesPerOp(); got > 64<<10 {
 		t.Fatalf("sending a cached 800 KB prefix allocated %d bytes; want at most 64 KiB", got)
+	}
+}
+
+type modelWithCapturedBody struct{ provider.LanguageModel }
+
+func (modelWithCapturedBody) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+	stream := make(chan provider.StreamPart)
+	close(stream)
+	return &provider.StreamResult{Stream: stream, Request: &provider.RequestMetadata{
+		Body: json.RawMessage(`{"message":"` + strings.Repeat("x", 800_000) + `"}`),
+	}}, nil
+}
+
+func TestModelCallDoesNotRetainTheProvidersRequestCapture(t *testing.T) {
+	m := callStreamModel{
+		LanguageModel: modelWithCapturedBody{},
+		transport:     &modelTransport{},
+		prompt:        &wirePrompt{cache: &RequestPrefix{}},
+	}
+	got, err := m.DoStream(t.Context(), provider.CallOptions{})
+	if err != nil || got.Stream == nil {
+		t.Fatalf("the provider stream was not returned: %v", err)
+	}
+	if got.Request != nil {
+		t.Fatalf("the streaming call still owns %d unused request bytes", len(got.Request.Body))
 	}
 }
