@@ -80,6 +80,8 @@ fi
 if [ "$junit" = true ]; then
   [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
     { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
+  [ -z "${BUN_OPTIONS+x}" ] ||
+    { echo "runner.sh: BUN_OPTIONS can set Bun's timeout, so a capped run takes none" >&2; exit 2; }
   case ${LEGION_CASE_CAPS:-} in
     default) caps=default ;;
     ''|/*|../*|*/../*|*/..) echo "runner.sh: invalid case-cap fragment runfile" >&2; exit 2 ;;

@@ -5,9 +5,10 @@ const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
+const globals = new Set([...roots, "mock"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
 
-function scan(file, text, external = {}, wanted = []) {
+function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
     [file],
@@ -38,8 +39,10 @@ function scan(file, text, external = {}, wanted = []) {
   const occurrence = new Map();
   const assigned = new Map();
   const invoked = new Map();
+  const references = new Map();
   const written = new Set();
   const mocks = [];
+  const sites = [];
   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const simple = (node) =>
@@ -58,7 +61,10 @@ function scan(file, text, external = {}, wanted = []) {
   }
   function callee(expr) {
     if (directModule(expr) === "bun:test") return "*";
-    if (ts.isIdentifier(expr)) return aliases.get(symbol(expr));
+    if (ts.isIdentifier(expr)) {
+      const name = symbol(expr);
+      return name ? aliases.get(name) : globals.has(expr.text) ? expr.text : undefined;
+    }
     if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
       const left = callee(expr.expression);
       const right = simple(expr.name ?? expr.argumentExpression);
@@ -115,6 +121,14 @@ function scan(file, text, external = {}, wanted = []) {
               aliases.set(symbol(item.name), simple(item.propertyName ?? item.name));
         }
       }
+      if (name && Object.hasOwn(wrappers, name) && !node.importClause?.isTypeOnly) {
+        const binding = node.importClause?.namedBindings;
+        for (const item of binding && ts.isNamedImports(binding) ? binding.elements : []) {
+          const key = (item.propertyName ?? item.name).text;
+          if (!item.isTypeOnly && Object.hasOwn(wrappers[name], key))
+            aliases.set(symbol(item.name), wrappers[name][key]);
+        }
+      }
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (
@@ -127,6 +141,7 @@ function scan(file, text, external = {}, wanted = []) {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression))
       index(invoked, symbol(node.expression), node);
     if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) written.add(symbol(node));
+    if (ts.isIdentifier(node)) index(references, symbol(node), node);
     ts.forEachChild(node, collect);
   }
   collect(source);
@@ -274,9 +289,12 @@ function scan(file, text, external = {}, wanted = []) {
       reads: [...reads.values()],
     };
   }
+  const exported = (name) =>
+    name?.declarations?.some((item) => ts.getCombinedModifierFlags(item) & ts.ModifierFlags.Export);
   function reachOf(...operands) {
     const modules = new Set();
     const seen = new Set();
+    let escapes = false;
     function visit(node) {
       if (!node || seen.has(node)) return;
       seen.add(node);
@@ -299,7 +317,16 @@ function scan(file, text, external = {}, wanted = []) {
             const named =
               owner.name ??
               (ts.isVariableDeclaration(owner.parent) ? owner.parent.name : undefined);
-            for (const call of invoked.get(named && symbol(named)) ?? [])
+            const fn = named && symbol(named);
+            escapes ||=
+              !fn ||
+              exported(fn) ||
+              (references.get(fn) ?? []).some(
+                (ref) =>
+                  ref !== named &&
+                  !(ts.isCallExpression(ref.parent) && ref.parent.expression === ref)
+              );
+            for (const call of invoked.get(fn) ?? [])
               call.arguments.slice(at, holder.dotDotDotToken ? undefined : at + 1).forEach(visit);
           } else if (holder && ts.isFunctionLike(holder)) visit(holder.body);
         }
@@ -308,7 +335,7 @@ function scan(file, text, external = {}, wanted = []) {
       ts.forEachChild(node, visit);
     }
     operands.forEach(visit);
-    return [...modules].sort();
+    return { modules: [...modules].sort(), escapes };
   }
   function hookMap(operand) {
     if (!operand) return null;
@@ -374,6 +401,7 @@ function scan(file, text, external = {}, wanted = []) {
     }
     if (
       !roots.has(root) ||
+      api.split(".").some((part) => part === "apply" || part === "call" || part === "bind") ||
       (modifier &&
         /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
         !ts.isCallExpression(node.expression))
@@ -479,7 +507,7 @@ function scan(file, text, external = {}, wanted = []) {
       reads,
     } = spreadRaw === undefined ? resolvedOf(operand) : { value: null, needs: [], reads: [] };
     const map = kind === "hook" ? hookMap(operand) : null;
-    calls.push({
+    const record = {
       kind,
       table,
       key: JSON.stringify([...identity, ordinal]),
@@ -489,21 +517,222 @@ function scan(file, text, external = {}, wanted = []) {
       resolved,
       needs,
       reads,
-      reach:
-        raw === null || resolved !== null || map !== null
-          ? []
-          : spreadCall
-            ? reachOf(spreadCall.expression, ...spreadCall.arguments.slice(1))
-            : reachOf(spread?.expression ?? operand),
+      reach: [],
+      escapes: false,
+      passthrough: false,
       preloadMode: kind === "default" ? preloadMode(node) : null,
       map,
       line: lineOf(node),
+    };
+    if (raw !== null && resolved === null && map === null) {
+      const reached = spreadCall
+        ? reachOf(spreadCall.expression, ...spreadCall.arguments.slice(1))
+        : reachOf(spread?.expression ?? operand);
+      record.reach = reached.modules;
+      record.escapes = reached.escapes;
+    }
+    calls.push(record);
+    sites.push({
+      record,
+      root,
+      inner: ts.findAncestor(node.parent, ts.isFunctionLike),
+      through:
+        spreadRaw === undefined && map === null
+          ? throughOf(node, slot, kind === "row" && callbackSlot !== 0 ? 0 : null, operand)
+          : undefined,
     });
     node.arguments.forEach((arg) => {
       inspect(arg, scopes);
     });
   }
-  inspect(source);
+  function throughOf(node, slot, titleSlot, operand) {
+    if (!operand || node.arguments[slot] !== operand || !ts.isIdentifier(operand)) return undefined;
+    const name = symbol(operand);
+    const parameter = name?.valueDeclaration;
+    if (!parameter || !ts.isParameter(parameter) || written.has(name)) return undefined;
+    const owner = parameter.parent;
+    if (
+      ts.findAncestor(node.parent, ts.isFunctionLike) !== owner ||
+      owner.parameters.indexOf(parameter) !== slot
+    )
+      return undefined;
+    if (titleSlot === null) return owner;
+    const title = node.arguments[titleSlot];
+    const declared = title && ts.isIdentifier(title) ? symbol(title)?.valueDeclaration : undefined;
+    return declared?.parent === owner && owner.parameters.indexOf(declared) === titleSlot
+      ? owner
+      : undefined;
+  }
+  const outer = (node) => {
+    let up = node.parent;
+    while (
+      up &&
+      (ts.isParenthesizedExpression(up) ||
+        ts.isAsExpression(up) ||
+        ts.isSatisfiesExpression(up) ||
+        ts.isTypeAssertionExpression(up))
+    )
+      up = up.parent;
+    return up;
+  };
+  function namedSymbol(fn) {
+    if (ts.isFunctionDeclaration(fn)) return fn.name && symbol(fn.name);
+    const holder = outer(fn);
+    return holder &&
+      ts.isVariableDeclaration(holder) &&
+      ts.isIdentifier(holder.name) &&
+      holder.parent.flags & ts.NodeFlags.Const
+      ? symbol(holder.name)
+      : undefined;
+  }
+  function factoryOf(fn) {
+    const property = outer(fn);
+    if (!property || !ts.isPropertyAssignment(property)) return undefined;
+    const object = property.parent;
+    const holder = outer(object);
+    const factory =
+      holder && ts.isReturnStatement(holder)
+        ? ts.findAncestor(holder, ts.isFunctionLike)
+        : holder && ts.isArrowFunction(holder)
+          ? holder
+          : undefined;
+    const name = factory && namedSymbol(factory);
+    return name ? [name, simple(property.name)] : undefined;
+  }
+  function eachOf(fn) {
+    const maker = outer(fn);
+    const assignment = maker && ts.isArrowFunction(maker) ? outer(maker) : undefined;
+    return assignment &&
+      ts.isBinaryExpression(assignment) &&
+      assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(assignment.left) &&
+      assignment.left.name.text === "each" &&
+      ts.isIdentifier(assignment.left.expression)
+      ? symbol(assignment.left.expression)
+      : undefined;
+  }
+  function runInspect() {
+    calls.length = 0;
+    problems.length = 0;
+    mocks.length = 0;
+    sites.length = 0;
+    occurrence.clear();
+    computedNames = false;
+    inspect(source);
+  }
+  runInspect();
+  function wrapperAliases() {
+    const owners = new Map();
+    for (const site of sites) {
+      if (!site.inner) continue;
+      const entry = owners.get(site.inner) ?? { roots: new Set(), clean: true };
+      owners.set(site.inner, entry);
+      if (site.through === site.inner) entry.roots.add(site.root);
+      else if (
+        site.record.raw !== null &&
+        site.record.resolved === null &&
+        site.record.map === null
+      )
+        entry.clean = false;
+    }
+    const passing = (fn) => {
+      const entry = owners.get(fn);
+      return entry?.clean && entry.roots.size === 1 ? [...entry.roots][0] : undefined;
+    };
+    const named = new Map();
+    const factories = new Map();
+    const eaches = [];
+    for (const fn of owners.keys()) {
+      const root = passing(fn);
+      const name = namedSymbol(fn);
+      const factory = factoryOf(fn);
+      const each = eachOf(fn);
+      if (name && root) named.set(name, [root, fn]);
+      else if (factory) {
+        const [maker, property] = factory;
+        const valid = (factories.get(maker) ?? true) && (!roots.has(property) || root === property);
+        factories.set(maker, valid && Boolean(root));
+      } else if (each && root) eaches.push([each, root, fn]);
+    }
+    const result = new Map();
+    for (const [name, [root]] of named) result.set(name, root);
+    for (const [maker, valid] of factories) if (valid && !result.has(maker)) result.set(maker, "*");
+    const exempt = new Set();
+    for (const [, fn] of named.values()) exempt.add(fn);
+    for (const fn of owners.keys()) {
+      const factory = factoryOf(fn);
+      if (factory && result.get(factory[0]) === "*") exempt.add(fn);
+    }
+    for (const [name, root, fn] of eaches) if (result.get(name) === root) exempt.add(fn);
+    return { result, exempt };
+  }
+  let { result: localWrappers, exempt } = wrapperAliases();
+  if ([...localWrappers].some(([name, alias]) => aliases.get(name) !== alias)) {
+    for (const [name, alias] of localWrappers) aliases.set(name, alias);
+    runInspect();
+    ({ result: localWrappers, exempt } = wrapperAliases());
+  }
+  for (const site of sites)
+    if (site.through && exempt.has(site.through)) site.record.passthrough = true;
+  const valueOrdinals = new Map();
+  function valueUses(node) {
+    const reference =
+      ts.isIdentifier(node) &&
+      !ts.findAncestor(node, ts.isTypeNode) &&
+      (ts.isShorthandPropertyAssignment(node.parent) ||
+        (ts.isExpressionNode(node) &&
+          !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
+    const api = reference ? callee(node) : undefined;
+    const root = api?.split(".")[0];
+    if (
+      api === "*" ||
+      (roots.has(root) && (root !== "jest" || api === "jest" || api === "jest.setTimeout"))
+    ) {
+      let chain = node;
+      const members = [];
+      while (
+        (ts.isPropertyAccessExpression(chain.parent) ||
+          ts.isElementAccessExpression(chain.parent)) &&
+        chain.parent.expression === chain
+      ) {
+        members.push(simple(chain.parent.name ?? chain.parent.argumentExpression));
+        chain = chain.parent;
+      }
+      const parent = chain.parent;
+      const called = ts.isCallExpression(parent) && parent.expression === chain;
+      const allowed =
+        (called &&
+          !members.some((part) => part === "apply" || part === "call" || part === "bind")) ||
+        (ts.isVariableDeclaration(parent) && parent.initializer === chain) ||
+        ts.isTypeOfExpression(parent) ||
+        (chain !== node && ts.isAssignmentTarget(chain));
+      if (!allowed) {
+        const ordinal = (valueOrdinals.get(node.text) ?? 0) + 1;
+        valueOrdinals.set(node.text, ordinal);
+        problems.push(
+          `${file}: ${node.text} (use ${ordinal}): a Bun registration is used as a value, so its timeout is UNKNOWN`
+        );
+      }
+    }
+    ts.forEachChild(node, valueUses);
+  }
+  valueUses(source);
+  const exportNames = (name) => [
+    ...(exported(name) ? [name.name] : []),
+    ...(references.get(name) ?? [])
+      .filter((ref) => ts.isExportSpecifier(ref.parent))
+      .map((ref) => ref.parent.name.text),
+  ];
+  const wrappersOut = {};
+  for (const [name, alias] of localWrappers)
+    for (const exportName of exportNames(name))
+      if (wantedWrappers.includes(exportName)) wrappersOut[exportName] = alias;
+  const importedCallees = [];
+  for (const name of invoked.keys()) {
+    const imported = importOf(name);
+    if (imported && imported[1] !== null && imported[0] !== "bun:test")
+      importedCallees.push(imported);
+  }
   const exports = {};
   const reexport = (specifier, name) => {
     const value = externalValue(specifier, name);
@@ -557,6 +786,8 @@ function scan(file, text, external = {}, wanted = []) {
     problems,
     exports,
     mocks,
+    wrappers: wrappersOut,
+    importedCallees,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
@@ -566,10 +797,12 @@ function scan(file, text, external = {}, wanted = []) {
 process.stdout.write(
   JSON.stringify(
     Object.fromEntries(
-      Object.entries(input).map(([key, [file, text, external, wanted]]) => [
-        key,
-        scan(file, text, external, wanted),
-      ])
+      Object.entries(input).map(
+        ([key, [file, text, external, wanted, wrappers, wantedWrappers]]) => [
+          key,
+          scan(file, text, external, wanted, wrappers, wantedWrappers),
+        ]
+      )
     )
   )
 );
