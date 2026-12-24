@@ -196,8 +196,7 @@ the first, since every pod reads the one `DISPATCH_SIGNING_KEY` in the Secret
 `<hostname>-dispatch`. The second bounds what a migration may change, since the rolling update
 runs the new image's migrations while the previous build is still serving; see
 `packages/envoy/internal/dispatch/store/README.md` for the rule. The events outbox publishes from one process
-at a time, under a hold another process takes over when its holder stops or loses it ("Running
-more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md`). A build from before that hold (#2395) takes none and publishes
+at a time, under a hold another process takes over when its holder stops or loses it (`packages/envoy/internal/dispatch/outbox/lease.go`). A build from before that hold (#2395) takes none and publishes
 beside the holder, so the roll that first brings the hold, at more than one replica, runs both
 publishers until the last old pod stops; deploy that release at one replica, which recreates the
 pod, and raise the count afterwards. Event writes on different issues commit out of id order, and
@@ -227,15 +226,18 @@ When the new Secret value is known at preview (for example, a new `signInClientS
 `tailnetAuthKey`, or `databasePassword`), the preview shows the Secret update but not the rollout
 of the Deployments that read it; applying the update still rolls those Deployments.
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
-since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
-the two Deployments roll in the same update, and until both have, a call from the app to a
-listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
+since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`: the two
+Deployments roll in the same update. The app presents its own ServiceAccount token on every
+listener call, which a listener pod admits whatever `ENVOY_API_TOKEN` it holds. The app sends
+`ENVOY_TOKEN` only on a read or an unsubscribe whose account token the listener did not take
+on two tries, and until both Deployments have rolled, such a call to a listener pod on the
+other bearer is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
-Only the `envoy-dispatch` container reads `DISPATCH_PUSH_VAPID_KEY` from `<hostname>-dispatch`.
+Only the `envoy-dispatch` container takes `DISPATCH_PUSH_VAPID_KEY` from `<hostname>-dispatch` into its environment.
 The `checksum/<hostname>-dispatch` pod annotation makes the app roll when the key is first added.
 
 ### Rotating Dispatch's session key

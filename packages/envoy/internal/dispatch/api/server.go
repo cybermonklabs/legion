@@ -389,10 +389,10 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
-	StagedCI bool
+	StagedCI   bool
 	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
 	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
-	CIRecords delivery.CIRecords
+	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
 	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
@@ -709,9 +709,9 @@ type DepsInput struct {
 	ListenerRosterUncached bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
-	StagedCI bool
+	StagedCI   bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords delivery.CIRecords
+	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
@@ -826,79 +826,79 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := Deps{
-		Store:                    input.Store,
-		Identity:                 input.Identity,
-		IdentityCache:            identityCache,
-		AgentTokens:              input.AgentTokens,
-		CIStamps:                 input.CIStamps,
-		Admins:                   input.Admins,
-		AccessAccounts:           input.AccessAccounts,
-		NewIssueLabel:            newIssue.Label,
-		NewIssueSession:          newIssue.Session,
-		SpecForm:                 *specForm,
-		Origins:                  origins,
-		WhoamiOrigins:            input.WhoamiOrigins,
-		Docs:                     input.Docs,
-		Embedder:                 input.Embedder,
-		Answerer:                 input.Answerer,
-		AnswerModel:              input.AnswerModel,
-		Decider:                  input.Decider,
-		RewriteDefine:            input.RewriteDefine,
-		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
-		Events:                   input.Events,
-		ResolveWriteDestinations: input.ResolveWriteDestinations,
-		GitHub:                   github,
-		ResultsGitHub:            resultsGitHub,
-		GitHubConnections:        connections,
-		GitHubOAuth:              input.GitHubOAuth,
-		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:         input.MergeWindowRepos,
-		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
-		ConflictWorker:           input.ConflictWorker,
-		OIDC:                     input.OIDC,
-		BrokerTokens:             input.BrokerTokens,
-		AgentStream:              input.AgentStream,
-		AgentPublisher:           input.AgentPublisher,
-		AgentSecrets:             agentSecretsClient,
-		IssueCreateScope:         input.IssueCreateScope,
-		OutageIssueProjects:      input.OutageIssueProjects,
-		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
-		SessionMoveConsumers:     input.SessionMoveConsumers,
-		ExclusionRosterReaders:   input.ExclusionRosterReaders,
-		SearchHedgeAfter:         input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
-		Files:                    input.Files,
-		PodView:                  input.PodView,
-		LargeFileStorage:         input.LargeFileStorage,
-		TestHooksEnabled:         input.TestHooksEnabled,
-		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
-		Notices:                  input.Notices,
-		CredentialCheck:          check,
-		RouteRosterTTL:           input.RouteRosterTTL,
-		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
-		DefineBound:              input.DefineBound,
-		GoingFrozenSearch:        input.GoingFrozenSearch,
-		GoingRunEvents:           input.GoingRunEvents,
-		HorizonStallAfter:        input.HorizonStallAfter,
-		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
-		CIEvidence:               input.CIEvidence,
-		StagedCI:                 input.StagedCI,
-		CIRecords:                input.CIRecords,
+		Store:                        input.Store,
+		Identity:                     input.Identity,
+		IdentityCache:                identityCache,
+		AgentTokens:                  input.AgentTokens,
+		CIStamps:                     input.CIStamps,
+		Admins:                       input.Admins,
+		AccessAccounts:               input.AccessAccounts,
+		NewIssueLabel:                newIssue.Label,
+		NewIssueSession:              newIssue.Session,
+		SpecForm:                     *specForm,
+		Origins:                      origins,
+		WhoamiOrigins:                input.WhoamiOrigins,
+		Docs:                         input.Docs,
+		Embedder:                     input.Embedder,
+		Answerer:                     input.Answerer,
+		AnswerModel:                  input.AnswerModel,
+		Decider:                      input.Decider,
+		RewriteDefine:                input.RewriteDefine,
+		TestModels:                   input.TestModels,
+		Envoy:                        envoyClient,
+		Events:                       input.Events,
+		ResolveWriteDestinations:     input.ResolveWriteDestinations,
+		GitHub:                       github,
+		ResultsGitHub:                resultsGitHub,
+		GitHubConnections:            connections,
+		GitHubOAuth:                  input.GitHubOAuth,
+		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:             input.MergeWindowRepos,
+		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
+		ConflictWorker:               input.ConflictWorker,
+		OIDC:                         input.OIDC,
+		BrokerTokens:                 input.BrokerTokens,
+		AgentStream:                  input.AgentStream,
+		AgentPublisher:               input.AgentPublisher,
+		AgentSecrets:                 agentSecretsClient,
+		IssueCreateScope:             input.IssueCreateScope,
+		OutageIssueProjects:          input.OutageIssueProjects,
+		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
+		SessionMoveConsumers:         input.SessionMoveConsumers,
+		ExclusionRosterReaders:       input.ExclusionRosterReaders,
+		SearchHedgeAfter:             input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
+		Files:                        input.Files,
+		PodView:                      input.PodView,
+		LargeFileStorage:             input.LargeFileStorage,
+		TestHooksEnabled:             input.TestHooksEnabled,
+		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
+		Notices:                      input.Notices,
+		CredentialCheck:              check,
+		RouteRosterTTL:               input.RouteRosterTTL,
+		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
+		DefineBound:                  input.DefineBound,
+		GoingFrozenSearch:            input.GoingFrozenSearch,
+		GoingRunEvents:               input.GoingRunEvents,
+		HorizonStallAfter:            input.HorizonStallAfter,
+		HorizonWarnEvery:             input.HorizonWarnEvery,
+		ListenerRosterUncached:       input.ListenerRosterUncached,
+		CIEvidence:                   input.CIEvidence,
+		StagedCI:                     input.StagedCI,
+		CIRecords:                    input.CIRecords,
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
-		DispatchChecks:           input.DispatchChecks,
-		Metrics:                  input.Metrics,
-		AnswersLatency:           input.AnswersLatency,
-		DashboardEntry:           input.DashboardEntry,
-		BuildCommit:              input.BuildCommit,
-		QuestionMapETagKeys:      input.QuestionMapETagKeys,
-		DashboardAssets:          input.DashboardAssets,
-		Clock:                    input.Clock,
-		ParentStatusRule:         input.ParentStatusRule,
-		Telemetry:                input.Telemetry,
-		Logger:                   input.Logger,
+		DispatchChecks:               input.DispatchChecks,
+		Metrics:                      input.Metrics,
+		AnswersLatency:               input.AnswersLatency,
+		DashboardEntry:               input.DashboardEntry,
+		BuildCommit:                  input.BuildCommit,
+		QuestionMapETagKeys:          input.QuestionMapETagKeys,
+		DashboardAssets:              input.DashboardAssets,
+		Clock:                        input.Clock,
+		ParentStatusRule:             input.ParentStatusRule,
+		Telemetry:                    input.Telemetry,
+		Logger:                       input.Logger,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
@@ -1612,13 +1612,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
-	//
-	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
-	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
-	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
-	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
-	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
@@ -3427,19 +3420,6 @@ type actorInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-// decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
-// value does not declare is ignored, because two builds of Dispatch serve one database while a
-// release rolls out, and a body a newer build's client sends can reach the older build.
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request bodies",
-// says how a member whose loss would change what a request does ships, and its exceptions. The
-// ignored top-level members are
-// logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
-// calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
-// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
-// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
-// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
-// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }

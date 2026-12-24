@@ -17,21 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration identities from testdata/older_migrations.txt and body digests from
-// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
-// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
-// embedded migration in version order over that fixture, keeping SQL rewrites under the same
-// lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that
-// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The three
-// restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
-// because a sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,16 +50,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
-	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy.
-	// A database of the older release recorded the identity the fixture lists and applied that text,
-	// and the runner accepts that row against the corrected file, through the file's replaces line
-	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
-	// the file with the rest rather than selecting it: selected, it would be missing from the
-	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
-	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
-	// listed identity and whose body is the listed one; a text of the file whose body changed would
-	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
@@ -523,8 +498,6 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 	return older
 }
 
-// olderFixtureKeeps requires both an accepted historical name-and-checksum identity and the
-// same body digest. Replaces alone also accepts SQL rewrites, which the lock test must check.
 func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]string) bool {
 	oldSum, ok := older[m.Name]
 	oldIdentity := pgmigrate.Identity{Name: m.Name, Checksum: oldSum}
@@ -532,17 +505,11 @@ func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]stri
 		migrationBodyChecksum(m.SQL) == olderBodies[m.Name]
 }
 
-// migrationBodyChecksum removes only initial blank lines and ordinary whole-line -- comments.
-// It retains pgmigrate: directives and every byte after the preamble, including internal comments
-// and quoted contents. WithoutComments and Statements treat outer dollar quotes as SQL bodies
-// and can erase literal differences, so neither is suitable here. The companion fixture's header
-// records the same algorithm for regeneration from the verified historical files.
 func migrationBodyChecksum(text string) string {
 	const sqlSpace = " \t\r\v\f"
 	var directives strings.Builder
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
-		// A CR before the line's final byte can expose SQL after a -- comment.
 		if cr := strings.IndexByte(line, '\r'); cr >= 0 && cr < len(line)-1 {
 			break
 		}
@@ -565,17 +532,12 @@ func migrationBodyChecksum(text string) string {
 	return pgmigrate.Checksum([]byte(directives.String()))
 }
 
-// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
-// loading edited migration files without a database.
 func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name string
-		// old is the older release's file of the version, "" where it held none.
-		old string
-		// now is this change's file, given the replaces line that declares old's identity.
-		now func(accepting string) string
-		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
+		old  string
+		now  func(accepting string) string
 		kept bool
 	}{
 		{
@@ -593,7 +555,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			kept: true,
 		},
 		{
-			// Its replaces line names a text the older release did not hold.
 			name: "20260101000003_wrong_identity.up.sql",
 			old:  "-- Creates the table.\ncreate table wrong_identity (id int);\n",
 			now: func(string) string {
@@ -608,7 +569,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(accepting string) string { return accepting + "create table rewrite (id bigint);\n" },
 		},
 		{
-			// A comment after the preamble is part of the SQL.
 			name: "20260101000005_inner_comment.up.sql",
 			old:  "create table inner_comment (\n  id int -- the key\n);\n",
 			now: func(accepting string) string {
@@ -638,7 +598,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The directive is part of both bodies, and the comments after it are the preamble's.
 			name: "20260101000010_directive_header_edit.up.sql",
 			old:  "-- pgmigrate:non-transactional\n-- Builds the index.\ncreate index concurrently x on y(z);",
 			now: func(accepting string) string {
@@ -652,7 +611,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			now:  func(string) string { return "create table new_version (id int);\n" },
 		},
 		{
-			// A matching checksum under another name is not the manifest's full identity.
 			name: "20260101000012_wrong_name.up.sql",
 			old:  "create table wrong_name (id int);\n",
 			now: func(accepting string) string {
@@ -661,7 +619,6 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 			},
 		},
 		{
-			// The unchanged old SQL follows the extra SQL, so dropping the CR line hides the rewrite.
 			name: "20260101000013_cr_header_sql.up.sql",
 			old:  "select 1;\n",
 			now: func(accepting string) string {

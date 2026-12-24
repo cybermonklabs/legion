@@ -620,26 +620,6 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 	return stall
 }
 
-// A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
-// the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the
-// document in frames of at most 64 KiB, so here the document is sized past what the server's send
-// buffer and the page's receive buffer hold together, and the page reads nothing until the
-// re-check has revoked its socket: the server's writer stops inside a frame of the document, and
-// the revoke arrives while that frame is going out. The page goes on reading nothing for a quarter
-// of ygo's one-second wait, so the revoke has that frame stalled in front of it, and then reads:
-// every frame whole, that one included, and the close with the admission-revoked code after them -
-// never a protocol error from a frame cut in half, and never the bare 1006 of a connection closed
-// without a frame. The socket's record shows the revoke did arrive while a frame was going out:
-// a write began before the revoke and returned after it.
-//
-// A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
-// never reads, so that write can return a while later and the writer stall again on a later one.
-// A CI run saw it: the write seen stalled returned while the fleet's new process was being written
-// to the database, 618 ms before the revoke. So the database work is done before the stall is
-// waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
-// revoke is read off the record afterwards rather than taken to be the one seen stalled.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	sendGrant := sendBufferGrant(t)
@@ -724,58 +704,6 @@ func spanningParagraph() string {
 	return spanningRevokeMarker + strings.Repeat(" spanning", 2*pageFrameBytes/len(" spanning"))
 }
 
-// A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
-// it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
-// a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
-// server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
-// document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
-// sends it in several of its frames of at most 64 KiB (stateFrameBytes), and hundreds of times
-// what the slow page's 4096-byte receive buffer takes. That page connects and never reads a byte,
-// so when the re-check revokes its socket the whole document is queued on the wire to a page that
-// has taken none of it, and the server's writes of it have returned, so every byte of it is in the
-// record this test reads. Of the revoke alone, this requires:
-//
-//   - the re-check returns that page's admission and no other;
-//   - the server's side of that socket ends on the revoke's own close: a write of the
-//     admission-revoked close frame begins after the revoke (ygo's context watcher sends it on
-//     errSchemaRevoked), whether or not the page's buffers take its bytes, and its ServeHTTP
-//     returns, once ygo's closing handshake, which the page never answers, has run out; a socket
-//     that ends with no such write ended for another reason;
-//   - no document byte reaches that socket after the revoke: one more edit goes into the room
-//     straight after it, and of the frames the socket carries past those its connection had let
-//     out when the revoke came (socketEnd), the only frame allowed is the admission-revoked close
-//     frame; no write carries a byte once the socket is closed; and that edit's own mark is in no
-//     byte the socket carries. That boundary is the connection's own count, taken under the lock
-//     every frame is decided under, so the verdict is the order of the revoke and the frames and
-//     no clock's;
-//   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
-//     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
-//     and resumed, never another close code, and never a byte after a close;
-//   - that stream holds the whole document, past 64 KB in several frames up to the SyncStep2
-//     that ends ygo's answer, so this is a page that really was owed more than its buffers could
-//     take;
-//   - nothing the revoked page sends once the close frame is out reaches the document: it types
-//     an edit while the closing handshake holds its socket open, and that edit is in neither the
-//     room, the stored history nor the document a reader is served;
-//   - nor does a message the page began before the revoke and finishes once the close frame is
-//     out: ygo's read loop takes its first frame before the revoke, and the socket's connection
-//     hands ygo every byte of it but the last, which the page sends after the end, so ygo never
-//     holds it whole (socketEnd), and that edit too is in neither the room, the stored history
-//     nor the document a reader is served;
-//   - the page's reconnect syncs the server's whole document, the edit made after the revoke
-//     included.
-//
-// The end is read off the bytes the server wrote, never off the page's socket, and the page's own
-// drain is never timed. The server closes the socket once ygo's closing handshake, which the page
-// never answers, runs out (ygoCloseHandshakeTimeout), so its kernel holds what it had already
-// queued as an orphaned FIN-WAIT-1 socket, draining into a receive window the page's
-// 4096-byte SO_RCVBUF clamped when it connected and no later SetReadBuffer reopens: a few
-// kilobytes per zero-window probe, some 200 ms apart on a loaded runner, so a page owed a
-// hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
-// runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
-// then that FIN, so the stream checked here is exactly what the page reads.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). The document is cut to the send buffer this host's kernel grants, read back before anything is seeded: the server's writes of it have to return with every byte queued, since a write that blocked would have put nothing in the record below.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	grant := sendBufferGrant(t)

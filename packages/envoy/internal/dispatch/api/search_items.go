@@ -85,22 +85,6 @@ const searchItemsFillLease = "search-items-fill"
 
 const searchItemsFillRetry = 5 * time.Minute
 
-// RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
-// trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
-//
-// Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
-// duty.Exclusive makes one attempt, so the process that skipped tries again every
-// searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
-// once in the life of a release has no period. A failure is logged and the process serves on,
-// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
-// ending is no failure. The one failure it stops on for good is the fill's record not being there
-// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
-// table back.
-//
-// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
-// lock. It starts every pass and every kind at one item so a worker need not wait behind an
-// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

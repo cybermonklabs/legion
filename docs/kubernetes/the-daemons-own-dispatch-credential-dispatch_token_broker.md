@@ -85,7 +85,7 @@ A daemon without `dispatch_url` makes no Dispatch call, trades nothing for Dispa
 A launch into a pod that carries the exchange identity carries no Dispatch token: not in the launch's Secret, not in the start command its launcher gets, and not in the environment of a role or of the daemon-launched controller.
 Its role is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE`, and its `dispatch` command and plugins trade the pod's exchange identity at the broker for a token of the role's own session (`dispatchSettings`, `packages/envoy-client/src/dispatch-config.ts`).
 The trade proves the role's own agent-secrets key, `$AGENT_SECRETS_KEY_DIR/key.pem`, which the role's pod-session registration names.
-A key file that cannot be read fails the trade, naming its path, and no fresh key takes its place (`packages/cipher-client/src/environment.ts`).
+A key file that cannot be read, or that holds no P-256 key, fails the trade, naming the key's directory by `AGENT_SECRETS_KEY_DIR` and never its path, and no fresh key takes its place (`packages/cipher-client/src/environment.ts`).
 An Oh My Pi role in such a pod runs under a session id the daemon chose, as a Claude Code role does ([Operator configuration](operator-configuration.md#operator-configuration), under `exchange_audience`).
 The worker image's half of this is daemon API contract 275, so the boot gate and `legion probe-image` refuse a worker image built from an earlier contract.
 

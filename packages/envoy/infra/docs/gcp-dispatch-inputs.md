@@ -627,8 +627,8 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 `deletionProtection` protects the key against deletion or replacement by default.
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
-If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+No `envoy-dispatch` reads `DISPATCH_PUSH_VAPID_KEY`: its row in the settings table, which `envoy-dispatch settings` prints and the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) is generated from, says that `envoy-dispatch` accepts the setting and reads none of it, so `config check` and `migrate` take any value and `envoy-dispatch` cannot reject the key.
+To generate a new key before anyone holds a push subscription, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>`.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,

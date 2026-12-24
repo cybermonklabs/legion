@@ -1,9 +1,9 @@
 // Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
 // By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed. The block ids come from a counter each version's render
-// holds (renderVersion), so two runs of one profile at one scale write the same rows.
+// --scale at any other. Each profile scales independently. Every key, uuid and timestamp comes
+// from one fixed base time and one fixed random seed. The block ids come from a counter each
+// version's render holds (renderVersion), so two runs of one profile at one scale write the same
+// rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
@@ -37,7 +37,6 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.

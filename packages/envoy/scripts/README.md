@@ -429,7 +429,7 @@ and in an agent pod, where the probe came early, the whole run took 2.5 minutes.
 ## dev-postgres.sh
 
 `dev-postgres.sh` starts PostgreSQL for local Dispatch and broker development.
-See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for the reuse checks and the database move commands.
+See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for how to start it and the server settings it passes.
 
 ## dev-broker.sh
 
@@ -1097,9 +1097,9 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
-They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
-The linked target's listener row holds `dedupe.reset`.
-Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+The Legion package's three regressions run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
+One listener row of the linked target, `TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut`, holds `dedupe.reset`.
+Each row of `internal/bus` and `consumernames` runs either on each of `forcedorder.Topologies` (one copy, an R1 cluster and R3) or on one of them; most rows of `internal/bus` run on all three.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
@@ -1140,7 +1140,7 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 ## airlock-lean-axioms.sh
 
 This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
-The airlock model's run (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` in the `test-arm64` legs of `ci.yaml`, and the `formal-models` job of `ci-results.yaml`) and `k15` of `airlock-check.sh` both run it.
+The airlock model's run (`//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` in the `test-arm64` legs of `ci.yaml`) and `k15` of `airlock-check.sh` both run it.
 Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
@@ -1984,7 +1984,9 @@ where no model can be called, and production's embedder does not answer a develo
   projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
   production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each item back through it. The
+  markdown's UTF-8, and then starts the server again and reads each issue, document, comment and
+  message back through it. It reads no ask back, since an ask's read loads its events, which the
+  slice does not hold, and the card reads an ask from its row alone. The
   slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a
   statement or a document version a line. Where the database the binary migrated has the version
   accessor (its function `artifact_version_text`), the binary's own `envoy-dispatch
@@ -2007,11 +2009,13 @@ where no model can be called, and production's embedder does not answer a develo
   then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
   and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
   with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run; the n-th such search of a question takes read
-  ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is
-  the local keyword search. The server's environment is `PATH`, `TMPDIR` where it is set, the
-  harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
-  `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of the caller's.
+  server logs which read it served the run. The n-th such search of a question since the server
+  started takes read ((n - 1) mod r) + 1, where r is how many reads the corpus holds of the
+  question (`read --reads`, 3 by default). Every other search of a run, a later one with the same
+  words included, is the local keyword search. The server's environment is `PATH`, `TMPDIR` where
+  it is set, the harness's own settings and the caller's chat-model settings
+  (`DISPATCH_ANSWERER*`, `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of
+  the caller's.
   It asks each question `--tries` times, one run after another, and writes one line per run to
   `runs.jsonl`:
   - the client's time to the first text that stays (a `replace` frame voids the text before it) and
@@ -2262,9 +2266,10 @@ CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=
   packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
 ```
 
-It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. A capture of
-every release builds sixteen servers, which is heavy work: run it in a Kubernetes Job, not on a
-machine that runs other work.
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. Capturing
+every fixture's release builds one server per fixture (`storedFormatFixtures` in
+`internal/dispatch/api/stored_formats_test.go` lists them), which is heavy work: run it in a
+Kubernetes Job, not on a machine that runs other work.
 
 ## build-released-scalar-client.sh
 

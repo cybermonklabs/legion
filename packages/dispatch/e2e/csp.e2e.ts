@@ -7,12 +7,6 @@
  *  the run fails on an entry that matched nothing on a route a worker visited. Each row logs one
  *  `CSP route=<name> reports=<n>` line, so a run's log gives the count of reports by route.
  *
- *  One more row proves the path a report takes: a script from an origin the policy does not allow
- *  makes the browser send a report to the policy's `report-uri`, and the server counts it on
- *  `/metrics` as `envoy_dispatch_csp_reports_total` (packages/envoy/cmd/dispatch/doc.go). It is
- *  also what shows the route rows can fail: such a script on a reviewed page would be a report no
- *  entry covers.
- *
  *  @stack real the server sends each page its report-only policy, built from the page it serves,
  *  and counts on `/metrics` each report the browser sends to the policy's `report-uri`.
  */

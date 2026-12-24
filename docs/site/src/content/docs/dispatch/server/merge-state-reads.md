@@ -35,7 +35,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
 
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
-  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `other`.
+  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.
   The model's README gives the query budget for a number of subscribed pull requests and base pushes.
 
 - One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 90-second lease.

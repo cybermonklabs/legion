@@ -23,28 +23,6 @@ const MaintenanceSweepInterval = time.Minute
 
 const maintenanceLease = "suggestion-outcomes"
 
-// RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
-// and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
-// expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
-// It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
-// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
-// skips that step. It stops when ctx is done.
-//
-// No commit announces the passage of a deadline or the death of the process holding a delivery,
-// so the work needs a timer. The sweeps share one timer and lease connection because a separate
-// leased loop for each would need another connection and store.LeasePoolSize has no spare slots.
-//
-// Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
-// however many serve the database and a second process's tick, which falls between the first's
-// rather than on it, finds that interval served; leases is required, as it is of every leased
-// loop (cmd/dispatch exits at boot if the lease pool cannot be opened). The period is interval
-// itself and not MaintenanceSweepInterval: this loop ticks on what its caller asked for. The
-// ticks are duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
-// interval; the first tick a pass overran comes at once with the moment it was due, and only the
-// ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
-// logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	settleDeliveries func(context.Context) error,

@@ -354,11 +354,15 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
-`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
-first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal alone does not fail its
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failure for each
+action and result (`<action> failed` or `<action> refused`) in each listener task. A later
+failure of the same delivery with the same action and result, such as each of the redeliveries
+Dispatch's sweep asks for over 72 hours, is logged
+`redelivery <delivery>: <action> <result>: <error>`, which no filter counts; a later failure with
+another action or result counts as a first one. So one delivery pages once per task for each
+action and result while the task remembers it (`githubFailuresKept` and `githubFailureAge` in
+`internal/webhook/github_failures.go`), and again after a restart. A held CI refusal alone does
+not fail its
 delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
 envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
 is logged with the `redelivery` prefix and not counted. A later delivery that the same record

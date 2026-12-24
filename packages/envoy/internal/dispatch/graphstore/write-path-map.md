@@ -538,7 +538,7 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 
 - `packages/envoy/cmd/dispatch-seed/write_items.go:60` — #4193 only wraps the existing `CommentFacts` argument list; no `Created`, `PlanChangedForRun`, `Node.Changed` or `Tuple.Changes` marker is added there (`packages/envoy/cmd/dispatch-seed/write_items.go:691-694`). The seed's existing graph writes remain W49, without run attribution (`graphstore/changed_by_run.go:20-23`).
 - `packages/envoy/cmd/dispatch-seed/write_priorities.go:48-49`: replaces local `sqlStatusList` with `store.QuoteLiterals` (`:48-49`) for distribution reporting constants; no change to W49/W106 writes.
-- The moved prose in `docs/site/src/content/docs/dispatch/server/answering-a-question.md`, the `RunMaintenanceSweep` comment in `packages/envoy/internal/dispatch/api/maintenance.go` and the headers under `packages/envoy/internal/dispatch/store/migrations/` documents runs, maintenance and migrations; the prose is no executable write site.
+- The moved prose in `docs/site/src/content/docs/dispatch/server/answering-a-question.md` and the headers under `packages/envoy/internal/dispatch/store/migrations/` documents runs, maintenance and migrations; the prose is no executable write site.
 - `packages/envoy/cmd/dispatch/main.go:1477-1485` *(changed at the merge)* — comment only: the forms drain's start comment now names `refs_store_forms_owed`; the drain it starts (`:1486`) is W65/W127.
 - `packages/envoy/cmd/dispatch/subcommands.go:90-92`: subcommand dispatch table; adds `lens-kind-add` (`:90-92`, `W123`) and `premortem-convert` (`:93-95`, `W124`), and updates only the doc comment on `backfillGraphStore` (`:420-426`, W50); performs no write directly.
 - `api/apicode/codes.go:488-494,878-889` — refusal-code definitions only; no database write, with the actual guards mapped in R/S and the route rows.
@@ -555,7 +555,7 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `api/issue_queries.go:28` — Pure read SQL; swaps `sqlStringList` for `store.QuoteLiterals`.
 - `api/issue_references.go:27` — Pure read (`getIssueReferences`, `issueReferenceMembers`); adds `Kind`/`Address` on moved lens members and delegates budget/JIT-off read transaction to `inClosureRead` (`api/references_budget.go`).
 - `api/lens_read.go:186-215,507-580,776-794` — builds SELECTs, walks/read-shapes lenses and serves GET; no store/projection mutation.
-- `api/maintenance.go:54` — Comment-only change on `RunMaintenanceSweep` describing `sweepGoingRequests` stating expired runs gone (code changes live in `api/going.go`).
+- `api/maintenance.go:54` — no write of its own; the code changes are in `api/going.go`.
 - `api/node_address.go:41-88` — decodes addresses and reads caller-visible nodes under an issue; no write of its own (used as R admission above).
 - `api/openapi.go:70` — OpenAPI emitter only; splits document assembly into `openapi_document.go` and adds `GoingRequestNotFound` to the codes of non-GET operations (`api/openapi.go:989`). The head's `required:"false"` handling (`openAPIOlderServersOmit`, `5b78634a` `api/openapi.go:458,559-569`) is not in the merged change: the optional response members are tagged `omitempty`/`omitzero` instead (`api/decision_entries.go:65,142`; `api/person_nodes.go:54,59`; `api/schema.go:33,41`; `model/model.go:2417,4733-4734,4843-4844`).
 - `api/openapi_document.go:23` *(new)* — OpenAPI emitter functions moved from `api/openapi.go`; no DB writes.
@@ -626,7 +626,7 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `refs/stale_lenses.go:29` *(new)* — Pure read helper (`StaleLensesOn`, `StaleLensesOnSQL`) called by W9 (`api/artifact_removal.go`) and `graphcensus/object_pass_owed.go`.
 - `refs/target_texts.go:43` — Pure read (`BlockTexts`); adds `who` param and `KindLensBlock` finding text read behind `heldNodesWhere`.
 - `refs/visibility.go:183-243,387-419,639-681` — registry/predicate construction and startup in-memory admission; no durable write. Its admission/visibility effects are in the common section.
-- `store/README.md:1-16` — storage/migration documentation; no executable write site.
+- `store/README.md` — storage/migration documentation; no executable write site.
 - `store/migrations/20261116081010_block_pointer_targets_present.up.sql:1-34`: replaces SQL read function `block_pointer_targets` (`attribute.state = 'live'` → `<> 'gone'`); writes no rows and creates no trigger.
 - `store/migrations/20261116172615_graph_nodes_proposed_index.down.sql:1-4`: creates/drops partial concurrent index `graph_nodes_proposed` on `graph_nodes (kind, id) where state = 'proposed'`; writes no data rows and creates no trigger.
 - `store/migrations/20261116172615_graph_nodes_proposed_index.up.sql:1-19`: creates/drops partial concurrent index `graph_nodes_proposed` on `graph_nodes (kind, id) where state = 'proposed'`; writes no data rows and creates no trigger.
