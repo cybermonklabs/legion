@@ -1,0 +1,149 @@
+name: INFRA-8350 registry_format_test shapes through the remote cache
+# Measurement branch only. Job fill builds the fill action once on an arm64 runner with CI's remote
+# cache, which uploads its five outputs (a disk cache, a stand-in disk cache, a repository contents
+# cache, a vendor directory and a small vendor directory), and records its key and host-specific
+# inputs. Job stage, on a fresh arm64 runner, downloads each output alone from the remote cache,
+# timed, then runs registry_format_test in six shapes, two rounds each, as CI's test legs run it
+# (bazel test --config=ci, executed with --nocache_test_results). Every other workflow of this
+# tree starts on a push to main or automation/merge-bot/** alone, so this push starts no other run.
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350-sealed-measure-*"
+permissions:
+  contents: read
+env:
+  BAZEL_REMOTE_DRAIN_SECONDS: "1800"
+jobs:
+  fill:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Fill
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          git checkout -q --detach HEAD^
+          git fetch -q --filter=blob:none origin main
+          export LEGION_BASE_SHA=$(git merge-base HEAD origin/main) REGISTRY_MODE=head REGISTRY_HEAD_SHA=$(git rev-parse HEAD)
+          echo "base $LEGION_BASE_SHA head $REGISTRY_HEAD_SHA; $(uname -m), $(nproc) cpus" | tee "$out/summary.txt"
+          bazel build --config=ci --nobuild //tools/moves/registry:all > "$out/analysis.log" 2>&1 || { tail -40 "$out/analysis.log"; exit 1; }
+          start=$(date +%s)
+          fill=0
+          bazel build --config=ci --execution_log_json_file="$out/fill-exec.json" //tools/moves/registry:gazelle_cache > "$out/fill.log" 2>&1 || fill=$?
+          echo "fill: bazel build exit $fill, $(($(date +%s) - start)) s wall" | tee -a "$out/summary.txt"
+          grep -h "gazellefill:" "$out/fill.log" | tee -a "$out/summary.txt"
+          [ "$fill" = 0 ] || { tail -60 "$out/fill.log"; exit 1; }
+          root=$(bazel info --config=ci execution_root 2>/dev/null)
+          for f in $(bazel cquery --config=ci --output=files //tools/moves/registry:gazelle_cache 2>/dev/null); do
+            echo "output $(basename "$f"): $(find "$root/$f" -type f | wc -l) files, $(find "$root/$f" -type l | wc -l) symlinks, $(du -sb "$root/$f" | cut -f1) bytes"
+          done | tee -a "$out/summary.txt"
+          bazel aquery --config=ci --output=jsonproto 'mnemonic("RegistryGazelleCache", //tools/moves/registry:gazelle_cache)' > "$out/aquery.json" 2>/dev/null
+          python3 - "$out/aquery.json" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          a = json.load(open(sys.argv[1]))["actions"][0]
+          print("fill actionKey %s" % a["actionKey"])
+          print("fill argv %s" % " ".join(a["arguments"]))
+          PY
+          for t in @registry_head_bazel//:bazel @registry_head_bazel//:repository-cache.txt //tools/moves/internal/gazellefill; do
+            for f in $(bazel cquery --config=ci --output=files "$t" 2>/dev/null); do echo "input $t $f $(sha256sum "$root/$f" | cut -c1-64)"; done
+          done | tee -a "$out/summary.txt"
+          grep -iE "zig|go1\.|bazel-" "$root/$(bazel cquery --config=ci --output=files @registry_head_bazel//:repository-cache.txt 2>/dev/null)" | head -5 | sed 's/^/listing: /' | tee -a "$out/summary.txt"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shapes30-fill
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
+  stage:
+    needs: fill
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Measure
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          git checkout -q --detach HEAD^
+          git fetch -q --filter=blob:none origin main
+          export LEGION_BASE_SHA=$(git merge-base HEAD origin/main) REGISTRY_MODE=head REGISTRY_HEAD_SHA=$(git rev-parse HEAD)
+          echo "base $LEGION_BASE_SHA head $REGISTRY_HEAD_SHA; $(uname -m), $(nproc) cpus" | tee "$out/summary.txt"
+          target=//tools/moves/registry:registry_format_test
+          bazel build --config=ci --nobuild "$target" //tools/moves/registry:all > "$out/analysis.log" 2>&1 || { tail -40 "$out/analysis.log"; exit 1; }
+          root=$(bazel info --config=ci execution_root 2>/dev/null)
+          for g in disk_cache disk_cache_standin repo_contents_cache vendor_small vendor; do
+            start=$(date +%s.%N)
+            rc=0
+            bazel build --config=ci --execution_log_json_file="$out/download-$g-exec.json" "//tools/moves/registry:gazelle_cache_$g" > "$out/download-$g.log" 2>&1 || rc=$?
+            f=$(bazel cquery --config=ci --output=files "//tools/moves/registry:gazelle_cache_$g" 2>/dev/null)
+            echo "download $g: exit $rc, $(python3 -c "print(round($(date +%s.%N) - $start, 1))") s; $(find "$root/$f" -type f | wc -l) files, $(du -sb "$root/$f" | cut -f1) bytes; $(grep -o '[0-9]* remote cache hit' "$out/download-$g.log" | head -1)" | tee -a "$out/summary.txt"
+          done
+          start=$(date +%s.%N)
+          bazel build --config=ci "$target" > "$out/build.log" 2>&1 || { tail -50 "$out/build.log"; exit 1; }
+          echo "test build (runfiles of all five outputs): $(python3 -c "print(round($(date +%s.%N) - $start, 1))") s" | tee -a "$out/summary.txt"
+          status=0
+          run() {
+            local name=$1; shift
+            local start rc=0
+            start=$(date +%s.%N)
+            bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors --build_event_json_file="$out/$name.bep.json" "$@" "$target" > "$out/$name.log" 2>&1 || rc=$?
+            local wall
+            wall=$(python3 -c "print(round($(date +%s.%N) - $start, 1))")
+            mkdir -p "$out/$name"
+            cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/registry_format_test/." "$out/$name/" 2>/dev/null || true
+            echo "$name: bazel test exit $rc, $wall s wall, $(grep -h -o '"status":"[A-Z_]*"' "$out/$name.bep.json" | sort -u | tr '\n' ' ')$(grep -h -o '"testAttemptDurationMillis":"[0-9]*"' "$out/$name.bep.json")" | tee -a "$out/summary.txt"
+            grep -h -E -- '--- (PASS|FAIL|SKIP)|downloaded nothing|sealedbazel: linked' "$out/$name/test.log" 2>/dev/null | cut -c1-300 | head -12 | tee -a "$out/summary.txt"
+            awk '{printf "  nested %s %.1f s %s\n", $1, $3 - $2, $4}' "$out/$name/test.outputs/nested-bazel.log" 2>/dev/null | tee -a "$out/summary.txt"
+            for f in "$out/$name"/test.outputs/profile-*-run.gz; do
+              [ -f "$f" ] || continue
+              bazel analyze-profile "$f" 2>/dev/null | grep -E "Total (init|target|interleaved|run)" | sed 's/^/  /' | tee -a "$out/summary.txt"
+              python3 - "$f" <<'PY' | tee -a "$out/summary.txt"
+          import gzip, json, sys
+          d = json.load(gzip.open(sys.argv[1]))
+          ev = d["traceEvents"] if isinstance(d, dict) else d
+          for e in ev:
+              if e.get("ph") == "X" and e.get("cat") == "Fetching repository" and e.get("dur", 0) > 500000:
+                  print("  fetch %.1f s %s" % (e["dur"] / 1e6, e["name"][:90]))
+          PY
+            done
+            return $rc
+          }
+          for round in 1 2; do
+            run "rcc-$round" --test_env=SEALED_RCC=1 || status=1
+            run "vendor-$round" --test_env=SEALED_VENDOR=1 || status=1
+            run "vendor-small-$round" --test_env=SEALED_VENDOR_SMALL=1 || status=1
+            run "rcc-vendor-small-$round" --test_env=SEALED_RCC=1 --test_env=SEALED_VENDOR_SMALL=1 || status=1
+            run "standin-$round" --test_env=SEALED_STANDIN=1 || status=1
+            run "rcc-standin-$round" --test_env=SEALED_RCC=1 --test_env=SEALED_STANDIN=1 || status=1
+          done
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shapes30-stage
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
