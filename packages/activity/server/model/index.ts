@@ -210,6 +210,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   // Each read session's interval extent, `[host, session, first, last]`, until certification.
   const extents = new Map<string, [string, string, number, number]>();
+  // `busy` is 1 when a reader kept the checkpoint from finishing, so the WAL was not truncated.
+  const walCheckpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
   // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
@@ -549,11 +551,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         signal.throwIfAborted();
         operation = "publishing the generation";
         const started = performance.now();
+        let published: Generation;
         try {
-          return publish.immediate(cut, previous, delta !== null, apply);
+          published = publish.immediate(cut, previous, delta !== null, apply);
         } finally {
           publishMs = performance.now() - started;
         }
+        // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
+        // it gives its page-cache pages back to the read model file, which reads need resident.
+        const checkpointed = walCheckpoint.get();
+        if (checkpointed?.busy)
+          console.warn(
+            "Activity could not truncate the WAL after publishing: a reader was active."
+          );
+        return published;
       } catch (error) {
         writeFailure.run(refreshFailure, previous?.id ?? null);
         const code =

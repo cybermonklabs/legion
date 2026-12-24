@@ -25,7 +25,11 @@ The service serves once one worker has loaded the read model.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 Every `ACTIVITY_RESIDENCY_CHECK_SECONDS` (10 by default), and after any read past its deadline, the service asks the kernel (`mincore`) how much of the file is in the page cache.
-Below 90 %, it reads the file in order again; meanwhile data requests answer 503 `warming`, and `/healthz` answers 200 `warming`, so the service stays in rotation and the browser waits.
+A read needs only the pages it touches (the all-projects day reads about 6 % of the file), and the kernel keeps hot pages, so the service reads the file in order again when less than 25 % is resident, or when a read passed its deadline and less than 90 % is resident.
+Meanwhile data requests answer 503 `warming`, and `/healthz` answers 200 `warming`, so the service stays in rotation and the browser waits.
+If the file is still below 90 % after that read, the memory limit is too small to hold it: the service then serves as it is, `/healthz` answers 200 `degraded` with the resident share, and the next read waits 10 minutes, doubling to an hour.
+After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in the page cache.
+Measured on the eight-day production model with two read workers: 2.8 GiB at rest, and a peak of 5.9 GiB during a publish (the WAL, the writer's temporary files and its own memory); a 6 GiB limit kept the file 100 % resident through a publish, and 4 GiB did not.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.

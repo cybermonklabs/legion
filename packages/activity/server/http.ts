@@ -139,7 +139,8 @@ export type Health =
       state: "degraded" | "unavailable";
       readWorkers: { loaded: number; expected: number };
       detail: string;
-    };
+    }
+  | { state: "degraded"; resident: number; detail: string };
 
 /** The readiness path. A probe sends no caller, so it answers before the caller check. */
 export const healthPath = "/healthz";

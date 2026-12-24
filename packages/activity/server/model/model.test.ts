@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -380,6 +381,29 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
 // The row migrates and publishes a SQLite file, so a busy shared disk would set its time.
 const walDirectory = temporaryDirectories("activity-wal", {
   root: memoryRoot({ need: 1024 * 1024 }),
+});
+
+test("a publish leaves an empty WAL, also while a reader has the file open", async () => {
+  const path = join(await walDirectory(), "timeline.sqlite");
+  const model = openModel(path);
+  const reader = openReadModel(path);
+  const issues = Array.from({ length: 2_000 }, (_, i) => `DEMO-${i + 1}`);
+  const data: Sources = {
+    ...source(),
+    async *issues() {
+      for (const key of issues)
+        yield { key, project: "DEMO", title: key, status: null, ancestors: [] };
+    },
+  };
+  try {
+    await model.refresh(data, first, signal());
+    // The reader holds no transaction between requests, so the checkpoint can finish.
+    expect(reader.current()?.id).toBeString();
+    expect(statSync(`${path}-wal`).size).toBe(0);
+  } finally {
+    reader.close();
+    model.close();
+  }
 });
 
 test("a readonly WAL connection sees the old snapshot during publication and advances after commit", async () => {

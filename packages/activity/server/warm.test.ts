@@ -187,9 +187,9 @@ test("when the read model leaves the page cache, data requests answer 503 warmin
     }
     await realWarm(path, onProgress, signal);
   });
-  // Half the file left the page cache after the start, and it is back after the second read.
+  // Most of the file left the page cache after the start, and it is back after the second read.
   const resident = spyOn(residency, "fileResidency").mockImplementation(() =>
-    warms === 1 ? 0.5 : 1
+    warms === 1 ? 0.1 : 1
   );
   const warnings = spyOn(console, "warn").mockImplementation(() => undefined);
   const running = await startWithStore({ ACTIVITY_RESIDENCY_CHECK_SECONDS: "1" });
@@ -219,6 +219,47 @@ test("when the read model leaves the page cache, data requests answer 503 warmin
     resident.mockRestore();
     warmUp.mockRestore();
     warnings.mockRestore();
+    await running.stop();
+  }
+}, 20_000);
+
+test("when a second read cannot make the file resident, the service reports degraded and does not read it again at once", async () => {
+  let warms = 0;
+  const warmUp = spyOn(warm, "warmFile").mockImplementation(async () => {
+    warms++;
+  });
+  // The pod's memory holds a tenth of the file, however often it is read.
+  const resident = spyOn(residency, "fileResidency").mockImplementation(() => 0.1);
+  const quiet = [spyOn(console, "warn"), spyOn(console, "log")].map((spy) =>
+    spy.mockImplementation(() => undefined)
+  );
+  const running = await startWithStore({ ACTIVITY_RESIDENCY_CHECK_SECONDS: "1" });
+  try {
+    await running.service.ready;
+    await until("the second read of the file", () => warms === 2);
+    await until(
+      "the health check to report the memory limit",
+      async () => (await (await running.get("/healthz")).json()).state === "degraded"
+    );
+    const health = await running.get("/healthz");
+    expect([health.status, await health.json()]).toEqual([
+      200,
+      {
+        state: "degraded",
+        resident: 0.1,
+        detail:
+          "10% of the read model is in memory; the memory limit is too small to hold it, so some reads can pass their deadline.",
+      },
+    ]);
+    // Three more checks pass without a third read, and data requests are served.
+    const checks = resident.mock.calls.length;
+    await until("three more residency checks", () => resident.mock.calls.length >= checks + 3);
+    expect(warms).toBe(2);
+    expect((await running.get("/api/eager")).status).toBe(200);
+  } finally {
+    resident.mockRestore();
+    warmUp.mockRestore();
+    for (const spy of quiet) spy.mockRestore();
     await running.stop();
   }
 }, 20_000);
@@ -254,6 +295,7 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
   const warmUp = spyOn(warm, "warmFile").mockImplementation(async () => {
     warms++;
   });
+  // Half the file is resident: the timer alone does not read it again, a timed-out read does.
   const resident = spyOn(residency, "fileResidency").mockImplementation(() =>
     warms === 1 ? 0.5 : 1
   );
@@ -262,14 +304,15 @@ await runService({ path: import.meta.path, surfaces: [...entry.surfaces, cold] }
   );
   const settings = {
     ...(await serviceSettings(await temp(), store.url)),
-    // The timer never fires in this test, so only the timed-out read can start the check.
-    ACTIVITY_RESIDENCY_CHECK_SECONDS: "3600",
+    ACTIVITY_RESIDENCY_CHECK_SECONDS: "1",
   };
   const entry = await serviceEntry();
   const service = await start(settings, { ...entry, path: entryPath });
   try {
     await service.ready;
-    expect(resident).not.toHaveBeenCalled();
+    // The kernel keeps hot pages, so half the file is no reason to read it again.
+    await until("two timer checks", () => resident.mock.calls.length >= 2);
+    expect(warms).toBe(1);
     const late = await fetch(new URL("/api/cold", service.server.url), { headers });
     expect(late.status).toBe(504);
     await until("the file to be read again", () => warms === 2);

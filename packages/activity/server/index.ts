@@ -15,7 +15,10 @@ import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
 import { superviseWriter } from "./writer-process";
 
-// Below this share of its pages in the page cache, the service reads its read model again.
+// A read needs the pages it touches in the page cache, not the whole file: the kernel keeps hot
+// pages, and the all-projects day reads about 6 % of the file. So the service reads the file
+// again at once only when most of it is gone, and otherwise after a read passed its deadline.
+const evictedShare = 0.25;
 const residentShare = 0.9;
 const positiveInteger = z.coerce.number().int().positive();
 const config = z.object({
@@ -91,10 +94,20 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   // answers data requests with 503 "warming" meanwhile, never with 504.
   let rewarm: Promise<void> | undefined;
   let residencyWatch: Timer | undefined;
-  function checkResidency() {
+  // Set when a re-read left the file below the threshold: the pod's memory cannot hold it. The
+  // service then serves as it is, says so in /healthz, and tries again after a doubling wait.
+  let memoryShort: { resident: number; retryAt: number; waitMs: number } | undefined;
+  function checkResidency(afterTimeout = false) {
     if (rewarm || lifetime.signal.aborted) return;
     const share = fileResidency(dbPath);
-    if (share === null || share >= residentShare) return;
+    if (share === null) return;
+    if (share >= residentShare) {
+      memoryShort = undefined;
+      return;
+    }
+    if (memoryShort) memoryShort.resident = share;
+    if (share >= (afterTimeout ? residentShare : evictedShare)) return;
+    if (memoryShort && performance.now() < memoryShort.retryAt) return;
     console.warn(
       `Activity read model left the page cache (${Math.floor(share * 100)}% resident); reading it again`
     );
@@ -107,11 +120,21 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       },
       lifetime.signal
     )
-      .then(() =>
+      .then(() => {
+        const after = fileResidency(dbPath) ?? 1;
         console.log(
-          `Activity read model read into memory again in ${Math.round(performance.now() - started)} ms`
-        )
-      )
+          `Activity read model read into memory again in ${Math.round(performance.now() - started)} ms (${Math.floor(after * 100)}% resident)`
+        );
+        if (after >= residentShare) {
+          memoryShort = undefined;
+          return;
+        }
+        const waitMs = Math.min((memoryShort?.waitMs ?? 5 * 60_000) * 2, 60 * 60_000);
+        memoryShort = { resident: after, retryAt: performance.now() + waitMs, waitMs };
+        console.warn(
+          `Activity read model stays ${Math.floor(after * 100)}% resident after a read: the memory limit is too small to hold it; next try in ${waitMs / 60_000} min`
+        );
+      })
       .catch((cause: unknown) => {
         if (!lifetime.signal.aborted)
           console.error("Activity could not read its model again.", cause);
@@ -156,7 +179,15 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     const pool = reads;
     const serving = createHandler([main, pool], {
       ...handlerOptions,
-      health: () => pool.health(),
+      health: () => {
+        const workers = pool.health();
+        if (workers.state !== "ready" || !memoryShort) return workers;
+        return {
+          state: "degraded",
+          resident: memoryShort.resident,
+          detail: `${Math.floor(memoryShort.resident * 100)}% of the read model is in memory; the memory limit is too small to hold it, so some reads can pass their deadline.`,
+        };
+      },
     });
     const warmingAgain = warmingHandler({
       ...handlerOptions,
@@ -168,11 +199,14 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         if (rewarm) return warmingAgain(request);
         const response = await serving(request);
         // A read past its deadline can be the first sign that the file left the page cache.
-        if (response.status === 504) checkResidency();
+        if (response.status === 504) checkResidency(true);
         return response;
       },
     });
-    residencyWatch = setInterval(checkResidency, settings.ACTIVITY_RESIDENCY_CHECK_SECONDS * 1000);
+    residencyWatch = setInterval(
+      () => checkResidency(),
+      settings.ACTIVITY_RESIDENCY_CHECK_SECONDS * 1000
+    );
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
     // loop. The pages it writes go to the page cache; the residency watch covers the rest.
     writer = superviseWriter(
