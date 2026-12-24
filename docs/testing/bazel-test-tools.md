@@ -127,3 +127,9 @@ A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Compiled types for source-walk tests
+
+A Go test that type-checks source under Bazel reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`), not from a second Go build with an empty cache.
+The target supplies the manifest and archives as runfiles, and the test type-checks its own source with those imports.
+`workflow_source_walk_test` uses the same imports when it checks the live source and when it inserts a fault into an overlay.
