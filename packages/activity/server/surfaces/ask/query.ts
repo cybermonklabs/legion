@@ -20,6 +20,7 @@ import {
   pullTable,
   pullTableName,
   readPulls,
+  type Statements,
   type StoreContext,
   selected,
   sessionRows,
@@ -27,6 +28,7 @@ import {
   shown,
   statements,
   transcriptEvidence,
+  transcriptOrUnknown,
 } from "./evidence";
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
@@ -260,13 +262,16 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
       sessions: ["sessions", "transcript", "investigate", "evidence"].includes(plan),
       dispatch: ["dispatch", "investigate", "evidence"].includes(plan),
     };
+    let all: Statements | undefined;
     const { read, result } = readOnce(run, (resolved) => {
-      const all = statements(resolved, run.focus, run.parsed.sessions, run.parsed.sessionHost);
+      all = statements(resolved, run.focus, run.parsed.sessions, run.parsed.sessionHost);
+      const built = all;
       return (Object.keys(needs) as (keyof typeof needs)[])
         .filter((name) => needs[name] && !(name === "keys" && allIssues(run)))
-        .map((name) => all[name]);
+        .map((name) => built[name]);
     });
-    const built = statements(read, run.focus, run.parsed.sessions, run.parsed.sessionHost);
+    if (!all) throw new Error("The read built no statements.");
+    const built = all;
     const results = result.results;
     const ctx: StoreContext = {
       read,
@@ -321,7 +326,7 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
         evidence = [
           dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
           sessionsEvidence(built.sessions, at("sessions")),
-          await transcriptEvidence(ctx, session(), hostCoverage(run, read)),
+          await transcriptOrUnknown(ctx, session(), hostCoverage(run, read)),
         ];
         break;
     }
@@ -356,7 +361,7 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
         coverage: [...read.receipt.coverage, ...parts.flatMap((part) => part.coverage ?? [])],
       },
       focus: run.focus.length ? { named: run.focus, issues: count } : null,
-      queries: parts.map(({ query }) => query),
+      queries: parts.flatMap(({ query }) => (query ? [query] : [])),
       links: [
         ...new Map(
           parts.flatMap((part) => part.links ?? []).map((link) => [link.href, link])
@@ -372,7 +377,9 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
         question: run.parsed.text,
         previousQuestion: run.prior?.question,
         selection: describe(run.selection),
-        focus: run.focus.length ? `${run.focus.join(", ")} and their descendants` : undefined,
+        focus: run.focus.length
+          ? `${run.focus.join(", ")} and ${run.focus.length === 1 ? "its" : "their"} descendants`
+          : undefined,
         window: run.selection.window,
         ...(failed ? { previousSql: failed.sql, sqliteError: failed.error } : {}),
       }),
@@ -484,7 +491,7 @@ WHERE m.started_at < $to AND (m.ended_at IS NULL OR m.ended_at > $from)`,
     if (copied.length)
       parts.push({
         query: {
-          source: "Selection rows copied for the model's SQL",
+          source: "Selection tables copied for the model's SQL (one row per table)",
           sql: copied.map(({ name, sql: tableSql }) => `-- ${name}\n${tableSql}`).join(";\n\n"),
           params: copied[0]?.params ?? {},
           rows: Object.entries(explored.counts).map(([table, rows]) => ({ table, rows })),

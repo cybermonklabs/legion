@@ -266,7 +266,7 @@ test("exploration reads and lists only the tables SQLite opens", async () => {
   });
   expect(storeReads).toBe(0);
   expect(result.queries.map(({ source }) => source)).toEqual([
-    "Selection rows copied for the model's SQL",
+    "Selection tables copied for the model's SQL (one row per table)",
     "Exploratory SQL written by the model",
   ]);
   expect(result.queries[0]?.rows).toEqual([{ table: "issues", rows: 45 }]);
@@ -408,6 +408,22 @@ test("refuses a plan that carries model SQL", async () => {
       complete: async () => ({ read: "issues", sql: "SELECT * FROM private_sessions" }),
     })
   ).rejects.toMatchObject({ code: "invalid_plan" });
+});
+
+// Fails if one failed transcript read fails an evidence answer whose other reads succeeded.
+test("an evidence answer keeps its Dispatch events when the transcript read fails", async () => {
+  const store: StoreReader = () => {
+    throw new Error("store down");
+  };
+  const { deps } = fixture(store);
+  const result = await ask(deps, "Show the source evidence and links.", {
+    prior: { question: "Investigate DEMO-16.", focus: ["DEMO-16"] },
+  });
+  expect(result.queries[0]?.rows.map(({ id }) => id)).toEqual([recordedDispatchEvent.id]);
+  expect(result.text).toContain("failed, so that transcript is unknown");
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "transcripts", host, state: "unknown" })
+  );
 });
 
 // Fails if a transcript or session question with an extra condition gets the fixed transcript read,

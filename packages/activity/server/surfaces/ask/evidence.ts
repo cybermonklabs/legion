@@ -10,7 +10,8 @@ import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from
 export type Query = AskResult["queries"][number];
 export type Link = AskResult["links"][number];
 export type Coverage = Receipt["coverage"][number];
-export type Evidence = { query: Query; text: string; links?: Link[]; coverage?: Coverage[] };
+/** One source's part of an answer. A part without a query read nothing, for example a failed read. */
+export type Evidence = { query?: Query; text: string; links?: Link[]; coverage?: Coverage[] };
 export type StoreTrace = { sql: string; params: Params; queryId: string };
 export type StoreContext = {
   read: SelectionRead;
@@ -163,7 +164,7 @@ export function countEvidence(
   return {
     query: query("Selected issues in the Activity snapshot", statement, result, result.rows),
     text: focus.length
-      ? `${plural(count, "issue", "issues")} in the selection: ${focus.join(", ")} and their descendants. This counts the selection, not issues created during the window.`
+      ? `${plural(count, "issue", "issues")} in the selection: ${focus.join(", ")} and ${focus.length === 1 ? "its" : "their"} descendants. This counts the selection, not issues created during the window.`
       : `${plural(count, "distinct issue", "distinct issues")} in the resolved selection. This counts the selection, not issues created during the window.`,
   };
 }
@@ -468,6 +469,33 @@ export async function transcriptEvidence(
         ]
       : [],
   };
+}
+
+/** The evidence answer still reports its other sources when the transcript read fails; that
+ * transcript is then unknown, not empty. */
+export async function transcriptOrUnknown(
+  ctx: StoreContext,
+  session: SessionRow | undefined,
+  coverage: (host: string) => Coverage[]
+): Promise<Evidence | undefined> {
+  try {
+    return await transcriptEvidence(ctx, session, coverage);
+  } catch (cause) {
+    if (!(cause instanceof HttpError && cause.code === "source_unavailable") || !session)
+      throw cause;
+    return {
+      coverage: [
+        {
+          source: "transcripts",
+          host: session.host,
+          through: null,
+          state: "unknown",
+          detail: "The transcript read failed during this answer.",
+        },
+      ],
+      text: `The transcript read for ${session.title ?? session.sessionId} on ${session.host} failed, so that transcript is unknown.`,
+    };
+  }
 }
 
 export function exploreTables(read: SelectionRead, focus: readonly string[]): ExploreTable[] {
