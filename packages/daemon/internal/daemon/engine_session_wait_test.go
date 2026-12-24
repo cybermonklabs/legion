@@ -25,13 +25,11 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 			name:               "after_declaration_before_registration",
 			predicateState:     "running",
 			beforeRegistration: []string{"running", "waiting"},
-			afterRegistration:  nil,
 		},
 		{
-			name:               "after_registration_before_check",
-			predicateState:     "running",
-			beforeRegistration: nil,
-			afterRegistration:  []string{"running"},
+			name:              "after_registration_before_check",
+			predicateState:    "running",
+			afterRegistration: []string{"running"},
 		},
 		{
 			name:               "replacement_still_starting",
