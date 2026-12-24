@@ -357,6 +357,8 @@ go_test(
         "cpu:3",
         "resources:memory:1600",
     ],  # keep
+    # mergewindowtest's fixture and the conflicts worker run git.
+    tools = ["git"],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
