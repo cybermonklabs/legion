@@ -1,10 +1,3 @@
-/**
- * Frontmatter Schema
- *
- * Adds YAML frontmatter support so it round-trips without being rewritten
- * as a horizontal rule + paragraphs.
- */
-
 import type { NodeSchema } from "@milkdown/kit/transformer";
 
 type FrontmatterAstNode = {

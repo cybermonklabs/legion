@@ -1,10 +1,3 @@
-/**
- * Proof Mark Schemas
- *
- * Anchors for suggestions, comments, review marks, and authored marks.
- * Serialized as inline HTML spans with data-proof attributes.
- */
-
 import type { Attrs, Mark, MarkType } from "@milkdown/kit/prose/model";
 import type { MarkSchema, ParserState, SerializerState } from "@milkdown/kit/transformer";
 import type { NamedMarkSchema } from "./headless-schemas";
@@ -55,13 +48,6 @@ function serializeProofMark(
   state.withMark(mark, "proofMark", undefined, { proof, attrs });
 }
 
-/**
- * The comment and suggestion spans the markdown parser has open, outermost first, per parser
- * state and mark type. Two people's comments (or suggestions) may cover the same text, so their
- * spans nest, but `ParserState.closeMark` drops every open mark of the type: closing an inner
- * comment would end the comment around it too. The runner closes its own span, then re-opens the
- * outer ones.
- */
 const openProofSpans = new WeakMap<ParserState, Map<MarkType, Attrs[]>>();
 
 function runNestableProofMark(
@@ -88,7 +74,6 @@ function runNestableProofMark(
   }
 }
 
-// Suggestion mark
 export const proofSuggestionSpec: MarkSchema = {
   attrs: {
     id: { default: null },
@@ -108,8 +93,6 @@ export const proofSuggestionSpec: MarkSchema = {
     debugAutoFixedQuotesReason: { default: null },
   },
   inclusive: false,
-  // Two people's suggestions may cover the same text: by default a mark excludes its own type,
-  // and adding one would cut the other out of the overlap.
   excludes: "",
   spanning: true,
   parseDOM: [
@@ -210,15 +193,12 @@ export const proofSuggestionSpec: MarkSchema = {
   },
 };
 
-// Comment mark
 export const proofCommentSpec: MarkSchema = {
   attrs: {
     id: { default: null },
     by: { default: "unknown" },
   },
   inclusive: false,
-  // Two people's comments may cover the same text: by default a mark excludes its own type, and
-  // adding one would cut the other out of the overlap.
   excludes: "",
   spanning: true,
   parseDOM: [
@@ -251,7 +231,6 @@ export const proofCommentSpec: MarkSchema = {
   },
 };
 
-// Flagged mark
 export const proofFlaggedSpec: MarkSchema = {
   attrs: {
     id: { default: null },
@@ -291,7 +270,6 @@ export const proofFlaggedSpec: MarkSchema = {
   },
 };
 
-// Approved mark
 export const proofApprovedSpec: MarkSchema = {
   attrs: {
     id: { default: null },
@@ -331,7 +309,6 @@ export const proofApprovedSpec: MarkSchema = {
   },
 };
 
-// Authored mark
 export const proofAuthoredSpec: MarkSchema = {
   attrs: {
     by: { default: "human:unknown" },
