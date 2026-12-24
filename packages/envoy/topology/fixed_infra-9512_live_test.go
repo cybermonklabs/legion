@@ -100,6 +100,9 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			if !made.AllowDirect {
 				t.Errorf("%s reads back allow_direct false, want true", config.Name)
 			}
+			if want := int32(store.value + topology.MarkCompareAndSetHeaderBytes); made.MaxMsgSize != want {
+				t.Errorf("%s reads back a maximum message size of %d, want %d: its largest value and its writers' largest header block", config.Name, made.MaxMsgSize, want)
+			}
 			storedBytes := func() uint64 {
 				t.Helper()
 				info, err := stream.Info(ctx)
