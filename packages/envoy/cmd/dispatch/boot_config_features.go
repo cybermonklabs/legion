@@ -71,7 +71,7 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
+	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.RedeliveryHook, err = redeliveryHook(env)
 	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
@@ -108,6 +108,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowCIGateWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
