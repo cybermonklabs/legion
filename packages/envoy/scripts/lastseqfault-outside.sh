@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
-# Runs the LoadLastSeq fault trials that no Bazel target runs, since one alone takes longer than a
-# small target allows: lastseqfault_tests' outside list in BUILD.bazel, which the census holds.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-trials=(
-  TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy
-  TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success
-  TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy
-  TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success
-)
+mapfile -t trials <"$here/lastseqfault-outside.txt"
 
 [ -n "${LASTSEQFAULT_REPORT:-}" ] || {
   echo "lastseqfault-outside.sh: name the report's file in LASTSEQFAULT_REPORT" >&2
   exit 2
 }
+LASTSEQFAULT_REPORT="$(realpath -m -- "$LASTSEQFAULT_REPORT")"
+export LASTSEQFAULT_REPORT
 export LASTSEQFAULT_REQUIRE=1
 LASTSEQFAULT_HEAD="${LASTSEQFAULT_HEAD:-$(git -C "$here" rev-parse HEAD)}"
 export LASTSEQFAULT_HEAD

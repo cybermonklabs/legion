@@ -5,7 +5,6 @@ trials, and the census target that checks the slices hold each trial of each cas
 load("//bazel/sh:defs.bzl", "harness_test")
 
 def _words(text):
-    """text's words joined by underscores, a capital starting each word: RoleClaim gives role_claim."""
     out = ""
     for i in range(len(text)):
         letter = text[i]
@@ -44,8 +43,9 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
 
     A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
     its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
-    The census target runs every case with LASTSEQFAULT_SLICES naming every slice and each trial
-    of outside, so a trial that none of them holds, or two hold, fails it.
+    The census target runs every case with LASTSEQFAULT_SLICES naming every slice and
+    LASTSEQFAULT_OUTSIDE naming lastseqfault-outside.txt, the trials lastseqfault-outside.sh runs,
+    so a trial that none of them holds, or two hold, fails it.
 
     Args:
       name: the prefix of the targets' names.
@@ -54,9 +54,9 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
       data: the files the trials read beside the binaries and this package's files.
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
-      outside: the trials, as <case>/<trial>, that lastseqfault-outside.sh runs in place of a
-        target, since one alone takes longer than a small target allows; a slice of cases that
-        names one makes no target.
+      outside: the trials, as <case>/<trial>, of lastseqfault-outside.txt, which
+        lastseqfault-outside.sh runs in place of a target, since one alone takes longer than a
+        small target allows; a slice of cases that names one makes no target.
     """
     slices = {}
     for case, paths in cases.items():
@@ -69,6 +69,16 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
                 path.replace("-", "_").replace("/", "_"),
             )
             slices[target] = case + "/" + path
-    _fault_test(name + "_census_test", binaries, package, data, "TestLastSeqFault", {"LASTSEQFAULT_SLICES": " ".join(list(slices.values()) + outside)})
+    _fault_test(
+        name + "_census_test",
+        binaries,
+        package,
+        data + [":lastseqfault-outside.txt"],
+        "TestLastSeqFault",
+        {
+            "LASTSEQFAULT_OUTSIDE": "$(rootpath :lastseqfault-outside.txt)",
+            "LASTSEQFAULT_SLICES": " ".join(slices.values()),
+        },
+    )
     for target, tests in slices.items():
         _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})

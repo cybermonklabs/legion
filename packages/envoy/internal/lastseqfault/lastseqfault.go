@@ -32,7 +32,9 @@ import (
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial and checks the slices it names instead (census).
+// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
+// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
+// test holds one (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -40,7 +42,15 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		census(t, c, strings.Fields(given))
+		targets := strings.Fields(given)
+		if list := os.Getenv(outsideEnv); list != "" {
+			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets = append(targets, strings.Fields(string(outside))...)
+		}
+		census(t, c, targets)
 		return
 	}
 	if reportPath() == "" {
@@ -57,13 +67,11 @@ func Run(t *testing.T, c Case) {
 	}
 }
 
-// slicesEnv names the trials each of a package's fault targets runs, as forced-order.sh -tests
-// takes them (<test>/<subtest path>), separated by spaces: packages/envoy/scripts/lastseqfault.bzl
-// gives its census target every slice of the package.
-const slicesEnv = "LASTSEQFAULT_SLICES"
+const (
+	slicesEnv  = "LASTSEQFAULT_SLICES"
+	outsideEnv = "LASTSEQFAULT_OUTSIDE"
+)
 
-// census fails t unless exactly one of targets holds each trial of c, and each of targets that
-// names t's test holds one of its trials.
 func census(t *testing.T, c Case, targets []string) {
 	t.Helper()
 	held := map[string]bool{}
