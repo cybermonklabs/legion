@@ -322,7 +322,8 @@ function portable(input: Data, transplant: boolean): Data {
   if (transplant) {
     const { providerPayload: _payload, providerMetadata: _metadata, ...rest } = message;
     message = rest;
-    if (message.role === "toolResult") message = { ...message, toolCallId: anthropicId(message.toolCallId) };
+    if (message.role === "toolResult")
+      message = { ...message, toolCallId: anthropicId(message.toolCallId) };
   }
   need(!message.providerPayload && !message.providerMetadata, "provider_history_unsupported");
   if (message.role !== "assistant") {
