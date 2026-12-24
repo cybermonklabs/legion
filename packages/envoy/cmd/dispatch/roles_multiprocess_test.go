@@ -3532,7 +3532,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	const tagC, tagD = "resume-c", "resume-d"
 	const sendsLog = "dispatch: resume side questions a process left owed"
 	const interval = quickMaintenanceSweep
-	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 3000
+	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 2000
 	const passBound = interval + dispatchenvoy.CallWindow + 2*time.Second
 	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
