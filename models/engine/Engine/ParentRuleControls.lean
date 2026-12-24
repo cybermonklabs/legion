@@ -177,7 +177,8 @@ theorem returnedChildGetsFreshDuty :
     engineStep (.parentDecides _ _ notice parent _ rfl nowCurrent rfl rfl rfl ⟨rfl, rfl⟩ rfl)
       trivial trivial trivial trivial
   have commit : Step choice .dispatch (.base (.engine (.commitParentChoice fresh))) committed :=
-    engineStep (.commitParentChoice _ _ _ parent rfl nowCurrent rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
+    engineStep (.commitParentChoice choice.fleet.engine fresh (author .takeWork) parent rfl nowCurrent rfl rfl rfl
+      ⟨rfl, rfl⟩ rfl rfl (by decide))
       trivial trivial trivial trivial
   have effect : Step committed .dispatch (.base (.engine (.commitParentEffect fresh))) decided :=
     engineStep (.commitParentEffect _ _ .takeWork rfl nowCurrent rfl rfl (by decide)) trivial trivial trivial trivial
