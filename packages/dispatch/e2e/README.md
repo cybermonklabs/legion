@@ -340,7 +340,7 @@ It attaches both by path, so a passing row keeps them as a failing one does; the
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.
 
 `e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
-It runs three cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, and Define.
+It runs four cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, Rewrite with instructions, and Define. The case with instructions measures from the Enter press that submits them.
 With the stand-in model, each call and each first visible answer must arrive within 1,000 ms of the press and reply respectively.
 With a caller-supplied model, both aids' first-word p90 is at most 5 s, and whole-answer p90 is at most 20 s.
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
@@ -349,6 +349,19 @@ Run it against an already built dashboard from `packages/dispatch`:
 ```bash
 bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/model-aid-latency.e2e.ts
 ```
+
+Rewrite with instructions laid beside its approved preview (check c-card of
+dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
+in the `visual` Playwright project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
+names the agreed preview's single file, the file `rewrite-instructions-demo.html`
+of INFRA-8756; a file built again from the prototype branch holds other bytes.
+It walks the same screens in the preview and in the build at 1280 px and
+390 px, each window tall enough for the whole card, the preview's PANE-5 ask
+seeded into the stack, and compares each card picture twice: as the preview
+draws it, and with the preview's line "Enter sends · Esc closes" taken out of
+its layout, the one line the build leaves out. A matching picture may differ by
+0.01% of its pixels; three runs measured 0. Both pictures come from the same
+browser, so no font setup is needed.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack

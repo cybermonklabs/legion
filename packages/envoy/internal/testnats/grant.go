@@ -16,10 +16,10 @@ const (
 	HostGrantFixture     = "host-permissions.json"
 )
 
-//go:embed listener-permissions.json
+//go:embed testdata/listener-permissions.json
 var listenerGrantFixture []byte
 
-//go:embed host-permissions.json
+//go:embed testdata/host-permissions.json
 var hostGrantFixture []byte
 
 type Grant struct {

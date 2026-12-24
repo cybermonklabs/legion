@@ -322,7 +322,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req, role); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry); !goesOn {
 			return
 		}
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
