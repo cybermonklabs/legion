@@ -52,28 +52,27 @@ func (g *Guard) readParentRefs(ctx context.Context, req PushRequest, slug string
 	return parentRefs{url: url, ids: ids, byBranch: byBranch}
 }
 
-func (g *Guard) readParent(ctx context.Context, req PushRequest, refs parentRefs, unseen map[string]struct{}) (p parentHistory) {
+func (g *Guard) readParent(ctx context.Context, req PushRequest, refs parentRefs, verified tipVerification) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
 	p.readErr = refs.err
 	if refs.url == "" {
 		return p
 	}
-	var missing []string
-	var err error
-	p.not, _, missing, err = g.verifyLocalTips(ctx, req.Dir, refs.ids, unseen)
-	if err != nil {
-		p.readErr = fmt.Errorf("git cat-file of the parent's advertised tips: %w", err)
+	p.not = verified.not
+	if verified.err != nil {
+		p.readErr = fmt.Errorf("git cat-file of the parent's advertised tips: %w", verified.err)
 		return p
 	}
 	if p.not != "" {
 		p.env = fetchesNothing
 	}
-	missing = slices.DeleteFunc(missing, func(id string) bool { return !refs.byBranch[id] })
+	missing := slices.DeleteFunc(verified.missing, func(id string) bool { return !refs.byBranch[id] })
 	if len(missing) == 0 {
 		return p
 	}
 
 	p.consequence = "only the parent tips the clone has count as held"
+	var err error
 	p.scratch, err = g.historyScratch(ctx, "sha1", "legion-leak-parent-")
 	if err != nil {
 		p.readErr = err

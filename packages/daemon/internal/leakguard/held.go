@@ -155,6 +155,50 @@ const inventoryPackThreshold = 8192
 // A small relist is cheaper than a second inventory even in a many-pack clone.
 const inventoryRelistThreshold = 128
 
+// Direct verification of all advertised IDs took at most 9.1s in the measured
+// loose-heavy store, where an inventory took 41–45s even at 8,192 packs.
+const directTipsBeforeInventory = 12 * time.Second
+
+type tipVerification struct {
+	not     string
+	objects []string
+	missing []string
+	err     error
+}
+
+// Give exact direct lookups a short head start in many-pack clones. If the
+// attempt expires, discard its results and inventory both sets together.
+func (g *Guard) readLocalTips(ctx context.Context, dir string, tips, fork []string, inventory bool) (destination, parent tipVerification, err error) {
+	read := func(ctx context.Context, unseen map[string]struct{}) {
+		destination = g.verifyLocalTips(ctx, dir, tips, unseen)
+		if destination.err == nil {
+			parent = g.verifyLocalTips(ctx, dir, fork, unseen)
+		}
+	}
+	if !inventory {
+		read(ctx, nil)
+		return destination, parent, nil
+	}
+	bound := g.directTipReadBound
+	if bound == 0 {
+		bound = directTipsBeforeInventory
+	}
+	attempt, cancel := context.WithTimeout(ctx, bound)
+	read(attempt, nil)
+	expired := attempt.Err() == context.DeadlineExceeded
+	cancel()
+	if !expired || ctx.Err() != nil || (destination.err == nil && parent.err == nil) {
+		return destination, parent, nil
+	}
+	unseen, err := g.missingFromInventory(ctx, dir, tips, fork)
+	if err != nil {
+		return tipVerification{}, tipVerification{}, err
+	}
+	parent = tipVerification{}
+	read(ctx, unseen)
+	return destination, parent, nil
+}
+
 func (g *Guard) preferTipInventory(ctx context.Context, dir string) (bool, error) {
 	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil,
 		"rev-parse", "--path-format=absolute", "--git-path", "objects")
@@ -229,9 +273,10 @@ func (g *Guard) missingFromInventory(ctx context.Context, dir string, groups ...
 
 // The inventory can rule out a candidate but cannot establish an exclusion:
 // commitTips still verifies each candidate's actual type.
-func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, unseen map[string]struct{}) (string, []string, []string, error) {
+func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, unseen map[string]struct{}) tipVerification {
 	if len(unseen) == 0 {
-		return g.commitTips(ctx, dir, ids, fetchesNothing)
+		not, objects, missing, err := g.commitTips(ctx, dir, ids, fetchesNothing)
+		return tipVerification{not, objects, missing, err}
 	}
 	var present, absent []string
 	for _, id := range ids {
@@ -242,7 +287,7 @@ func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, u
 		}
 	}
 	not, objects, missing, err := g.commitTips(ctx, dir, present, fetchesNothing)
-	return not, objects, append(absent, missing...), err
+	return tipVerification{not, objects, append(absent, missing...), err}
 }
 
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, objects, missing []string, err error) {

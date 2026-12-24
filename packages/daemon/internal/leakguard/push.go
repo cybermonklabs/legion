@@ -200,17 +200,14 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
 			}
 		}
-		var unseen map[string]struct{}
-		if read.inventory {
-			unseen, err = g.missingFromInventory(ctx, req.Dir, tips, refs.ids)
-			if err != nil {
-				return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
-			}
-		}
-		read.not, read.objects, read.missing, err = g.verifyLocalTips(ctx, req.Dir, tips, unseen)
+		verified, verifiedParent, err := g.readLocalTips(ctx, req.Dir, tips, refs.ids, read.inventory)
 		if err != nil {
-			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+			return nil, &SetupFailure{What: what, Why: pushReadFailed, Err: err}
 		}
+		if verified.err != nil {
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: verified.err}
+		}
+		read.not, read.objects, read.missing = verified.not, verified.objects, verified.missing
 		// A push to a large forge lacks most advertised tips. Fetch only the
 		// default branch and the branches updated by this push; a failure to
 		// verify any other missing tip must not hide a new commit.
@@ -233,7 +230,7 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 			}
 		}
 		if slug != "" {
-			parent = g.readParent(ctx, req, refs, unseen)
+			parent = g.readParent(ctx, req, refs, verifiedParent)
 			if parent.scratch != "" {
 				defer g.removeParentScratch(ctx, req, parent.scratch)
 			}
@@ -264,23 +261,18 @@ func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead)
 	if len(read.missing) == 0 {
 		return nil
 	}
-	var unseen map[string]struct{}
-	if read.inventory && len(read.missing) >= inventoryRelistThreshold {
-		var err error
-		unseen, err = g.missingFromInventory(ctx, req.Dir, read.missing)
-		if err != nil {
-			return err
-		}
-	}
-	newNot, objects, _, err := g.verifyLocalTips(ctx, req.Dir, read.missing, unseen)
+	verified, _, err := g.readLocalTips(ctx, req.Dir, read.missing, nil, read.inventory && len(read.missing) >= inventoryRelistThreshold)
 	if err != nil {
 		return err
 	}
-	read.objects = append(read.objects, objects...)
-	if newNot == "" {
+	if verified.err != nil {
+		return verified.err
+	}
+	read.objects = append(read.objects, verified.objects...)
+	if verified.not == "" {
 		return nil
 	}
-	not := read.not + newNot
+	not := read.not + verified.not
 	for i, update := range req.Updates {
 		if update.deletion() || len(read.updates[i]) == 0 {
 			continue

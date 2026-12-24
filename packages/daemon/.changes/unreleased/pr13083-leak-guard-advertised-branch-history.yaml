@@ -1,5 +1,5 @@
 kind: Fixed
-body: The Legion pre-push guard can skip published main history when the destination advances past the clone. It fetches missing default and updated branch tips into a temporary repository. For clones with many packs, it lists local objects in bulk to avoid expensive individual lookups of missing tips.
+body: The Legion pre-push guard can skip published main history when the destination advances past the clone. It fetches missing default and updated branch tips into a temporary repository. For clones with many packs, it lists local objects in bulk if direct verification takes too long.
 time: 2026-12-23T22:02:47Z
 custom:
     Issue: pr13083

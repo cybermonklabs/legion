@@ -51,6 +51,7 @@ type Guard struct {
 	blobBound                                                                  int64
 	numstatBound                                                               int
 	tipInventoryPacks                                                          int
+	directTipReadBound                                                         time.Duration
 }
 
 func New(opts Options) *Guard {

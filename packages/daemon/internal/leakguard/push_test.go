@@ -694,6 +694,7 @@ func TestAForwardMergeSkipsTheMainHistoryBehindAnUnfetchedTip(t *testing.T) {
 			recordingGit(t, bin, realGit(t), calls, onePackObjectDir(t))
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
 			guard.tipInventoryPacks = 1
+			guard.directTipReadBound = -1 // Exercise the inventory fallback without waiting.
 			req := PushRequest{
 				Dir: repo, Remote: "origin", URL: remote,
 				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: merge, RemoteRef: "refs/heads/" + tc.ref, RemoteSHA: tc.old}},
