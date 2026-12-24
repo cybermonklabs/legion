@@ -304,13 +304,35 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 	return ""
 }
 
+// looksDocumentsUp is whether statement, sent by a read that is not held, holds a document's block
+// to its document's reservation through blockSourceReadable, which looks the block's document up.
+func looksDocumentsUp(statement explaintest.Statement) bool {
+	return !strings.Contains(statement.SQL, access.Marker) && strings.Contains(statement.SQL, "document_blocks source_block")
+}
+
+// documentLookups is how many times a plan's nodes ran blockSourceReadable's lookup of a block's
+// document, by document_blocks or by artifacts.
+func documentLookups(nodes []explaintest.Node) float64 {
+	var loops float64
+	for _, node := range nodes {
+		if slices.Contains([]string{"source_block", "source_document", "named_document"}, planAlias(node)) {
+			loops += node.Loops
+		}
+	}
+	return loops
+}
+
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
-// read sends - the edge statement of each arm, both closure statements, each loader's and the names
-// pass's - and of each statement a read that is not held sends that binds an author reservation on
-// every read - the outbound edge statement, both closure statements, the reasoning loader's and the
-// names pass's - each under both plan cache modes, with sequential and bitmap scans off, so a read
-// no index can key shows as a sequential scan or an index scan under no condition. The reasoning
-// loader's part_of walks read graph_tuples by an index's key too.
+// read sends - the edge statement of each arm, both closure statements, each loader's (the block
+// loader's at batches below and above blockNodesKeptPlan) and the names pass's - and of each
+// statement a read that is not held sends that binds an author reservation on every read - the
+// edge statement of each direction (an inbound one holds a citing document's block to its own and
+// its document's), both closure statements, the block loader's at both batches, the reasoning
+// loader's and the names pass's - each under both plan cache modes, with sequential and bitmap
+// scans off, so a read no index can key shows as a sequential scan or an index scan under no
+// condition. The reasoning loader's part_of walks read graph_tuples by an index's key too. On a
+// store that reserves no document, which is every store the server writes, a statement that is not
+// held and holds a document's block to its document's reservation looks no block's document up.
 func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())
@@ -339,10 +361,8 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		}
 	}
 	for _, query := range edgeQueries {
-		if query.Direction == "out" {
-			if _, err := readEdgeRows(ctx, recorder, openOutsider, query); err != nil {
-				t.Fatalf("read the edge rows of %+v for bob, not held: %v", query, err)
-			}
+		if _, err := readEdgeRows(ctx, recorder, openOutsider, query); err != nil {
+			t.Fatalf("read the edge rows of %+v for bob, not held: %v", query, err)
 		}
 	}
 	for _, kindCase := range nodeAccessCases() {
@@ -370,6 +390,18 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		}
 		if _, err := resolveNodes(ctx, recorder, openOutsider, false, rows); err != nil {
 			t.Fatalf("resolve the %s nodes for bob, not held: %v", kindCase.kind, err)
+		}
+	}
+	fewBlocks := []edgeRow{{otherKind: BlockNodeKind, otherID: "PRIV-1/secret#b1"}, {otherKind: BlockNodeKind, otherID: "PUB-1/open#b1"}}
+	manyBlocks := slices.Clone(fewBlocks)
+	for len(manyBlocks) <= blockNodesKeptPlan {
+		manyBlocks = append(manyBlocks, edgeRow{otherKind: BlockNodeKind, otherID: fmt.Sprintf("PUB-1/open#b%d", len(manyBlocks)+1)})
+	}
+	for _, who := range []model.Actor{accessOutsider, openOutsider} {
+		for _, rows := range [][]edgeRow{fewBlocks, manyBlocks} {
+			if _, err := resolveNodes(ctx, recorder, who, false, rows); err != nil {
+				t.Fatalf("resolve %d blocks for %s: %v", len(rows), who.ID, err)
+			}
 		}
 	}
 
@@ -423,6 +455,43 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			t.Errorf("the reads sent %d statements of %s that bind an access rule and %d that bind none, want each of a held read and of one that is not", bound, read.name, unbound)
 		}
 	}
+	documentReserved := documentBlockVisible("a.ref_key", "$2")
+	for _, batch := range []struct{ name, predicate string }{
+		{"below blockNodesKeptPlan", blockNodesKeptPlanPredicate},
+		{"above blockNodesKeptPlan", blockNodesDescribedPredicate},
+	} {
+		var bound, unbound int
+		for _, statement := range statements {
+			switch {
+			case !strings.Contains(statement.SQL, batch.predicate) || !strings.Contains(statement.SQL, documentReserved):
+			case strings.Contains(statement.SQL, access.Marker):
+				bound++
+			default:
+				unbound++
+			}
+		}
+		if bound == 0 || unbound == 0 {
+			t.Errorf("the reads sent %d block loader statements of a batch %s that bind an access rule and %d that bind none, each holding its block's document to its reservation; want each of a held read and of one that is not",
+				bound, batch.name, unbound)
+		}
+	}
+	citingReserved := "hidden_node.kind = '" + StoredKindOf(BlockNodeKind) + "' and hidden_node.id = e.other_id"
+	citingDocumentReserved := "hidden_node.kind = '" + StoredKindOf(graphstore.KindArtifact) + "' and hidden_node.id = source_document.ref_key"
+	var inbound, inboundReserved int
+	for _, query := range edgeQueries {
+		if query.Direction == "in" {
+			inbound++
+		}
+	}
+	for _, statement := range statements {
+		if strings.Contains(statement.SQL, EdgesTag) && strings.Contains(statement.SQL, "g.to_id = (select ") && !strings.Contains(statement.SQL, access.Marker) &&
+			strings.Contains(statement.SQL, citingReserved) && strings.Contains(statement.SQL, citingDocumentReserved) {
+			inboundReserved++
+		}
+	}
+	if inboundReserved != inbound {
+		t.Errorf("bob's inbound reads that are not held sent %d edge statements that hold a citing document's block to its own and its document's reservation, want one for each of the %d inbound reads", inboundReserved, inbound)
+	}
 
 	scansOff := []explaintest.Statement{{SQL: "set local enable_seqscan = off"}, {SQL: "set local enable_bitmapscan = off"}}
 	keys := explaintest.NewIndexKeys(pool)
@@ -430,6 +499,7 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		return explaintest.ExplainAfter(t, ctx, pool, scansOff, statement, mode, "json")
 	}
 	readAs := map[string]bool{}
+	var lookupsWhileReserved float64
 	for index, statement := range statements {
 		name := fmt.Sprintf("statement %d (%s)", index+1, statementHead(statement.SQL))
 		for _, mode := range explaintest.PlanCacheModes {
@@ -442,6 +512,9 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			for _, node := range nodes {
 				readAs[planAlias(node)] = true
 			}
+			if looksDocumentsUp(statement) {
+				lookupsWhileReserved += documentLookups(nodes)
+			}
 			if strings.Contains(statement.SQL, "graph_nodes hidden_node") &&
 				!slices.ContainsFunc(nodes, func(node explaintest.Node) bool { return node.Index == "graph_nodes_hidden" }) {
 				t.Errorf("%s under %s binds the reserved-rows predicate and reads no graph_nodes_hidden:\n%s", name, mode, explaintest.Outline(t, planned))
@@ -452,6 +525,28 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 		if !readAs[alias] {
 			t.Errorf("no plan reads a table as %s, so the test holds no read of that rule's", alias)
 		}
+	}
+
+	lifted := []explaintest.Statement{{SQL: "update graph_nodes set visibility = '" + graphstore.VisibilityProject + "' where kind = '" + StoredKindOf(graphstore.KindArtifact) + "'"}}
+	judged := 0
+	for index, statement := range statements {
+		if !looksDocumentsUp(statement) {
+			continue
+		}
+		judged++
+		name := fmt.Sprintf("statement %d (%s)", index+1, statementHead(statement.SQL))
+		for _, mode := range explaintest.PlanCacheModes {
+			planned := explaintest.ExplainAfter(t, ctx, pool, lifted, statement, mode, "json")
+			if lookups := documentLookups(explaintest.Nodes(t, planned)); lookups > 0 {
+				t.Errorf("%s under %s looks a block's document up %.0f times on a store that reserves no document, want none:\n%s", name, mode, lookups, explaintest.Outline(t, planned))
+			}
+		}
+	}
+	if judged < len(edgeQueries) {
+		t.Errorf("the reads that are not held sent %d statements that hold a document's block to its document's reservation, want one at least for each of the %d edge reads", judged, len(edgeQueries))
+	}
+	if lookupsWhileReserved == 0 {
+		t.Errorf("with a document reserved for alice, no statement that is not held looked a block's document up, so the check of a store that reserves none sees nothing")
 	}
 
 	inStatements := held("targets (kind, id)")

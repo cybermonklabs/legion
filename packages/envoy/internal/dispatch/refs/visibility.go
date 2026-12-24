@@ -769,6 +769,18 @@ func documentBlockVisible(documentKey, seen string) string {
 	return unhiddenKind(graphstore.KindArtifact, documentKey, seen)
 }
 
+// noDocumentReservedFrom is documentBlockVisible of every document at once: true unless the store
+// holds a document reserved for an author who is not the reader at seen. It names no row of the
+// read, so Postgres runs it once for the statement, over graph_nodes_hidden, and a rule that puts
+// it before a per-row lookup of a block's document (blockSourceReadable) makes no such lookup
+// while it holds, as it does wherever the store reserves no document (graphstore.AdmitAuthorOnly
+// admits no artifact).
+func noDocumentReservedFrom(seen string) string {
+	const alias = "hidden_node"
+	return `not exists (select 1 from graph_nodes ` + alias + ` where ` + alias + `.kind = '` + StoredKindOf(graphstore.KindArtifact) + `' and ` +
+		MayBeRefusedRow(graphstore.KindArtifact, alias) + ` and not ` + VisibleKindRow(graphstore.KindArtifact, alias, seen) + `)`
+}
+
 // visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
 // holds one, says whether the acting person may see it. authorIs is the comparison of that row's
 // author, visible_node.made_by, with the acting credential that the node's kind states.

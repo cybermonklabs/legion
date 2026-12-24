@@ -148,6 +148,7 @@ go_test(
         "kept_counts_worker_test.go",
         "lock_waits_test.go",
         "moment_seams_test.go",
+        "moved_block_access_test.go",
         "names_pass_test.go",
         "node_access_test.go",
         "one_hop_fixture_test.go",

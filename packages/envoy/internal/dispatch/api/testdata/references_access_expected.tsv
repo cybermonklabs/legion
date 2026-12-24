@@ -1,9 +1,5 @@
 read	differs
 GET /api/v1/references from=conversation file as bob	status 200 on the seed, 404 without
 GET /api/v1/references from=conversation file as bob, Dispatch-Trees: 1	status 200 on the seed, 404 without
-GET /api/v1/references to=L2 as bob	edges: 2 rows on the seed, 3 without
-GET /api/v1/references to=L2 as bob, Dispatch-Trees: 1	edges: 2 rows on the seed, 3 without
 GET /api/v2/references from=conversation file as bob	status 200 on the seed, 404 without
 GET /api/v2/references from=conversation file as bob, Dispatch-Trees: 1	status 200 on the seed, 404 without
-GET /api/v2/references to=L2 as bob	items: 2 rows on the seed, 3 without
-GET /api/v2/references to=L2 as bob, Dispatch-Trees: 1	items: 2 rows on the seed, 3 without

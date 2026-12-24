@@ -93,13 +93,17 @@ func artifactSourceReadable(id, _ string, byRefKey bool, viewer func() string) s
 }
 
 func blockSourceReadable(id, seen string, _ bool, viewer func() string) string {
-	return `coalesce(
+	rule := `coalesce(
 			(select bool_and(` + documentReadable("source_document", seen, viewer) + `) from document_blocks source_block
 				join artifacts source_document on source_document.id = source_block.artifact_id
 				where source_block.node_id = ` + id + `),
 			(select ` + documentReadable("named_document", seen, viewer) + ` from artifacts named_document
 				where named_document.ref_key = split_part(` + id + `, '#', 1)),
 			true)`
+	if viewer == nil {
+		return `(` + noDocumentReservedFrom(seen) + ` or ` + rule + `)`
+	}
+	return rule
 }
 
 func documentReadable(alias, seen string, viewer func() string) string {

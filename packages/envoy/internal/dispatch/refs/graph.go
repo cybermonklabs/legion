@@ -585,8 +585,11 @@ const EdgesTag = "/* refs.Edges */"
 // tie, a row that is no text link (textLink), which goes with its far end. A text link out of the
 // node stays a row, as the text that holds it does without the far end: the loader withholds that
 // end, and a block's id stays in the batch the block loader decides a moved block over. On every
-// outbound read a tie to a document's block is held to its document's author reservation too
-// (blockSourceReadable), which the gate passes, since the store reserves no document block.
+// read a document's block, which the gate passes since the store reserves none, is held to its
+// author reservation beside that rule: an inbound read holds a citing block to its own reservation
+// and its document's (blockSourceReadable), so a block the loader withholds never reaches that
+// batch, as the data without it holds no such citer; an outbound read holds a tie to a block to its
+// document's.
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
 // the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
@@ -719,8 +722,15 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			far = sourceReadable("e.other_kind", "e.other_id", seen, true, viewer)
 		}
 		sql.WriteString(" and (" + link + " or " + far + ")")
-	case viewer != nil:
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer))
+	default:
+		citer := unhiddenKind(BlockNodeKind, "e.other_id", seen)
+		if viewer == nil {
+			citer += ` and ` + blockSourceReadable("e.other_id", seen, false, nil)
+		}
+		sql.WriteString(" and (e.other_kind <> '" + BlockNodeKind + "' or (" + citer + "))")
+		if viewer != nil {
+			sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", seen, false, viewer))
+		}
 	}
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -1450,11 +1460,18 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // row rather than two (visibleStoredKind), since a read of a document's every block, or of the
 // 5,000 blocks a list of links points from, answers thousands of them at once.
 //
+// A block is no row where its document is one who may not read: by the document's access rule
+// where who's viewer does not see every row (readerAccess), and by its author reservation on every
+// read (documentReadable). Both test the document's row the lateral join reads anyway, so neither
+// reads artifacts again. Every other block is decided over the whole of ids (blockNodesAddressed),
+// a withheld block's id counting there as an address no block holds, as an id that names no block
+// counts.
+//
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
-	readable, err := heldAccess(&args, who, "block", "d.node_id", "$2", false)
+	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
 		return err
 	}
@@ -1464,7 +1481,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id
+			from artifacts a where a.id = d.artifact_id and `+documentReadable("a", "$2", viewer)+`
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
 		) a
@@ -1474,7 +1491,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+seen+readable, args...)
+		where `+held+` and `+seen, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
