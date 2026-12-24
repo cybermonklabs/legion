@@ -85,12 +85,37 @@ func init() {
 			{Name: "/gc/cycles/total:gc-cycles"},
 			{Name: "/gc/heap/allocs:bytes"},
 		}
+		// With a cpu-profile file, profile the CPU from the first busy phase to "settled".
+		_, cpu := os.Stat(filepath.Join(dir, "cpu-profile"))
+		var cpuOut *os.File
+		cpuDone := cpu != nil
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for now := range ticker.C {
 			phase, err := os.ReadFile(filepath.Join(dir, "phase"))
 			if err != nil || len(phase) == 0 {
 				continue
+			}
+			if p := string(phase); !cpuDone {
+				path := filepath.Join(dir, pid+"-cpu.pb.gz")
+				switch {
+				case cpuOut == nil && p != "idle" && p != "settled":
+					if cpuOut, err = os.Create(path + ".tmp"); err != nil {
+						panic(err)
+					}
+					if err := pprof.StartCPUProfile(cpuOut); err != nil {
+						panic(err)
+					}
+				case cpuOut != nil && p == "settled":
+					pprof.StopCPUProfile()
+					if err := cpuOut.Close(); err != nil {
+						panic(err)
+					}
+					if err := os.Rename(path+".tmp", path); err != nil {
+						panic(err)
+					}
+					cpuDone = true
+				}
 			}
 			status, err := os.ReadFile("/proc/self/status")
 			if err != nil {
