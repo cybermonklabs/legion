@@ -24,11 +24,11 @@ on:
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
-# New commits replace a pull request's image build. Pushes and manual runs
-# keep their own groups and still use the build job's per-commit lock.
+# Group pull-request runs by head. A reopen or rerun cannot interrupt the active build.
+# Pushes and manual runs keep their own groups and the build job's per-commit lock.
 concurrency:
-  group: frontdoor-tailscale-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: frontdoor-tailscale-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -37,11 +37,13 @@ jobs:
   # Says whether the run is on main, for the login, the push and attest, which cannot test that in
   # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
   # would push. .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says
-  # more. It holds no permission and checks nothing out.
+  # more. It checks nothing out; Actions write is only for cancelling old PR runs.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: write
+      pull-requests: read
     outputs:
       main: ${{ steps.ref.outputs.main }}
     steps:
@@ -49,6 +51,35 @@ jobs:
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
+      - id: cancel-older
+        name: Cancel older builds after checking the current pull request head
+        if: >-
+          github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+          github.run_attempt == '1' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          if ! candidates=$(gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
+            --method GET --paginate -f event=pull_request -f branch="$PR_BRANCH" -F per_page=100 |
+            jq -r --arg sha "$PR_HEAD" --argjson pr "$PR_NUMBER" --argjson run "$GITHUB_RUN_ID" '
+              .workflow_runs[] | select(.event == "pull_request" and .status != "completed" and
+                .id < $run and .head_sha != $sha and [.pull_requests[].number] == [$pr]) | .id'); then
+            echo "::warning::Could not list older front-door runs; none were cancelled."
+            exit 0
+          fi
+          while IFS= read -r id; do
+            [[ $id =~ ^[0-9]+$ ]] || continue
+            if ! head=$(gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
+              break
+            fi
+            gh api -X POST "$repo/actions/runs/$id/cancel" ||
+              echo "::warning::Could not cancel front-door run $id."
+          done <<< "$candidates"
 
   build:
     needs: ref
