@@ -217,6 +217,8 @@ function stubIssuePage(
   const originalListIssueAskThreads = api.listIssueAskThreads;
   const originalListComments = api.listComments;
   const originalListCommentThreads = api.listCommentThreads;
+  const originalListMessageThreads = api.listMessageThreads;
+  const originalListAskThreads = api.listAskThreads;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
   const originalGetMyState = api.getMyState;
@@ -232,6 +234,8 @@ function stubIssuePage(
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
   api.listCommentThreads = async () => commentThreadPage([]);
+  api.listMessageThreads = async () => ({ before: null, remaining: 0, threads: [] });
+  api.listAskThreads = async () => ({ before: null, remaining: 0, threads: [] });
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
@@ -246,6 +250,8 @@ function stubIssuePage(
     api.listIssueAskThreads = originalListIssueAskThreads;
     api.listComments = originalListComments;
     api.listCommentThreads = originalListCommentThreads;
+    api.listMessageThreads = originalListMessageThreads;
+    api.listAskThreads = originalListAskThreads;
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;

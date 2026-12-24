@@ -145,7 +145,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
-    reach: "New comment",
+    reach: "Comment",
     write: "comment",
   },
   {
@@ -153,7 +153,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
-    reach: "New question",
+    reach: "Question",
     write: "ask",
   },
   {

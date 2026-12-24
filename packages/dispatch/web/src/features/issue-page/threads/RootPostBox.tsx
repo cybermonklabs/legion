@@ -30,7 +30,6 @@ export function RootPostBox({
         autoFocus
         box="threads-root-post"
         closed={closed}
-        inline
         kind={actualKind}
         mutationKey={["threads-root-post", issueKey, actualKind]}
         onClose={onClose}
