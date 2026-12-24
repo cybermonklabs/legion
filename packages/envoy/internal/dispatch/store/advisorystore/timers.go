@@ -548,9 +548,9 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 	s.reconcile(conn)
 }
 
-// TraceBatchStart starts the connection's reading of the batch's queries (TraceBatchQuery), which
-// tells the statement a server error answers (RefreshLiftedPrepares), and marks the takes of a
-// part that Batch.Send sent as traced. It sets no S: pgx calls it before deallocation and
+// TraceBatchStart starts the connection's reading of the batch's queries (TraceBatchQuery), from
+// which RefreshLiftedPrepares judges the statement a server error answers, and marks the takes of
+// a part that Batch.Send sent as traced. It sets no S: pgx calls it before deallocation and
 // preparation. The opening T0 query's rewriter later arms this part's write capture; the part
 // reads S from that capture at its first answer (sentPart.readS).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
