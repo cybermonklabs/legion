@@ -1182,7 +1182,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: ciLaneTakeoverTest},
 	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: ciLaneTakeoverTest},
 	{name: "push-sender", otherTest: "TestTheNextHolderSendsTheDueDeliveries"},
-	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
