@@ -119,7 +119,7 @@ func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.Que
 		if _, err := conn.Prepare(ctx, sql, sql); err != nil {
 			return failed(err)
 		}
-		conn.PgConn().CustomData()[preparedUnderLiftKey] = true
+		liftedTexts(conn.PgConn())[sql] = true
 	}
 	if err := execSimple(ctx, conn, end); err != nil {
 		return failed(err)
@@ -168,22 +168,54 @@ const preparedUnderLiftKey = "dispatch.advisory.prepared-under-lift"
 
 // RefreshLiftedPrepares installs on config an OnPgError that calls the config's own handler (pgx's
 // closes the connection on a FATAL) and closes the connection where that handler does, and also
-// where the server answers SQLSTATE 0A000 on a connection that has prepared a statement under a
-// lock wait's lift (prepareUnderLift). A statement whose result type a migration changed answers
-// 0A000 (cached plan must not change result type) each time it runs. prepareUnderLift prepares
-// each statement by its text; pgx drops a statement of its statement cache on a failure but never
-// one so prepared, and runs one so prepared for every statement of that text the connection sends:
-// a bare query, such as the keyword fill's read of its cursor, as well as a lock wait. So only a
-// new connection prepares that statement again. With the close, each connection fails one
-// statement, and a pool gives the next caller a fresh connection; without it, every statement of
-// that text fails until the connection closes. The error names no statement, so any 0A000 closes
-// such a connection. Install it on every Dispatch connection configuration, beside TraceConn:
-// store.PoolConfig, store.ConnConfig and store.Connect call it.
+// where the server answers SQLSTATE 0A000 to a statement, or a batch holding a statement, of a text
+// the connection prepared under a lock wait's lift (prepareUnderLift). A statement whose result
+// type a migration changed answers 0A000 (cached plan must not change result type) each time it
+// runs. prepareUnderLift prepares each statement by its text; pgx drops a statement of its
+// statement cache on a failure but never one so prepared, and runs one so prepared for every
+// statement of that text the connection sends: a bare query, such as the keyword fill's read of
+// its cursor, as well as a lock wait. So only a new connection prepares that statement again. With
+// the close, each connection fails one statement of that text, and a pool gives the next caller a
+// fresh connection; without it, every statement of that text fails until the connection closes.
+// A 0A000 of another statement leaves the connection open, as pgx does, so its caller goes on, as
+// a search goes on past a progress read whose plan changed. The error names no statement: the
+// registry's tracer (TraceConn) tells which statement or batch was running, and on a connection
+// without it any 0A000 closes a connection that prepared under a lift. Install it on every
+// Dispatch connection configuration, beside TraceConn: store.PoolConfig, store.ConnConfig and
+// store.Connect call it.
 func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		keep := next == nil || next(conn, pgErr)
-		lifted, _ := conn.CustomData()[preparedUnderLiftKey].(bool)
-		return keep && (!lifted || pgErr.Code != "0A000")
+		return keep && (pgErr.Code != "0A000" || !runsLiftedPrepare(conn))
+	}
+}
+
+func liftedTexts(conn *pgconn.PgConn) map[string]bool {
+	data := conn.CustomData()
+	lifted, _ := data[preparedUnderLiftKey].(map[string]bool)
+	if lifted == nil {
+		lifted = map[string]bool{}
+		data[preparedUnderLiftKey] = lifted
+	}
+	return lifted
+}
+
+func runsLiftedPrepare(conn *pgconn.PgConn) bool {
+	data := conn.CustomData()
+	lifted, _ := data[preparedUnderLiftKey].(map[string]bool)
+	if len(lifted) == 0 {
+		return false
+	}
+	s, _ := data[stateKey].(*connection)
+	switch {
+	case s == nil:
+		return true
+	case s.querySQL != "":
+		return lifted[s.querySQL]
+	case s.sending != nil:
+		return slices.ContainsFunc(s.sending.QueuedQueries, func(q *pgx.QueuedQuery) bool { return lifted[q.SQL] })
+	default:
+		return true
 	}
 }

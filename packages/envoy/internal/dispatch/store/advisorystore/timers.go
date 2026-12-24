@@ -284,6 +284,7 @@ type connection struct {
 	querySQL   string
 	batch      *pgx.Batch
 	batchIndex int
+	sending    *pgx.Batch
 }
 
 func (s *connection) holdsTransaction(id lockID) bool {
@@ -554,6 +555,7 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 // capture; the part reads S from that capture at its first answer (sentPart.readS).
 func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	s := tracked(conn)
+	s.sending = data.Batch
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
 		s.batch = data.Batch
 		s.batchIndex = 0
@@ -583,7 +585,7 @@ func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceB
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
 		p.end(s, data.Err)
 	}
-	s.batch = nil
+	s.batch, s.sending = nil, nil
 	s.reconcile(conn)
 }
 

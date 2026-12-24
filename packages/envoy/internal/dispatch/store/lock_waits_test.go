@@ -604,7 +604,10 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 // connection, the first bare read may answer 0A000, and the next bare read and the next lock wait
 // answer the row. On a connection of Connect's, a bare read that answers 0A000 leaves the
 // connection closed. Without the hook, every later statement of that text on the connection
-// answers 0A000.
+// answers 0A000. A statement of another text whose plan changed answers 0A000 as pgx answers it
+// and leaves the connection open, so its caller goes on: on a connection of Connect's that
+// prepared a lock wait under its lift, a bare read of another table whose column changed type
+// may answer 0A000, and the connection stays open and answers the next read.
 func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChanges(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -689,6 +692,31 @@ func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChan
 			if !conn.IsClosed() {
 				t.Fatal("the bare read answered SQLSTATE 0A000 and left its connection open, where every later statement of that text answers 0A000")
 			}
+		}
+	})
+	t.Run("another text on a connection of Connect's", func(t *testing.T) {
+		lockSQL, _ := staleTable(t, "lifted_kept_lock")
+		otherSQL, change := staleTable(t, "lifted_kept_other")
+		conn, err := Connect(ctx, s.Pool.Config().ConnString(), "dispatch-test-lifted-kept")
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		if err := wait(t, conn, lockSQL); err != nil {
+			t.Fatalf("the lock wait answered %v, want nil", err)
+		}
+		if _, err := read(t, conn, otherSQL); err != nil {
+			t.Fatalf("the other read before the change answered %v, want nil", err)
+		}
+		change()
+		if _, err := read(t, conn, otherSQL); err != nil && !cachedPlanChanged(err) {
+			t.Fatalf("the other read after the change answered %v, want nil or SQLSTATE 0A000", err)
+		}
+		if conn.IsClosed() {
+			t.Fatal("a statement of a text no lock wait prepared answered SQLSTATE 0A000 and closed its connection")
+		}
+		if name, err := read(t, conn, otherSQL); err != nil || name != "one" {
+			t.Fatalf("the next read answered %q, %v, want %q, nil", name, err, "one")
 		}
 	})
 }

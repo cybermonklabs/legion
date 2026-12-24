@@ -21,6 +21,9 @@ body: |-
   (`store.ExecLockWait`, `store.ExecLockWaitTag`, `WriteBatch.QueueLockWait`) do the same. A
   direct conditional take (`Take.Try`) or a caller's statement embedding a take runs alone under
   the bound in force.
+  After a migration changes the result type of a statement that a wait prepared under its lift,
+  a connection answers one statement of that text SQLSTATE 0A000 and closes, so a pool hands out
+  a fresh one; a 0A000 of any other statement leaves the connection open, as pgx does.
   A take behind a statement that failed answers that failure and records no wait and no hold.
   `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}` and
   `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name, with 20 ms and
