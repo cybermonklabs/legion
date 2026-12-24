@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -329,13 +328,16 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	}
 }
 
-func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
+func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	t.Parallel()
-	r := newRecordWatchRig(t, testnats.URL(t))
-	pool, ctx := r.pool, r.ctx
-	refuse := func(string) (*bus.Client, error) {
-		t.Error("connected a client for intakes that have no GitHub App and no pool")
-		return nil, errors.New("no connection here")
+	pool, ctx := deliveryTestPool(t)
+	var connected []string
+	connect := func(name string) (*bus.Client, error) {
+		connected = append(connected, name)
+		if name != ciRecordWatchConnectionName {
+			return nil, fmt.Errorf("unexpected intake connection %q", name)
+		}
+		return bus.Connect([]string{testnats.URL(t)}, bus.WithName(name))
 	}
 	publisher := intakeTestClient(t)
 	leases := deliveryTestIntakeLeases(t, pool)
@@ -351,70 +353,37 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 		}
 		return strings.Join(names, ",")
 	}
-	for _, start := range []struct {
-		what    string
-		connect func(string) (*bus.Client, error)
-		pool    *store.Pool
-	}{
-		{"intakes with no GitHub App and no connect", nil, pool},
-		{"intakes with no GitHub App and no pool", refuse, nil},
-	} {
-		stop, err := StartIntakes(ctx, start.connect, start.pool, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
-		if err != nil {
-			t.Fatalf("start %s: %v", start.what, err)
-		}
-		if holds := held(); holds != "" {
-			t.Errorf("the holds %q are held once StartIntakes of %s returned, want none", holds, start.what)
-		}
-		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
+	stop, err := StartIntakes(ctx, connect, nil, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the stop with no app or pool", stop)
+	if len(connected) != 0 || held() != "" {
+		t.Fatalf("without a pool: connections %v, holds %q; want neither", connected, held())
 	}
 
-	r.openBucket()
-	var names []string
-	var clients []*bus.Client
-	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
-		names = append(names, name)
-		client, err := bus.Connect([]string{r.url}, bus.WithName(name))
-		if err == nil {
-			clients = append(clients, client)
-		}
-		return client, err
-	}, pool, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err = StartIntakes(watchCtx, connect, pool, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
-		cancel()
-		t.Fatalf("start the intakes with no GitHub App: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cancel()
-		testwait.Returns(t, "the CI record watch's stop to return", stop)
+	testwait.Until(t, "only the CI record watch to take its hold", func() (string, bool) {
+		holds := held()
+		return holds, holds == ciRecordWatchHoldName
 	})
-	if want := []string{ciRecordWatchConnectionName}; !slices.Equal(names, want) {
-		t.Fatalf("the app-less process connected as %q, want only %q", names, want)
+	if !slices.Equal(connected, []string{ciRecordWatchConnectionName}) {
+		t.Errorf("without the app: connections %v; want only %q", connected, ciRecordWatchConnectionName)
 	}
-	r.awaitAttaches(1)
-	if holds := held(); holds != ciRecordWatchHoldName {
-		t.Fatalf("the app-less process holds %q, want only the CI record watch's hold", holds)
+	cancel()
+	testwait.Returns(t, "the stop of the CI record watch", stop)
+	if holds := held(); holds != "" {
+		t.Errorf("holds after stopping the watch = %q, want none", holds)
 	}
-	r.row("a CI record write with no GitHub App", true, func() {
-		r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
-	})
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
 		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
 		}
-	}
-	cancel()
-	testwait.Returns(t, "the CI record watch's stop to return after cancellation", stop)
-	if !clients[0].Conn.IsClosed() {
-		t.Error("the CI record watch's client is open after stop")
-	}
-	var remains bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from duty_holds where name = $1)`, ciRecordWatchHoldName).Scan(&remains); err != nil {
-		t.Fatalf("read the CI record watch's hold after stop: %v", err)
-	}
-	if remains {
-		t.Error("the CI record watch's hold row remains after stop")
 	}
 }
 

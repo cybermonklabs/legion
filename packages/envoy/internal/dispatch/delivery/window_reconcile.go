@@ -394,7 +394,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
-	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, &cost)...)
+	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, false, make(map[string]bool), &cost)...)
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
@@ -1837,13 +1837,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
 		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
-	var record cievents.Head
-	var view cievents.WindowChecks
-	// Each attempt reads both the record and its evidence stamp in a fresh snapshot.
-	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
-		record, view, err = readWindowRecord(asked, r.pool, r.ci, repo.full, head, r.verdictAppID)
-		return nil, 0, nil, err
-	})
+	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number, false)
