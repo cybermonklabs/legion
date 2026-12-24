@@ -13,12 +13,18 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 2 && (os.Args[1] == toolwrap.ModeProbeNamespace || os.Args[1] == toolwrap.ModeNamespace) {
+	probe := len(os.Args) == 3 && os.Args[1] == toolwrap.ModeProbeNamespace
+	if probe || len(os.Args) == 2 && os.Args[1] == toolwrap.ModeNamespace {
 		if err := toolwrap.PrepareNamespace(); err != nil {
 			fmt.Fprintln(os.Stderr, "toolwrap:", err)
 			os.Exit(2)
 		}
-		if os.Args[1] == toolwrap.ModeProbeNamespace {
+		if probe {
+			fmt.Fprintln(os.Stderr, "toolwrap: checking that a detached tool can run and is visible")
+			if err := toolwrap.ProbeNamespaceTool(os.Args[2]); err != nil {
+				fmt.Fprintln(os.Stderr, "toolwrap:", err)
+				os.Exit(2)
+			}
 			return
 		}
 	}

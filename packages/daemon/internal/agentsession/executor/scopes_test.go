@@ -56,20 +56,29 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 		}
 		t.Skipf("private tool namespace unavailable: %v", err)
 	}
-	for _, mode := range []string{"normal", "cancel", "timeout"} {
+	// The trapping case's grace is long enough that a stop waiting it out fails the bound below.
+	const grace = 10 * time.Second
+	for _, mode := range []string{"normal", "cancel", "timeout", "trap"} {
 		t.Run(mode, func(t *testing.T) {
 			work := t.TempDir()
 			script := `setsid /bin/sh -c 'echo $$ > detached; exec sleep 30' &
 				while [ ! -s detached ]; do sleep 0.01; done
 				pid=$(cat detached)
 				while [ "$(cat /proc/$pid/comm 2>/dev/null)" != sleep ]; do sleep 0.01; done
-				case "$MODE" in normal) exit 0;; *) exec sleep 30;; esac`
+				case "$MODE" in
+				normal) exit 0;;
+				trap) trap 'echo stopped > stopped; exit 7' TERM; : > trapped; sleep 30 & wait; exit 1;;
+				*) exec sleep 30;;
+				esac`
 			spec := toolwrap.Spec{Session: uuid.New(), Call: "detached", Epoch: 1,
 				Record: filepath.Join(work, "record"), Output: filepath.Join(work, "output"), Dir: work,
 				Argv: []string{"/bin/sh", "-c", script}, Env: []string{"PATH=/usr/bin:/bin", "MODE=" + mode},
 			}
 			if mode == "timeout" {
 				spec.Deadline = 1000
+			}
+			if mode == "trap" {
+				spec.Grace = grace.Milliseconds()
 			}
 			cmd := exec.CommandContext(ctx, toolwrapBin, toolwrap.ModeNamespace)
 			cmd.SysProcAttr = toolwrap.NamespaceAttrs()
@@ -103,10 +112,18 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 					return r != nil && r.State == toolwrap.StateExited && len(r.Background) == 1 && r.Background[0].Command == "sleep"
 				})
 			}
+			if mode == "trap" {
+				testwait.Eventually(t, "tool to trap SIGTERM", func() bool {
+					_, err := os.Stat(filepath.Join(work, "trapped"))
+					return err == nil
+				})
+			}
+			var signalled time.Time
 			if mode != "timeout" {
 				if !toolwrap.Alive(spec.NamespacePID, spec.NamespaceStart) {
 					t.Fatal("namespace init was not alive before the stop")
 				}
+				signalled = time.Now()
 				if err := toolwrap.SignalKnown(spec.NamespacePID, spec.NamespaceStart, syscall.SIGTERM); err != nil {
 					t.Fatal(err)
 				}
@@ -114,6 +131,7 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 			if err := cmd.Wait(); err != nil {
 				t.Fatalf("tool namespace init: %v; %s", err, &diagnostics)
 			}
+			stopTook := time.Since(signalled)
 			if toolwrap.Alive(spec.NamespacePID, spec.NamespaceStart) {
 				t.Fatal("the namespace init remained alive after its stop")
 			}
@@ -121,8 +139,23 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 			if err != nil || r == nil || r.State != toolwrap.StateExited {
 				t.Fatalf("record after stop: %+v, %v", r, err)
 			}
-			if (mode == "timeout" && r.Ended != toolwrap.EndedTimeout) || (mode == "cancel" && r.Ended != toolwrap.EndedCancelled) {
+			if (mode == "timeout" && r.Ended != toolwrap.EndedTimeout) || ((mode == "cancel" || mode == "trap") && r.Ended != toolwrap.EndedCancelled) {
 				t.Fatalf("record after %s: %+v", mode, r)
+			}
+			if mode == "trap" {
+				// SIGTERM reached the tool, which kept its own exit code, and the detached
+				// sleep in another session, so the namespace emptied before the grace ran out.
+				stopped, err := os.ReadFile(filepath.Join(work, "stopped"))
+				code := -1
+				if r.ExitCode != nil {
+					code = *r.ExitCode
+				}
+				if err != nil || string(stopped) != "stopped\n" || code != 7 || r.Signal != "" {
+					t.Fatalf("trapping tool after cancel: file %q, %v; exit code %d, signal %q", stopped, err, code, r.Signal)
+				}
+				if stopTook >= grace {
+					t.Fatalf("stop took %v, not less than the %v grace", stopTook, grace)
+				}
 			}
 		})
 	}

@@ -31,9 +31,14 @@ func NamespaceAttrs() *syscall.SysProcAttr {
 	}
 }
 
-// CheckNamespace runs exactly the same setup as a call, without releasing a tool.
+// CheckNamespace runs a bounded, fixed held tool before enabling the backend.
 func CheckNamespace(ctx context.Context, binary string) error {
-	cmd := exec.CommandContext(ctx, binary, ModeProbeNamespace)
+	dir, err := os.MkdirTemp("", "legion-tool-namespace-probe-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.CommandContext(ctx, binary, ModeProbeNamespace, dir)
 	cmd.SysProcAttr = NamespaceAttrs()
 	cmd.Env = []string{}
 	out, err := cmd.CombinedOutput()
@@ -51,50 +56,58 @@ func CheckNamespace(ctx context.Context, binary string) error {
 	return nil
 }
 
+// superviseNamespace stops a namespaced call as supervise stops a group call: SIGTERM, then
+// SIGKILL once Spec.Grace has passed. A cancel or deadline signals the whole namespace; a normal
+// exit signals only the original process group, so processes that left it are kept.
 func (w *wrapped) superviseNamespace(terms <-chan os.Signal) {
 	leader := w.cmd.Process.Pid
 	exited := make(chan error, 1)
-	go func() {
-		for {
-			var info unix.Siginfo
-			err := unix.Waitid(unix.P_PID, leader, &info, unix.WEXITED|unix.WNOWAIT, nil)
-			if !errors.Is(err, unix.EINTR) {
-				exited <- err
-				return
-			}
-		}
-	}()
+	go func() { exited <- waitToolLeader(leader) }()
 	var deadline <-chan time.Time
 	if !w.rec.DeadlineAt.IsZero() {
 		timer := time.NewTimer(time.Until(w.rec.DeadlineAt))
 		defer timer.Stop()
 		deadline = timer.C
 	}
+	grace := time.Duration(w.spec.Grace) * time.Millisecond
+	var escalate <-chan time.Time
+	var graceUntil time.Time
 	var stopErr error
-	select {
-	case stopErr = <-exited:
-	case <-terms:
-		w.rec.Ended = EndedCancelled
-	case <-deadline:
-		w.rec.Ended = EndedTimeout
-	}
-	if w.rec.Ended != "" || stopErr != nil {
-		// PID 1 is excluded by kill(-1). The dead leader still reserves its ID.
-		if err := unix.Kill(-1, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
-			stopErr = errors.Join(stopErr, err)
+	stop := func(why Ending) {
+		if w.rec.Ended == "" {
+			w.rec.Ended = why
+			stopErr = errors.Join(stopErr, signalNamespace(unix.SIGTERM))
+			escalate = time.After(grace)
+			graceUntil = time.Now().Add(grace)
 		}
-	} else if err := unix.Kill(-leader, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
-		stopErr = err
+	}
+wait:
+	for {
+		select {
+		case err := <-exited:
+			if err != nil {
+				stopErr = errors.Join(stopErr, fmt.Errorf("wait for tool leader before reaping it: %w", err), signalNamespace(unix.SIGKILL))
+			}
+			break wait
+		case <-terms:
+			stop(EndedCancelled)
+		case <-deadline:
+			stop(EndedTimeout)
+		case <-escalate:
+			stopErr = errors.Join(stopErr, signalNamespace(unix.SIGKILL))
+			escalate = nil
+		}
+	}
+	w.rec.RunNS = time.Since(w.releasedAt).Nanoseconds()
+	if w.rec.Ended == "" && stopErr == nil {
+		// The leader is not reaped yet, so its ID still names only the original group.
+		stopErr = stopOriginalGroup(leader, grace)
 	}
 	_ = w.cmd.Wait()
-	w.rec.RunNS = time.Since(w.releasedAt).Nanoseconds()
 	if w.rec.Ended != "" || stopErr != nil {
-		stopErr = errors.Join(stopErr, stopNamespace())
+		stopErr = errors.Join(stopErr, endNamespace(graceUntil))
 	} else {
-		stopErr = waitNamespaceGroup(leader)
-		if stopErr == nil {
-			w.rec.Background, stopErr = namespaceChildren()
-		}
+		w.rec.Background, stopErr = namespaceChildren()
 	}
 	if stopErr != nil {
 		fmt.Fprintln(os.Stderr, "toolwrap: cannot confirm namespace cleanup:", stopErr)
@@ -133,23 +146,28 @@ func (w *wrapped) superviseNamespace(terms <-chan os.Signal) {
 	}
 }
 
-func waitNamespaceGroup(group int) error {
-	until := time.Now().Add(KillBound)
-	for {
-		pid, err := unix.Wait4(-group, nil, unix.WNOHANG, nil)
-		switch {
-		case errors.Is(err, unix.ECHILD):
-			return nil
-		case errors.Is(err, unix.EINTR), pid > 0:
-			continue
-		case err != nil:
-			return err
-		case !time.Now().Before(until):
-			return errors.New("tool's original group did not become empty")
-		default:
-			time.Sleep(pollEvery)
+// stopOriginalGroup ends the tool's process group after its leader exited by itself. The caller
+// has not reaped the leader, so no other group can take its ID while these signals are sent. The
+// final SIGKILL also reaches a member forked during the grace. Processes that left the group stay.
+func stopOriginalGroup(leader int, grace time.Duration) error {
+	var errs, listErr error
+	signal := func(sig unix.Signal) {
+		if err := unix.Kill(-leader, sig); err != nil && !errors.Is(err, unix.ESRCH) {
+			errs = errors.Join(errs, fmt.Errorf("signal tool group with %s: %w", unix.SignalName(sig), err))
 		}
 	}
+	empty := func() bool {
+		members, err := groupMembers(leader, 0)
+		listErr = err
+		return err == nil && len(members) == 0
+	}
+	signal(unix.SIGTERM)
+	WaitFor(grace, empty)
+	signal(unix.SIGKILL)
+	if !WaitFor(KillBound, empty) {
+		errs = errors.Join(errs, listErr, errors.New("tool's original group did not become empty"))
+	}
+	return errs
 }
 
 func (w *wrapped) keepBackground(terms <-chan os.Signal) {
@@ -162,7 +180,8 @@ func (w *wrapped) keepBackground(terms <-chan os.Signal) {
 		}
 		select {
 		case <-terms:
-			if err := stopNamespace(); err != nil {
+			until := time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)
+			if err := errors.Join(signalNamespace(unix.SIGTERM), endNamespace(until)); err != nil {
 				fmt.Fprintln(os.Stderr, "toolwrap: cannot confirm background cleanup:", err)
 			}
 			return
@@ -201,15 +220,33 @@ func reapedNamespace() (bool, error) {
 	}
 }
 
+// signalNamespace sends sig to every process of the tool namespace except its init. Only PID 1
+// may: from any other process, kill(-1) would reach the executor's own namespace.
+func signalNamespace(sig unix.Signal) error {
+	if os.Getpid() != 1 {
+		return errors.New("cannot signal a tool namespace from outside its init")
+	}
+	if err := unix.Kill(-1, sig); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("signal tool namespace with %s: %w", unix.SignalName(sig), err)
+	}
+	return nil
+}
+
+// endNamespace reaps until the namespace is empty or until has passed, then stops what is left.
+func endNamespace(until time.Time) error {
+	WaitFor(time.Until(until), func() bool {
+		empty, err := reapedNamespace()
+		return empty || err != nil
+	})
+	return stopNamespace()
+}
+
 // stopNamespace is called only by PID 1 after its leader was reaped. Repeat the
 // broadcast while reaping so a concurrent fork cannot survive a successful stop.
 func stopNamespace() error {
-	if os.Getpid() != 1 {
-		return errors.New("cannot stop a tool namespace from outside its init")
-	}
 	until := time.Now().Add(KillBound)
 	for {
-		if err := unix.Kill(-1, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+		if err := signalNamespace(unix.SIGKILL); err != nil {
 			return err
 		}
 		empty, err := reapedNamespace()

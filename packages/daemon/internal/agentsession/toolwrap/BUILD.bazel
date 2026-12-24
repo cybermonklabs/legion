@@ -12,6 +12,7 @@ go_library(
         "namespace.go",
         "namespace_linux.go",
         "namespace_other.go",
+        "probe_linux.go",
         "record.go",
         "toolwrap.go",
     ],

@@ -79,10 +79,10 @@ func testToolwrapDetachedCapture(t *testing.T, ending toolwrap.Ending) {
 			pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
 			return err == nil && pid > 0
 		})
-		var err error
-		start, err = toolwrap.StartTime(pid)
-		if err != nil {
-			t.Fatal(err)
+		var live bool
+		start, live = toolwrap.StartTime(pid)
+		if !live {
+			t.Fatal("the detached pipe holder exited before the cutoff")
 		}
 		t.Cleanup(func() { _ = toolwrap.SignalKnown(pid, start, syscall.SIGKILL) })
 		if ending != "" {
