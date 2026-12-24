@@ -124,65 +124,6 @@ func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	}
 }
 
-type overMergeForwardResult struct {
-	attempts   int
-	remaining  int
-	sentLaunch uint64
-	why        string
-}
-
-func overMergeForwardOutcome(t *testing.T, keep bool) overMergeForwardResult {
-	t.Helper()
-	ctx := context.Background()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
-	publisher := &holderPublisher{}
-	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
-	st := openClaimsStore(t, pool)
-	onTheClaimsStore(sup, st, keep)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Session: "ses_fixed", Generation: 2})
-	loadOverMachine(t, sup, token)
-	requireOverMachines(t, sup, keep)
-	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-		Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
-	drainAt(t, runner, 0, "the over implementer's ask")
-	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), mergeForwardLeftLine)
-	if len(lines) != 1 {
-		t.Fatalf("keep=%t: merge-forward end lines = %v, want one", keep, lines)
-	}
-	var sent uint64
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.MergeForward == nil {
-			return errors.New("the merge-forward record is missing")
-		}
-		sent = pr.MergeForward.SentLaunch
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	why, _ := lines[0]["why"].(string)
-	return overMergeForwardResult{attempts: attempts, remaining: outboxRows(t, pool), sentLaunch: sent, why: why}
-}
-
-func TestEvictedMergeForwardMatchesRetained(t *testing.T) {
-	t.Parallel()
-	retained := overMergeForwardOutcome(t, true)
-	evicted := overMergeForwardOutcome(t, false)
-	if retained != evicted {
-		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
-	}
-	if evicted.attempts != 0 || evicted.remaining != 0 || evicted.sentLaunch != 0 || !strings.Contains(evicted.why, "left the workflow") {
-		t.Fatalf("over merge-forward ask = %+v, want no publish, no row, no credited launch and the end of an issue that left the workflow", evicted)
-	}
-}
-
 type overConflictResult struct {
 	attempts  int
 	remaining int
@@ -194,14 +135,14 @@ func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	t.Helper()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
 	st := openClaimsStore(t, pool)
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)

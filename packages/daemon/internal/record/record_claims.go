@@ -119,6 +119,7 @@ type RoleClaim struct {
 	ServingCheckLook        supervise.CheckLook
 	Pending                 *supervise.Delivery
 	ProjectReleaseStopped   bool
+	PendingHasText          bool
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }

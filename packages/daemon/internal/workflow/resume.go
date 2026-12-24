@@ -32,9 +32,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -109,9 +106,6 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
-			continue
-		}
-		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {

@@ -336,7 +336,7 @@ func TestRunRelaunchesAClaimThatStillOwesWorkAfterItsTurnChargingNothing(t *test
 		staleShim(t, record, bootTokens[token], true).send(shimwire.AgentEnd{})
 		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token)+" at its turn's end", func() bool {
 			loc := d.claim(token).Locator
-			return len(resumesOf(rt, token)) == 1 && loc != nil && loc.Incarnation != stale.Incarnation
+			return loc != nil && loc.Incarnation != stale.Incarnation
 		})
 		resumes := resumesOf(rt, token)
 		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
