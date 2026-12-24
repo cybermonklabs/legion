@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
   The listener's kept-role sweep no longer walks the kept copies of the notification stream from
   the oldest copy a lane holds on every pass, makes no wildcard walk from the stream's start on a
-  first pass, and starts no read of a kept lane by subject more than four hours back. A
+  first pass, and starts no read of a kept lane by subject further back than the stream's newest
+  four hours or 300 MB. A
   filtered stored-message read (`next_by_subj`) loads
   every block from its start to the next match under the stream's read lock, and every publish to
   the stream waits behind it: on 2026-12-24 one such read held `ENVOY_NOTIFICATIONS` for 23 s and
@@ -28,14 +29,24 @@ body: |-
     went back) does not read the kept prefix from the stream's start. It lists the kept lanes from
     the stream's per-subject index (a filtered `STREAM.INFO`, which loads no message block) and
     holds each lane as an unseen stretch.
-  - No read of a kept lane by subject, the sweep's or a drain's, starts before the read floor: the
-    first sequence the stream stored within 4 h of its newest message (one hour past
-    `bus.KeptRoleWindowMax`), which `bus.Client.FirstSequenceWithin` finds by a start-time read
-    that loads one block. A pass reads the floor at its start and reads no stretch when that read
-    fails; a drain reuses a floor read in the last 5 minutes. A stretch that starts below the floor
-    starts at it, and one that ends below it is dropped. A copy a pass named is still read at its
-    sequence whatever its age; a copy older than 4 h that no pass named leaves with no dead letter
-    or expiry notice.
+  - No read of a kept lane by subject, the sweep's or a drain's, starts before the read floor
+    (`bus.Client.ReadFloor`): the later of the first sequence the stream stored within 4 h of its
+    newest message (one hour past `bus.KeptRoleWindowMax`), found by a start-time read that loads
+    one block, and the sequence that leaves the stream's newest 300 MB after it by its mean message
+    size, from the stream's info. In production on 2026-12-24 the stream stored 0.57 to 1.31 GB in
+    any 4 h of the last 24 h, so the byte bound sets the floor, about 55 to 75 minutes back. A pass
+    reads the floor at its start and reads no stretch when that read fails; a drain reuses a floor
+    read in the last 5 minutes. A copy a pass named is still read at its sequence whatever its age.
+  - A stretch the floor passes is given up in one notice per lane and stretch on
+    `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the role, the lane's keep
+    time, the sequences given up, the floor and its store time), counted on
+    `envoy_role_kept_sweep_floor_gave_up_total` and logged (`listener kept role sweep gave up a kept
+    stretch below the read floor unread`): a seen stretch's part below the floor, and an unseen
+    lane whose copies past its cursor all lie below it. No copy there gets its own dead letter or
+    expiry notice. Nothing reads the new subject yet; Dispatch's outbox reads only
+    `notifications.envoy.kept.expired.>`. A lane holding copies on both sides of the floor when a
+    pass first reads it, and a drain that reads from the floor with no record, skip the copies
+    below the floor with no notice.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it
@@ -49,15 +60,16 @@ body: |-
     `drain`), a hop of the kept-prefix walk over 1 s logs its start, and so does a takeover's read
     of a session's messages from where the takeover starts.
   - The guarantee is soft. One read by subject still loads every block stored between its start
-    and the lane's next copy, at most the blocks of the last 4 h (about 0.9 to 1.3 GB at the 24 h
-    rates of 2026-12-24), and a pass makes at most one such slow read. Seeding makes at most 5
-    paced reads a second, and a head read (`last_by_subj`) loads at most one 8 MB block, so at most
-    40 MB/s; it takes about 2 h for 2,300 lanes at 300 reads a pass, longer when passes end at a
-    slow read. A lane waiting to be seeded is not swept, so a copy whose lane is seeded more than
-    about 3 h after it was kept falls below the floor and leaves with no notice; keep windows are at
-    most 3 h (`bus.KeptRoleWindowMax`) and production's oldest held copy was 57 minutes old on
-    2026-12-24 at about 15:55Z. Every other copy is still ended, with its dead letter or its
-    Dispatch expiry notice.
+    and the lane's next copy, at most the stream's newest 300 MB by its mean message size (2,691
+    bytes in production on 2026-12-24), and a pass makes at most one read over 1 s. Seeding makes at
+    most 5 paced reads a second, and a head read (`last_by_subj`) loads at most one 8 MB block, so
+    at most 40 MB/s; it takes about 2 h for 2,300 lanes at 300 reads a pass, longer when passes end
+    at a slow read. A lane waiting to be seeded is not swept, so a copy whose lane is seeded after
+    it fell below the floor is given up, in a notice when no copy past the cursor lies above the
+    floor. Copies held longer than the floor, under a keep window of up to 3 h
+    (`bus.KeptRoleWindowMax`), can be given up before their window ends; production's oldest held
+    copy was 57 minutes old on 2026-12-24 at about 15:55Z. Every other copy is still ended, with
+    its dead letter or its Dispatch expiry notice.
   - A walk that fails part way keeps every kept message it read, so the next pass reads on from
     there.
   - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's held
