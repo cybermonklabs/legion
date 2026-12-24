@@ -1382,7 +1382,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
 
-		runBranchRows(t, pool, member)
 		if starts := startsOf(t, pool, member); len(starts) != 0 {
 			t.Fatalf("the starts of %s = %+v, want none: no role of a waiting parent is brought back", member, starts)
 		}

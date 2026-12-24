@@ -211,8 +211,10 @@ if [ "$junit" = true ]; then
 fi
 
 cd "$ws/$directory"
+trap '' TERM INT HUP
 status=0
-"${command[@]}" || status=$?
+env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
+trap - TERM INT HUP
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?

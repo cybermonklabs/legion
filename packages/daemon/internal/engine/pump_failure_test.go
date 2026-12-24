@@ -54,7 +54,6 @@ func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	}
 }
 
-// A later message for the same key cannot pass one whose delivery failed and is waiting to retry.
 func TestMessagesOnAKeyWaitBehindAFailedDelivery(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (id bigint generated always as identity, v text not null)`)
