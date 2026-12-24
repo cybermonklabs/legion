@@ -360,13 +360,13 @@ func (p *Pass) stop(ctx context.Context) {
 		if readAt.Before(state.last) {
 			readAt = state.last
 		}
-		if err := p.queue(state, readAt, true); err != nil {
+		if made := p.queue(state, readAt, true); made != nil {
 			failed++
 		}
 		state.left = true
-	}
-	if err == nil {
-		err = p.flushUntil(ctx)
+		if err == nil {
+			err = p.flushUntil(ctx)
+		}
 	}
 	if failed += len(p.pending); failed > 0 {
 		p.cfg.Log.Warn("github rate shutdown could not deliver all messages", "failed", failed, "error", err)
@@ -406,8 +406,9 @@ func (p *Pass) Run(ctx context.Context) {
 // ever take, and names each such scope once at WARN with what it let go. An installation with no
 // account has no subject: it is skipped, and named once at WARN. Each message stays buffered until
 // the stream acknowledges it: while Ready answers nil, or is not set, the pass sends the buffer
-// (flush) before it makes the minute's messages and again after, and a message the stream does not
-// take stays buffered with every message after it, to be sent again at the next pass. The pass
+// (flush) before it makes the minute's messages and again as it makes each, so the buffer's bound
+// drops a message only once the stream has refused one. A message the stream does not take stays
+// buffered with every message after it, to be sent again at the next pass. The pass
 // writes one WARN when its messages start failing and one INFO when they are taken again. While
 // Ready answers an error, it sends nothing. Overflow drops the oldest messages and logs once,
 // leaving their sequence numbers as gaps.
@@ -437,12 +438,15 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 		}
 	}
 	sending := ready
-	if sending {
-		if err := p.flush(ctx); err != nil {
-			count(err)
-			sending = false
+	send := func() {
+		if sending {
+			if err := p.flush(ctx); err != nil {
+				count(err)
+				sending = false
+			}
 		}
 	}
+	send()
 	for _, scope := range p.cfg.Scopes() {
 		key := string(scope.Kind) + "/" + scope.ID
 		if held[key] {
@@ -463,10 +467,12 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 		}
 		state.scope, state.left = scope, false
 		count(p.queue(state, at, false))
+		send()
 	}
 	for key, state := range p.state {
 		if !held[key] && !state.left {
 			count(p.queue(state, at, true))
+			send()
 			state.left = true
 		}
 	}
@@ -477,11 +483,9 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 		for _, key := range slices.Sorted(maps.Keys(p.state)) {
 			if state := p.state[key]; state.lost && state.left && !held[key] {
 				count(p.queue(state, at, true))
+				send()
 			}
 		}
-	}
-	if sending {
-		count(p.flush(ctx))
 	}
 	dropped := p.cfg.Accumulator.Retain(func(scope string) bool { return keys[scope] })
 	for _, scope := range slices.Sorted(maps.Keys(dropped)) {

@@ -235,6 +235,58 @@ func TestATransientPublishFailureLosesNoCalls(t *testing.T) {
 	}
 }
 
+// A set larger than the buffer's bound loses nothing while the stream takes every message: a pass
+// over 2,001 installations, each with one call, sends all 2,001 messages and their 2,001 calls, and
+// its stop sends all 2,001 leaving messages, with no message dropped from the buffer.
+func TestASetLargerThanTheBufferIsSentWhole(t *testing.T) {
+	at := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	accumulator := githubrate.NewAccumulator("api")
+	var scopes []Scope
+	for id := range int64(2001) {
+		scope := InstallationScope(4242, 1000+id, "acct"+strconv.FormatInt(id, 10))
+		scopes = append(scopes, scope)
+		accumulator.Record(githubrate.Call{Installation: scope.ID, Caller: "api", Resource: githubrate.Core, StatusClass: "2xx", Status: 200})
+	}
+	var logged bytes.Buffer
+	messages, leaving, calls := 0, 0, 0
+	pass := NewPass(Config{
+		Identity:    Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: at.Add(-time.Hour)},
+		Accumulator: accumulator,
+		Scopes:      func() []Scope { return scopes },
+		Publish: func(_ context.Context, envelope listenerwire.Envelope) error {
+			var payload Payload
+			if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+				return err
+			}
+			if payload.Leaving {
+				leaving++
+			} else {
+				messages++
+			}
+			for _, caller := range payload.Callers {
+				for _, call := range caller.Calls {
+					calls += call.Count
+				}
+			}
+			return nil
+		},
+		Log: slog.New(slog.NewJSONHandler(&logged, nil)),
+	})
+	pass.Once(t.Context(), at)
+	if messages != 2001 || calls != 2001 {
+		t.Fatalf("the pass sent %d messages holding %d calls, want 2001 of each\n%s", messages, calls, logged.String())
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	pass.stop(ctx)
+	if leaving != 2001 {
+		t.Fatalf("the stop sent %d leaving messages, want 2001\n%s", leaving, logged.String())
+	}
+	if n := countLines(logtest.JSONLines(t, logged.String()), "WARN", "github rate message buffer full; dropped messages leave gaps in their seq"); n != 0 {
+		t.Fatalf("the buffer dropped messages while the stream took every one:\n%s", logged.String())
+	}
+}
+
 // notificationStream is a NATS server holding the notification stream with every subject this
 // build's stream carries (bus.StreamCarriedSubjects), with one replica and a small byte limit, and
 // a JetStream context on it. Stream names it as bus.Stream does.
