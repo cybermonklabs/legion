@@ -1362,11 +1362,12 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   }
 });
 
-test("at 390 px the scope labels a card draws without their padding keep the gap between them, wrap where they do not fit with it, and the card stays at most four lines @phone @phone-only", async ({
+test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
   const cards = {
     "Two scopes": undefined,
+    "Tight scopes": ["person", "approve", "p0", "issue-create"],
     "Four scopes": WRITABLE_SCOPES.slice(0, 4),
     "Every scope": [...WRITABLE_SCOPES],
   } as const;
@@ -1389,7 +1390,11 @@ test("at 390 px the scope labels a card draws without their padding keep the gap
   expect(wide.gaps, "Two scopes's labels on one line").toHaveLength(1);
   const gap = wide.gaps[0].px;
   expect(gap, "the gap between labels drawn with their padding").toBeGreaterThan(0);
-  for (const name of ["Four scopes", "Every scope"] as const) {
+  for (const [name, labelLines, lines] of [
+    ["Tight scopes", 1, 3],
+    ["Four scopes", 2, 4],
+    ["Every scope", 2, 4],
+  ] as const) {
     const tight = drawn[name];
     expect(tight.padding, `${name}'s labels drawn without their padding`).toBe("0px");
     expect(tight.texts, `${name}'s labels`).toEqual(
@@ -1403,7 +1408,8 @@ test("at 390 px the scope labels a card draws without their padding keep the gap
       ).toBeGreaterThanOrEqual(gap - 0.5);
     }
     expect(tight.outside, `${name}'s labels outside its card`).toEqual([]);
-    expect(tight.lines, `the lines of ${name}'s card`).toBeLessThanOrEqual(4);
+    expect(tight.labelLines, `${name}'s label lines`).toBe(labelLines);
+    expect(tight.lines, `the lines of ${name}'s card`).toBe(lines);
   }
   await assertPageFits(page);
 });
