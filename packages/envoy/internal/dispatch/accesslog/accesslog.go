@@ -81,6 +81,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
@@ -1053,21 +1055,24 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
-// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
-// or error line a failure writes, written to the logger the request's line goes to (HandlerOn);
-// for a Part, the line and the logger are its request's, and that request's handler marks the
-// line. The caller still answers the request as it answers any other failure, so a client that
-// only half-closed its side and still reads gets the error rather than an empty 200 that would
-// read as success (net/http ends the request's context on that half-close too). Any other failure
-// that reaches a request its client also ended, as a dependency's answer can land together with
-// the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, and a
-// writer that hides the request's (api.keyedAnswer). The debug line carries no part of err: its
-// chain carries whatever the request wrapped it in, the caller's own identity among it, and the
-// request line already names the route and the caller (CodeQL go/clear-text-logging).
+// replaced): err is context.Canceled, or Postgres's 57014 "canceling statement due to user
+// request", which is how the server's cancel of a statement whose request's client ended it comes
+// back (store's request-abort handler; read as store.CancelRequested reads it, as this package
+// cannot import store, which imports it), and the client ended the request (MarkClosedByClient).
+// When it did, the request's line says StatusClientClosed and one debug line stands in for the
+// warning or error line a failure writes, written to the logger the request's line goes to
+// (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
+// marks the line. The caller still answers the request as it answers any other failure, so a
+// client that only half-closed its side and still reads gets the error rather than an empty 200
+// that would read as success (net/http ends the request's context on that half-close too). Any
+// other failure that reaches a request its client also ended, as a dependency's answer can land
+// together with the close, is that failure and reports false; so does a cancel the client did not
+// cause - a handler's own context, the server's lifetime - which leaves the request's context
+// live, and a writer that hides the request's (api.keyedAnswer). The debug line carries no part of
+// err: its chain carries whatever the request wrapped it in, the caller's own identity among it,
+// and the request line already names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) && !cancelRequested(err) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1076,6 +1081,11 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	}
 	rec.log().Debug(closedByClientMessage)
 	return true
+}
+
+func cancelRequested(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgerrcode.QueryCanceled && pgErr.Message == "canceling statement due to user request"
 }
 
 // Member writes the line of one member of a read of several single reads (api's

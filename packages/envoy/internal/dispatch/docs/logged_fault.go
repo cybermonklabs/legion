@@ -40,7 +40,7 @@ func LoggedFault(err error) slog.Value {
 	var sentinels strings.Builder
 	for _, sentinel := range faultSentinels {
 		words := sentinel.Error()
-		if !errors.Is(err, sentinel) || strings.Contains(sentinels.String(), words) {
+		if !isFault(err, sentinel) || strings.Contains(sentinels.String(), words) {
 			continue
 		}
 		if sentinels.Len() > 0 {
@@ -59,6 +59,10 @@ func LoggedFault(err error) slog.Value {
 	}
 	attrs = append(attrs, slog.Any("types", errorTypes(err)))
 	return slog.GroupValue(attrs...)
+}
+
+func isFault(err, sentinel error) bool {
+	return errors.Is(err, sentinel) || sentinel == context.Canceled && store.CancelRequested(err)
 }
 
 func errorTypes(err error) []string {

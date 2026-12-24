@@ -142,7 +142,7 @@ func roomFailureClass(err error) string {
 		return class
 	}
 	for _, known := range roomFailureClasses {
-		if errors.Is(err, known.err) {
+		if isFault(err, known.err) {
 			return known.class
 		}
 	}

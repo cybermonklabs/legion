@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -297,30 +299,44 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
+// The server's cancel of a request its client ended comes back as Postgres's 57014 "canceling
+// statement due to user request" (store's request-abort handler), so that answer reads as the
+// client's close as context.Canceled does; a statement's own statement_timeout, which Postgres
+// answers with the same code, does not.
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
 	}
+	cancelAnswered := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
+	timedOut := fmt.Errorf("read the store: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, test := range []struct {
 		name   string
+		live   bool
 		err    error
 		closed bool
 	}{
-		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
-		{"a dependency's failure", errors.New("the store answered 500"), false},
+		{"the request's own cancel", false, fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", false, errors.New("the store answered 500"), false},
+		{"the database's answer to the server's cancel of a request its client ended", false, cancelAnswered, true},
+		{"the same answer on a live request", true, cancelAnswered, false},
+		{"a statement's own timeout on a live request", true, timedOut, false},
+		{"a statement's own timeout on a request its client ended", false, timedOut, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged := &lockedBuffer{}
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			ended, closeClient := context.WithCancel(context.Background())
-			closeClient()
+			request, closeClient := context.WithCancel(context.Background())
+			defer closeClient()
+			if !test.live {
+				closeClient()
+			}
 			closed, before, after, detached := false, false, false, false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				before = MarkedClosedByClient(r.Context())
 				closed = ClosedByClient(w, test.err)
 				w.WriteHeader(http.StatusBadGateway)
 				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
-			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(request))
 			want, debug := "status=502 ", 0
 			if test.closed {
 				want, debug = "status=499 ", 1

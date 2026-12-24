@@ -2,16 +2,19 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -155,6 +158,99 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	}
 	if after, _ := database.Pool.RoomPoolStats(); after.NewConnsCount() != before {
 		t.Errorf("the rooms pool dialed %d connections after the aborted load, want none", after.NewConnsCount()-before)
+	}
+}
+
+// A client's close while its request loads a document room's stored history fails no room, though
+// the server's cancel ends that load with 57014 rather than context.Canceled: neither a write's
+// fork of a room no process holds (coldFork) nor a socket's admission to it (loadTree) marks the
+// room failed or evicts it, and the next write to the room is served. Nor does such a load, or a
+// read of the stored document (storedWithUpdates), answer the close as a fault of the document
+// service (ErrServiceUnavailable). Each load is held on the rooms pool behind a lock that a
+// transaction of the test's holds on doc_guarded_ranges, which the load's read of the stored log
+// names and the write's own reads before the load do not.
+//
+// Control: coldFork's and loadTree's readings back on errors.Is(err, context.Canceled) alone, and
+// the room fails.
+func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, row := range []struct {
+		name string
+		load func(ctx context.Context, service *Service, artifactID string) error
+	}{
+		{"a write's fork", func(ctx context.Context, service *Service, artifactID string) error {
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, alice, nil)
+			return err
+		}},
+		{"a socket's admission", func(ctx context.Context, service *Service, artifactID string) error {
+			withdraw, _, err := service.admitDocument(ctx, artifactID)
+			if err == nil {
+				withdraw()
+			}
+			return err
+		}},
+		{"a read of the stored document", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.storedTree(ctx, artifactID)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			logs, logger := testLogger(slog.LevelWarn)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = stagedAhead
+			var failed atomic.Bool
+			service.beforeFailedEviction = func(string) { failed.Store(true) }
+			seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+			closeDocumentRoom(t, service, artifactID)
+
+			holder, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds doc_guarded_ranges: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+				t.Fatalf("hold doc_guarded_ranges: %v", err)
+			}
+			request := serveRoomRequest(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
+			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
+			}
+			request.end()
+			answered := request.answer(t, "the load its client closed")
+			if answered == nil {
+				t.Fatal("the load its client closed answered no error")
+			}
+			if errors.Is(answered, ErrServiceUnavailable) {
+				t.Errorf("the load its client closed answered %v, a fault of the document service", answered)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let doc_guarded_ranges go: %v", err)
+			}
+
+			if failed.Load() {
+				t.Error("the room was evicted as failed after its load's client closed")
+			}
+			if err := service.roomFailure(artifactID); err != nil {
+				t.Errorf("the room holds the failure %v after its load's client closed, want none", err)
+			}
+			if lines := logs.Lines("dispatch: a document room failed"); lines != "" {
+				t.Errorf("a load its client closed logged a room failure:\n%s", lines)
+			}
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Charlie"}}, alice, nil); err != nil {
+				t.Fatalf("the write after the closed load: %v", err)
+			}
+			requireText(t, service, artifactID, "Charlie paragraph.\n")
+		})
 	}
 }
 

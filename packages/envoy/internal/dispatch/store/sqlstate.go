@@ -89,6 +89,14 @@ func CancelRequested(err error) bool {
 	return state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == cancelRequestedMessage
 }
 
+// ClientLeft reports whether err ended a statement because the request it ran for was ended by its
+// caller: err is context.Canceled, or a 57014 that came back once ctx had ended, which is how the
+// server's cancel of a request its client ended answers (CancelRequested). A 57014 on a live ctx is
+// the statement's own bound.
+func ClientLeft(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || ReadCancellation(ctx, err) == CallerLeft
+}
+
 func TextNamesSQLState(text string, codes ...string) bool {
 	const codeLen = 5
 	for {
