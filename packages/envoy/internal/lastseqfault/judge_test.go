@@ -4,14 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"golang.org/x/mod/module"
 
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -34,9 +38,9 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
 	faultedRead := Trial{Fault: Transient, Variant: FaultedRead}
-	readMet := Outcome{FaultedCalls: []string{"lastseq.read on n1 (block 1): lastseqfault: the block could not be loaded this once"}, FaultedTheRead: true}
+	readMet := Outcome{FaultedTheRead: true}
 	lost := Outcome{Lost: true, Harm: true}
-	landedNoHarm := Outcome{FaultedCalls: []string{"lastseq.check on n1"}}
+	landedNoHarm := Outcome{FaultedCalls: landedCalls}
 	all := []string{"two_holders", "skipped", "lost"}
 	const answered, twoKinds, open, patched, patchedBelow = "dispatch://EXAMPLE-1/ask/a", "dispatch://EXAMPLE-1/ask/b", "dispatch://EXAMPLE-1/ask/c", "dispatch://EXAMPLE-1/ask/d", "dispatch://EXAMPLE-1/ask/e"
 	const misKeyed, labelled = "https://example.invalid/the-fix", "dispatch://EXAMPLE-1/ask/f"
@@ -148,15 +152,15 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 		{name: "a varying trial whose fault landed passes with no harm", run: envoy,
 			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: landedNoHarm},
 		{name: "a varying trial whose fault landed passes with harm of a kind it names", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{Lost: true, Harm: true, FaultedCalls: []string{"lastseq.check on n1"}}},
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{Lost: true, Harm: true, FaultedCalls: landedCalls}},
 		{name: "a varying trial fails with harm of a kind it does not name", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{MessageSkipped: true, Harm: true, FaultedCalls: []string{"lastseq.check on n1"}},
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{MessageSkipped: true, Harm: true, FaultedCalls: landedCalls},
 			fails: "declares it varies between no harm and harm: lost"},
 		{name: "a varying trial fails where its fault did not land", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{},
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{FaultedCalls: []FaultedCall{}},
 			fails: "the fault did not land"},
 		{name: "a varying trial whose second writer wrote nothing fails, since no fault met a write", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{WroteNothing: true, FaultedCalls: []string{"lastseq.read on n1"}},
+			want: Expectation{Varies: []string{"lost"}, Ask: answered}, out: Outcome{WroteNothing: true, FaultedCalls: []FaultedCall{plantedRead(plantedSubject, plantedSecond)}},
 			fails: "the fault did not land"},
 		{name: "a varying trial's kinds still need its record", run: envoy,
 			want: Expectation{Varies: []string{"lost"}, Ask: twoKinds, Writer: fanOut}, out: landedNoHarm, rule: &held,
@@ -179,7 +183,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			want: Expectation{Harms: []string{"lost"}, Ask: minimum, Writer: fanOut}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.5"},
 			fails: "is at or above the hub rule's minimum 2.15.5"},
 		{name: "at the minimum by the run's nats-server, a varying trial showing a kind it names fails", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, FaultedCalls: []string{"lastseq.check on n1"}, NATSServer: "2.15.5"},
+			want: Expectation{Varies: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, FaultedCalls: landedCalls, NATSServer: "2.15.5"},
 			fails: "is at or above the hub rule's minimum 2.15.5"},
 		{name: "with no minimum set, at a shipped fix's release by the run's nats-server, a declared harm fails", run: envoy,
 			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.5"}, rule: &unset,
@@ -190,7 +194,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			want: Expectation{Harms: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
 			fails: "is the hub rule's listed patched build 2.15.4 at c0ffee1"},
 		{name: "at a listed cut, a varying trial showing a kind it names fails", run: envoy,
-			want: Expectation{Varies: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, FaultedCalls: []string{"lastseq.check on n1"}, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
+			want: Expectation{Varies: []string{"lost"}, Ask: answered, Writer: listener}, out: Outcome{Lost: true, Harm: true, FaultedCalls: landedCalls, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
 			fails: "is the hub rule's listed patched build 2.15.4 at c0ffee1"},
 		{name: "at a listed cut, harm that no declaration names fails", run: envoy,
 			out: Outcome{Lost: true, Harm: true, NATSServer: "2.15.4", NATSCommit: "c0ffee1"}, rule: &cutListed,
@@ -228,7 +232,7 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			if c.rule != nil {
 				rule = *c.rule
 			}
-			found := joined(problems(c.run, c.want, c.out, records, rule))
+			found := joined(problems(c.run, c.want, asRecorded(c.out), records, rule))
 			switch {
 			case c.fails == "" && found != "":
 				t.Errorf("the judge fails it: %s", found)
@@ -246,7 +250,11 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 // owner's or no source for it, or no writer of the hub, a case whose own Expect names Envoy's code
 // or no trial of the case, a declared trial the case does not run, a trial declared twice, a
 // declared writer that is none of the four, a harm that is none of the three, and a varying
-// declaration with harms of its own or no file of recorded runs.
+// declaration with harms of its own or no file of recorded runs. They refuse a case whose reads
+// leave out its record's subject, a planted control that states neither the kind of harm its
+// plant produces nor None, a control marked to show no harm on every build that gives no None, and
+// a harm for the controls to show together that is none of the three, missing while a control
+// states a harm, or given while every control shows none.
 func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	const named, source = "a value lost", "dispatch://EXAMPLE-1/spec#b-a9"
@@ -254,18 +262,26 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 		return asks.Declaration{Row: row, Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: shape, Fault: string(fault), Placement: string(placement), Harms: []string{"lost"}, Ask: ask}
 	}
 	control := Trial{Fault: Transient, Variant: PlantedNoGate}
-	c := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, Shape: AfterLanding, Expect: map[Trial]Expectation{control: {None: "nothing to act on"}}}
+	planted := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	controls := statedControls(AfterLanding, "lost")
+	controls[control] = Expectation{None: "nothing to act on"}
+	c := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, ControlsShow: "lost",
+		Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: controls}
 	lasting := declare("A9", "after-landing", LeaderCopy, BeforeReads)
+	with := func(change func(*Case)) Case {
+		changed := c
+		changed.Expect = maps.Clone(c.Expect)
+		change(&changed)
+		return changed
+	}
 
 	got, err := c.expectations([]asks.Declaration{
 		lasting,
 		declare("A9", "before-landing", Transient, ""),
 		declare("A8", "after-landing", EveryCopy, BeforeReads),
 	})
-	want := map[Trial]Expectation{
-		control: {None: "nothing to act on"},
-		{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}: {Harms: []string{"lost"}, Ask: ask, Writer: asks.WriterCatchUp},
-	}
+	want := maps.Clone(controls)
+	want[Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}] = Expectation{Harms: []string{"lost"}, Ask: ask, Writer: asks.WriterCatchUp}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("expectations = %+v, %v; want %+v", got, err, want)
 	}
@@ -285,7 +301,7 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", r.name, err)
 		}
-		found := joined(problems(faultedRead, got[faultedRead], Outcome{}, nil, natsversion.HubRule{}))
+		found := joined(problems(faultedRead, got[faultedRead], asRecorded(Outcome{}), nil, natsversion.HubRule{}))
 		if (r.fails == "") != (found == "") || !strings.Contains(found, r.fails) {
 			t.Errorf("%s: the judge found %q, want %q", r.name, found, r.fails)
 		}
@@ -298,28 +314,23 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	roleServiceA4 := asks.Declaration{Row: "A4", Owner: "EXAMPLE-1", Writer: asks.WriterRoleService, Shape: "after-landing", Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: ask}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerPatch, Kinds: []string{"lost"}}}
-	listenerCase := Case{Row: "A4", Writer: asks.WriterListener, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, Shape: AfterLanding}
+	listenerCase := with(func(c *Case) { c.Row, c.Writer = "A4", asks.WriterListener })
 	if got, err := listenerCase.expectations([]asks.Declaration{roleServiceA4}); err != nil {
 		t.Errorf("the listener's A4: %v", err)
 	} else if wantListener, ok := got[trial]; ok {
 		t.Errorf("the listener's A4 took the role service's A4 declaration: %+v", wantListener)
 	}
-	roleServiceCase := Case{Row: "A4", Writer: asks.WriterRoleService, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, Shape: AfterLanding}
+	roleServiceCase := with(func(c *Case) { c.Row, c.Writer = "A4", asks.WriterRoleService })
 	if got, err := roleServiceCase.expectations([]asks.Declaration{roleServiceA4}); err != nil {
 		t.Errorf("the role service's A4: %v", err)
-	} else if found := joined(problems(trial, got[trial], Outcome{Lost: true, Harm: true}, records, natsversion.HubRule{})); !strings.Contains(found, "does not hold role-service on a listed patched build") {
+	} else if found := joined(problems(trial, got[trial], asRecorded(Outcome{Lost: true, Harm: true}), records, natsversion.HubRule{})); !strings.Contains(found, "does not hold role-service on a listed patched build") {
 		t.Errorf("the role service's A4 against a patch under no hold: the judge found %q", found)
 	}
 
-	ownEnvoy := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, Shape: AfterLanding, Expect: map[Trial]Expectation{
-		{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}: {Harms: []string{"lost"}, Ask: ask},
-	}}
-	noWriter := Case{Row: "A9", Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, Shape: AfterLanding}
-	with := func(change func(*Case)) Case {
-		changed := c
-		change(&changed)
-		return changed
-	}
+	ownEnvoy := with(func(c *Case) {
+		c.Expect = map[Trial]Expectation{{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}: {Harms: []string{"lost"}, Ask: ask}}
+	})
+	noWriter := with(func(c *Case) { c.Writer = "" })
 	for _, r := range []struct {
 		name     string
 		c        Case
@@ -342,6 +353,18 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 		{"a writer that is none of the four", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: "dispatch", Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: ask}}, "with the writer \"dispatch\""},
 		{"a varying declaration with no file of recorded runs", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Varies: []string{"lost"}, Ask: ask}}, "no file of recorded runs"},
 		{"a varying declaration with harms of its own", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Varies: []string{"lost"}, SeenIn: "a9.jsonl", Ask: ask}}, "as varying with harms of its own"},
+		{"a case whose reads leave out its record's subject", with(func(c *Case) { c.Reads = []string{"$KV.example.other"} }), nil, "among the subjects its second writer reads"},
+		{"a planted control that states no kind of harm", with(func(c *Case) { delete(c.Expect, planted) }), nil, "states no kind of harm"},
+		{"a control marked to show no harm on every build that gives no None", with(func(c *Case) {
+			c.Expect[planted] = Expectation{Harms: []string{"lost"}, EveryBuild: true}
+		}), nil, "no harm on every build and gives no None"},
+		{"a harm for the controls to show that is none of the three", with(func(c *Case) { c.ControlsShow = "late" }), nil, "which is not one of two_holders, skipped, lost"},
+		{"no harm for the controls to show while a control states a harm", with(func(c *Case) { c.ControlsShow = "" }), nil, "names no harm its planted controls together show"},
+		{"a harm for the controls to show while every control shows none", with(func(c *Case) {
+			for trial := range c.Expect {
+				c.Expect[trial] = Expectation{None: "nothing to act on"}
+			}
+		}), nil, "every planted control of which shows no harm"},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			if _, err := r.c.expectations(r.declared); err == nil || !strings.Contains(err.Error(), r.err) {
@@ -357,7 +380,7 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
-	c := Case{Row: "A9", Writer: asks.WriterListener, Owner: "EXAMPLE-1", Shape: AfterLanding}
+	c := Case{Row: "A9", Writer: asks.WriterListener, Owner: "EXAMPLE-1", Shape: AfterLanding, Subject: plantedSubject, Reads: []string{plantedSubject}}
 	want := Expectation{Harms: []string{"lost"}, Ask: ask, Writer: asks.WriterListener}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerDecline, Kinds: []string{"lost"}}}
 	rule := natsversion.HubRule{Patched: []natsversion.HubBuild{{Version: natsserver.VERSION, GitCommit: "0123456"}}}
@@ -368,20 +391,56 @@ func TestLastSeqFaultRecordsTheLinkedBuild(t *testing.T) {
 		{"at the stock release, the same harm passes", "v2.15.4", ""},
 	} {
 		t.Run(r.name, func(t *testing.T) {
-			t.Setenv(natsVersionEnv, r.version)
-			out := c.outcome(trial, "head")
+			t.Setenv(window.EnvNATSVersion, r.version)
+			t.Setenv(window.EnvBuild, "")
+			out := c.outcome(trial, "head", window.Head{Release: natsserver.VERSION})
 			out.ObservedShape, out.Lost, out.Harm = AfterLanding, true, true
-			found := joined(problems(trial, want, out, records, rule))
+			found := joined(problems(trial, want, asRecorded(out), records, rule))
 			if (r.fails == "") != (found == "") || !strings.Contains(found, r.fails) {
-				t.Errorf("with %s=%q the judge found %q, want %q", natsVersionEnv, r.version, found, r.fails)
+				t.Errorf("with %s=%q the judge found %q, want %q", window.EnvNATSVersion, r.version, found, r.fails)
 			}
 		})
 	}
 }
 
+// A planted control's record says, in structure beside its words (Outcome.Expected), what its
+// expectation has it show on the run's build: the harms it states, none, none on every build, or,
+// on a build with the fix, harm or none, except a control marked to show none on every build;
+// Envoy's code and the faulted read record no such expectation.
+func TestLastSeqFaultRecordsWhatAControlExpects(t *testing.T) {
+	success := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
+	const fixed = "build (1) of the two-build window"
+	both := []string{"lost", "two_holders"}
+	for _, r := range []struct {
+		name   string
+		run    Trial
+		want   Expectation
+		fixed  string
+		expect *window.ControlExpectation
+	}{
+		{"a control that states its harms", success, Expectation{Harms: both}, "",
+			&window.ControlExpectation{Shows: window.ControlHarm, Harms: []string{"two_holders", "lost"}}},
+		{"a control that states its plant shows none", noGate, Expectation{None: "nothing acts"}, "",
+			&window.ControlExpectation{Shows: window.ControlNone}},
+		{"a control that shows none on every build, on a build with the fix", noGate, Expectation{None: "nothing acts", EveryBuild: true}, fixed,
+			&window.ControlExpectation{Shows: window.ControlNoneEveryBuild}},
+		{"a control that states its harms, on a build with the fix", success, Expectation{Harms: both}, fixed,
+			&window.ControlExpectation{Shows: window.ControlFree}},
+		{"a control that states none, on a build with the fix", noGate, Expectation{None: "nothing acts"}, fixed,
+			&window.ControlExpectation{Shows: window.ControlFree}},
+		{"Envoy's code", Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}, Expectation{Harms: both}, "", nil},
+		{"the faulted read", Trial{Fault: Transient, Variant: FaultedRead}, Expectation{NoRead: "no read"}, "", nil},
+	} {
+		if got := controlExpects(r.run, r.want, r.fixed); !reflect.DeepEqual(got, r.expect) {
+			t.Errorf("%s: the record expects %+v, want %+v", r.name, got, r.expect)
+		}
+	}
+}
+
 // The commit a run's nats-server is linked at is read from the version forced-order.sh hands the
-// run (natsVersionEnv): a pseudo-version gives its commit, in the 7 hex digits a server's INFO
-// gives, and a release tag or no version gives none, so that build is listed nowhere.
+// run (window.EnvNATSVersion): a pseudo-version gives its commit, in the 7 hex digits a server's
+// INFO gives, and a release tag or no version gives none, so that build is listed nowhere.
 func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 	for _, c := range []struct {
 		name, version, want string
@@ -393,9 +452,332 @@ func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
 		{"no version", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv(natsVersionEnv, c.version)
-			if got := runCommit(); got != c.want {
-				t.Errorf("with %s=%q the run's commit is %q, want %q", natsVersionEnv, c.version, got, c.want)
+			t.Setenv(window.EnvNATSVersion, c.version)
+			if got := (Case{}).outcome(Trial{}, "", window.Head{}).NATSCommit; got != c.want {
+				t.Errorf("with %s=%q the run's commit is %q, want %q", window.EnvNATSVersion, c.version, got, c.want)
+			}
+		})
+	}
+}
+
+// The judge reads the run's build value (window.EnvBuild). Build (1), window.BuildLinked, is a
+// build with the fix whatever the list of patched builds says: no declaration applies there, so
+// Envoy's code may show no harm, its second writer that wrote may not be answered success, and a
+// planted control may show harm or not, but for one the case marks to show none on every build.
+// Build (2), window.BuildWithoutFix, is the release it runs, unlisted, so the declarations apply
+// there with no regression rule, and its planted controls must show the kind they state. On both,
+// each trial's record holds both contenders' answers. Each row is a planted record, named by the
+// plant it is and by the change of the judge, its control, that would pass a breaking row or fail a
+// keeping one.
+func TestLastSeqFaultTheTwoBuilds(t *testing.T) {
+	const declined, patched = "dispatch://EXAMPLE-1/ask/declined", "dispatch://EXAMPLE-1/ask/patched"
+	const nothing = "the second claim reads the first one and writes nothing"
+	all := []string{"two_holders", "skipped", "lost"}
+	records := map[string]asks.Ask{
+		declined:                   {Answer: asks.AnswerDecline, Kinds: all},
+		patched:                    {Answer: asks.AnswerPatch, Kinds: all},
+		asks.ReleasePage("2.15.5"): {Answer: asks.AnswerMinimum, Kinds: all, Build: natsversion.HubBuild{Version: "2.15.5"}, Line: "2.15", FirstFixed: "2.15.5"},
+	}
+	unlisted := natsversion.HubRule{}
+	listed := natsversion.HubRule{Patched: []natsversion.HubBuild{{Version: "2.15.4", GitCommit: "abc1234"}}}
+	minimum := natsversion.HubRule{Minimum: "2.15.5"}
+	linked, withoutFix := window.BuildLinked, window.BuildWithoutFix
+	const cut = "v2.0.0-20261224093000-abc1234def56"
+
+	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	plantedSuccess := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	afterReads := Trial{Fault: LeaderCopy, Placement: AfterReads, Variant: PlantedSuccess}
+	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
+	declaredLost := func(ask string) Expectation {
+		return Expectation{Harms: []string{"lost"}, Ask: ask, Writer: asks.WriterListener}
+	}
+	everyBuild := Expectation{None: nothing, EveryBuild: true}
+	for _, c := range []struct {
+		name  string
+		run   Trial
+		want  Expectation
+		out   Outcome
+		rule  natsversion.HubRule
+		fails string
+	}{
+		{name: "build (1) is a build with the fix before any listing: a declared harm on an unlisted fixed cut fails (control: a judge that waits for the listing)",
+			run: envoy, want: declaredLost(declined), out: Outcome{Build: linked, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted,
+			fails: "on build (1)"},
+		{name: "on build (1) a declared harm of the listed cut fails",
+			run: envoy, want: declaredLost(declined), out: Outcome{Build: linked, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: listed,
+			fails: "on build (1)"},
+		{name: "on build (1) no declaration applies, so a declared harm Envoy's code does not show passes (control: a judge that applies the declarations to build (1))",
+			run: envoy, want: declaredLost(declined), out: Outcome{Build: linked, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, rule: listed},
+		{name: "on build (1) a harm no declaration names fails",
+			run: envoy, out: Outcome{Build: linked, Lost: true, Harm: true}, rule: unlisted,
+			fails: "on build (1)"},
+		{name: "the listener row's build (2) run of the cut with the member reverted passes its declared harm against the answered patch (controls: a judge that fails a declared harm on every run in the window; a judge that judges build (2) as build (1))",
+			run: envoy, want: declaredLost(patched), out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted},
+		{name: "the listener row's build (2) run of the last release without the fix passes its declared harm against the answered patch",
+			run: envoy, want: declaredLost(patched), out: Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted},
+		{name: "a regression run whose build (2) report still carries an earlier declaration passes on the listed cut's build (2) (control: a judge that drops earlier declarations on both runs)",
+			run: envoy, want: declaredLost(declined), out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: listed},
+		{name: "a reverted build (2) of a line's first fixed release runs its declared harm, the regression rule not applying to a without-fix run (control: a judge that applies the regression rule to a without-fix run)",
+			run: envoy, want: declaredLost(declined), out: Outcome{Build: withoutFix, NATSVersion: "v2.15.5", NATSServer: "2.15.5", Reverted: "0a1b2c3", ModuleSum: "h1:planted=", Lost: true, Harm: true}, rule: unlisted},
+		{name: "the listener row's harm fails on a run that links the fixed release with the minimum set, where one build runs and the regression rule applies",
+			run: envoy, want: declaredLost(patched), out: Outcome{NATSVersion: "v2.15.5", NATSServer: "2.15.5", Lost: true, Harm: true}, rule: minimum,
+			fails: "a build with the fix"},
+		{name: "on build (2) a planted control that shows no harm fails (control: a judge that skips the planted-control rule on build (2))",
+			run: plantedSuccess, want: Expectation{Harms: []string{"lost"}}, out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, rule: unlisted,
+			fails: "so the case cannot fail"},
+		{name: "a planted-success control that reports a lost value on build (1), with the writer's own trials showing none, passes (control: a judge that fails a planted control's harm on build (1))",
+			run: plantedSuccess, want: Expectation{Harms: []string{"two_holders", "lost"}}, out: Outcome{Build: linked, Lost: true, Harm: true}, rule: unlisted},
+		{name: "a planted control that shows no harm on build (1) passes (control: a judge that applies the planted-control rule on build (1))",
+			run: plantedSuccess, want: Expectation{Harms: []string{"lost"}}, out: Outcome{Build: linked}, rule: unlisted},
+		{name: "on a listed cut, where one build runs, a planted control may show no harm",
+			run: plantedSuccess, want: Expectation{Harms: []string{"lost"}}, out: Outcome{NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, rule: listed},
+		{name: "A3's after-landing transient control with no gate showing a harm on build (1) fails (control: a judge that ignores every control on build (1))",
+			run: noGate, want: everyBuild, out: Outcome{Row: "A3", Build: linked, MessageSkipped: true, Harm: true}, rule: unlisted,
+			fails: "expects no harm from the control"},
+		{name: "A4's after-landing transient control with no gate showing a harm on build (1) fails (control: a judge that reads only A3's exception)",
+			run: noGate, want: everyBuild, out: Outcome{Row: "A4", Build: linked, TwoHolders: true, Harm: true}, rule: unlisted,
+			fails: "expects no harm from the control"},
+		{name: "a planted harm in a C2 after-reads planted-success control on build (1) fails",
+			run: afterReads, want: everyBuild, out: Outcome{Row: "C2", Build: linked, Lost: true, Harm: true}, rule: unlisted,
+			fails: "expects no harm from the control"},
+		{name: "on build (2) a planted harm in A4's transient control with no gate fails",
+			run: noGate, want: everyBuild, out: Outcome{Row: "A4", Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", TwoHolders: true, Harm: true}, rule: unlisted,
+			fails: "expects no harm from the control"},
+		{name: "a control that needs none and is not marked for every build, as A1's and A2's in-flight ones, may show harm on build (1)",
+			run: plantedSuccess, want: Expectation{None: "no read answered not found"}, out: Outcome{Row: "A1", Build: linked, MessageSkipped: true, Harm: true}, rule: unlisted},
+		{name: "on build (1) a second writer that wrote and was answered success fails",
+			run: envoy, out: answeredBy(Outcome{Build: linked}, "success", "success"), rule: unlisted,
+			fails: "answered success"},
+		{name: "on a listed cut a second writer that wrote and was answered success fails",
+			run: envoy, out: answeredBy(Outcome{NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, "success", "success"), rule: listed,
+			fails: "answered success"},
+		{name: "on build (2) a second writer answered success passes",
+			run: envoy, out: answeredBy(Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4"}, "success", "success"), rule: unlisted},
+		{name: "on build (1) a second writer that wrote nothing, answered by its read, passes",
+			run: envoy, out: answeredBy(Outcome{Build: linked, WroteNothing: true}, "success", "role's claim is at revision 1, not the 0 this claim required"), rule: unlisted},
+		{name: "on build (1) an A4 trial whose record lacks the second contender's answer fails",
+			run: envoy, out: Outcome{Row: "A4", Build: linked, FirstContender: plantedFirst, SecondContender: plantedSecond, Answers: map[string]string{plantedFirst: "success"}}, rule: unlisted,
+			fails: "lacks the answer of " + plantedSecond},
+		{name: "on build (2) an A4 trial whose record lacks the first contender's answer fails",
+			run: plantedSuccess, want: Expectation{Harms: []string{"lost"}},
+			out: Outcome{Row: "A4", Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true, FirstContender: plantedFirst, SecondContender: plantedSecond, Answers: map[string]string{plantedSecond: "success"}}, rule: unlisted,
+			fails: "lacks the answer of " + plantedFirst},
+		{name: "a trial whose record gives a contender no answer fails",
+			run: envoy, out: answeredBy(Outcome{}, "success", "no answer"), rule: unlisted,
+			fails: "lacks the answer of " + plantedSecond},
+		{name: "the gap plant: a late service's row that shows its harm on build (2) and declares it against the answered patch fails until the listing (control: a judge that accepts the window's declaration before General or the minimum)",
+			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: patched, Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted,
+			fails: "does not hold fan-out on a listed patched build"},
+		{name: "once the cut is listed and the hold names it, the late service's build (2) declaration against the answered patch passes",
+			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: patched, Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true},
+			rule: natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}, Patched: listed.Patched}},
+		{name: "the late service's undeclared harm on build (2) fails",
+			run: envoy, out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted,
+			fails: "and the case expects no harm"},
+		{name: "the decline plant: a late service's build (2) harm of a kind a fixture decline names, declared against that decline, passes with no hold and no wait (control: a judge that requires the hold or the minimum for a decline)",
+			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: declined, Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: cut, NATSCommit: "abc1234", NATSServer: "2.15.4", Lost: true, Harm: true}, rule: unlisted},
+		{name: "with a shipped-fix record naming the release go.mod names and no minimum set, a late service's build (2) harm declared against the minimum fails (control: a judge that accepts the window's declaration before General or the minimum)",
+			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: asks.ReleasePage("2.15.5"), Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", HeadRelease: "2.15.5", Lost: true, Harm: true}, rule: unlisted,
+			fails: "does not pass"},
+		{name: "the same holds at a second planted head whose go.mod names a later fixed release than the record's FirstFixed",
+			run: envoy, want: Expectation{Harms: []string{"lost"}, Ask: asks.ReleasePage("2.15.5"), Writer: asks.WriterFanOut}, out: Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", HeadRelease: "2.15.6", Lost: true, Harm: true}, rule: unlisted,
+			fails: "does not pass"},
+		{name: "with the minimum set, build (2) does not run, the declaration is gone, and the row's one build on the fixed release shows no harm and passes",
+			run: envoy, out: Outcome{NATSVersion: "v2.15.6", NATSServer: "2.15.6"}, rule: minimum},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			found := joined(problems(c.run, c.want, asRecorded(c.out), records, c.rule))
+			switch {
+			case c.fails == "" && found != "":
+				t.Errorf("the judge fails it: %s", found)
+			case c.fails != "" && !strings.Contains(found, c.fails):
+				t.Errorf("the judge does not fail it for %q; it found: %q", c.fails, found)
+			}
+		})
+	}
+}
+
+// Every trial of Envoy's code whose second writer made a call records the fault landing: a failed
+// load of a subject that the case's writer reads (Case.Reads), by that writer's own client, which
+// under the transient fault is the check's that took the fault. A trial whose record shows that
+// its writer made no such call passes on that record, and one that records neither fails. Each row
+// is a planted record, named by the plant it is beside its control.
+func TestLastSeqFaultTheLandedFault(t *testing.T) {
+	const cursor, lane, other = "$KV.example.cursor", "$KV.example.lane", "$KV.example.other"
+	lasting := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	transient := Trial{Fault: Transient, Variant: Envoy}
+	a3 := func(calls ...FaultedCall) Outcome {
+		return Outcome{Row: "A3", Subject: cursor, Reads: []string{cursor, lane}, FaultedCalls: append([]FaultedCall{}, calls...)}
+	}
+	for _, c := range []struct {
+		name  string
+		run   Trial
+		out   Outcome
+		fails string
+	}{
+		{"A3's lane read, which meets the fault on a subject other than the case's own, records a landed fault with the lane's subject and passes (control: a judge that counts only the case's own subject)",
+			lasting, a3(plantedRead(lane, plantedSecond)), ""},
+		{"a trial whose only landed fault is on a subject outside its case's list fails (control: a judge that counts a failed load on any subject)",
+			lasting, a3(plantedRead(other, plantedSecond)), "the fault did not land"},
+		{"a trial whose only landed fault is on a listed subject but by another client fails (control: a judge that ignores the client)",
+			lasting, a3(plantedCall(cursor, plantedFirst)), "the fault did not land"},
+		{"a failed load whose client the run could not tell is not the writer's",
+			lasting, a3(plantedCall(cursor, "")), "the fault did not land"},
+		{"A4's after-landing transient trial, whose record shows that its writer made no such call, passes on that record",
+			transient, Outcome{Row: "A4", WroteNothing: true, FaultedCalls: []FaultedCall{}}, ""},
+		{"a trial that records neither a landed fault nor that no such call was made fails",
+			lasting, a3(), "the fault did not land"},
+		{"under the transient fault, a failed load of the writer's that the check did not take fails",
+			transient, a3(plantedCall(cursor, plantedSecond)), "the fault did not land"},
+		{"under the transient fault, the check's taking it on the writer's write passes",
+			transient, func() Outcome { out := a3(plantedCall(cursor, plantedSecond)); out.FaultedTheCheck = true; return out }(), ""},
+		{"on build (1) the fault must land too",
+			lasting, func() Outcome { out := a3(); out.Build = window.BuildLinked; return out }(), "the fault did not land"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			found := joined(problems(c.run, Expectation{}, asRecorded(c.out), nil, natsversion.HubRule{}))
+			switch {
+			case c.fails == "" && found != "":
+				t.Errorf("the judge fails it: %s", found)
+			case c.fails != "" && !strings.Contains(found, c.fails):
+				t.Errorf("the judge does not fail it for %q; it found: %q", c.fails, found)
+			}
+		})
+	}
+}
+
+// Each planted control states the kind of harm its plant produces, and on a build without the fix
+// one that shows another kind, or none, fails; the case's controls together must show the harm the
+// case names (Case.ControlsShow), each control showing its own kind, so an A4 control whose plant
+// produces a lost value alone passes beside one that shows two holders, and an A4 case none of
+// whose controls shows two holders fails. A case that needs no control, and a build with the fix,
+// where a control is free, ask no harm of the case's controls. Each row is a planted record, named
+// by the plant it is beside its control.
+func TestLastSeqFaultTheControlsShowTheirKinds(t *testing.T) {
+	successBefore := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	successAfter := Trial{Fault: EveryCopy, Placement: AfterReads, Variant: PlantedSuccess}
+	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
+	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	a4 := Case{Row: "A4", Writer: asks.WriterListener, Owner: "EXAMPLE-1", NamedOutcome: "two sessions acting as one role's holder", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec",
+		ControlsShow: "two_holders", Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: statedControls(AfterLanding, "two_holders", "lost")}
+	trialOf := func(run Trial, out Outcome) Outcome {
+		out.Fault, out.Placement, out.Variant = run.Fault, string(run.Placement), string(run.Variant)
+		return out
+	}
+	lost := Outcome{Lost: true, Harm: true}
+	both := Outcome{TwoHolders: true, Lost: true, Harm: true}
+	for _, c := range []struct {
+		name   string
+		c      Case
+		expect map[Trial]Expectation
+		outs   []Outcome
+		fails  string
+	}{
+		{"a control whose plant shows another kind than it states fails (control: a target that checks only that some harm shows)", a4, nil,
+			[]Outcome{trialOf(successBefore, both), trialOf(successAfter, lost)}, "the control shows harm: lost"},
+		{"a control whose plant shows no harm fails", a4, nil,
+			[]Outcome{trialOf(successBefore, both), trialOf(successAfter, Outcome{})}, "so the case cannot fail"},
+		{"an A4 case whose controls state and show two holders in one and a lost value alone in another passes (control: a target that requires two holders of each of A4's controls)", a4,
+			map[Trial]Expectation{successAfter: {Harms: []string{"lost"}}},
+			[]Outcome{trialOf(successBefore, both), trialOf(successAfter, lost)}, ""},
+		{"an A4 case whose controls each show the kind they state and none of which shows two holders fails (control: a target that checks each control's stated kind alone)", a4,
+			map[Trial]Expectation{successBefore: {Harms: []string{"lost"}}, successAfter: {Harms: []string{"lost"}}},
+			[]Outcome{trialOf(successBefore, lost), trialOf(successAfter, lost)}, "no planted control of row A4's case shows two_holders"},
+		{"Envoy's code showing the named harm does not stand in for the case's controls", a4,
+			map[Trial]Expectation{successBefore: {Harms: []string{"lost"}}, envoy: {Harms: []string{"two_holders"}, Ask: "dispatch://EXAMPLE-1/ask/declined", Writer: asks.WriterListener}},
+			[]Outcome{trialOf(successBefore, lost), trialOf(envoy, Outcome{TwoHolders: true, Harm: true})}, "no planted control of row A4's case shows two_holders"},
+		{"on build (1) the case's controls are free", a4, nil,
+			[]Outcome{trialOf(successBefore, Outcome{Build: window.BuildLinked}), trialOf(noGate, Outcome{Build: window.BuildLinked})}, ""},
+		{"a case that needs no control, as A1's and A2's in-flight ones, asks no harm of its controls", Case{Row: "A1", ControlsShow: ""},
+			map[Trial]Expectation{successBefore: {None: "no read answered not found"}},
+			[]Outcome{trialOf(successBefore, Outcome{})}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			expect := maps.Clone(c.c.Expect)
+			if expect == nil {
+				expect = map[Trial]Expectation{}
+			}
+			maps.Copy(expect, c.expect)
+			records := map[string]asks.Ask{"dispatch://EXAMPLE-1/ask/declined": {Answer: asks.AnswerDecline, Kinds: []string{"two_holders", "skipped", "lost"}}}
+			var found []finding
+			recorded := make([]Outcome, len(c.outs))
+			for i, out := range c.outs {
+				recorded[i] = asRecorded(out)
+				run := Trial{Fault: out.Fault, Placement: Placement(out.Placement), Variant: Variant(out.Variant)}
+				found = append(found, problems(run, expect[run], recorded[i], records, natsversion.HubRule{})...)
+			}
+			found = append(found, controlsProblems(c.c, recorded, records, natsversion.HubRule{})...)
+			switch text := joined(found); {
+			case c.fails == "" && text != "":
+				t.Errorf("the judge fails it: %s", text)
+			case c.fails != "" && !strings.Contains(text, c.fails):
+				t.Errorf("the judge does not fail it for %q; it found: %q", c.fails, text)
+			}
+		})
+	}
+}
+
+// The first build's servers, on build (1) or on the one build outside the window, must announce the
+// head's release, which the run reads from the head's files (window.ReadHead): the cut's VERSION
+// where Envoy's go.mod names a replace, never the release its require names, so a raise that no
+// file names fails, and a replace to a cut on a later base passes with the requires on v2.15.4.
+// Build (2) announces the release it runs. Each row is a planted head, named by the plant it is
+// beside its control.
+func TestLastSeqFaultTheBackstop(t *testing.T) {
+	const laterCut = "v2.0.0-20261224093000-abc1234def56"
+	require := "require github.com/nats-io/nats-server/v2 v2.15.4"
+	replace := "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + laterCut
+	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
+	for _, c := range []struct {
+		name                    string
+		envoyMod                []string
+		cutVersion              string
+		build, version, release string
+		fails                   bool
+	}{
+		{"a head whose Envoy go.mod names an unversioned replace to a cut on a later base, whose first-build trials announce the cut's VERSION 2.15.6 while the requires stay v2.15.4, passes (control: a backstop that compares with the require)",
+			[]string{require, replace}, "2.15.6", "", laterCut, "2.15.6", false},
+		{"a trial of the first build that ran against a server announcing a release other than the head's release fails (control: a target that does not compare the first build's trials with the head's release)",
+			[]string{require, replace}, "2.15.6", "", laterCut, "2.15.4", true},
+		{"a head that adds to tools a dependency requiring a fixed release, with no nats-server line added to any go.mod, fails: its build announces 2.15.5 while the files link 2.15.4 (control: the first build without the announced-release check)",
+			[]string{require}, "", "", "v2.15.5", "2.15.5", true},
+		{"build (1) is the first build: its servers announce the head's release",
+			[]string{require, replace}, "2.15.6", window.BuildLinked, laterCut, "2.15.5", true},
+		{"build (2) of the last release without the fix announces that release, not the head's",
+			[]string{require, replace}, "2.15.6", window.BuildWithoutFix, "v2.15.5", "2.15.5", false},
+		{"build (2) announcing the head's release in place of the release it copies fails",
+			[]string{require, replace}, "2.15.6", window.BuildWithoutFix, "v2.15.5", "2.15.6", true},
+		{"build (2) of the cut whose member it reverses announces the cut's VERSION",
+			[]string{require, replace}, "2.15.6", window.BuildWithoutFix, laterCut, "2.15.6", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{
+				"go.work":               "go 1.27.3\n\nuse ./packages/envoy\n",
+				"packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\n" + strings.Join(c.envoyMod, "\n\n") + "\n",
+			}
+			for path, text := range files {
+				path = filepath.Join(root, filepath.FromSlash(path))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head, err := window.ReadHead(root, func(module.Version) ([]byte, error) {
+				return []byte("package server\n\nconst VERSION = \"" + c.cutVersion + "\"\n"), nil
+			})
+			if err != nil {
+				t.Fatalf("read the planted head: %v", err)
+			}
+			t.Setenv(window.EnvBuild, c.build)
+			t.Setenv(window.EnvNATSVersion, c.version)
+			out := (Case{Subject: plantedSubject, Reads: []string{plantedSubject}}).outcome(envoy, "head", head)
+			out.NATSServer = c.release
+			broken := slices.ContainsFunc(problems(envoy, Expectation{}, asRecorded(out), nil, natsversion.HubRule{}), func(f finding) bool { return f.rule == ruleAnnouncedRelease })
+			if broken != c.fails {
+				t.Errorf("with the head's release %q, build %q of %s announcing %s, the backstop fails it: %t, want %t", out.HeadRelease, c.build, c.version, c.release, broken, c.fails)
 			}
 		})
 	}
@@ -408,6 +790,58 @@ func joined(found []finding) string {
 		texts[i] = f.text
 	}
 	return strings.Join(texts, "\n")
+}
+
+const (
+	plantedFirst   = "lastseqfault-first"
+	plantedSecond  = "lastseqfault-second"
+	plantedSubject = "$KV.example.key"
+)
+
+func plantedCall(subject, client string) FaultedCall {
+	return FaultedCall{Point: "lastseq.check", Server: "n1", Block: 1, Subject: subject, Client: client, Error: "lastseqfault: the block could not be loaded this once"}
+}
+
+func plantedRead(subject, client string) FaultedCall {
+	call := plantedCall(subject, client)
+	call.Point = "lastseq.read"
+	return call
+}
+
+var landedCalls = []FaultedCall{plantedCall(plantedSubject, plantedSecond)}
+
+// Every run's record carries these fields, and a planted row leaves them unset.
+func asRecorded(out Outcome) Outcome {
+	if out.Answers == nil {
+		out.FirstContender, out.SecondContender = plantedFirst, plantedSecond
+		out.Answers = map[string]string{plantedFirst: "success", plantedSecond: "nats: wrong last sequence: 1"}
+	}
+	if out.Reads == nil {
+		out.Subject, out.Reads = plantedSubject, []string{plantedSubject}
+	}
+	if out.FaultedCalls == nil && !out.WroteNothing {
+		out.FaultedCalls = landedCalls
+	}
+	if out.HeadRelease == "" {
+		out.HeadRelease = out.NATSServer
+	}
+	return out
+}
+
+func statedControls(shape Shape, harms ...string) map[Trial]Expectation {
+	controls := map[Trial]Expectation{}
+	for _, trial := range trialSets(shape) {
+		if trial.Variant == PlantedSuccess || trial.Variant == PlantedNoGate {
+			controls[trial] = Expectation{Harms: harms}
+		}
+	}
+	return controls
+}
+
+func answeredBy(out Outcome, first, second string) Outcome {
+	out.FirstContender, out.SecondContender = plantedFirst, plantedSecond
+	out.Answers = map[string]string{plantedFirst: first, plantedSecond: second}
+	return out
 }
 
 // Each rule of the judge and of a case's expectations holds a row: an input that breaks that rule
@@ -456,7 +890,21 @@ type ruleRow struct {
 func judged(run Trial, want Expectation, out Outcome, records map[string]asks.Ask, hub natsversion.HubRule) ruleInput {
 	return func(*testing.T) []rule {
 		var broken []rule
-		for _, f := range problems(run, want, out, records, hub) {
+		for _, f := range problems(run, want, asRecorded(out), records, hub) {
+			broken = append(broken, f.rule)
+		}
+		return broken
+	}
+}
+
+func caseJudged(c Case, records map[string]asks.Ask, hub natsversion.HubRule, outs ...Outcome) ruleInput {
+	return func(*testing.T) []rule {
+		recorded := make([]Outcome, len(outs))
+		for i, out := range outs {
+			recorded[i] = asRecorded(out)
+		}
+		var broken []rule
+		for _, f := range controlsProblems(c, recorded, records, hub) {
 			broken = append(broken, f.rule)
 		}
 		return broken
@@ -507,7 +955,7 @@ func ruleRows() map[rule]ruleRow {
 	showsLost := Outcome{Lost: true, Harm: true}
 	showsSkipped := Outcome{MessageSkipped: true, Harm: true}
 	showsTwoHolders := Outcome{TwoHolders: true, Harm: true}
-	calls := []string{"lastseq.check on n1 (block 1): lastseqfault: the block could not be loaded this once"}
+	lane := "$KV.example.lane"
 	declared := func(ask, writer string) Expectation {
 		return Expectation{Harms: []string{"lost"}, Ask: ask, Writer: writer}
 	}
@@ -516,15 +964,24 @@ func ruleRows() map[rule]ruleRow {
 		return judged(run, want, out, records, hub)
 	}
 
-	base := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: "a value lost", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec#b-a9", Shape: AfterLanding}
+	base := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: "a value lost", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec#b-a9",
+		ControlsShow: "lost", Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: statedControls(AfterLanding, "lost")}
 	with := func(change func(*Case)) Case {
 		c := base
+		c.Expect = maps.Clone(base.Expect)
 		change(&c)
 		return c
 	}
 	expecting := func(trial Trial, want Expectation) Case {
-		return with(func(c *Case) { c.Expect = map[Trial]Expectation{trial: want} })
+		return with(func(c *Case) { c.Expect[trial] = want })
 	}
+	noControls := func(c *Case) {
+		for trial := range c.Expect {
+			c.Expect[trial] = Expectation{None: none}
+		}
+		c.ControlsShow = ""
+	}
+	linked, withoutFix := window.BuildLinked, window.BuildWithoutFix
 	declaration := func(change func(*asks.Declaration)) asks.Declaration {
 		d := asks.Declaration{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: string(AfterLanding), Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: declined}
 		change(&d)
@@ -542,26 +999,30 @@ func ruleRows() map[rule]ruleRow {
 			keeps:  []ruleInput{judging(lasting, Expectation{}, Outcome{}, held)},
 		},
 		ruleVariesNotLanded: {
-			breaks: judging(lasting, varies, Outcome{}, unset),
+			breaks: judging(lasting, varies, Outcome{WroteNothing: true}, unset),
 			keeps: []ruleInput{
-				judging(lasting, varies, Outcome{FaultedCalls: calls}, unset),
+				judging(lasting, varies, Outcome{FaultedCalls: landedCalls}, unset),
 				judging(transient, varies, Outcome{FaultedTheCheck: true}, unset),
 			},
 		},
 		ruleVariesOtherKind: {
-			breaks: judging(lasting, varies, Outcome{MessageSkipped: true, Harm: true, FaultedCalls: calls}, unset),
-			keeps:  []ruleInput{judging(lasting, varies, Outcome{Lost: true, Harm: true, FaultedCalls: calls}, unset)},
+			breaks: judging(lasting, varies, Outcome{MessageSkipped: true, Harm: true, FaultedCalls: landedCalls}, unset),
+			keeps:  []ruleInput{judging(lasting, varies, Outcome{Lost: true, Harm: true, FaultedCalls: landedCalls}, unset)},
 		},
 		ruleEnvoyHarm: {
 			breaks: judging(lasting, Expectation{}, showsLost, unset),
 			keeps: []ruleInput{
 				judging(lasting, declared(declined, listener), showsLost, unset),
 				judging(lasting, Expectation{}, Outcome{}, unset),
+				judging(lasting, declared(declined, listener), Outcome{Build: linked}, unset),
 			},
 		},
 		ruleFixedBuild: {
 			breaks: judging(lasting, declared(declined, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.15.5"}, set),
-			keeps:  []ruleInput{judging(lasting, declared(declined, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.15.4"}, set)},
+			keeps: []ruleInput{
+				judging(lasting, declared(declined, listener), Outcome{Lost: true, Harm: true, NATSServer: "2.15.4"}, set),
+				judging(lasting, declared(declined, listener), Outcome{Build: withoutFix, NATSVersion: "v2.15.5", NATSServer: "2.15.5", Lost: true, Harm: true}, unset),
+			},
 		},
 		ruleAskUnrecorded: {
 			breaks: judging(lasting, declared(asks.AwaitingAnswer, listener), showsLost, unset),
@@ -593,12 +1054,35 @@ func ruleRows() map[rule]ruleRow {
 			breaks: judging(lasting, declared(twoKinds, listener), showsLost, unset),
 			keeps:  []ruleInput{judging(lasting, Expectation{Harms: []string{"skipped"}, Ask: twoKinds, Writer: listener}, showsSkipped, unset)},
 		},
-		ruleCheckNotTaken: {
-			breaks: judging(transient, Expectation{}, Outcome{}, unset),
+		ruleNotLanded: {
+			breaks: judging(lasting, Expectation{}, Outcome{FaultedCalls: []FaultedCall{plantedCall(plantedSubject, plantedFirst)}}, unset),
 			keeps: []ruleInput{
+				judging(lasting, Expectation{}, Outcome{}, unset),
+				judging(lasting, Expectation{}, Outcome{Subject: plantedSubject, Reads: []string{plantedSubject, lane}, FaultedCalls: []FaultedCall{plantedRead(lane, plantedSecond)}}, unset),
+				judging(lasting, Expectation{}, Outcome{WroteNothing: true}, unset),
 				judging(transient, Expectation{}, Outcome{FaultedTheCheck: true}, unset),
 				judging(transient, Expectation{}, Outcome{WroteNothing: true}, unset),
-				judging(lasting, Expectation{}, Outcome{}, unset),
+				judging(control, Expectation{Harms: []string{"lost"}}, Outcome{Lost: true, Harm: true, FaultedCalls: []FaultedCall{}}, unset),
+			},
+		},
+		ruleSecondSucceeded: {
+			breaks: judging(lasting, Expectation{}, answeredBy(Outcome{Build: linked}, "success", "success"), unset),
+			keeps: []ruleInput{
+				judging(lasting, Expectation{}, answeredBy(Outcome{Build: linked}, "success", "nats: wrong last sequence: 1"), unset),
+				judging(lasting, Expectation{}, answeredBy(Outcome{Build: withoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4"}, "success", "success"), unset),
+				judging(lasting, Expectation{}, answeredBy(Outcome{}, "success", "success"), unset),
+			},
+		},
+		ruleAnswerMissing: {
+			breaks: judging(control, Expectation{Harms: []string{"lost"}}, Outcome{Lost: true, Harm: true, FirstContender: plantedFirst, SecondContender: plantedSecond, Answers: map[string]string{plantedFirst: "success"}}, unset),
+			keeps:  []ruleInput{judging(control, Expectation{Harms: []string{"lost"}}, answeredBy(showsLost, "success", "nats: wrong last sequence: 1"), unset)},
+		},
+		ruleAnnouncedRelease: {
+			breaks: judging(lasting, Expectation{}, Outcome{NATSServer: "2.15.3", HeadRelease: "2.15.4"}, unset),
+			keeps: []ruleInput{
+				judging(lasting, Expectation{}, Outcome{NATSServer: "2.15.4", HeadRelease: "2.15.4"}, unset),
+				judging(lasting, Expectation{}, Outcome{Build: withoutFix, NATSVersion: "v2.15.3", NATSServer: "2.15.3", HeadRelease: "2.15.4"}, unset),
+				judging(lasting, Expectation{}, Outcome{Build: withoutFix, NATSVersion: "v2.0.0-20261224093000-abc1234def56", NATSCommit: "abc1234", NATSServer: "2.15.4", HeadRelease: "2.15.4"}, unset),
 			},
 		},
 		ruleReadNotMet: {
@@ -622,22 +1106,40 @@ func ruleRows() map[rule]ruleRow {
 		},
 		ruleControlNoneHarmed: {
 			breaks: judging(control, Expectation{None: none}, showsLost, unset),
-			keeps:  []ruleInput{judging(control, Expectation{None: none}, Outcome{}, unset)},
+			keeps: []ruleInput{
+				judging(control, Expectation{None: none}, Outcome{}, unset),
+				judging(control, Expectation{None: none}, Outcome{Build: linked, Lost: true, Harm: true}, unset),
+			},
 		},
 		ruleControlNoHarm: {
 			breaks: judging(control, Expectation{}, Outcome{}, unset),
-			keeps:  []ruleInput{judging(control, Expectation{}, showsLost, unset)},
+			keeps: []ruleInput{
+				judging(control, Expectation{}, showsLost, unset),
+				judging(control, Expectation{Harms: []string{"lost"}}, Outcome{Build: linked}, unset),
+			},
 		},
 		ruleControlHarm: {
 			breaks: judging(control, Expectation{Harms: []string{"lost"}}, showsTwoHolders, unset),
 			keeps: []ruleInput{
 				judging(control, Expectation{Harms: []string{"lost"}}, showsLost, unset),
 				judging(control, Expectation{}, showsTwoHolders, unset),
+				judging(control, Expectation{Harms: []string{"lost"}}, Outcome{Build: linked, TwoHolders: true, Harm: true}, unset),
+			},
+		},
+		ruleControlsNotShown: {
+			breaks: caseJudged(with(func(c *Case) { c.ControlsShow = "two_holders" }), records, unset,
+				Outcome{Variant: string(PlantedSuccess), Lost: true, Harm: true}, Outcome{Variant: string(PlantedNoGate), Lost: true, Harm: true}),
+			keeps: []ruleInput{
+				caseJudged(with(func(c *Case) { c.ControlsShow = "two_holders" }), records, unset,
+					Outcome{Variant: string(PlantedSuccess), TwoHolders: true, Lost: true, Harm: true}, Outcome{Variant: string(PlantedNoGate), Lost: true, Harm: true}),
+				caseJudged(with(func(c *Case) { c.ControlsShow = "two_holders" }), records, unset,
+					Outcome{Variant: string(PlantedSuccess), Build: linked}, Outcome{Variant: string(PlantedNoGate), Build: linked}),
+				caseJudged(with(noControls), records, unset, Outcome{Variant: string(PlantedSuccess)}, Outcome{Variant: string(PlantedNoGate)}),
 			},
 		},
 		ruleNoShape: {
 			breaks: refused(with(func(c *Case) { c.Shape = "" })),
-			keeps:  []ruleInput{refused(base), refused(with(func(c *Case) { c.Shape = BeforeLanding }))},
+			keeps:  []ruleInput{refused(base), refused(with(func(c *Case) { c.Shape, c.Expect = BeforeLanding, statedControls(BeforeLanding, "lost") }))},
 		},
 		ruleNoNamedOutcome: {
 			breaks: refused(with(func(c *Case) { c.NamedOutcome = "" })),
@@ -685,6 +1187,22 @@ func ruleRows() map[rule]ruleRow {
 		ruleExpectNoneHarms: {
 			breaks: refused(expecting(planted, Expectation{None: none, Harms: []string{"lost"}})),
 			keeps:  []ruleInput{refused(expecting(planted, Expectation{None: none}))},
+		},
+		ruleEveryBuildNoNone: {
+			breaks: refused(expecting(planted, Expectation{Harms: []string{"lost"}, EveryBuild: true})),
+			keeps:  []ruleInput{refused(expecting(planted, Expectation{None: none, EveryBuild: true}))},
+		},
+		ruleControlNoKind: {
+			breaks: refused(with(func(c *Case) { delete(c.Expect, control) })),
+			keeps:  []ruleInput{refused(base), refused(expecting(control, Expectation{None: none}))},
+		},
+		ruleControlsShow: {
+			breaks: refused(with(func(c *Case) { c.ControlsShow = "" })),
+			keeps:  []ruleInput{refused(base), refused(with(noControls))},
+		},
+		ruleReadsNoSubject: {
+			breaks: refused(with(func(c *Case) { c.Reads = []string{lane} })),
+			keeps:  []ruleInput{refused(base), refused(with(func(c *Case) { c.Reads = []string{lane, plantedSubject} }))},
 		},
 	}
 }

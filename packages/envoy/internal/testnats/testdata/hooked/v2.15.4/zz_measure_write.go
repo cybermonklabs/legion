@@ -14,7 +14,8 @@
 // Modified: measureWriteFile is nats-server v2.15.4's writeFileWithOptionalSync and
 // writeAtomicallyWithTemp (server/filestore.go), with calls to the forced-order hooks added
 // between their steps; measureLastSeqLocked is its lastSeqLocked (server/filestore.go), with a
-// call to the hooks added after each block's per-subject load.
+// call to the hooks added after each block's per-subject load. The comment before it holds that
+// lastSeqLocked unchanged.
 
 // The forced-order state writer of nats-server v2.15.4, which server.patch calls in place of the
 // server's own, the hooks of its duplicate-id window, which read fields of its own (stream.ddwin,
@@ -25,6 +26,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -123,10 +125,83 @@ const (
 	measureLastSeqRead  = "lastseq.read"
 )
 
+// lastSeqLocked as nats-server v2.15.4 declares it (server/filestore.go), unchanged:
+// forced-order.sh applies this set only to a module whose own lastSeqLocked is the same, byte for
+// byte, so a cut that changes the function the hooks below copy is refused until its pull request
+// ports them.
+/*lastSeqLocked
+func (fs *fileStore) lastSeqLocked(subj string) (*msgBlock, uint64, error) {
+	if fs.isClosed() || fs.lmb == nil {
+		return nil, 0, ErrStoreClosed
+	}
+
+	if len(fs.blks) == 0 {
+		return nil, 0, ErrStoreMsgNotFound
+	}
+
+	wc := subjectHasWildcard(subj)
+	start, stop := fs.filteredBlockRange(subj, wc)
+	if stop == 0 {
+		return nil, 0, ErrStoreMsgNotFound
+	}
+
+	// Walk blocks backwards.
+	start, stop = stop, start
+	for i := start; i >= stop; i-- {
+		mb := fs.bim[i]
+		if mb == nil {
+			continue
+		}
+		mb.mu.Lock()
+		if err := mb.ensurePerSubjectInfoLoaded(); err != nil {
+			mb.mu.Unlock()
+			return nil, 0, err
+		}
+		// Mark fss activity.
+		mb.lsts = ats.AccessTime()
+
+		var l uint64
+		// Optimize if subject is not a wildcard.
+		if !wc {
+			if ss, ok := mb.fss.Find(stringToBytes(subj)); ok && ss != nil {
+				// Check if we need to recalculate. We only care about the last sequence.
+				if ss.lastNeedsUpdate {
+					// mb is already loaded into the cache so should be fast-ish.
+					if err := mb.recalculateForSubj(subj, ss); err != nil {
+						mb.mu.Unlock()
+						return nil, 0, err
+					}
+				}
+				l = ss.Last
+			}
+		}
+		if l == 0 {
+			var err error
+			_, _, l, err = mb.filteredPendingLocked(subj, wc, atomic.LoadUint64(&mb.first.seq))
+			if err != nil {
+				mb.mu.Unlock()
+				return nil, 0, err
+			}
+		}
+		mb.mu.Unlock()
+		if l > 0 {
+			// The last match is below lblk, since lblk isn't moved down when messages are removed.
+			// We may only hold the read lock, so update in a go routine to acquire the write lock.
+			if i < start {
+				go fs.updateLastBlock(subj, wc, i, mb, fs.lmb.index)
+			}
+			return mb, l, nil
+		}
+	}
+	return nil, 0, nil
+}
+lastSeqLocked*/
+
 // measureLastSeqLocked is v2.15.4's lastSeqLocked with one hook added: each block's per-subject
-// state it loads is reported at point (measureLastSeqLoad), and a hook that sets the event's Err
-// fails that load. Lock should be held.
-func (fs *fileStore) measureLastSeqLocked(subj, point string) (*msgBlock, uint64, error) {
+// state it loads is reported at point (measureLastSeqLoad), with client, the name of the client
+// whose message get made the read, "" for the check and for a read no client's get made, and a
+// hook that sets the event's Err fails that load. Lock should be held.
+func (fs *fileStore) measureLastSeqLocked(subj, point, client string) (*msgBlock, uint64, error) {
 	if fs.isClosed() || fs.lmb == nil {
 		return nil, 0, ErrStoreClosed
 	}
@@ -149,7 +224,7 @@ func (fs *fileStore) measureLastSeqLocked(subj, point string) (*msgBlock, uint64
 		}
 		mb.mu.Lock()
 		err := mb.ensurePerSubjectInfoLoaded()
-		err = measureLastSeqLoad(fs, mb, subj, err, point)
+		err = measureLastSeqLoad(fs, mb, subj, client, err, point)
 		if err != nil {
 			mb.mu.Unlock()
 			return nil, 0, err
@@ -188,21 +263,52 @@ func (fs *fileStore) measureLastSeqLocked(subj, point string) (*msgBlock, uint64
 }
 
 // measureLastSeqLoad reports the load of mb's per-subject state that a read of subject's last
-// sequence made, with the load's error, and answers the error the event carries once the hook
-// returns: the load's own, or the one a hook put in its place. Its caller holds the store's read
-// lock and mb's lock, so a hook here reads nothing of the store. With no hook it answers err as
-// it is.
-func measureLastSeqLoad(fs *fileStore, mb *msgBlock, subject string, err error, point string) error {
+// sequence made, with the load's error and the client whose message get made the read, and
+// answers the error the event carries once the hook returns: the load's own, or the one a hook put
+// in its place. Its caller holds the store's read lock and mb's lock, so a hook here reads nothing
+// of the store. With no hook it answers err as it is.
+func measureLastSeqLoad(fs *fileStore, mb *msgBlock, subject, client string, err error, point string) error {
 	if MeasureHook.Load() == nil {
 		return err
 	}
 	ev := &MeasureEvent{Point: point, Store: fs.fcfg.StoreDir, Stream: fs.cfg.Name, Subject: subject, Path: mb.mfn,
-		Seq: uint64(mb.index), Err: err}
+		Seq: uint64(mb.index), Err: err, Client: client}
 	if fs.srv != nil {
 		ev.Server = fs.srv.Name()
 	}
 	measure(ev)
 	return ev.Err
+}
+
+// measureLoadLastMsg is store's LoadLastMsg for a message get by subject, which server.patch calls
+// in place of it at the get of the JetStream API (jsMsgGetRequest) and at the direct get
+// (getDirectRequest): a file store's read of the subject's last sequence then reports, at
+// lastseq.read, the name of the client whose get it serves.
+func measureLoadLastMsg(store StreamStore, subject string, smv *StoreMsg, client string) (*StoreMsg, error) {
+	if fs, ok := store.(*fileStore); ok {
+		return fs.measureLoadLastMsg(subject, smv, client)
+	}
+	return store.LoadLastMsg(subject, smv)
+}
+
+// measureRequestClient is the name of the client whose direct get c delivered: the name the
+// request's Nats-Request-Info header carries where it has one, and otherwise c's own where c is a
+// client of this server; a get that a route, a gateway or a leafnode delivered without that header
+// names no client, "".
+func measureRequestClient(c *client, hdr []byte) string {
+	if MeasureHook.Load() == nil {
+		return ""
+	}
+	if raw := sliceHeader(ClientInfoHdr, hdr); len(raw) > 0 {
+		var ci ClientInfo
+		if json.Unmarshal(raw, &ci) == nil && ci.Name != "" {
+			return ci.Name
+		}
+	}
+	if c.kind == CLIENT {
+		return c.opts.Name
+	}
+	return ""
 }
 
 // MeasureBlockFault makes the block of stream, in account, that holds subject's newest message one

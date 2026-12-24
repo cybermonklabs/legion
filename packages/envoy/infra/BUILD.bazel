@@ -43,6 +43,7 @@ exports_files(
     visibility = [
         "//:__pkg__",
         "//packages/envoy/infra/aws:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
 

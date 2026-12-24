@@ -3655,7 +3655,7 @@ up_run() {
       die "up: copying the prebuilt fixturebuckets $LOADTEST_CLUSTER_FIXTUREBUCKETS (LOADTEST_CLUSTER_FIXTUREBUCKETS) failed"
   else
     note "building fixturebuckets (static) into $FIXTUREBUCKETS"
-    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build $(scripts/nats-server-stamp.sh) -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
       die "go build of fixturebuckets failed"
   fi
   mint_identity

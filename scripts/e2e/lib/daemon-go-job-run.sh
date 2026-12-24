@@ -325,7 +325,7 @@ daemon_go_main() {
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
       go_helper="$scratch/bin/natsimage-go"
-      go -C packages/envoy build -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
+      go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
       [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid nats-server release: $release" >&2; return 3; }
       export "TESTNATS_SERVER_${release//./_}=$scratch/bin/nats-server"
       echo "NATS image helper: $go_helper, running nats-server $release as a process"

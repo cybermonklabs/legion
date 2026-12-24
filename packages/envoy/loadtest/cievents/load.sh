@@ -88,7 +88,7 @@ chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
-  go build -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
+  go build $(scripts/nats-server-stamp.sh) -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
 if [ -n "$LISTENER_BIN" ]; then
   [ -f "$LISTENER_BIN" ] || unknown "--listener-bin $LISTENER_BIN is not a file"

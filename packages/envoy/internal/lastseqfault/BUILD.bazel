@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # gazelle:build_tags odatrace
 
@@ -14,6 +15,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/internal/lastseqfault/window",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsversion",
@@ -25,10 +27,18 @@ go_test(
     name = "lastseqfault_test",
     size = "small",
     srcs = [
+        "head_test.go",
         "judge_test.go",
         "role_claim_test.go",
     ],
+    data = [
+        ":nats_server_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/scripts:lastseqfault.bzl",
+    ],  # keep
     embed = [":lastseqfault"],
+    env = {"LASTSEQFAULT_NATS_SERVER_SRCS": "$(rlocationpaths :nats_server_srcs)"},  # keep
     # The LoadLastSeq fault target of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:lastseqfault_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -37,11 +47,21 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/lastseqfault/asks",
+        "//packages/envoy/internal/lastseqfault/window",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsversion",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
+        "@org_golang_x_mod//module",
     ],
+)
+
+# keep
+go_srcs(
+    name = "nats_server_srcs",
+    testonly = True,
+    external_importpaths = ["github.com/nats-io/nats-server/v2/server"],
+    deps = [":lastseqfault"],
 )

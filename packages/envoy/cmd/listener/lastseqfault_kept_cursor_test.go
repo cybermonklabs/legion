@@ -129,10 +129,12 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       "every kept copy forwarded again, as the inventory gives it",
 		NamedOutcomeSource: lsfOutcomeSource,
+		ControlsShow:       "skipped",
 		NoRead:             noRead,
 		Account:            "$G",
 		Stream:             bus.Stream,
 		Subject:            bus.KeptRoleCursorSubject(lsfKeptRole),
+		Reads:              []string{bus.KeptRoleCursorSubject(lsfKeptRole), bus.KeptRoleSubject(lsfKeptRole)},
 		Shape:              shape,
 		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
@@ -170,11 +172,23 @@ const keptCursorNoControl = "no read of the second walk answered \"not found\", 
 	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
 
-// keptCursorExpect is what A3's trials show where it is not the default, by shape: in the
-// after-landing shape the transient fault's planted-no-gate control has nothing to act on.
+// Where the planted walk reads the lane's "no message" as drained, or the planted reader trusts a
+// cursor that went back, the walks leave copies unforwarded with no gap told: a skipped message. In
+// the after-landing shape, a planted success after the second walk's reads takes its refused claim
+// as landed, and no member holds that claim: a lost value; and under the transient fault neither
+// planted change has anything to act on, on every build.
 var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
-		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {None: keptCursorNoControl},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"lost"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                        {None: keptCursorNoControl, EveryBuild: true},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"skipped"}},
 	},
 }
 

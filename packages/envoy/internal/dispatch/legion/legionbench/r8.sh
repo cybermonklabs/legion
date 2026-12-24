@@ -86,7 +86,7 @@ if [ -z "$nats_version" ]; then
   echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
   exit 1
 fi
-go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+go build $(scripts/nats-server-stamp.sh) -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
 mark "built legionbench and natsd (nats-server $nats_version)"
 
 tree_of() {

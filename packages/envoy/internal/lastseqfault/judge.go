@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -40,19 +41,6 @@ func harmText(harms []string) string {
 		return "no harm"
 	}
 	return "harm: " + strings.Join(harms, ", ")
-}
-
-// landed is whether the run's fault met the second writer's write: the transient fault taken by
-// the expected-last-subject-sequence check, or a lasting fault that failed a load of the subject's
-// block, where the second writer wrote at all.
-func landed(run Trial, out Outcome) bool {
-	if out.WroteNothing {
-		return false
-	}
-	if run.Fault == Transient {
-		return out.FaultedTheCheck
-	}
-	return len(out.FaultedCalls) > 0
 }
 
 // observedOrder is the shape a trial ran, and that order in words, from its hook events: first is
@@ -163,76 +151,46 @@ func lost(stored map[string][]string, contenders []standing) []string {
 type rule int
 
 const (
-	// ruleShape: the trial's hook events show another shape than its case's.
 	ruleShape rule = iota
-	// ruleHubRuleInvalid: under Envoy's code, the hub's rule is one no release may carry.
 	ruleHubRuleInvalid
-	// ruleVariesNotLanded: Envoy's code is declared to vary, and the fault did not land.
 	ruleVariesNotLanded
-	// ruleVariesOtherKind: Envoy's code is declared to vary, and shows harm of a kind it does not
-	// name.
 	ruleVariesOtherKind
-	// ruleEnvoyHarm: Envoy's code shows other harm than the case declares.
 	ruleEnvoyHarm
-	// ruleFixedBuild: harm of Envoy's code is declared, and the run's nats-server carries the fix.
 	ruleFixedBuild
-	// ruleAskUnrecorded: a declared harm's ask is one no record holds.
 	ruleAskUnrecorded
-	// ruleMinimumPage: a declared harm rests on a minimum record under another link than its
-	// release's page.
 	ruleMinimumPage
-	// rulePatchNotHeld: in a row a service writes, a declared harm rests on a patch while the hub's
-	// rule does not hold that service on a listed patched build.
 	rulePatchNotHeld
-	// ruleMinimumNotPassed: in a row a service writes, or once the hub's rule sets a minimum, a
-	// declared harm rests on a minimum record whose release that minimum does not pass.
 	ruleMinimumNotPassed
-	// ruleAskUnanswered: a declared harm's record holds no answer of the person's.
 	ruleAskUnanswered
-	// ruleKindUnrecorded: a declared harm is of a kind its ask's record does not name.
 	ruleKindUnrecorded
-	// ruleCheckNotTaken: under the transient fault the second writer wrote, and the check did not
-	// take the fault.
-	ruleCheckNotTaken
-	// ruleReadNotMet: the faulted read of a case whose second writer reads met no read.
+	ruleNotLanded
+	ruleSecondSucceeded
+	ruleAnswerMissing
+	ruleAnnouncedRelease
 	ruleReadNotMet
-	// ruleReadMetNoRead: the faulted read of a case whose second writer makes no read met one.
 	ruleReadMetNoRead
-	// ruleReadCheckTook: the faulted read's failure was taken by the check.
 	ruleReadCheckTook
-	// ruleReadHarm: the faulted read shows other harm than its expectation.
 	ruleReadHarm
-	// ruleControlNoneHarmed: a control expected to show no harm shows harm.
 	ruleControlNoneHarmed
-	// ruleControlNoHarm: a control expected to show harm shows none.
 	ruleControlNoHarm
-	// ruleControlHarm: a control shows another kind of harm than it expects.
 	ruleControlHarm
-	// ruleNoShape: a case names no shape.
+	ruleControlsNotShown
 	ruleNoShape
-	// ruleNoNamedOutcome: a case names no outcome of its owner's, or no source for it.
 	ruleNoNamedOutcome
-	// ruleCaseWriter: a case's writer is none of the four.
 	ruleCaseWriter
-	// ruleOwnEnvoy: a case's own Expect names Envoy's code.
 	ruleOwnEnvoy
-	// ruleOwnFaultedRead: a case's own Expect names the faulted read.
 	ruleOwnFaultedRead
-	// ruleDeclaredWriter: a declaration for the case's row names a writer that is none of the four.
 	ruleDeclaredWriter
-	// ruleDeclaredNoTrial: a declaration for the case names no trial of it.
 	ruleDeclaredNoTrial
-	// ruleDeclaredVaries: a declaration for the case varies with harms of its own or no file of
-	// recorded runs.
 	ruleDeclaredVaries
-	// ruleDeclaredTwice: two declarations for the case name one trial.
 	ruleDeclaredTwice
-	// ruleExpectNoTrial: an expectation names no trial of the case.
 	ruleExpectNoTrial
-	// ruleExpectHarmName: an expectation names a harm that is none of harmNames.
 	ruleExpectHarmName
-	// ruleExpectNoneHarms: an expectation gives None and harms both.
 	ruleExpectNoneHarms
+	ruleEveryBuildNoNone
+	ruleControlNoKind
+	ruleControlsShow
+	ruleReadsNoSubject
 
 	ruleCount
 )
@@ -251,7 +209,10 @@ var ruleNames = [ruleCount]string{
 	ruleMinimumNotPassed:  "minimum-not-passed",
 	ruleAskUnanswered:     "ask-unanswered",
 	ruleKindUnrecorded:    "kind-unrecorded",
-	ruleCheckNotTaken:     "check-not-taken",
+	ruleNotLanded:         "fault-not-landed",
+	ruleSecondSucceeded:   "second-succeeded-on-a-fixed-build",
+	ruleAnswerMissing:     "answer-missing",
+	ruleAnnouncedRelease:  "announced-release",
 	ruleReadNotMet:        "read-not-met",
 	ruleReadMetNoRead:     "read-met-no-read",
 	ruleReadCheckTook:     "read-check-took",
@@ -259,6 +220,7 @@ var ruleNames = [ruleCount]string{
 	ruleControlNoneHarmed: "control-none-harmed",
 	ruleControlNoHarm:     "control-no-harm",
 	ruleControlHarm:       "control-harm",
+	ruleControlsNotShown:  "controls-not-shown",
 	ruleNoShape:           "no-shape",
 	ruleNoNamedOutcome:    "no-named-outcome",
 	ruleCaseWriter:        "case-writer",
@@ -271,6 +233,10 @@ var ruleNames = [ruleCount]string{
 	ruleExpectNoTrial:     "expect-no-trial",
 	ruleExpectHarmName:    "expect-harm-name",
 	ruleExpectNoneHarms:   "expect-none-harms",
+	ruleEveryBuildNoNone:  "every-build-no-none",
+	ruleControlNoKind:     "control-no-kind",
+	ruleControlsShow:      "controls-show",
+	ruleReadsNoSubject:    "reads-no-subject",
 }
 
 func (r rule) String() string { return ruleNames[r] }
@@ -309,6 +275,16 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	if out.ObservedShape != out.Shape {
 		add(ruleShape, "under %s the case's shape is %q, and the trial ran %q: %s", run, out.Shape, out.ObservedShape, out.Order)
 	}
+	for _, name := range []string{out.FirstContender, out.SecondContender} {
+		if answer := out.Answers[name]; answer == "" || answer == noAnswer {
+			add(ruleAnswerMissing, "under %s the trial's record lacks the answer of %s, and each trial's record holds both contenders' answers: %v", run, name, out.Answers)
+		}
+	}
+	if release, whose := announcedRelease(out); out.NATSServer != release {
+		add(ruleAnnouncedRelease, "under %s the trial's servers announce %q, and %s", run, out.NATSServer, whose)
+	}
+	fixed := fixedBuild(out, hub, records)
+	want = onBuild(run, want, out.Build)
 	got, wanted := shown(out), sortedHarms(want.Harms)
 	service := want.Writer != asks.WriterListener
 	switch run.Variant {
@@ -318,16 +294,18 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		}
 		if len(want.Varies) > 0 {
 			wanted = sortedHarms(want.Varies)
-			if !landed(run, out) {
-				add(ruleVariesNotLanded, "under %s the case declares Envoy's code varies, and the fault did not land: %v", run, out.FaultedCalls)
+			if out.WroteNothing {
+				add(ruleVariesNotLanded, "under %s the case declares Envoy's code varies, and the fault did not land: its second writer wrote nothing, so no fault met a write", run)
 			}
 			if extra := slices.DeleteFunc(slices.Clone(got), func(h string) bool { return slices.Contains(wanted, h) }); len(extra) > 0 {
 				add(ruleVariesOtherKind, "under %s Envoy's code shows %s, and the case declares it varies between no harm and %s: %s", run, harmText(got), harmText(wanted), out.Interpreted)
 			}
+		} else if !slices.Equal(got, wanted) && out.Build == window.BuildLinked {
+			add(ruleEnvoyHarm, "under %s Envoy's code shows %s on build (1), %s, where no declaration applies: %s", run, harmText(got), fixed, out.Interpreted)
 		} else if !slices.Equal(got, wanted) {
 			add(ruleEnvoyHarm, "under %s Envoy's code shows %s, and the case expects %s: %s", run, harmText(got), harmText(wanted), out.Interpreted)
 		}
-		if fixed := fixedBuild(natsversion.HubBuild{Version: out.NATSServer, GitCommit: out.NATSCommit}, hub, records); len(wanted) > 0 && fixed != "" {
+		if len(wanted) > 0 && fixed != "" {
 			linked := out.NATSServer
 			if out.NATSCommit != "" {
 				linked += " at commit " + out.NATSCommit
@@ -354,8 +332,12 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 				}
 			}
 		}
-		if run.Fault == Transient && !out.FaultedTheCheck && !out.WroteNothing {
-			add(ruleCheckNotTaken, "the transient fault was not taken by the expected-last-subject-sequence check: %v", out.FaultedCalls)
+		if !out.WroteNothing && !landed(run, out) {
+			add(ruleNotLanded, "under %s the fault did not land on a call of Envoy's second writer %s, which made one: no failed load of a subject it reads (%v) by its own client, and under the transient fault the check must take it (taken: %t); the record's failed loads: %v",
+				run, out.SecondContender, out.Reads, out.FaultedTheCheck, out.FaultedCalls)
+		}
+		if fixed != "" && !out.WroteNothing && out.Answers[out.SecondContender] == "success" {
+			add(ruleSecondSucceeded, "under %s Envoy's second writer %s wrote and was answered success, and the run's nats-server is %s, which refuses a write whose check met the fault: no guarded writer may answer success there", run, out.SecondContender, fixed)
 		}
 	case FaultedRead:
 		switch {
@@ -372,8 +354,13 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		}
 	default:
 		switch {
-		case want.None != "" && out.Harm:
-			add(ruleControlNoneHarmed, "the case expects no harm from the control under %s (%s), and it shows %s: %s", run, want.None, harmText(got), out.Interpreted)
+		case want.None != "" && out.Harm && (fixed == "" || want.EveryBuild):
+			on := ""
+			if fixed != "" {
+				on = ", where the run's nats-server is " + fixed + ", on every build"
+			}
+			add(ruleControlNoneHarmed, "the case expects no harm from the control under %s%s (%s), and it shows %s: %s", run, on, want.None, harmText(got), out.Interpreted)
+		case fixed != "":
 		case want.None == "" && !out.Harm:
 			add(ruleControlNoHarm, "the control shows no harm under %s, so the case cannot fail: %s", run, out.Interpreted)
 		case len(wanted) > 0 && !slices.Equal(got, wanted):
@@ -383,11 +370,64 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 	return found
 }
 
-// fixedBuild names how build, the nats-server a run linked, carries the fix, "" where it does not:
-// a patched build hub lists, by version and commit both; at or above hub's Minimum where it is
-// set; and otherwise at or above the release of any minimum record in records, a shipped fix the
-// hub's rule has not taken as its minimum yet.
-func fixedBuild(build natsversion.HubBuild, hub natsversion.HubRule, records map[string]asks.Ask) string {
+const noAnswer = "no answer"
+
+// Every declaration applies to build (2) only, so on build (1) Envoy's code expects no harm,
+// whatever asks.Declared says.
+func onBuild(run Trial, want Expectation, build string) Expectation {
+	if run.Variant == Envoy && build == window.BuildLinked {
+		return Expectation{Writer: want.Writer}
+	}
+	return want
+}
+
+func controlExpects(run Trial, want Expectation, fixed string) *window.ControlExpectation {
+	switch {
+	case run.Variant != PlantedSuccess && run.Variant != PlantedNoGate:
+		return nil
+	case want.None != "" && want.EveryBuild:
+		return &window.ControlExpectation{Shows: window.ControlNoneEveryBuild}
+	case fixed != "":
+		return &window.ControlExpectation{Shows: window.ControlFree}
+	case want.None != "":
+		return &window.ControlExpectation{Shows: window.ControlNone}
+	}
+	return &window.ControlExpectation{Shows: window.ControlHarm, Harms: sortedHarms(want.Harms)}
+}
+
+func landed(run Trial, out Outcome) bool {
+	if out.WroteNothing || run.Fault == Transient && !out.FaultedTheCheck {
+		return false
+	}
+	return slices.ContainsFunc(out.FaultedCalls, func(call FaultedCall) bool {
+		return call.Client != "" && call.Client == out.SecondContender && slices.Contains(out.Reads, call.Subject)
+	})
+}
+
+// The first build is held to the head's release, which catches a raise that no file names; the
+// release alone is compared, since a hooked build announces no git_commit.
+func announcedRelease(out Outcome) (string, string) {
+	switch {
+	case out.Build == window.BuildWithoutFix && out.NATSCommit == "":
+		return strings.TrimPrefix(out.NATSVersion, "v"), "build (2) runs " + out.NATSVersion
+	case out.Build == window.BuildWithoutFix:
+		return out.HeadRelease, "build (2) reverses the fix's member in the cut " + out.NATSCommit + ", whose VERSION is the head's release " + out.HeadRelease
+	}
+	return out.HeadRelease, "the head's release, which the first build's servers announce, is " + out.HeadRelease
+}
+
+// fixedBuild names how out's build carries the fix, "" where it does not: a patched build hub
+// lists, by version and commit both; at or above hub's Minimum where it is set; and otherwise at or
+// above the release of any minimum record in records, a shipped fix the hub's rule has not taken as
+// its minimum yet.
+func fixedBuild(out Outcome, hub natsversion.HubRule, records map[string]asks.Ask) string {
+	switch out.Build {
+	case window.BuildLinked:
+		return "build (1) of the two-build window (" + window.EnvBuild + "=" + window.BuildLinked + "), a build with the fix whatever the list of patched builds says"
+	case window.BuildWithoutFix:
+		return ""
+	}
+	build := natsversion.HubBuild{Version: out.NATSServer, GitCommit: out.NATSCommit}
 	if build.GitCommit != "" && slices.Contains(hub.Patched, build) {
 		return "the hub rule's listed patched build " + build.Version + " at " + build.GitCommit
 	}
@@ -405,4 +445,28 @@ func fixedBuild(build natsversion.HubBuild, hub natsversion.HubRule, records map
 		}
 	}
 	return ""
+}
+
+// Each control states its own kind, and only together must the controls show c's.
+func controlsProblems(c Case, outs []Outcome, records map[string]asks.Ask, hub natsversion.HubRule) []finding {
+	if c.ControlsShow == "" {
+		return nil
+	}
+	var seen []string
+	for _, out := range outs {
+		run := Trial{Fault: out.Fault, Placement: Placement(out.Placement), Variant: Variant(out.Variant)}
+		if (run.Variant != PlantedSuccess && run.Variant != PlantedNoGate) || fixedBuild(out, hub, records) != "" {
+			continue
+		}
+		harms := shown(out)
+		if slices.Contains(harms, c.ControlsShow) {
+			return nil
+		}
+		seen = append(seen, run.String()+": "+harmText(harms))
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return []finding{{rule: ruleControlsNotShown, text: fmt.Sprintf("no planted control of row %s's case shows %s, the harm its controls must show together on a build without the fix: %s",
+		c.Row, c.ControlsShow, strings.Join(seen, "; "))}}
 }

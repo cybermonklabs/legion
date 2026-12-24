@@ -4,13 +4,21 @@
 // and what package lastseqfault judges each trial of Envoy's code against.
 package asks
 
-import "github.com/sjawhar/envoy/natsversion"
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/natsversion"
+)
 
 // An Ask is the record of the person's answer to a question on a patched server for harm Envoy's
 // code shows: the answer, AnswerDecline or AnswerPatch, and the kinds of harm the question names,
 // of "two_holders", "skipped" and "lost". A NATS release that carries the fix stands where an
-// answered patch does once the services' check takes it as its minimum: its record holds
-// AnswerMinimum, all three kinds, and Build, that release as its INFO names it. A patch or a
+// answered patch does once the services' check takes it as its minimum: its record, the shipped-fix
+// record of its release line, holds AnswerMinimum, all three kinds, Build, that release as its INFO
+// names it, Line and FirstFixed, and a line has one such record at most (Invalid). A patch or a
 // minimum record holds a service only through a row a service writes (Declaration.Writer): in such
 // a row a patch declares nothing while the hub's rule does not check that service
 // (natsversion.CurrentHubRule, HubRule.SetFor), and a minimum record nothing unless the rule's
@@ -22,6 +30,15 @@ type Ask struct {
 	Answer string
 	Kinds  []string
 	Build  natsversion.HubBuild
+	// Services are the services whose declarations on build (2), the hooked build without the fix
+	// that the merge group runs beside the linked release in the two-build window, an answered ask
+	// covers: the pull request that first lists a cut carrying the fix writes them, and each later
+	// pull request that declares a service's harm there adds that service.
+	Services []natsversion.Service
+	// Line is a shipped-fix record's release line, its major and minor version, such as "2.15",
+	// and FirstFixed the version of the first published release of that line that carries the fix,
+	// never a pre-release. A record of another answer names neither.
+	Line, FirstFixed string
 }
 
 // The answers a record of Asks holds, matched without regard to case, since Dispatch's option
@@ -49,6 +66,45 @@ var Asks = map[string]Ask{
 // ReleasePage is the link of the minimum record whose release is version: its NATS release's page.
 func ReleasePage(version string) string {
 	return "https://github.com/nats-io/nats-server/releases/tag/v" + version
+}
+
+// Invalid is why records do not keep the form of Asks, or nil. A shipped-fix record, the record of
+// AnswerMinimum, names its release line as a major and minor version (Line) and, as FirstFixed, a
+// published release of that line, never a pre-release such as an -RC build, and a line has one
+// shipped-fix record at most, since a release is judged by its own line's record alone. A record
+// of another answer names no line and no first fixed release, and the services a record names are
+// each one of the hub's.
+func Invalid(records map[string]Ask) error {
+	shippedFix := map[string]string{}
+	for _, link := range slices.Sorted(maps.Keys(records)) {
+		ask := records[link]
+		if i := slices.IndexFunc(ask.Services, func(s natsversion.Service) bool { return !s.Known() }); i >= 0 {
+			return fmt.Errorf("the record %q names %q among its services, which is none of the hub's services", link, ask.Services[i])
+		}
+		if !strings.EqualFold(ask.Answer, AnswerMinimum) {
+			if ask.Line != "" || ask.FirstFixed != "" {
+				return fmt.Errorf("the record %q, answered %q, names the release line %q and the first fixed release %q, which only a shipped-fix record names", link, ask.Answer, ask.Line, ask.FirstFixed)
+			}
+			continue
+		}
+		if major, minor, _, prerelease, ok := natsversion.Parse(ask.Line + ".0"); !ok || prerelease || fmt.Sprintf("%d.%d", major, minor) != ask.Line {
+			return fmt.Errorf("the shipped-fix record %q names no release line, a major and minor version such as \"2.15\" (Line %q)", link, ask.Line)
+		}
+		major, minor, _, prerelease, ok := natsversion.Parse(ask.FirstFixed)
+		switch {
+		case !ok:
+			return fmt.Errorf("the shipped-fix record %q names %q as its first fixed release, which is no release version", link, ask.FirstFixed)
+		case prerelease:
+			return fmt.Errorf("the shipped-fix record %q names the pre-release %q as its first fixed release, which only a published release can be", link, ask.FirstFixed)
+		case fmt.Sprintf("%d.%d", major, minor) != ask.Line:
+			return fmt.Errorf("the shipped-fix record %q names %q as its first fixed release, which is not on its line %s", link, ask.FirstFixed, ask.Line)
+		}
+		if other, ok := shippedFix[ask.Line]; ok {
+			return fmt.Errorf("the records %q and %q are two shipped-fix records of line %s, which has one at most", other, link, ask.Line)
+		}
+		shippedFix[ask.Line] = link
+	}
+	return nil
 }
 
 // A Declaration is harm of Envoy's code that a fault case declares: the case's row, owner and the

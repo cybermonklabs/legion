@@ -114,8 +114,15 @@ func buildEnvoy(command string) (string, error) {
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
-	if command == dispatchCommand {
+	switch command {
+	case dispatchCommand:
 		args = append(args, "-tags", dispatchTestTag)
+	case "./internal/testnats/cmd/natsd", "./internal/testnats/cmd/fixturebuckets":
+		stamp, err := natsServerStamp(module)
+		if err != nil {
+			return "", fmt.Errorf("build %s: %w", command, err)
+		}
+		args = append(args, stamp...)
 	}
 	build := exec.Command("go", append(args, command)...)
 	if _, err := testgo.Output(build); err != nil {
@@ -123,6 +130,19 @@ func buildEnvoy(command string) (string, error) {
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil
+}
+
+func natsServerStamp(module string) ([]string, error) {
+	helper := filepath.Join(module, "scripts", "nats-server-stamp.sh")
+	out, err := exec.Command("bash", helper).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("%s: %w: %s", helper, err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("%s: %w", helper, err)
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n"), nil
 }
 
 func prebuiltBinary(prebuilt, command string) (string, error) {

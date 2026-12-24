@@ -111,6 +111,10 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
     ),
+    "go_stdlib_trimpath": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache_trimpath"},
+    ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),

@@ -16,9 +16,11 @@ export LASTSEQFAULT_HEAD
 
 binaries="$(mktemp -d)"
 trap 'rm -rf -- "$binaries"' EXIT
-"$here/forced-order.sh" -norace -build-only "$binaries" ./internal/lastseqfault/
 status=0
-for trial in "${trials[@]}"; do
-  "$here/forced-order.sh" -binaries "$binaries" -tests "$trial" -timeout 5m ./internal/lastseqfault/ || status=1
+for build in linked without-fix; do
+  "$here/forced-order.sh" -norace -build "$build" -build-only "$binaries/$build" ./internal/lastseqfault/
+  for trial in "${trials[@]}"; do
+    "$here/forced-order.sh" -binaries "$binaries/$build" -tests "$trial" -timeout 5m ./internal/lastseqfault/ || status=1
+  done
 done
 exit "$status"

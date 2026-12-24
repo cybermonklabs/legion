@@ -19,22 +19,25 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
-// own, and fails a subtest whose outcome is not its trial's expectation: by default no harm from
-// Envoy's code and the faulted read and harm from each planted control; harm of Envoy's code as
-// asks.Declared declares it; and each control's outcome as Case.Expect states it. The transient
-// fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
-// wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
-// case its expectations refuse (Case.expectations). It skips t where no report is named
-// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
-// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
-// test holds one (census).
+// own, and fails a subtest whose outcome is not its trial's expectation (problems): by default no
+// harm from Envoy's code and the faulted read; harm of Envoy's code as asks.Declared declares it,
+// on every build but build (1), where none applies; each control's outcome as Case.Expect states
+// it; Envoy's fault landed on its second writer's call, or that writer made none; and the release
+// the servers announce, the head's on the first build. Once every trial has run in this process,
+// as in a run of the whole case by hand, it fails t where the case's planted controls together do
+// not show the harm the case names (controlsProblems). It fails t at once where c is a case its
+// expectations refuse (Case.expectations), and where the head's files cannot be read (headFiles).
+// It skips t where no report is named (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each
+// skip fails t. With LASTSEQFAULT_SLICES set, it runs no trial: it fails t where the slices it
+// names and the lines of the runfile LASTSEQFAULT_OUTSIDE names do not hold each trial of c once,
+// or the kinds c's planted controls state do not hold the harm c names for them (window.Census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -42,28 +45,63 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		targets := strings.Fields(given)
+		var outside []string
 		if list := os.Getenv(outsideEnv); list != "" {
-			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+			data, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
 			if err != nil {
 				t.Fatal(err)
 			}
-			targets = append(targets, strings.Fields(string(outside))...)
+			outside = strings.Fields(string(data))
 		}
-		census(t, c, targets)
+		for _, p := range window.Census(censusCase(t.Name(), c, expect), strings.Fields(given), outside) {
+			t.Error(p)
+		}
 		return
 	}
 	if reportPath() == "" {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
 	}
+	files, err := headFiles()
+	if err != nil {
+		t.Fatalf("read the head's files, whose release the first build's servers must announce: %v", err)
+	}
+	records, hub := asks.Asks, natsversion.CurrentHubRule()
+	var outs []Outcome
 	for _, run := range c.Trials() {
 		t.Run(run.name(), func(t *testing.T) {
-			want := expect[run]
-			out := runOnce(t, c, run)
-			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, asks.Asks[want.Ask].Answer
+			out := runOnce(t, c, run, files)
+			want := onBuild(run, expect[run], out.Build)
+			fixed := fixedBuild(out, hub, records)
+			out.Expected, out.ControlExpects = expected(run, want, fixed), controlExpects(run, want, fixed)
+			out.Ask, out.Answer = want.Ask, records[want.Ask].Answer
 			report(t, out)
-			judge(t, run, want, out)
+			for _, p := range problems(run, expect[run], out, records, hub) {
+				t.Error(p.text)
+			}
+			outs = append(outs, out)
 		})
+	}
+	if len(outs) == len(c.Trials()) {
+		for _, p := range controlsProblems(c, outs, records, hub) {
+			t.Error(p.text)
+		}
+	}
+}
+
+// forced-order.sh runs each package's test binary in that package's directory of the checkout, so
+// the head is the nearest directory above it that holds go.work.
+func headFiles() (window.Head, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return window.Head{}, err
+	}
+	for dir := wd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return window.ReadHead(dir, window.LinkedConstGo)
+		}
+		if filepath.Dir(dir) == dir {
+			return window.Head{}, fmt.Errorf("no directory at or above %s holds go.work", wd)
+		}
 	}
 }
 
@@ -72,52 +110,30 @@ const (
 	outsideEnv = "LASTSEQFAULT_OUTSIDE"
 )
 
-func census(t *testing.T, c Case, targets []string) {
-	t.Helper()
-	held := map[string]bool{}
+func censusCase(test string, c Case, expect map[Trial]Expectation) window.CensusCase {
+	cc := window.CensusCase{Test: test, ControlsShow: c.ControlsShow}
 	for _, run := range c.Trials() {
-		trial := t.Name() + "/" + run.name()
-		var holders []string
-		for _, target := range targets {
-			if trial == target || strings.HasPrefix(trial, target+"/") {
-				holders = append(holders, target)
-				held[target] = true
-			}
-		}
-		switch len(holders) {
-		case 0:
-			t.Errorf("no fault target runs %s", trial)
-		case 1:
-		default:
-			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
-		}
+		control := run.Variant == PlantedSuccess || run.Variant == PlantedNoGate
+		cc.Trials = append(cc.Trials, window.CensusTrial{Path: run.name(), Control: control, States: expect[run].Harms})
 	}
-	for _, target := range targets {
-		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
-			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
-		}
-	}
-}
-
-// judge fails t where the run's outcome is not its expectation.
-func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
-	t.Helper()
-	for _, p := range problems(run, want, out, asks.Asks, natsversion.CurrentHubRule()) {
-		t.Error(p.text)
-	}
+	return cc
 }
 
 // expected is run's expectation in words.
-func expected(run Trial, want Expectation) string {
+func expected(run Trial, want Expectation, fixed string) string {
 	switch {
 	case len(want.Varies) > 0:
 		return "no harm, or harm of a kind among " + strings.Join(sortedHarms(want.Varies), ", ") + ", once the fault landed"
-	case run.Variant == Envoy || run.Variant == FaultedRead || len(want.Harms) > 0:
+	case run.Variant == Envoy || run.Variant == FaultedRead:
 		return harmText(sortedHarms(want.Harms))
+	case want.None != "" && want.EveryBuild:
+		return "control outcome: none, on every build: " + want.None
+	case fixed != "":
+		return "control outcome: harm or none, since the run's nats-server is " + fixed
 	case want.None != "":
 		return "control outcome: none: " + want.None
 	}
-	return "harm"
+	return harmText(sortedHarms(want.Harms))
 }
 
 // name is the trial's subtest name: fault, placement where it has one, and variant.
@@ -172,15 +188,12 @@ func start(t *testing.T) *Rig {
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
 	}
-	if natsserver.VERSION != "2.15.4" {
-		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
-	}
 	cluster := testnats.StartCluster(t, 3)
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
-func runOnce(t *testing.T, c Case, run Trial) Outcome {
+func runOnce(t *testing.T, c Case, run Trial, files window.Head) Outcome {
 	t.Helper()
 	rig := start(t)
 	c.Provision(t, rig)
@@ -200,7 +213,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 			who.planted = true
 		}
 	}
-	out := c.outcome(run, reportHead(t))
+	out := c.outcome(run, reportHead(t), files)
+	out.SourceDigest = natsserver.MeasureSourceDigest()
+	out.FirstContender, out.SecondContender = first.Name, second.Name
 	var readings []string
 	read := func(point string) {
 		if c.Read == nil {
@@ -299,7 +314,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
-	out.FaultedCalls, out.FaultedTheCheck, out.FaultedTheRead = rig.faultedCalls(c, mark, failure)
+	out.FaultedCalls, out.FaultedTheCheck, out.FaultedTheRead = rig.faultedCalls(c, mark, started, second.Name, failure)
 	out.Outage = rig.outage(first, second)
 	rig.clear(t, c)
 	out.Stored = rig.stored(t, c, first.Contender, second.Contender)
@@ -353,7 +368,7 @@ func requireLanded(t *testing.T, first *entrant) {
 func answerText(who *entrant) string {
 	switch {
 	case !who.answered:
-		return "no answer"
+		return noAnswer
 	case who.planted:
 		return "success (planted; it was: " + who.answer.Error() + ")"
 	case who.answer != nil:
@@ -388,16 +403,20 @@ func (r *Rig) breakBlock(t *testing.T, c Case, i int) {
 // blockMode is the mode nats-server writes a block's file with (defaultFilePerms).
 const blockMode = 0o600
 
-// faultedCalls are the failed loads of c's subject's block since mark, and whether failure, where
-// one was armed, was taken by the leader's expected-last-subject-sequence check, or by the read of
-// a message get by subject (takenBy).
-func (r *Rig) faultedCalls(c Case, mark int, failure *testnats.Failure) (calls []string, check, read bool) {
+// The check runs on the stream's leader under no contender's client, and after the second writer
+// started only that writer writes c's subject while a fault stands, the first having landed before
+// it, so a failed check of c's subject after started is the second writer's.
+func (r *Rig) faultedCalls(c Case, mark, started int, second string, failure *testnats.Failure) (calls []FaultedCall, check, read bool) {
 	for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead} {
-		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Subject(c.Subject)) {
+		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Stream(c.Stream)) {
 			if e.Err == "" {
 				continue
 			}
-			calls = append(calls, fmt.Sprintf("%s on %s (block %d): %s", e.Point, r.serverOf(e.Store), e.Seq, e.Err))
+			client := e.Client
+			if client == "" && e.Point == testnats.LastSeqCheck && e.Subject == c.Subject && e.N > started {
+				client = second
+			}
+			calls = append(calls, FaultedCall{Point: string(e.Point), Server: r.serverOf(e.Store), Block: e.Seq, Subject: e.Subject, Client: client, Error: e.Err})
 		}
 	}
 	if failure == nil {

@@ -63,10 +63,12 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Owner:              "INFRA-7052",
 		NamedOutcome:       "two sessions acting as one role's holder",
 		NamedOutcomeSource: "dispatch://INFRA-7052/spec#b-storage-expect-empty",
+		ControlsShow:       "two_holders",
 		NoRead:             noRead,
 		Account:            "$G",
 		Stream:             "KV_" + bus.RoleClaimBucket,
-		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Subject:            claimSubject,
+		Reads:              []string{claimSubject},
 		Shape:              shape,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
@@ -97,13 +99,30 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
-// roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
-// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
+// A4's second claim reads and writes this one subject.
+const claimSubject = "$KV." + bus.RoleClaimBucket + "." + faultRole
+
+// Each planted change that can act has both sessions act as the holder on their claims' answers,
+// while only one claim stands, so the other session's claim, told landed, is on no member: two
+// holders and a lost value. In the after-landing shape the second claim reads the first and writes
+// nothing under the transient fault, so the planted claim there has nothing to act on, on every
+// build. A4's harm of Envoy's code, the first claim lost under the second's write, is in
+// asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"two_holders", "lost"}},
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
-			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			None:       "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
+			EveryBuild: true,
 		},
+	},
+	lastseqfault.BeforeLanding: {
+		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"two_holders", "lost"}},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"two_holders", "lost"}},
 	},
 }
 

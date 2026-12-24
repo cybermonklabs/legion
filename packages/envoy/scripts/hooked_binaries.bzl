@@ -7,7 +7,13 @@ The action reaches no network: its modules come from @go_module_proxy, the decla
 GOPROXY=file:// tree of every module go.work's modules require. It builds without the race
 detector, which needs cgo and a C compiler the action does not declare, so only targets that run
 -norace take its binaries. It runs the host's tar and patch, which its key does not hold: each
-applies the declared files and patch, and nothing else, so the declared files are a sound key."""
+applies the declared files and patch, and nothing else, so the declared files are a sound key.
+
+It builds one of the two builds of the fault cases' window (forced-order.sh -build): build (1),
+the release go.mod names, or build (2), the same server without the fix, which outside the
+window builds nothing. The window is the planner's (internal/lastseqfault/window/cmd/plan), built
+by Bazel with the records and hub rule it compiles in, which reads the declared go.work, go.mod
+files and cut records."""
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
     return {"cpu": 2, "memory": 4000}
@@ -29,12 +35,14 @@ def _hooked_test_binaries_impl(ctx):
             sdk.go.path,
             ctx.file._proxy.path,
             ctx.file._jq.path,
+            ctx.executable._plan.path,
             listing.path,
             ctx.attr.module,
+            ctx.attr.build,
             output.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            [listing, ctx.file._proxy, ctx.file._jq, ctx.executable._plan, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -48,11 +56,19 @@ def _hooked_test_binaries_impl(ctx):
         resource_set = _hooked_test_binaries_resources,
         progress_message = "Building the hooked nats-server's test binaries of %{label}",
     )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+    return [
+        DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output])),
+        OutputGroupInfo(listing = depset([listing])),
+    ]
 
 hooked_test_binaries = rule(
     implementation = _hooked_test_binaries_impl,
     attrs = {
+        "build": attr.string(
+            default = "linked",
+            values = ["linked", "without-fix"],
+            doc = "Which build of the two-build window to make, as forced-order.sh -build takes it: linked, build (1), the one build outside the window; or without-fix, build (2), which outside the window is a directory that holds only the plan.",
+        ),
         "module": attr.string(
             mandatory = True,
             doc = "The directory of the Go module the packages are in, from the root.",
@@ -64,7 +80,7 @@ hooked_test_binaries = rule(
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "Every file the build reads, each a source file, copied under its path from the root: forced-order.sh, the hooks of internal/testnats/testdata/hooked, the packages' Go sources and //:go_work.",
+            doc = "Every file the build reads, each a source file, copied under its path from the root: forced-order.sh, the hooks and cut records of internal/testnats/testdata/hooked, the packages' Go sources and //:go_work.",
         ),
         "_build": attr.label(
             default = "//packages/envoy/scripts:hooked-binaries.sh",
@@ -73,8 +89,13 @@ hooked_test_binaries = rule(
             allow_single_file = True,
         ),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+        "_plan": attr.label(
+            default = "//packages/envoy/internal/lastseqfault/window/cmd/plan",
+            executable = True,
+            cfg = "exec",
+        ),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version and test2json that forced-order.sh -binaries reads.",
+    doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version, the plan, build values and source digest of the two-build window and test2json that forced-order.sh -binaries reads. Its output group listing is the file that lists the files the build read, one path from the root a line, which a target of build (2) holds to its runfiles (secondbuild inputs).",
 )

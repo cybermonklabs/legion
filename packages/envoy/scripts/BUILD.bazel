@@ -1,11 +1,11 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -398,15 +398,63 @@ go_srcs(
     deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
+# keep
+tool_harness_test(
+    name = "forced_order_script_test",
+    size = "small",
+    src = "forced-order.test.sh",
+    args = ["$(rootpath :forced_order_script_plan)"],
+    data = glob(["testdata/forced-order/**"]) + [
+        "forced-order.sh",
+        ":forced_order_script_plan",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["cpu:2"],
+    tools = [
+        "go_stdlib_trimpath",
+        "jq",
+        "patch",
+    ],
+)
+
+# keep
+go_binary(
+    name = "forced_order_script_plan",
+    testonly = True,
+    srcs = ["testdata/forced-order/plan/main.go"],
+    deps = [
+        "//packages/envoy/internal/lastseqfault/window",
+        "@org_golang_x_mod//module",
+    ],
+)
+
+_LASTSEQFAULT_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+_LASTSEQFAULT_LISTENER_SRCS = [
+    "forced-order.sh",
+    ":lastseqfault_listener_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 hooked_test_binaries(
     name = "lastseqfault_binaries",
     testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
+    srcs = _LASTSEQFAULT_SRCS,
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_without_fix_binaries",
+    testonly = True,
+    srcs = _LASTSEQFAULT_SRCS,
+    build = "without-fix",
     module = "packages/envoy",
     packages = ["./internal/lastseqfault/"],
 )
@@ -414,12 +462,16 @@ hooked_test_binaries(
 hooked_test_binaries(
     name = "lastseqfault_listener_binaries",
     testonly = True,
-    srcs = [
-        "forced-order.sh",
-        ":lastseqfault_listener_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_without_fix_binaries",
+    testonly = True,
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
+    build = "without-fix",
     module = "packages/envoy",
     packages = ["./cmd/listener/"],
 )
@@ -450,6 +502,7 @@ _LASTSEQFAULT_BEFORE_LANDING = [
 
 lastseqfault_tests(
     name = "lastseqfault",
+    srcs = _LASTSEQFAULT_SRCS,
     binaries = ":lastseqfault_binaries",
     cases = {
         "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
@@ -463,10 +516,12 @@ lastseqfault_tests(
         "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
     ],
     package = "./internal/lastseqfault/",
+    without_fix_binaries = ":lastseqfault_without_fix_binaries",
 )
 
 lastseqfault_tests(
     name = "lastseqfault_listener",
+    srcs = _LASTSEQFAULT_LISTENER_SRCS,
     binaries = ":lastseqfault_listener_binaries",
     cases = {
         "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
@@ -481,6 +536,7 @@ lastseqfault_tests(
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
     package = "./cmd/listener/",
+    without_fix_binaries = ":lastseqfault_listener_without_fix_binaries",
 )
 
 # keep
@@ -711,4 +767,12 @@ harness_test(
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+)
+
+exports_files(
+    [
+        "forced-order.test.sh",
+        "lastseqfault.bzl",
+    ],
+    visibility = ["//packages/envoy/internal/lastseqfault:__subpackages__"],
 )

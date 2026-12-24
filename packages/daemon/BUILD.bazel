@@ -251,6 +251,7 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
         "//scripts:__pkg__",
     ],
 )

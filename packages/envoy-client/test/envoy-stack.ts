@@ -83,19 +83,38 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
+// The commands that link nats-server's server package take the stamp rule's flags, whose
+// -buildvcs=false would drop the VCS settings a caller's build environment asks of the others.
+const NATS_SERVER_COMMANDS = new Set([STACK_COMMANDS.natsd, STACK_COMMANDS.fixturebuckets]);
+
+function natsServerStamp(module: string): string[] {
+  const helper = path.join(module, "scripts", "nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) {
+    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().trim().split("\n");
+}
+
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
   const module = build.module ?? ENVOY_MODULE;
-  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  const servers = build.packages.filter((pkg) => NATS_SERVER_COMMANDS.has(pkg));
+  const builds: { flags: string[]; packages: string[] }[] = [
+    { flags: [], packages: build.packages.filter((pkg) => !NATS_SERVER_COMMANDS.has(pkg)) },
+    { flags: servers.length > 0 ? natsServerStamp(module) : [], packages: servers },
+  ].filter(({ packages }) => packages.length > 0);
   let failure: unknown;
   try {
-    await goOutput(args, {
-      cwd: module,
-      ...(build.env === undefined ? {} : { env: build.env }),
-      ...(build.signal === undefined ? {} : { signal: build.signal }),
-    });
+    for (const { flags, packages } of builds) {
+      await goOutput(["build", "-tags", "testhooks", ...flags, "-o", `${build.bin}${path.sep}`, ...packages], {
+        cwd: module,
+        ...(build.env === undefined ? {} : { env: build.env }),
+        ...(build.signal === undefined ? {} : { signal: build.signal }),
+      });
+    }
   } catch (error) {
     failure = error;
   }

@@ -9,7 +9,7 @@ build_nats_server() {
     return 1
   fi
   case $out in /*) ;; *) out=$PWD/$out ;; esac
-  GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build -o "$out" github.com/nats-io/nats-server/v2
+  GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build $("$envoy/scripts/nats-server-stamp.sh") -o "$out" github.com/nats-io/nats-server/v2
 }
 
 require_nats_server() {

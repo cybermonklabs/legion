@@ -53,6 +53,11 @@ tool_harness_test(
     tools = ["go"],
 )
 
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = ["//packages/envoy/internal/testnats:__pkg__"],
+)
+
 alias(
     name = "nogo",
     actual = select({

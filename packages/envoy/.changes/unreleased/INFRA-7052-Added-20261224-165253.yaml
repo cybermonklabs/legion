@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  One value, `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, stamps nats-server's
+  `gitCommit` in every Go build that links the module's nats-server, inside Bazel and outside it
+  through `scripts/nats-server-stamp.sh`. `TestTheStampValueIsTheReplacedCommit` holds it to the
+  start of the commit `go.mod` replaces nats-server with, and `testnats_bazel_test` holds the
+  server every `//bazel/nats` service runs to that commit and release. Each cut the `replace`
+  names has a record under `internal/testnats/testdata/hooked/cuts`, and `asks` records a line's
+  shipped fix with its `FirstFixed` and an answered patch's `Services`.
+  `internal/lastseqfault/window` reads, from a head's files alone, whether the fault cases run on
+  two hooked builds, build (1), the release `go.mod` names, and build (2), the same server without
+  the fix, and its head judge fails a head whose files disagree. `forced-order.sh` picks one hook
+  set by base release and `lastSeqLocked`, makes either build with `-build`, and records each
+  build's values and source digest. The judge holds build (1) to no harm and build (2) to the
+  declarations, each fault to landing on the second writer's call, the first build to the head's
+  release, and each planted control to the kind it states. The merge group runs every fault trial
+  on build (2) too, in targets that check their inputs and their report, and each build's census
+  holds every trial once and each case's controls to its named harm.
+time: 2026-12-24T16:52:53Z
+custom:
+  Issue: INFRA-7052
