@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,6 +27,9 @@ var visibilityAnswerPaths = []visibilityAnswerPath{
 	}},
 	{"access", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 		return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessOwner)
+	}},
+	{"access_restricted", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+		return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessRestricted)
 	}},
 	{"write", func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 		return newDispatchRequest(t, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+accessFull, nil, accessOwner)
@@ -125,6 +129,12 @@ func newPathFixture(t *testing.T, keys ...string) visibilityFieldsFixture {
 		f.project(t, key)
 	}
 	f.makePrivate(t, "PRIV")
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('PRIV', 'person', $1, jsonb_build_object('kind', 'user', 'id', $2::text))
+	`, accessRestricted, accessOwner); err != nil {
+		t.Fatalf("list the restricted member on PRIV with no write that answers PRIV: %v", err)
+	}
 	return f
 }
 

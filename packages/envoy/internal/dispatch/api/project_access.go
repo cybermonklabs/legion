@@ -59,13 +59,15 @@ func limitedAccessRecord(record model.ProjectAccess, person string) model.Projec
 		people = []string{}
 	}
 	return model.ProjectAccess{
-		Project:       record.Project,
-		Owner:         record.Owner,
-		Visibility:    record.Visibility,
-		People:        people,
-		Groups:        []string{},
-		NotSignedIn:   []string{},
-		SlackChannels: []string{},
+		Project:            record.Project,
+		Owner:              record.Owner,
+		Visibility:         record.Visibility,
+		People:             people,
+		Groups:             []string{},
+		NotSignedIn:        []string{},
+		SlackChannels:      []string{},
+		Closing:            record.Closing,
+		VisibilityRevision: record.VisibilityRevision,
 	}
 }
 
