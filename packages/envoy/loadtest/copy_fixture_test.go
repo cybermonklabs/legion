@@ -31,9 +31,7 @@ func openCopyFixture(t testing.TB) *store.Store {
 		Name:   "dispatch-seed",
 		Target: "../cmd/dispatch-seed",
 	})
-	return storetest.OpenFrom(t, copyFixtureTemplateKey, func(databaseURL string) error {
-		return populateCopyFixtureTemplate(seedBin, databaseURL)
-	})
+	return storetest.OpenBuilt(t, *copyFixtureBuilt(seedBin))
 }
 
 func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]int64, error) {
@@ -56,10 +54,10 @@ func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]i
 }
 
 // TestCopyFixtureHoldsEveryKind builds the shared Part B fixture (`cmd/dispatch-seed --scale
-// copyFixtureScale`, which populate holds to the issues the seed planned, plus check_results
-// through POST /api/v1/issues/{key}/results and stored sessions), verifies every kind of R1 is
-// non-empty, and confirms verifyCopyFixtureKinds refuses a fixture missing a kind of R1 (negative
-// control).
+// copyFixtureScale --no-migrate` over Open's migrated template, which populate holds to the issues
+// the seed planned, plus check_results through POST /api/v1/issues/{key}/results and stored
+// sessions), verifies every kind of R1 is non-empty, and confirms verifyCopyFixtureKinds refuses a
+// fixture missing a kind of R1 (negative control).
 func TestCopyFixtureHoldsEveryKind(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
