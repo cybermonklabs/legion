@@ -82,6 +82,7 @@ type modelRequest struct {
 	Prompt   string          `json:"prompt"`
 	Step     int             `json:"step"`
 	Rule     string          `json:"rule"`
+	Fail     string          `json:"fail"`
 	Calls    []string        `json:"calls"`
 	Request  json.RawMessage `json:"request"`
 }
