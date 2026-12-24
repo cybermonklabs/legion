@@ -126,8 +126,8 @@ var sweepShapes = []struct {
 	plan
 	writes int
 }{
-	{plan: plan{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1}, writes: 6},
-	{plan: plan{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2}, writes: 7},
+	{plan: plan{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1}, writes: 5},
+	{plan: plan{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2}, writes: 6},
 	{plan: plan{name: "lost-record", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, loseAt: 1, faultAcquire: 2,
 		reach: []string{"tool_result:may_have_run"}}, writes: 3},
 }
