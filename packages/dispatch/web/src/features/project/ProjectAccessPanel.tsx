@@ -156,7 +156,6 @@ export function ProjectAccessPanel({
   const person = me.data?.person;
   const listedPeople = record.people ?? [];
   const listedOwner = restricted ? record.owner.trim().toLowerCase() : record.owner;
-  // Do not render an older server's unfiltered answer before the viewer's member kind is known.
   const people = !me.isSuccess
     ? []
     : restricted

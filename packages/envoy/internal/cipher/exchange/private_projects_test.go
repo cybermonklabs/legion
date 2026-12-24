@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// TestAPrivateProjectOnlyInItsPodsParsesTheSetting pins the reading of BROKER_PRIVATE_PROJECTS:
-// whitespace-separated project keys, answered sorted; a key that is no project key, and a key named
-// twice, refused naming the key, so a list that is not one is never read as some part of it; an
-// empty or blank setting read as no private project; and Keys answering a copy, so a caller that
-// changes it leaves the set as it was parsed.
 func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
 	t.Run("a list of keys", func(t *testing.T) {
 		private, err := exchange.ParsePrivateProjects(" PRIV\n\tACME  CORE2 ")

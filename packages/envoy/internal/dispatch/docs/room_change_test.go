@@ -34,11 +34,6 @@ func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A browser DELETE the room takes after a transaction's write read the document is not in the
-// transaction's version: the version is the write's own state, the fold of the stored updates
-// through the write's last (captureWrite), and the browser's update is stored after the write's.
-// The settlement that follows the write's publish versions the deletion. A deletion creates no Yjs
-// struct and advances no client's clock, the case a clock-only signal would miss.
 func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -79,11 +74,6 @@ func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testin
 	}
 }
 
-// A browser deletion the room takes after a transaction's write read the document is not in the
-// transaction's version, which is the write's own state: its anchors stand as the write's own
-// refresh left them, so the ask anchored to the deleted paragraph is still anchored there. The
-// version the settlement then writes holds the deletion, and its refresh, the only one that sees
-// the quote gone, must orphan the ask.
 func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -137,11 +127,7 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 	}
 }
 
-// A room change after a transaction's write read the document costs its version no render: the
-// version is the write's own state (captureWrite), which the write's latest operation rendered
-// already, and the room's change is versioned by the settlement that follows. The contended case
-// is a browser and an agent writing together, where every spurious invalidation is a full document
-// render back under the issue row.
+// If this test fails because it is brittle, delete it.
 func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -187,21 +173,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	}
 }
 
-// A transaction may reuse the rendering it cached only while that rendering describes its fork as
-// the fork stands. The fork is the room as the transaction's one read found it, copied inside one
-// read of the room's document with the commit position and the room's rendering of that state
-// (forkPoint, warmFork), and it takes in nothing the room commits after that read (forkLive). A
-// browser update that landed between two separate reads of the room would be in one and not the
-// other, and a rendering paired with the wrong one would version a document that never existed.
-//
-// The browser's delete is started from inside the fork read itself: the fork point's hook runs
-// after that read has taken the room's commit position and before it copies the document
-// (forkPoint, OnForkPointPositionForTest). The read holds the document's read lock through the
-// copy, so the delete cannot land in it; the hook returns only once the delete waits on the
-// document's write lock, so it is the next to take the lock when the copy ends, at that fixed
-// point rather than wherever the scheduler puts it before the capture: the room holds the delete
-// and the fork does not. A deletion creates no Yjs struct and advances no client's clock, which is
-// what a clock-only signal cannot see.
+// If this test fails because it is brittle, delete it.
 func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

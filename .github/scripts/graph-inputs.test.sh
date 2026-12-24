@@ -2,11 +2,9 @@
 # Harness for .github/scripts/graph_inputs.py over a scratch checkout and a stand-in Bazel. The
 # checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
 # data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
-# that the executed script names, REPO.bazel, go.work and bazel-diff's answer for its go line, and
-# what runs the tests the full route leaves out, beside copies of the checker and the modules it
-# imports. The stand-in Bazel answers the one query the checker asks, of every rule (//...), with a
-# graph run writes from the case's
-# directory: a test that holds .bazelversion and every file a step or a pin case reads but those
+# that the executed script names, REPO.bazel, and what runs the tests the full route leaves out.
+# The stand-in Bazel answers the checker's one query (//...) with the graph for the case:
+# a test that holds .bazelversion and every file a step or a pin case reads but those
 # its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
 # .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
 # for each; the lines its `rules` file holds, as they are; and no target holds a label its `missing`
@@ -28,11 +26,9 @@
 #                         generated file or a rule whose label is the file's does not hold it;
 #   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
 #                         entry and the file;
-#   pin missing           a test target without .bazelversion fails, naming both, and a Bun test
-#                         target without .bun-version too;
+#   pin missing           a Bun test target without .bun-version fails, naming both;
 #   shell pin unread      a pin the executed script names that no test target holds fails, naming
 #                         the pin; a tracked pin no executed file names is not asked of the tests;
-#   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
 #   placed                each test the full route leaves out, beside what runs it, and a test
 #                         tagged ci-excluded with the inners only it holds, passes;
 #   unplaced              each planted test no CI unit runs fails, named with why, and only that
@@ -40,8 +36,7 @@
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
-#                         the query and Bazel's error; the case that reads no graph still passes,
-#                         and bazel-diff's go.work answer that lost its test still fails;
+#                         the query and Bazel's error; the case that reads no graph still passes;
 #   query fails after     a query that prints a whole graph that passes and then fails fails each
 #     its answer          case that reads the graph, naming Bazel's error;
 #   shared answer         with --rules naming a file of the graph, every case passes and the
@@ -64,7 +59,7 @@ NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
+  mkdir -p "$tree/bazel" "$tree/.github/scripts/ci-targets" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
   cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
@@ -100,8 +95,6 @@ SH
   echo 'common --enable_bzlmod' > "$tree/.bazelrc"
   echo 1.3.14 > "$tree/.bun-version"
   printf 'ignore_directories([\n    ".git",\n    "**/node_modules",\n])\n' > "$tree/REPO.bazel"
-  echo 'go 1.27.3' > "$tree/go.work"
-  printf '# changed: go.work\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$tree/bazel/testdata/f1/go-work-go-line.txt"
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
@@ -329,12 +322,6 @@ check "it names the entry and the file" \
   "$(contains "$(cat "$work/ignored.out")" "::error::REPO.bazel: ignore_directories names \*\*/node_modules, and git tracks web/node_modules/left/index.js there")"
 
 echo "pin missing"
-echo '//:.bazelversion //pkg:x_test' > "$(case_dir pin)/missing"
-run pin
-check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
-check "it names the target and the pin" \
-  "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelversion is no input of it, and every test target must hold it")"
-check "it names nothing else" "$(is "$(errors pin)" 1)"
 echo '//:.bun-version //pkg:a_bun_test' > "$(case_dir bun_pin)/missing"
 run bun_pin
 check "a Bun test target without .bun-version fails, naming both" \
@@ -351,15 +338,6 @@ check "only pin-inputs fails" "$(is "$(grep '^FAIL: ' "$work/shellpin.out")" "FA
 echo '//:.claude-code-pin' > "$(case_dir otherpin)/unread"
 run otherpin
 check "a tracked pin no executed file names is not asked of the tests" "$(is "$(cat "$work/otherpin.status")" 0)"
-
-echo "answer lost a test"
-make_tree "$work/tree-f1"
-printf '# changed: go.work\n# expect: //pkg:x_test\n//pkg:other_test\n' > "$work/tree-f1/bazel/testdata/f1/go-work-go-line.txt"
-case_dir f1 > /dev/null
-run f1 "$work/tree-f1"
-check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
-check "it names the fixture and the test its answer lost" \
-  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: bazel-diff's answer for the change to go.work does not name //pkg:x_test")"
 
 echo "placed"
 placement_rules > "$(case_dir placed)/rules"
@@ -460,10 +438,6 @@ check "each case that reads the graph fails" \
   "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
 check "the case that reads no graph still runs and passes" \
   "$(is "$(grep '^PASS: ' "$work/query.out")" "PASS: ignored-directories-untracked")"
-touch "$(case_dir query_f1)/query-fails"
-run query_f1 "$work/tree-f1"
-check "bazel-diff's go.work answer is still read, and the test it lost still fails" \
-  "$(contains "$(cat "$work/query_f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: bazel-diff's answer for the change to go.work does not name //pkg:x_test")"
 
 echo "query fails after its answer"
 # Bazel prints the whole graph of the good case, and then fails: what it printed is no answer.

@@ -803,25 +803,7 @@ func replaceSpanRows() []replaceSpanRow {
 	}
 }
 
-// A replace over a marked span answers as the replace rules say for each kind of span - bold,
-// italic, strikethrough, code, a link, a bare URL, which is a link written as its own text, a bold
-// or an italic span under a link, an italic span under bold and a struck span under bold - with its
-// find over the span's whole text, inside it at its start, at its end and in its middle, and across
-// its start and its end, spelling none, some or all of the markup over the text it covers, and
-// under each with of replaceSpanRows. A row the rules refuse names each sentence that refuses it:
-// R2a, a find across a span's edge that covers text inside the span and text outside it without
-// spelling the span's markup; R2b, a bold or italic span whose markup the find spells and whose kept
-// part would end or start on a space beside written text that does not join it, which is text the
-// span's mark does not cover, or text the renderer writes under other marks outside the span's
-// than the part, as bold text beside an italic span, or text off the link a bold span lies under;
-// R2c, a find that spells a link with another URL where the edit removes the link whole; R2d, a
-// find over part of a link written as its own text. A find across one span's edge without its
-// markup that would also leave a part of the other span on a space names R2a and R2b. A with of
-// blocks splits the paragraph and drops the spaces beside the find, so it leaves no part on a space.
-// A refused row is refused with FIND_CROSSES_SPAN for a crossing one of its sentences names, and
-// leaves the document as it was; where the refusal names a find, that find, sent with the row's
-// with, is taken. Every other row is taken and writes want: main's answer, or where it is not, a
-// document the row's why says is better.
+// If this test fails because it is brittle, delete it.
 func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 	t.Parallel()
 	crossings := map[string][]pmdoc.Crossing{

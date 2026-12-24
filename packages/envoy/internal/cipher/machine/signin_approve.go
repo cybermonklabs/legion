@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// ErrSignInEnded refuses a box-approve decision after the sign-in was revoked.
 var ErrSignInEnded = errors.New("the person revoked this box sign-in")
 
-// lookupSignInApprove reads a box-approve request even after it can no longer be decided.
-// A revocation before the deadline ends an undecided request and stays visible after the deadline.
 func (s *Service) lookupSignInApprove(ctx context.Context, code string) (RecordView, error) {
 	req, err := s.Store.LookupSignInApprove(ctx, code)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -42,9 +39,6 @@ func (s *Service) lookupSignInApprove(ctx context.Context, code string) (RecordV
 	}, nil
 }
 
-// DecideSignInApprove checks the normalized code, person and live pending request under the
-// store's locks. It checks scopes before the store writes either the decision or the grant.
-// The sign-in's approve bit and its approved request commit together.
 func (s *Service) DecideSignInApprove(ctx context.Context, id string, approve bool, login, code string, scopes *[]string) (string, error) {
 	var state string
 	err := pgx.BeginFunc(ctx, s.Store.Pool, func(tx pgx.Tx) error {

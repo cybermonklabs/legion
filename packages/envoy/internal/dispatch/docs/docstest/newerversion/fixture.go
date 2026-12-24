@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// StoreNewerVersion stages a later build's version and live tree without using this build's
-// document write routes. The fixture's callers use fresh documents with uncompacted histories.
-// The version records the schema version that reads its tree (pmdoc.DocumentSince), as that
-// build's own version write records it.
 func StoreNewerVersion(t *testing.T, database interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }, id, markdown string) int {

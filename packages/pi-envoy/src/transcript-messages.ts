@@ -2,11 +2,6 @@ import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
-import {
-  ANSWERS_SENT_ENTRY,
-  answersSentRecord,
-  isAnswersSentRecord,
-} from "./session-answers-context";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -656,12 +651,6 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           origin = "Envoy Dispatch instructions";
           readContent = () => text(fields(entry.data)?.content);
           break;
-        case ANSWERS_SENT_ENTRY: {
-          if (!isAnswersSentRecord(entry)) return undefined;
-          origin = "Envoy Dispatch answers context";
-          readContent = () => answersSentRecord(entry)?.blocks.join("\n\n") ?? "";
-          break;
-        }
         case RUNTIME_CONTEXT_ENTRY: {
           const data = runtimeContextRecordOnce(entry);
           if (data === undefined) return undefined;

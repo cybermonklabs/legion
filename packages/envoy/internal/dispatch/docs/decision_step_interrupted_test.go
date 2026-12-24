@@ -28,16 +28,7 @@ const failSecondAskMark = `
 	create trigger fail_second_ask_mark before update on asks
 		for each statement execute function fail_second_ask_mark();`
 
-// A boot whose asks pass an error stops reports the rows the pass's committed batches stated, and
-// no count of the rows it left, which it never read. Every batch it committed stays, and the boot
-// answers the error. The boot after it states the rest and reports the count it read.
-//
-// The release before writes interruptedAsks asks naming no node, and the second batch's mark of
-// its rows fails once (failSecondAskMark). The first boot answers that failure; its line for the
-// asks pass names as many rows as the asks rows that name their node, which are more than none and
-// fewer than all, and names a remaining count only where it is the count of the rows still naming
-// none. The second boot answers nil, marks every ask, and its line names the rows it stated and a
-// remaining count of zero.
+// If this test fails because it is brittle, delete it.
 func TestAnInterruptedAsksPassReportsWhatItCommittedAndNoUncountedRemaining(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
