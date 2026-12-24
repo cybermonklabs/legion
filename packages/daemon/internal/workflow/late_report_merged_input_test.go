@@ -73,7 +73,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		for _, c := range settled.Tasks {
 			if c.ID == "c" {
 				checked = true
-				if c.At != 1 || c.Wait != coreworkflow.WaitJoin || c.Pass != int64(beforeC.Counts.Pass)+1 ||
+				if c.At != 1 || c.Wait != "" || c.Pass != int64(beforeC.Counts.Pass)+1 ||
 					c.JoinAttempt != int64(beforeC.JoinAttempt)+1 {
 					t.Fatalf("the reloaded late report left C at %+v; want one rejoin after %+v, effects %+v", c, beforeC, effects)
 				}
@@ -83,7 +83,7 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			t.Fatal("C disappeared after the late report")
 		}
 		for _, effect := range effects {
-			if effect.Kind == coreworkflow.EffectJoin || effect.Kind == coreworkflow.EffectOweTask {
+			if effect.Kind == coreworkflow.EffectStartCarriedTask || effect.Kind == coreworkflow.EffectOweTask {
 				t.Fatalf("settling the reloaded late report duplicated work: %+v", effect)
 			}
 		}
