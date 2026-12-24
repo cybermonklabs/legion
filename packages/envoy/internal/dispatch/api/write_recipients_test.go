@@ -69,8 +69,6 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			}
 			subject := r.URL.Query().Get("subject")
 			f.subjects = append(f.subjects, subject)
-			// The listener's rule (store.MatchingTopics): each row narrowed to its topics a form of
-			// which matches the subject, and a row with none left out.
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
 				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {

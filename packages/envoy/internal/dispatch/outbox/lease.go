@@ -36,9 +36,8 @@ const (
 	// handover behind a keep failed (handOverKept), before a holder that gave the hold up for NATS
 	// lost tries it again (answering), and in the expiry pass (watchExpiryPass;
 	// passKeptExpiriesWhileNATSAnswers holds how soon a silence there gives the hold up). It is
-	// also the bound of each read the outbox makes through Deps.KeptLanes and
-	// Deps.KeptExpiryNotices (boundedKeptLanes, boundedKeptExpiryNotices), so a read a silence
-	// holds gives up probeTimeout after it began.
+	// also the bound of each read the outbox makes through Deps.KeptLanes (boundedKeptLanes), so a
+	// read a silence holds gives up probeTimeout after it began.
 	probeTimeout = 2 * time.Second
 	// holdRetry is how long a standby waits to try the hold again after the database failed to
 	// answer the take or the read of the current hold's lapse, or after a probe of its own NATS

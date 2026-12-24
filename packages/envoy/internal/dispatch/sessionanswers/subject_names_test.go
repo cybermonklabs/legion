@@ -73,7 +73,6 @@ func TestTheNameReadersAndTheirSQLAgree(t *testing.T) {
 	}
 }
 
-// quoted is a nullable text as a failure prints it: quoted, or null.
 func quoted(value *string) string {
 	if value == nil {
 		return "null"
@@ -230,8 +229,6 @@ func TestAnOverLongSessionIDReadsItsOldFormAlone(t *testing.T) {
 	}
 }
 
-// equalAnswers reports whether two items of the answers read are the same item, as the route
-// writes each.
 func equalAnswers(a, b model.SessionAnswer) bool {
 	encodedA, errA := json.Marshal(a)
 	encodedB, errB := json.Marshal(b)

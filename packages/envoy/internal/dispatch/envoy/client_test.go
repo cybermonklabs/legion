@@ -574,8 +574,6 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	}
 }
 
-// unaskedSessionLine is the Error line SessionsByID writes when the listener answers a session the
-// read did not ask for.
 const unaskedSessionLine = "dispatch: the Envoy listener answered a session the sessions read did not ask for, so the answer is refused"
 
 // A listener that honours the interest read's subject= but not the session read's ids=, as the

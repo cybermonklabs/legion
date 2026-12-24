@@ -78,10 +78,6 @@ func TestStatementTimings(t *testing.T) {
 	}
 }
 
-// readsFewerGenericBuffers fails t, as PairBuffers fails a pair, unless the read's generic plan
-// reads fewer shared buffers at its top node than main's text's generic plan: the plan a prepared
-// statement settles on after its fifth run, which the forms must not make read more of events than
-// main's text did.
 func readsFewerGenericBuffers(t *testing.T, name string, mains, read benchtime.Buffers) {
 	t.Helper()
 	if read.Generic.Shared() >= mains.Generic.Shared() {
@@ -90,8 +86,6 @@ func readsFewerGenericBuffers(t *testing.T, name string, mains, read benchtime.B
 	}
 }
 
-// readsNoEventsBySequentialScan fails t where plan reads events by a sequential scan, which reads
-// every event of every session.
 func readsNoEventsBySequentialScan(t *testing.T, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {

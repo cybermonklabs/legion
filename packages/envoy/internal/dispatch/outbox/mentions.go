@@ -141,10 +141,7 @@ type mentionDeliveries struct {
 	// lowest session, should its attempts name several), which a fallback copy keyed by that
 	// target carries (publishFallbackCopies).
 	targetFallbackKeys map[string]string
-	// held holds each destination of the comment a fallback row owns (comment_fallback_copies), by
-	// its old form (subjectnames.OldForm): the fallback pass publishes or settles it, and the
-	// event's own publish skips it in either form (destinations.addDestination).
-	held map[string]struct{}
+	held               map[string]struct{}
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch

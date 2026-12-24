@@ -1,12 +1,5 @@
 package sessionanswers
 
-// baseQuery is the whole text that query sent at commit 19382d1464ba06b9f9a9f6f5474ad90bf513e447,
-// when the read tested the session's one old-form topic (published_destinations @> array[$3])
-// rather than every form of it, and gated each item by what the caller $4 may read, with the
-// package's constants written out as they were at that commit. TestStatementTimings holds the
-// read's time to it on the seeded database, so the forms cost the read no more than the bound
-// benchtime.PairWithin allows. It is held letter for letter: a text built from the package's own
-// constants would move with them.
 const baseQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution

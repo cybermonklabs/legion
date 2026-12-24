@@ -453,8 +453,6 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 	})
 }
 
-// keptOnce routes an event to role and keeps its copy through outbox's scan, and answers the event
-// and that copy as the stream holds it.
 func keptOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) (model.Event, bus.StoredMessage) {
 	t.Helper()
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -467,8 +465,6 @@ func keptOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) (model.Ev
 	return event, lane[0]
 }
 
-// storeNotice stores notice on its role's expiry subject under the message id msgID, or under no
-// id when msgID is empty, and answers the notice's stream sequence.
 func storeNotice(t *testing.T, client *bus.Client, notice bus.KeptCopyExpiry, msgID string) uint64 {
 	t.Helper()
 	data, err := json.Marshal(notice)
@@ -486,7 +482,6 @@ func storeNotice(t *testing.T, client *bus.Client, notice bus.KeptCopyExpiry, ms
 	return ack.Sequence
 }
 
-// dedupeKeyOf is the dedupe key the body of the notice read names.
 func dedupeKeyOf(t *testing.T, read envoybus.KeptExpiryEvent) string {
 	t.Helper()
 	var notice bus.KeptCopyExpiry
@@ -496,8 +491,6 @@ func dedupeKeyOf(t *testing.T, read envoybus.KeptExpiryEvent) string {
 	return notice.DedupeKey
 }
 
-// expiryMarks is every receipt mark the outbox recorded (outbox_role_expiry_deliveries), in byte
-// order, the order slices.Sort gives the ids a test compares them with.
 func expiryMarks(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select delivery_id from outbox_role_expiry_deliveries order by delivery_id collate "C"`)
@@ -519,8 +512,6 @@ func expiryMarks(t *testing.T, database *store.Store) []string {
 	return marks
 }
 
-// storedNoticeIDs is the message id of every notice the stream holds on role's expiry subject, in
-// the order of the ids.
 func storedNoticeIDs(t *testing.T, client *bus.Client, role string) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
