@@ -687,8 +687,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
-	// Every pass the boot started runs first, so no settlement writes a version once the version
-	// pass has nothing left and the forms are read.
 	awaitNothingOwed(t, builds.database)
 	waitForVersionPass(t, builds.database)
 	assertVersionForms(t, builds.database)
@@ -1223,29 +1221,16 @@ func schemaVersionText(recorded *int) string {
 	return strconv.Itoa(*recorded)
 }
 
-// ───── the version pass ─────────────────────────────────────────────────────
-
-// versionPassEvery200ms is the environment of a process of this tree whose version pass calls each
-// 200 ms (DISPATCH_TEST_VERSION_PASS_INTERVAL), so a test waits for it in seconds; a release before
-// the pass ignores the setting.
 func versionPassEvery200ms() map[string]string {
 	return map[string]string{"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms"}
 }
 
-// versionPassOff is the environment of a process that runs no version pass (DISPATCH_VERSION_PASS);
-// a release before the pass ignores the setting.
 func versionPassOff() map[string]string {
 	return map[string]string{"DISPATCH_VERSION_PASS": "off"}
 }
 
 const versionPassBound = 120 * time.Second
 
-// waitForVersionPass waits, asking each 200 ms within versionPassBound, until the version pass has
-// nothing left on database: no document owed (artifact_version_pass_owed) and the sweep of the
-// stored documents finished (artifact_version_pass_sweep.finished_at). A schema without those
-// tables, one before the pass, runs no pass, so the wait returns at once and assertVersionForms
-// is what fails there. A wait that gives up names each registered process whose version forms are
-// not registeredVersionForms, since the pass writes no delta row while such a process is live.
 func waitForVersionPass(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1287,9 +1272,6 @@ func waitForVersionPass(t *testing.T, database *store.Store) {
 	t.Logf("the version pass had nothing left %s after the wait began", time.Since(began).Round(time.Millisecond))
 }
 
-// storedVersionForm is one version of a document as assertVersionForms reads it: its document's id
-// and name, its number, whether it stores document text, whether that text is whole, the
-// delta_base of a delta, and the SHA-256 of its text (artifact_version_text_sha256).
 type storedVersionForm struct {
 	artifact, name  string
 	number          int
@@ -1298,22 +1280,11 @@ type storedVersionForm struct {
 	sha             string
 }
 
-// ruleForm is the form the storage rule gives a document version: whole, or a delta on base, as a
-// member of the run whose top base is, or as a top on the version after it.
 type ruleForm struct {
 	whole, member bool
 	base          int
 }
 
-// ruleFormsOf is the form the storage rule gives each document version of rows, the versions of one
-// document in number order. It is this file's own copy of the rule (versions' plan), so the file
-// compiles on a tree without it. A run is a longest range of consecutive document versions with
-// equal text: each member, every version of it but its top, the highest, names the top. A top is
-// whole where it is the newest version or the version after it is no document version; otherwise it
-// is a delta on the version after it while a read from its block's first run walks at most 15
-// steps, a member's step to its top and a top's step to the version after it one step each, where
-// entering the next run costs two once it has members, or while it is the newest version alone,
-// which may yet grow; else it stays whole and starts the next block.
 func ruleFormsOf(rows []storedVersionForm) map[int]ruleForm {
 	type run struct{ first, top int }
 	var runs []run
@@ -1361,14 +1332,6 @@ func ruleFormsOf(rows []storedVersionForm) map[int]ruleForm {
 	return forms
 }
 
-// assertVersionForms reads every version of every document on database in its own SQL - whether
-// its markdown is held, its form row's text_form and delta_base, and its text's SHA-256
-// (artifact_version_text_sha256) - and fails t, naming each version whose stored form is not the
-// one the storage rule gives it (ruleFormsOf): a whole row where the rule makes a delta, a delta
-// where it keeps the row whole, or a delta on another version than the rule's, a member's on
-// another than its run's top among them. Where no pass ran, as at the merge base, it fails on
-// each version the rule makes a delta; where the rule makes none, the comparison holds nothing,
-// and it fails too.
 func assertVersionForms(t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1435,7 +1398,6 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 	t.Logf("every version of %d documents is stored in the form the storage rule gives it, %d of them as deltas", len(documents), deltas)
 }
 
-// readBackRestoreSetting, set to off, skips the read-back test's restore subtest and its control.
 const readBackRestoreSetting = "DISPATCH_TWOBUILD_READ_BACK_RESTORE"
 
 func readBackRestores(t *testing.T) bool {
@@ -1451,10 +1413,6 @@ func readBackRestores(t *testing.T) bool {
 	}
 }
 
-// checkTheRestore dumps the pair's database, restores it and starts this build alone on the
-// restore, and holds every read of reads there to manifest; its control then empties the restored
-// database's artifact_version_forms and reads each version the pass made a delta again through the
-// same server, which must answer each otherwise.
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, world *previousWorld, reads []versionRead, manifest versionManifest) {
 	t.Helper()
 	deltas := deltasOf(t, builds, world.documents)
@@ -1495,14 +1453,11 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 	stop(t, process)
 }
 
-// readBackDelta is a version of the read-back's documents that the pass stored as a delta.
 type readBackDelta struct {
 	document *servedDocument
 	number   int
 }
 
-// deltasOf is each version of documents stored as a delta: its markdown null, its form row's
-// text_form 2.
 func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []readBackDelta {
 	t.Helper()
 	var deltas []readBackDelta
@@ -1522,11 +1477,6 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 	return deltas
 }
 
-// startOnARestore dumps the pair's database whole with tools (storetest.Dump), restores the dump
-// into an empty database (storetest.Restore) and starts this tree's server alone on it, with the
-// pair's options (twoBuilds.options), its version pass off and a NATS of its own: it then joins
-// none of the pair's durable consumers while the pair still serves. It answers the restored
-// database and the server, once the server serves.
 func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools) (*store.Store, *dispatchProcess) {
 	t.Helper()
 	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, "read-back"))
@@ -1543,10 +1493,6 @@ func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools)
 	return restored, process
 }
 
-// deltaWithOneByteChanged is delta, a stored delta's JSON array of copies and inserts, with one
-// byte changed of its last insert that holds an ASCII letter or digit (oneByteChanged), or, where
-// no insert holds one, its last copy one byte shorter: either way the delta builds another text
-// than the one its form row records.
 func deltaWithOneByteChanged(t *testing.T, delta []byte) []byte {
 	t.Helper()
 	var steps []json.RawMessage
@@ -1582,18 +1528,11 @@ func deltaWithOneByteChanged(t *testing.T, delta []byte) []byte {
 	return nil
 }
 
-// headVersion is a version this build wrote at the head: its number, how it was written, and its
-// text as this build read it once written.
 type headVersion struct {
 	number    int
 	how, text string
 }
 
-// writeHeadVersions writes, through this build beside the previous build, the chain's next
-// versions: an upload, an edit through the document's socket where this build's page may write
-// (settleThroughTheSocket), and an unchanged named save. Before the named save it approves the
-// newest version as readBackReviewer, so the approved version is one the pass then stores as a
-// delta, a member of the save's run. It answers the versions written and the one approved.
 func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([]headVersion, headVersion) {
 	t.Helper()
 	current := builds.current()
@@ -1619,33 +1558,21 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 	return written, approved
 }
 
-// ───── the reading build beside the version pass, and after a rollback ─────────
-
-// passTestDeadline bounds each of the version pass's two-build tests, counted from once its server
-// slots are reserved.
 const passTestDeadline = 240 * time.Second
 
-// passDocumentVersions is how many versions each document of those tests holds.
 const passDocumentVersions = 40
 
-// passBuild is a build those tests write and read through: what a failure calls it, its process,
-// and its CLI.
 type passBuild struct {
 	name    string
 	process *dispatchProcess
 	cli     cliBuild
 }
 
-// passVersion is a version those tests wrote: its number, how and by which build, and its text as
-// its writer read it once written.
 type passVersion struct {
 	number            int
 	how, writer, text string
 }
 
-// passDocument is a document those tests write: its name and title, its id once written, which of
-// its versions are unchanged named saves, the index of the build that wrote its newest version,
-// and each version written.
 type passDocument struct {
 	name, title, id string
 	saves           func(number int) bool
@@ -1653,9 +1580,6 @@ type passDocument struct {
 	versions        []passVersion
 }
 
-// passDocuments are the three documents of those tests: one of uploads alone; one whose versions
-// 1 to 20 hold one text, each of versions 2 to 20 an unchanged named save, with uploads of other
-// texts after them; and one where versions 3 and 4 of every five are unchanged named saves.
 func passDocuments() []*passDocument {
 	return []*passDocument{
 		{name: "uploads.md", title: "Uploads", saves: func(int) bool { return false }},
@@ -1664,14 +1588,10 @@ func passDocuments() []*passDocument {
 	}
 }
 
-// passUploadLine is the line of the upload of version number of the document titled title that no
-// other text holds.
 func passUploadLine(title string, number int) string {
 	return fmt.Sprintf("The text of upload %d of %s.", number, title)
 }
 
-// passText is the upload of version number of the document titled title: its title, its line
-// (passUploadLine) and a list as long as the number sets.
 func passText(title string, number int) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "# %s\n\n%s\n\n", title, passUploadLine(title, number))
@@ -1681,11 +1601,6 @@ func passText(title string, number int) string {
 	return text.String()
 }
 
-// writePassVersions writes versions from to to of each of documents on the issue: version number
-// of the k-th document by builds[(number+k) % len(builds)], but an unchanged named save by the build
-// that wrote the version before it, whose room holds the text it names. It records each version
-// with its text as its writer reads it once written, and fails t where the upload's text lacks its
-// line or a named save's text is not the version's before it.
 func writePassVersions(t *testing.T, issue string, builds []passBuild, documents []*passDocument, from, to int) {
 	t.Helper()
 	owner := "/api/v1/issues/" + issue + "/artifacts"
@@ -1721,16 +1636,8 @@ func writePassVersions(t *testing.T, issue string, builds []passBuild, documents
 	}
 }
 
-// cliReadsAtOnce bounds a reader's CLI reads at once. Each read is a bun process, and one at a time
-// the reads of every version take most of the time a dedicated two-build shard gives a test.
 const cliReadsAtOnce = 4
 
-// readPassVersions reads every version of documents through each of readers - its version JSON
-// (GET /api/v1/artifacts/{id}/versions/{n}), its download=true body and the reader's own CLI
-// (`dispatch doc-read --version <n>`) - and fails t naming each read that is not the text its
-// writer read once written, by text and SHA-256, or that answers as a file, and each version whose
-// artifact_version_text_sha256 is not its text's SHA-256. Each reader's CLI reads run
-// cliReadsAtOnce at a time. It answers how long the CLI reads took.
 func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []passBuild, documents []*passDocument) time.Duration {
 	t.Helper()
 	var problems []string
@@ -1785,9 +1692,6 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 	return cliReads
 }
 
-// requireReadingBuildReadsDeltas fails t, naming the pin, unless the previous build's process
-// registered version forms registeredVersionForms in server_process_version_forms: a build that
-// registers none reads a delta row as a file version, so it is no reading build.
 func requireReadingBuildReadsDeltas(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	forms := testwait.Until(t, "the "+builds.previousName()+" to register its process (its version forms)", func() (string, bool) {
@@ -1808,9 +1712,6 @@ func requireReadingBuildReadsDeltas(t *testing.T, builds *twoBuilds) {
 
 const versionPassFloorBuildVariable = "DISPATCH_VERSION_PASS_FLOOR_BUILD"
 
-// newVersionPassBuilds pairs this build with the reading build of the version pass's tests: the
-// floor release where versionPassFloorBuildVariable names it, since the floor is the oldest build a
-// rollback reaches once the pass has written a delta row, and else the previous build.
 func newVersionPassBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	if _, set := os.LookupEnv(versionPassFloorBuildVariable); !set {
@@ -1819,9 +1720,6 @@ func newVersionPassBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openBuild(t, versionPassFloorBuildVariable, "--commit <VERSION_PASS_FLOOR_COMMIT>"))
 }
 
-// requireRunMembers fails t unless versions 1 to top-1 of document are members of the run whose
-// top is version top: each stored as a delta (markdown null, text_form 2) whose delta_base names
-// top.
 func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, top int) {
 	t.Helper()
 	members := queryRows(t, builds, "read the run's members", `
@@ -1834,14 +1732,8 @@ func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, 
 	}
 }
 
-// readingTextFunctionMigration is the migration that made the reading build's own
-// artifact_version_text, which steps from a version only to the one after it.
 const readingTextFunctionMigration = "migrations/20261222010749_artifact_version_text_functions.up.sql"
 
-// readingBuildTextFunction is the reading build's artifact_version_text, read from the embedded
-// migration that made it, as a create or replace function of the same name, argument types and
-// language: the migration's own create function fails with SQLSTATE 42723 while this build's
-// function of that name and those types exists.
 func readingBuildTextFunction(t *testing.T) string {
 	t.Helper()
 	migration, err := fs.ReadFile(store.Migrations(), readingTextFunctionMigration)
@@ -1861,8 +1753,6 @@ func readingBuildTextFunction(t *testing.T) string {
 	return "create or replace function" + strings.TrimPrefix(text[start:start+length+len(end)], "create function")
 }
 
-// passTestTook logs how long the test took from began, its CLI reads among it, and fails t past
-// passTestDeadline.
 func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 	t.Helper()
 	took := time.Since(began)
@@ -1895,7 +1785,6 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newVersionPassBuilds(t)
-	// The lane template is resolved; reserve the two slots the running pair needs.
 	dispatchSlots.reserve(t, 2)
 	began := time.Now()
 	reading := passBuild{name: builds.previousName(), process: builds.startPrevious(t, versionPassEvery200ms()), cli: builds.previousCLI()}
@@ -1958,7 +1847,6 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 func TestARollbackBuildReadsEveryDeltaRowThisBuildWrote(t *testing.T) {
 	t.Parallel()
 	builds := newVersionPassBuilds(t)
-	// The lane template is resolved; reserve the slot each of the test's processes takes in turn.
 	dispatchSlots.reserve(t, 1)
 	began := time.Now()
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms())}

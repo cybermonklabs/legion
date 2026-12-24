@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// versionsRepackCheckUsage is what `envoy-dispatch versions-repack-check -h` prints.
 const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]
 
 Copies the versions of the source database's documents with the most versions into a PostgreSQL
@@ -59,32 +58,19 @@ and tries again, until --connect-for has passed.
   --stop-after       the calls of the pass after which it is stopped and started again
 `
 
-// sourceURLSetting names the source's URL as a refusal or a connect error names it.
 const sourceURLSetting = "the URL --source-url-file names"
 
-// repackRunPrefix begins the name of each run's directory under TMPDIR, and repackSocketPrefix
-// the name of a run's socket directory under /tmp, where TMPDIR leaves no room for the socket;
-// both end in the same suffix, so a later run finds the one from the other.
 const (
 	repackRunPrefix    = "versions-repack-check-"
 	repackSocketPrefix = "vrc-"
 )
 
-// repackSocketBase is where a run's socket directory goes when TMPDIR is too long for it.
 const repackSocketBase = "/tmp"
 
-// repackPort names the socket the cluster listens on, .s.PGSQL.5432; it binds no TCP port.
 const repackPort = "5432"
 
-// repackDatabase is the name of the scratch database the run makes in its cluster.
 const repackDatabase = "repack_check"
 
-// versionsRepackCheck runs `envoy-dispatch versions-repack-check` (versionsRepackCheckUsage): the
-// repack check (versions.RepackCheck) of the source's documents, run on a cluster of its own
-// (startRepackCluster), so no version's text reaches a server another process uses. It reads the
-// source as connectSource connects to it. It stops the cluster and deletes its directories when it
-// returns, also on SIGINT or SIGTERM. Exit 0 on ok; 1 when a version differs, a row is left in the
-// old form, or the check failed; 2 on a usage error.
 func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("versions-repack-check", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -166,10 +152,6 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 	return 0
 }
 
-// runRepackCheck makes the scratch database in cluster, migrates it, and runs the repack check
-// from the source sourceURL names into it (connectSource, trying for connectFor), with
-// versions.Pass at its deployment's limits and a gate that names no process, since no process but
-// this one reads the copy. Each document the pass fails is logged on errOut by its artifact id.
 func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL string, connectFor time.Duration, options dispatchversions.RepackCheckOptions, errOut io.Writer) (dispatchversions.RepackCheckReport, error) {
 	var none dispatchversions.RepackCheckReport
 	scratchURL, err := cluster.createDatabase(ctx)
@@ -199,15 +181,8 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 	})
 }
 
-// repackConnectWait is how long connectSource waits after the source refuses a connection for
-// its login's connection limit: the read login's rules ask for 30 s or more.
 const repackConnectWait = 30 * time.Second
 
-// connectSource connects to the source sourceURL names, named in pg_stat_activity and with no
-// setting of its own: a statement the source's login would cancel stays cancelled. It sends
-// statements unnamed, so no prepared statement stays on the session. While the source refuses the
-// connection for the login's connection limit (SQLSTATE 53300), it waits wait and tries again,
-// and gives up, saying how often it tried, once another wait would pass bound.
 func connectSource(ctx context.Context, sourceURL string, bound, wait time.Duration, errOut io.Writer) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(sourceURL)
 	if err != nil {
@@ -238,10 +213,6 @@ func connectSource(ctx context.Context, sourceURL string, bound, wait time.Durat
 	}
 }
 
-// writeRepackCheck prints report's selection of the documents under maxTextBytes, its counts, its
-// statements on the source, bytes, read times and digests, which hold no text: the selection once
-// the documents were read, the counts and the rest once a copy was made, the statements once one
-// was sent.
 func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport, maxTextBytes int64) {
 	if report.Candidates > 0 {
 		repackSay(out, "versions-repack-check: candidates=%d copied=%d left_out_for_size=%d max_text_bytes=%d\n",
@@ -265,14 +236,10 @@ func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport, 
 	repackSay(out, "versions-repack-check: digest_before=%s digest_after=%s\n", report.DigestBefore, report.DigestAfter)
 }
 
-// repackSay writes the command's output on w; output it cannot write changes no outcome of the
-// check.
 func repackSay(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 
-// parseByteCount reads value, the value of flagName, as a positive whole number of bytes, with an
-// optional suffix KiB, MiB, GiB or TiB.
 func parseByteCount(flagName, value string) (int64, error) {
 	number, unit := value, int64(1)
 	for _, suffix := range []struct {
@@ -291,9 +258,6 @@ func parseByteCount(flagName, value string) (int64, error) {
 	return n * unit, nil
 }
 
-// readSourceURL reads the source's URL from the file path names. No error names the path, which
-// may be a URL pasted in its place, or the file's contents: a refused URL is named by
-// sourceURLSetting alone (pgdsn.Refusal).
 func readSourceURL(path string) (string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -313,9 +277,6 @@ func readSourceURL(path string) (string, error) {
 	return sourceURL, nil
 }
 
-// repackCluster is a run's own PostgreSQL cluster: its directory under TMPDIR, which holds the data
-// directory, the server's log and, where it fits, the socket's directory; the socket's directory;
-// the directory's lock, which marks the run alive (repackRunGone); and the server, with its exit.
 type repackCluster struct {
 	dir, socket string
 	lock        *os.File
@@ -324,13 +285,6 @@ type repackCluster struct {
 	exit        error
 }
 
-// startRepackCluster makes a run's directory under TMPDIR, mode 0700, and its socket directory
-// beside the data, or under /tmp where TMPDIR leaves the socket's path past repackSocketPathMax,
-// as testtmp.Dir decides; it runs initdb from pgBin there, and starts postgres as this process's
-// child, listening on no TCP address and on one unix socket, with pg_textsearch preloaded, as
-// packages/envoy/scripts/corpus-copy.sh starts its own, and writing its log inside the directory.
-// It answers once a connection to the postgres database succeeds. The cluster it answers, even
-// beside an error, is the caller's to stop.
 func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, error) {
 	dir, err := os.MkdirTemp(os.TempDir(), repackRunPrefix)
 	if err != nil {
@@ -369,8 +323,6 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 		return cluster, fmt.Errorf("make the server's log: %w", err)
 	}
 	defer func() { _ = log.Close() }()
-	// No autovacuum: an ANALYZE it runs beside the check's VACUUM FULL holds a snapshot that keeps
-	// the pass's dead rows, which the byte reading after the pass would count.
 	server := exec.Command(filepath.Join(pgBin, "postgres"), "-D", data, "-p", repackPort,
 		"-c", "listen_addresses=", "-c", "unix_socket_directories="+cluster.socket,
 		"-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off",
@@ -397,7 +349,6 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 		}
 		select {
 		case <-cluster.exited:
-			// The log holds no version's text yet: the server exited before the copy began.
 			logged, _ := os.ReadFile(logPath)
 			return cluster, fmt.Errorf("%s exited before it took a connection: %v\n%s", server.Path, cluster.exit, logged)
 		case <-ctx.Done():
@@ -410,18 +361,15 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 	}
 }
 
-// url is the URL of database on the cluster, as its superuser, through its socket.
 func (c *repackCluster) url(database string) string {
 	return (&url.URL{
-		Scheme: "postgres",
-		User:   url.User("postgres"),
-		Path:   "/" + database,
-		// url.QueryEscape writes a space as a plus, which pgx, as libpq, reads as a plus.
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		Path:     "/" + database,
 		RawQuery: "host=" + strings.ReplaceAll(url.QueryEscape(c.socket), "+", "%20") + "&port=" + repackPort + "&sslmode=disable",
 	}).String()
 }
 
-// createDatabase makes the scratch database in the cluster and answers its URL.
 func (c *repackCluster) createDatabase(ctx context.Context) (string, error) {
 	conn, err := pgx.Connect(ctx, c.url("postgres"))
 	if err != nil {
@@ -434,8 +382,6 @@ func (c *repackCluster) createDatabase(ctx context.Context) (string, error) {
 	return c.url(repackDatabase), nil
 }
 
-// stop sends the server SIGINT, its fast shutdown, waits for it to exit, and deletes the socket's
-// directory and the run's, the lock last of all; whatever it cannot do it reports on errOut.
 func (c *repackCluster) stop(errOut io.Writer) {
 	if c.server != nil {
 		if err := c.server.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
@@ -462,9 +408,6 @@ func (c *repackCluster) stop(errOut io.Writer) {
 	}
 }
 
-// removeDeadRepackRuns deletes each earlier run's directory under TMPDIR, with its socket
-// directory under /tmp, whose run has ended and whose server is gone (repackRunGone), and says so
-// on out; one it cannot delete it reports on errOut.
 func removeDeadRepackRuns(out, errOut io.Writer) {
 	entries, err := os.ReadDir(os.TempDir())
 	if err != nil {
@@ -488,9 +431,6 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 	}
 }
 
-// repackRunGone is whether the run of dir has ended, since no process holds its lock, and its
-// server is gone: the data directory holds no postmaster.pid, or no process has that pid. A run
-// that has not yet started its server holds its lock.
 func repackRunGone(dir string) bool {
 	lock, err := os.Open(dir)
 	if err != nil {

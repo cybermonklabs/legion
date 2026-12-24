@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// repackSourceTimeouts are the source login's settings in the timeouts test: production's read
-// login's own (30 s a statement, 60 s idle in a transaction, 300 s idle), each divided by 30.
 var repackSourceTimeouts = map[string]string{
 	"statement_timeout":                   "1s",
 	"idle_in_transaction_session_timeout": "2s",
@@ -32,7 +30,6 @@ var repackSourceTimeouts = map[string]string{
 	"default_transaction_read_only":       "on",
 }
 
-// repackSourceLine is the line of the source's statements versions-repack-check prints.
 var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_statements=(\d+) longest_source_statement=\S+ scratch_writes=(\S+)$`)
 
 // TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts runs the real binary's
@@ -134,10 +131,6 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 	}
 }
 
-// repackReaderURL makes a login on source's server, limited to 2 connections, that may read every
-// table of source's schema public, with settings as its role's own, as production's read login
-// holds them; it drops the login once the test ends, and answers the URL of source's database as
-// that login.
 func repackReaderURL(t *testing.T, source *store.Store, settings map[string]string) *url.URL {
 	t.Helper()
 	ctx := context.Background()

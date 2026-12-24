@@ -82,15 +82,10 @@ type PassReport struct {
 	FailedArtifacts, Waiting                                                             []string
 }
 
-// beforeWrite runs after a document's deltas are computed and before its transaction opens, nil
-// outside tests.
 var beforeWrite func(artifactID string)
 
-// claimFor is how long a claim of an owed mark holds before another process may take the mark:
-// the backoff of a document whose work failed.
 const claimFor = 5 * time.Minute
 
-// sweepBatch is the most documents one call of the sweep marks owed.
 const sweepBatch = 500
 
 // Pass turns each older version of the documents it claims into a delta, under the storage rule
@@ -178,7 +173,6 @@ func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog
 	return report, nil
 }
 
-// passBudget is what a call of Pass has left to spend: changes and bytes of text read.
 type passBudget struct {
 	rows      int
 	textBytes int64
@@ -186,17 +180,11 @@ type passBudget struct {
 
 func (b passBudget) spent() bool { return b.rows <= 0 || b.textBytes <= 0 }
 
-// ownedMark is a claimed owed mark: its document and the stamp the claim read.
 type ownedMark struct {
 	artifactID string
 	owedAt     time.Time
 }
 
-// sweep runs one call of the sweep: in one short transaction under a lock timeout of 100 ms, it
-// takes the sweep's row unless another process holds it, and marks owed the next sweepBatch
-// documents after its cursor, in id order, or sets finished_at where none is left. It answers the
-// documents it marked and whether it finished the sweep. A call that meets the lock timeout, as an
-// insert that waits on a writer's uncommitted mark, rolls back and leaves the batch to the next.
 func sweep(ctx context.Context, db DB) (marked int, finished bool, err error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -251,8 +239,6 @@ func sweep(ctx context.Context, db DB) (marked int, finished bool, err error) {
 	return marked, marked == 0, nil
 }
 
-// sweepError is nil for a lock timeout (SQLSTATE 55P03), which leaves the batch to the next call,
-// and err otherwise.
 func sweepError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
@@ -261,8 +247,6 @@ func sweepError(err error) error {
 	return fmt.Errorf("run the version pass's sweep: %w", err)
 }
 
-// claim claims up to documents owed marks that no live claim holds, oldest stamp first, for
-// claimFor, in one short statement that skips each mark another transaction holds.
 func claim(ctx context.Context, db DB, documents int) ([]ownedMark, error) {
 	rows, err := db.Query(ctx, `
 		with claimable as (
@@ -290,11 +274,6 @@ func claim(ctx context.Context, db DB, documents int) ([]ownedMark, error) {
 	return claims, nil
 }
 
-// releaseClaims clears the claim of each of marks whose stamp is still the one claimed, so the
-// next call takes it up. It updates only the marks it can lock at once: a mark another
-// transaction holds is being stamped again by a save, which clears its claim anyway, so it never
-// waits on a save. It runs whatever ctx says, within 5 s, so a process's shutdown leaves no claim
-// held.
 func releaseClaims(ctx context.Context, db DB, marks []ownedMark) error {
 	if len(marks) == 0 {
 		return nil
@@ -317,20 +296,12 @@ func releaseClaims(ctx context.Context, db DB, marks []ownedMark) error {
 	return nil
 }
 
-// passRow is a version row as the pass reads it: plan's planRow, the row's id, and the byte
-// length of its text.
 type passRow struct {
 	planRow
 	id     string
 	length int64
 }
 
-// planRowsStatement reads the rows of document $1 for plan, in number order: each row's id,
-// number, form (0 whole, 1 delta, 2 file), delta_base, the byte length of its text, and whether
-// its text equals the text of the version after it. The equality compares the byte lengths first,
-// which read no body, and then the two markdowns where both rows are whole, a whole row's SHA-256
-// with a delta row's text_sha256, or two delta rows' text_sha256. A file row, whose text_form is
-// null or missing, is no document row, so it equals neither neighbour.
 const planRowsStatement = `
 	select v.id::text, v.number,
 	       case when v.markdown is not null then 0 when f.text_form = 2 then 1 else 2 end,
@@ -356,7 +327,6 @@ const planRowsStatement = `
 	window w as (order by v.number)
 	 order by v.number`
 
-// readPlanRows reads the rows of artifactID for plan (planRowsStatement).
 func readPlanRows(ctx context.Context, q Querier, artifactID string) ([]passRow, error) {
 	rows, err := q.Query(ctx, planRowsStatement, artifactID)
 	if err != nil {
@@ -383,16 +353,12 @@ func planRowsOf(rows []passRow) []planRow {
 	return out
 }
 
-// documentOutcome is what the pass did to one document: skipped it, or changed rows (repointed
-// of them by a repoint) and whether no change is left.
 type documentOutcome struct {
 	skipped            bool
 	changed, repointed int
 	done               bool
 }
 
-// demotion is a demote change with its delta computed: the row's id, its base, its delta, and
-// the SHA-256 and byte length of its text.
 type demotion struct {
 	change
 	id     string
@@ -401,7 +367,6 @@ type demotion struct {
 	length int
 }
 
-// passDocument applies, within budget, the changes plan answers for mark's document.
 func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget) (documentOutcome, error) {
 	rows, err := readPlanRows(ctx, db, mark.artifactID)
 	if err != nil {
@@ -409,9 +374,6 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 	}
 	changes := plan(planRowsOf(rows))
 	if len(changes) == 0 {
-		// Even with nothing to change, the mark ends only under the room lock and while the newest
-		// version is still the one read: a version that a build whose insert stamps no mark writes
-		// under the room can commit after this read.
 		newest := 0
 		if len(rows) > 0 {
 			newest = rows[len(rows)-1].number
@@ -448,9 +410,6 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 	return writeDocument(ctx, db, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
 }
 
-// takeChanges takes changes in order while budget allows, at least one, and reads the texts the
-// demotions among them need: each demoted version's, and its base's where it is a top, unless the
-// text is already read. It spends budget on what it takes.
 func takeChanges(ctx context.Context, q Querier, artifactID string, changes []change, rows map[int]passRow, budget *passBudget) ([]change, map[int]string, error) {
 	var taken []change
 	needed := map[int]bool{}
@@ -496,16 +455,11 @@ func takeChanges(ctx context.Context, q Querier, artifactID string, changes []ch
 	return taken, texts, nil
 }
 
-// readBack is what a document's transaction checks once its changes are written: the changed
-// versions it reads back through artifact_version_text, each the lowest changed version of its
-// walk, so every changed version is on a walk read back, and each member a change repointed or
-// demoted, with its top.
 type readBack struct {
 	starts  []int
 	members map[int]int
 }
 
-// readBackAfter is the readBack of taken, from the forms rows hold once taken is written.
 func readBackAfter(rows []passRow, taken []change) readBack {
 	forms := make(map[int]planRow, len(rows))
 	for _, row := range rows {
@@ -553,11 +507,6 @@ func readBackAfter(rows []passRow, taken []change) readBack {
 	return readBack{starts: starts, members: members}
 }
 
-// writeDocument writes taken, whose demotions are demotions, to mark's document in one
-// transaction under its room lock, skipping the document where another transaction holds the lock
-// or its newest version (0 for none) is no longer newest. It checks what it wrote (checkDocument),
-// and deletes the mark where done; taken can be empty, so that a mark with no change also ends
-// under the lock.
 func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -614,10 +563,6 @@ func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken
 	return outcome, nil
 }
 
-// checkMembersStatement answers the numbers among $2, members of document $1 whose tops are $3,
-// that are not one copy of their top: a delta row whose delta is [[0, L]], or [] where L is 0, that
-// names its top in delta_base, with the text_length L and the SHA-256 of its top's text as the
-// accessor gives them. It reads each distinct top's SHA-256 and length once.
 const checkMembersStatement = `
 	with expected as (
 		select * from unnest($2::integer[], $3::integer[]) as e(number, top)
@@ -643,10 +588,6 @@ const checkMembersStatement = `
 	                            else jsonb_build_array(jsonb_build_array(0, c.text_length)) end,
 	         false)`
 
-// checkDocument reads back each of check's starts through artifact_version_text, whose walk checks
-// the length and SHA-256 of every step up to a whole row, and checks each of its members against
-// its top (checkMembersStatement). Either check failing is an error, which rolls the document's
-// changes back.
 func checkDocument(ctx context.Context, tx pgx.Tx, artifactID string, check readBack) error {
 	for _, number := range check.starts {
 		var length *int
@@ -706,7 +647,6 @@ func Left(ctx context.Context, q Querier) (int, error) {
 	return left, nil
 }
 
-// recordLeft counts Left and records it, with its time, in the sweep's row.
 func recordLeft(ctx context.Context, db DB) (int, error) {
 	left, err := Left(ctx, db)
 	if err != nil {

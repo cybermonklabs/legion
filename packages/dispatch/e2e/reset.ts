@@ -82,9 +82,6 @@ const tables = [
   "doc_updates",
   "artifact_versions",
   "artifact_version_forms",
-  // The version pass's owed marks (migration 20261222142145_artifact_version_pass), keyed by a
-  // document's id. No foreign key reaches it, so the closure below does not find it: a mark a row
-  // left would name a document this reset deleted.
   "artifact_version_pass_owed",
   "artifacts",
   "issue_external_links",

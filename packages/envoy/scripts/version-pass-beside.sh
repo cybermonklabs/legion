@@ -73,7 +73,6 @@ root=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 
 command -v bun > /dev/null || fail "no bun on PATH: the tests run each build's dispatch command with it"
 
-# major <tool>: the major version <tool> --version prints, or nothing where it does not run.
 major() {
   local printed
   printed=$("$1" --version 2> /dev/null) || return 0
@@ -83,8 +82,6 @@ major() {
 }
 
 tried=()
-# pair_fits <where>: true where PATH's psql reads the test server's version and PATH's pg_dump and
-# pg_restore print that major or a later one; otherwise it adds what <where> gave to tried.
 pair_fits() {
   local where=$1 number server dump restore
   if ! number=$(psql "$dsn" -XAtqc 'show server_version_num') || [[ ! "$number" =~ ^[0-9]+$ ]]; then

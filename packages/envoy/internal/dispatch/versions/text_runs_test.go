@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// writeForms writes texts as versions 1 to len(texts) of artifactID, whole, then turns each version
-// that bases names into a delta on its base, as the pass writes one: versions.Encode of the base's
-// text and its own, with its text's SHA-256 and length.
 func writeForms(t *testing.T, db *store.Store, artifactID string, texts []string, bases map[int]int) {
 	t.Helper()
 	for i, text := range texts {
@@ -29,7 +26,6 @@ func writeForms(t *testing.T, db *store.Store, artifactID string, texts []string
 	}
 }
 
-// requireCorrupt fails t unless a read of version number of artifactID answers ErrCorruptVersion.
 func requireCorrupt(t *testing.T, db *store.Store, artifactID string, number int) {
 	t.Helper()
 	got, err := versions.Text(context.Background(), db.Pool, artifactID, number)

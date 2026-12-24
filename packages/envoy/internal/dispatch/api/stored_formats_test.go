@@ -203,11 +203,6 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	return d
 }
 
-// runVersionPass runs the version pass over d's database to its end through the test hook route
-// (POST /api/v1/artifacts/_test/version-pass), and fails t unless it answers 200 and every version
-// below the newest is then a delta row, so each read after it reads a delta. Under
-// -update-stored-formats it runs nothing: that run records the answers of a base commit, which has
-// neither the pass nor its hook.
 func (d *storedFormatDocument) runVersionPass(t *testing.T) {
 	t.Helper()
 	if *updateStoredFormats {

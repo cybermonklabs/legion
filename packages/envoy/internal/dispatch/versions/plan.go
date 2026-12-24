@@ -5,10 +5,8 @@ import (
 	"slices"
 )
 
-// maxSteps is the most steps a read of a version walks to a whole row (artifact_version_text).
 const maxSteps = 15
 
-// rowForm is how a version row stores its text, as plan reads it.
 type rowForm uint8
 
 const (
@@ -17,9 +15,6 @@ const (
 	formFile
 )
 
-// planRow is one version row of a document as plan reads it: its number, its form, the
-// delta_base of a delta row, and whether its text equals the text of version number+1, which only
-// holds where that version is a document version.
 type planRow struct {
 	number     int
 	form       rowForm
@@ -30,16 +25,10 @@ type planRow struct {
 type changeKind uint8
 
 const (
-	// repoint moves the delta_base of every delta member of a run, from number, the run's lowest
-	// version, to base−1, whose delta_base is below base, onto base, the run's top
-	// (RepointStatement). It writes form rows alone.
 	repoint changeKind = iota
-	// demote turns the whole row number into a delta on base (DemoteStatement).
 	demote
 )
 
-// change is one write of the pass. moves is the count of delta members a repoint moves, as plan
-// reads them.
 type change struct {
 	kind   changeKind
 	number int
@@ -47,34 +36,15 @@ type change struct {
 	moves  int
 }
 
-// run is a longest range first..top of consecutive document versions with equal text, as indexes
-// into plan's rows.
 type run struct {
 	first, top int
 }
 
-// target is the form the storage rule gives a document version: whole, or a delta on base.
 type target struct {
 	whole bool
 	base  int
 }
 
-// plan answers the changes that bring rows, the version rows of one document in number order, to
-// the storage rule: the newest version whole; each member of a run of equal versions a delta that
-// names its run's top; each top a delta on the version after it unless a read would walk more
-// than maxSteps, counting a member's step to its top and a top's step to the version after it as
-// one step each. A top whose next version is a file, or is no version, stays whole.
-//
-// A top below the newest run waits, whole, while that run is the newest version alone and the
-// top's block has room for one more step but not two: the next save then decides it. So every
-// decision holds whatever the newest run becomes, and no change is ever undone: a delta never
-// becomes whole, a top's delta_base never moves, and a member's delta_base only moves up, to its
-// run's top.
-//
-// The changes come in the order that keeps every read within maxSteps after any prefix of them:
-// first one repoint for each run with a member whose delta_base is below its top, the highest run
-// first, then each demotion, highest number first. A row whose stored form the rule would undo is
-// left as it is.
 func plan(rows []planRow) []change {
 	if len(rows) == 0 {
 		return nil
@@ -104,7 +74,6 @@ func plan(rows []planRow) []change {
 	return append(repoints, demotions...)
 }
 
-// runsOf is the runs of rows' document versions, in number order.
 func runsOf(rows []planRow) []run {
 	runs := make([]run, 0, len(rows))
 	for i, row := range rows {
@@ -120,12 +89,10 @@ func runsOf(rows []planRow) []run {
 	return runs
 }
 
-// continuesRun reports whether next, the row after row, holds the same text as row.
 func continuesRun(row, next planRow) bool {
 	return row.form != formFile && next.form != formFile && next.number == row.number+1 && row.equalsNext
 }
 
-// targetsOf is the form the storage rule gives each row of rows, by index.
 func targetsOf(rows []planRow, runs []run) []target {
 	newest := rows[len(rows)-1].number
 	targets := make([]target, len(rows))
@@ -150,8 +117,6 @@ func targetsOf(rows []planRow, runs []run) []target {
 			continue
 		}
 		next := runs[k+1]
-		// The cost of entering the next run, which may still grow while it is the newest version
-		// alone.
 		enterMost := 1
 		if next.top > next.first || rows[next.top].number == newest {
 			enterMost = 2

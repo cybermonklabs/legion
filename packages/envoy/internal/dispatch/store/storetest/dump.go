@@ -21,8 +21,6 @@ type DumpTools struct {
 	dump, restore string
 }
 
-// postgresLibraries holds a directory <major>/bin for each major of PostgreSQL's client that
-// Debian's and Ubuntu's postgresql-client-<major> installed, each with its pg_dump and pg_restore.
 const postgresLibraries = "/usr/lib/postgresql"
 
 // RequireDumpTools answers the pg_dump and the pg_restore the restore runs, both of the
@@ -46,8 +44,6 @@ func RequireDumpTools(t *testing.T, database *store.Store) DumpTools {
 	}
 	serverMajor := number / 10000
 	major := regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
-	// version answers the tool at path and what it prints for --version, or why it does not run,
-	// and whether it runs and prints a major of the server's or later.
 	version := func(path string) (string, bool) {
 		output, err := exec.CommandContext(t.Context(), path, "--version").Output()
 		if err != nil {
@@ -62,8 +58,6 @@ func RequireDumpTools(t *testing.T, database *store.Store) DumpTools {
 		return fmt.Sprintf("%s %q", path, printed), toolMajor >= serverMajor
 	}
 	var tried []string
-	// take answers whether both of tools run and print a major of the server's or later, and
-	// logs them where they do; where they do not, it adds them to tried, as from's pair.
 	take := func(from string, tools DumpTools) bool {
 		dump, dumpFits := version(tools.dump)
 		restore, restoreFits := version(tools.restore)
@@ -76,7 +70,6 @@ func RequireDumpTools(t *testing.T, database *store.Store) DumpTools {
 		return false
 	}
 
-	// A tool PATH does not give stays its bare name, which fails to run with exec.LookPath's error.
 	onPath := func(tool string) string {
 		if path, err := exec.LookPath(tool); err == nil {
 			return path
@@ -137,15 +130,10 @@ func Restore(t *testing.T, tools DumpTools, dump string) string {
 	return target
 }
 
-// runTool runs the pg_dump or pg_restore at the path tool, one RequireDumpTools answered, with
-// arguments on the database databaseURL names, given as --dbname with no password and the
-// password in PGPASSWORD for that one command, so no password is in a process's arguments. A
-// failure names the tool by its path, the database's name and the tool's output, never the URL.
 func runTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s: the database URL does not parse", tool)
 	}
 	environment := os.Environ()

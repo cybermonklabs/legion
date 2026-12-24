@@ -12,20 +12,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// versionPassDeferredLine is the line a process logs once at boot when DISPATCH_VERSION_PASS=off
-// keeps it from starting the version pass.
 const versionPassDeferredLine = "dispatch: version pass deferred"
 
-// versionPassWaits are the version pass's three waits: before its first call, after a call that
-// changed rows or left owed documents no live claim holds, and after any other call. A failed
-// document's claim holds for minutes, so a pass with nothing it can take waits the long wait
-// rather than every process polling it.
 type versionPassWaits struct {
 	first, busy, idle time.Duration
 }
 
-// versionPassWaitsOf is a deployment's waits, or DISPATCH_TEST_VERSION_PASS_INTERVAL in place of
-// all three.
 func versionPassWaitsOf(boot bootConfig) versionPassWaits {
 	if interval := boot.VersionPassInterval; interval > 0 {
 		return versionPassWaits{first: interval, busy: interval, idle: interval}
@@ -33,8 +25,6 @@ func versionPassWaitsOf(boot bootConfig) versionPassWaits {
 	return versionPassWaits{first: 30 * time.Second, busy: 2 * time.Second, idle: 30 * time.Second}
 }
 
-// versionPassGate names each live process of a build that reads no delta row
-// (processes.LackingVersionForms) by its build and its instance.
 func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string, error) {
 	lacking, err := processes.LackingVersionForms(ctx, q)
 	if err != nil {
@@ -47,22 +37,14 @@ func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string,
 	return names, nil
 }
 
-// startVersionPass starts the version pass (versions.Pass) on the shared pool, unless
-// DISPATCH_VERSION_PASS=off defers it. It takes no lease: the claims on the owed documents and the
-// lock of the sweep's row keep two processes off the same work, so every process runs it.
 func startVersionPass(ctx context.Context, boot bootConfig, database *store.Store, logger *slog.Logger) {
 	if boot.VersionPassOff {
 		logger.Info(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
 		return
 	}
-	// Timer that stays.
 	go runVersionPass(poolguard.WithTransactionTracking(ctx), database.Pool, versionPassWaitsOf(boot), logger)
 }
 
-// runVersionPass calls versions.Pass after each of waits until ctx ends, with the fleet as its gate
-// (versionPassGate), and logs what each call did. While documents are owed it takes the hourly
-// count of the rows the pass still owes (versions.CountLeft), which at most one process an hour
-// makes.
 func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWaits, logger *slog.Logger) {
 	var waiting []string
 	timer := time.NewTimer(waits.first)

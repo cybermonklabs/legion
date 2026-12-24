@@ -9,18 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// fileText marks a file version in a planModel's texts.
 const fileText = -1
 
-// planForm is a stored row's form in a planModel: whole, a delta on base, or a file.
 type planForm struct {
 	form string
 	base int
 }
 
-// planModel is the stored forms of one document's versions, numbered from 1, beside the text each
-// holds (fileText for a file), as the pass would leave them after the saves and changes applied.
-// hops and planRows are the buffers steps and rows reuse.
 type planModel struct {
 	texts    []int
 	forms    []planForm
@@ -28,7 +23,6 @@ type planModel struct {
 	planRows []versions.PlanRow
 }
 
-// save appends a version whose text is text, or a file, stored whole as every write stores it.
 func (m *planModel) save(text int) {
 	m.texts = append(m.texts, text)
 	if text == fileText {
@@ -38,13 +32,10 @@ func (m *planModel) save(text int) {
 	m.forms = append(m.forms, planForm{form: "whole"})
 }
 
-// document reports whether version number is a document version.
 func (m *planModel) document(number int) bool {
 	return number >= 1 && number <= len(m.texts) && m.texts[number-1] != fileText
 }
 
-// equalsNext reports whether version number and version number+1 are document versions of equal
-// text.
 func (m *planModel) equalsNext(number int) bool {
 	return m.document(number) && m.document(number+1) && m.texts[number-1] == m.texts[number]
 }
@@ -57,7 +48,6 @@ func (m *planModel) rows() []versions.PlanRow {
 	return m.planRows
 }
 
-// apply writes c as RepointStatement and DemoteStatement write it.
 func (m *planModel) apply(c versions.Change) error {
 	if c.Repoint {
 		for number := c.Number; number < c.Base; number++ {
@@ -74,10 +64,6 @@ func (m *planModel) apply(c versions.Change) error {
 	return nil
 }
 
-// steps is the most steps a read of any version walks to a whole row, and the version it is read
-// from, as artifact_version_text walks it: a delta's base is a document version above it, and one
-// whose base is not the version after it holds its base's text. It fails on a read the function
-// refuses.
 func (m *planModel) steps() (worst, from int, err error) {
 	m.hops = slices.Grow(m.hops[:0], len(m.forms)+1)[:len(m.forms)+1]
 	for number := len(m.forms); number >= 1; number-- {
@@ -101,7 +87,6 @@ func (m *planModel) steps() (worst, from int, err error) {
 	return worst, from, nil
 }
 
-// requireWithinSteps fails t where a read of some version walks more than 15 steps or is refused.
 func (m *planModel) requireWithinSteps(t *testing.T, when func() string) {
 	t.Helper()
 	worst, from, err := m.steps()
@@ -113,9 +98,6 @@ func (m *planModel) requireWithinSteps(t *testing.T, when func() string) {
 	}
 }
 
-// pass applies Plan's changes to m one at a time, holding every read within 15 steps after each,
-// then holds the rule's properties against the forms before them, and a second application to
-// change nothing.
 func (m *planModel) pass(t *testing.T, label func() string) {
 	t.Helper()
 	before := slices.Clone(m.forms)
@@ -132,10 +114,6 @@ func (m *planModel) pass(t *testing.T, label func() string) {
 	}
 }
 
-// requireTheRule holds m, after a whole application of Plan, to the rule's properties: the newest
-// document version is whole, every delta names the version after it (a top) or its run's top (a
-// member), no member is whole, every read is within 15 steps, and since before no delta became
-// whole, no top's base moved and no member's base went down.
 func (m *planModel) requireTheRule(t *testing.T, label func() string, before []planForm) {
 	t.Helper()
 	top := 0
@@ -184,7 +162,6 @@ func (m *planModel) requireTheRule(t *testing.T, label func() string, before []p
 	m.requireWithinSteps(t, label)
 }
 
-// wholes is the numbers of the whole rows.
 func (m *planModel) wholes() []int {
 	var out []int
 	for i, form := range m.forms {
@@ -195,9 +172,6 @@ func (m *planModel) wholes() []int {
 	return out
 }
 
-// planHistory draws the texts of one history from seed: a version is a file with probability 1/20,
-// and otherwise repeats the text before it with probability 1/4, a run of 1 to maxRepeat versions,
-// or holds a text of its own.
 func planHistory(seed uint64, minVersions, maxVersions, maxRepeat int) []int {
 	r := rand.New(rand.NewPCG(seed, 7363))
 	n := minVersions + r.IntN(maxVersions-minVersions+1)

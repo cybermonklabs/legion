@@ -112,9 +112,6 @@ export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
 vlf_step build go -C "$work/src/packages/envoy" build -tags testhooks -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
-# The server runs the version pass every 200 ms, so a version the probe reads can be a delta. The
-# harness's run-server.sh unsets every inherited DISPATCH_* setting, so the interval is set by a
-# launch wrapper after that sweep.
 printf '#!/bin/sh\nexport DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms\nexec "%s" "$@"\n' "$work/dispatch-e2e" > "$work/dispatch-passing"
 chmod +x "$work/dispatch-passing"
 cd "$work/src/packages/dispatch"

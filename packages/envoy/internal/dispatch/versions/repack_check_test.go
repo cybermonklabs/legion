@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// repackMarker is a word every version text of the repack check's source holds, so a report or an
-// error that printed a text would show it.
 const repackMarker = "zanzibar"
 
-// repackText is version n of the document named name: about 2 KB of lines, of which only the
-// heading changes with n, so a whole text weighs far more than a delta between two of them.
 func repackText(name string, n int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s %s %d\n\n", name, repackMarker, n)
@@ -29,8 +25,6 @@ func repackText(name string, n int) string {
 	return b.String()
 }
 
-// passDone is whether the version pass owes the scratch database nothing: no owed mark is left and
-// its sweep has finished.
 func passDone(t *testing.T, scratch *store.Store) bool {
 	t.Helper()
 	var done bool
@@ -71,8 +65,6 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	noGate := func(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 	logger := slog.New(slog.DiscardHandler)
 
-	// check runs RepackCheck from source into a scratch database of its own with pass, which it
-	// makes from the scratch database's store.
 	check := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
 		t.Helper()
 		scratch := storetest.Open(t)
@@ -92,7 +84,6 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		t.Logf("RepackCheck: %s", printed)
 		return report, err
 	}
-	// BatchBytes holds two or three versions, so each document is read in several batches.
 	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, BatchBytes: 8 << 10, StopAfterCalls: 2}
 
 	t.Run("versions.Pass changes every old-form row and keeps every version", func(t *testing.T) {

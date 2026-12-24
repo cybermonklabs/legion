@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// repackCheckCounts is the line of counts versions-repack-check prints.
 var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: documents=(\d+) versions=(\d+) old_form_before=(\d+) old_form_after=(\d+) changed=(\d+) longest_equal_run=(\d+)$`)
 
 // TestTheRepackCheckRepacksACopyAndPrintsNoText runs the real binary's versions-repack-check on a
@@ -51,9 +50,8 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 		t.Fatalf("seed the source's project and issues: %v", err)
 	}
 	for _, document := range []struct {
-		issue *string
-		slug  string
-		// asBefore is whether version n holds the text of version n−1.
+		issue    *string
+		slug     string
 		asBefore func(n int) bool
 	}{
 		{issue: new("CORE-1"), slug: "spec", asBefore: func(int) bool { return false }},

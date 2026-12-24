@@ -43,22 +43,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-// The lines a process of this build logs about its version pass, as an operator reads them in its
-// log. They are written out rather than taken from startup_version_pass.go, so the test holds the
-// text itself.
 const (
 	versionPassDeferral = `msg="dispatch: version pass deferred" setting=DISPATCH_VERSION_PASS value=off`
 	versionPassCall     = `msg="dispatch: version pass" `
 	versionPassWaiting  = `msg="dispatch: version pass waits for every live process to read delta rows"`
 )
 
-// versionPassInterval is DISPATCH_TEST_VERSION_PASS_INTERVAL in every case of
-// TestTheVersionPassSettingStartsOrDefersTheLoop.
 const versionPassInterval = 200 * time.Millisecond
 
-// seedVersionPassDocument writes the project, issue and document key names, with two whole
-// versions of different text, as a build that writes no delta row leaves them. The storage rule
-// keeps the newest version whole and makes version 1 a delta against it.
 func seedVersionPassDocument(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -87,7 +79,6 @@ func seedVersionPassDocument(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// deltaVersions is the number of every version the database stores as a delta row, in order.
 func deltaVersions(t *testing.T, database *store.Store) []int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -111,9 +102,6 @@ func deltaVersions(t *testing.T, database *store.Store) []int {
 	return numbers
 }
 
-// heartbeatEarlierProcess registers a live server process of a build before this one, which has
-// no row in server_process_version_forms, and stamps its heartbeat every second until the test
-// ends, since a row lapses after processes.LiveWindow. It answers the process's instance id.
 func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

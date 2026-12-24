@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// demotionSkippingTriggers are the triggers of artifact_versions that fire on an update, each with
-// how it answers a demotion (versions.DemoteStatement), which sets a whole row's markdown null:
-// artifact_versions_search keeps old.search, artifact_versions_document_search does not fire by
-// its when (new.markdown is not null), and the other two return at once.
 var demotionSkippingTriggers = []string{
 	"artifact_versions_document_search",
 	"artifact_versions_question_revisions_changed",
@@ -51,8 +47,6 @@ func TestEveryUpdateTriggerOfArtifactVersionsAnswersADemotion(t *testing.T) {
 	}
 }
 
-// seedPrimaryDocument writes an issue whose primary document holds texts as versions 1 to n, each
-// through versions.Insert, and answers the document's id.
 func seedPrimaryDocument(t *testing.T, store *Store, key string, texts ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -83,7 +77,6 @@ func seedPrimaryDocument(t *testing.T, store *Store, key string, texts ...string
 	return artifactID
 }
 
-// insertDocumentVersion writes version number of artifactID, whole, through versions.Insert.
 func insertDocumentVersion(t *testing.T, store *Store, artifactID string, number int, text string) {
 	t.Helper()
 	statement, args, err := versions.Insert(versions.InsertParams{
@@ -98,11 +91,6 @@ func insertDocumentVersion(t *testing.T, store *Store, artifactID string, number
 	}
 }
 
-// transactionWrites runs write in a transaction of its own and answers the rows each table it
-// wrote inserted, updated and deleted, from pg_stat_xact_user_tables before the transaction rolls
-// back. The view also counts what earlier transactions on the connection left unsent to the
-// statistics, which a backend sends only outside a transaction, so the counts read as the
-// transaction opens are taken away.
 func transactionWrites(t *testing.T, store *Store, write func(tx pgx.Tx)) map[string][3]int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -123,7 +111,6 @@ func transactionWrites(t *testing.T, store *Store, write func(tx pgx.Tx)) map[st
 	return writes
 }
 
-// xactWrites reads pg_stat_xact_user_tables: the rows each table inserted, updated and deleted.
 func xactWrites(t *testing.T, tx pgx.Tx) map[string][3]int64 {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
@@ -147,7 +134,6 @@ func xactWrites(t *testing.T, tx pgx.Tx) map[string][3]int64 {
 	return writes
 }
 
-// demote runs versions.DemoteStatement on version number of artifactID, a member of base's text.
 func demote(t *testing.T, tx pgx.Tx, artifactID string, number, base int, text string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -163,7 +149,6 @@ func demote(t *testing.T, tx pgx.Tx, artifactID string, number, base int, text s
 	return tag.RowsAffected()
 }
 
-// rowsOf reads every row of table as JSON, in a fixed order, so two reads compare byte for byte.
 func rowsOf(t *testing.T, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, table string) string {
@@ -175,8 +160,6 @@ func rowsOf(t *testing.T, q interface {
 	return rows
 }
 
-// The tables a write of a version moves besides artifact_versions and its form row, which a
-// demotion leaves as they are.
 var demotionUntouchedTables = []string{
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
 	"search_coverage_issues", "document_search", "document_block_versions",
@@ -259,7 +242,6 @@ func TestADemotionWritesOnlyItsRowAndItsFormRow(t *testing.T) {
 	}
 }
 
-// ownedMark reads the version pass's mark of artifactID, nil when there is none.
 func ownedMark(t *testing.T, store *Store, artifactID string) *struct {
 	owedAt  time.Time
 	claimed bool

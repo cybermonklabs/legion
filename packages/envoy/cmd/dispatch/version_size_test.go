@@ -19,32 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The environment of TestHundredSmallEditsAddATenthOfTheVersionTextBytes, each with its default
-// beside it in the test: the bytes of the primary document's prose, the uploads that each replace
-// one six-letter word of it, and the versions of equal text in the second document's run.
 const (
 	versionSizeBytesEnv = "VERSION_SIZE_BYTES"
 	versionSizeEditsEnv = "VERSION_SIZE_EDITS"
 	versionSizeRunEnv   = "VERSION_SIZE_RUN"
 )
 
-// versionTextRelations are the relations whose sizes, less the stored bytes of the versions'
-// search vectors, are the storage of version text: artifact_versions, the table of the versions'
-// forms, and the version pass's two tables. versionOtherRelations are the other tables a version
-// writes, once every deferred writer has processed it. Each is measured where it exists.
 var (
 	versionTextRelations  = []string{"artifact_versions", "artifact_version_forms", "artifact_version_pass_owed", "artifact_version_pass_sweep"}
 	versionOtherRelations = []string{"text_trees", "document_block_texts", "search_text_versions", "document_search"}
 )
 
-// versionSizePoll is the pace of the wait for a version's deferred writers: each reading is three
-// statements, too costly to ask a hundred times a second beside the server the test measures.
 const versionSizePoll = 200 * time.Millisecond
 
-// versionWritesSettle is how long the rows-written counters of versionOtherRelations must stand
-// unchanged before a measure reads them. A backend of the server flushes its counters to the
-// cumulative statistics once it has been idle for PGSTAT_IDLE_INTERVAL, 10 s (Postgres's
-// src/include/pgstat.h), and pg_stat_force_next_flush() reaches only the backend that calls it.
 const versionWritesSettle = 11 * time.Second
 
 // TestHundredSmallEditsAddATenthOfTheVersionTextBytes measures what small edits of a large
@@ -68,16 +55,12 @@ func TestHundredSmallEditsAddATenthOfTheVersionTextBytes(t *testing.T) {
 	t.Parallel()
 	size := versionSizeKnob(t, versionSizeBytesEnv, 1_000_000, 1_000)
 	edits := versionSizeKnob(t, versionSizeEditsEnv, 100, 1)
-	// Four versions or more leave a member between the run's middle version and its highest, whose
-	// delta the run's read breaks.
 	run := versionSizeKnob(t, versionSizeRunEnv, 300, 4)
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_HOOKS":                 "1",
 		"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms",
-		// The display-tree fill ticks once an hour, so no wait could follow it; it keys its rows by
-		// the text's SHA-256, which no version write here changes.
-		"DISPATCH_TEXT_TREE_FILL": "off",
+		"DISPATCH_TEXT_TREE_FILL":             "off",
 	}})
 	process.waitHealthy(t)
 	rig := newVersionSizeRig(t, database, process)
@@ -189,8 +172,6 @@ func TestHundredSmallEditsAddATenthOfTheVersionTextBytes(t *testing.T) {
 	})
 }
 
-// versionSizeKnob is the whole number the environment variable name holds, at least least, or value
-// where it is unset.
 func versionSizeKnob(t *testing.T, name string, value, least int) int {
 	t.Helper()
 	text, set := os.LookupEnv(name)
@@ -204,9 +185,6 @@ func versionSizeKnob(t *testing.T, name string, value, least int) int {
 	return number
 }
 
-// versionSizeRig is the server the size test writes through, the issue it writes on, its
-// database, and the measured relations that database holds (versionTextRelations and
-// versionOtherRelations), in their order.
 type versionSizeRig struct {
 	database  *store.Store
 	process   *dispatchProcess
@@ -231,8 +209,6 @@ func newVersionSizeRig(t *testing.T, database *store.Store, process *dispatchPro
 	return rig
 }
 
-// versionText is what GET /api/v1/artifacts/{id}/text answers of a document, read with no
-// Dispatch-Trees header, so the read stores no display tree.
 type versionText struct {
 	Markdown  string `json:"markdown"`
 	Token     string `json:"token"`
@@ -249,9 +225,6 @@ func (r *versionSizeRig) text(t *testing.T, artifactID string) versionText {
 	return text
 }
 
-// upload stores content under name on the issue (POST /api/v1/issues/{key}/artifacts), naming
-// base, the token of the version it replaces, where base is set, and answers the document's id and
-// the version it wrote.
 func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (string, int) {
 	t.Helper()
 	body := map[string]any{"name": name, "content": content, "summary": "version size"}
@@ -273,8 +246,6 @@ func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (strin
 	return uploaded.Artifact.ID, uploaded.Version.Number
 }
 
-// nameVersion names the document's live text as a new version (POST /api/v1/artifacts/{id}/versions),
-// whatever it holds, and answers the version it wrote.
 func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
 	t.Helper()
 	answer := r.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions", `{"summary":"version size"}`, http.StatusCreated)
@@ -287,10 +258,6 @@ func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
 	return named.Number
 }
 
-// await waits until every deferred writer of a version write has processed version number of the
-// document, its newest: the keyword fill's cursor has reached the newest event written by then,
-// the block index (document_block_versions) and document_search stand at that version, and, where
-// the version pass's tables exist, the document has no owed mark and the sweep has finished.
 func (r *versionSizeRig) await(t *testing.T, artifactID string, number int) {
 	t.Helper()
 	ctx := t.Context()
@@ -325,7 +292,6 @@ func (r *versionSizeRig) await(t *testing.T, artifactID string, number int) {
 	})
 }
 
-// settle waits for the version's deferred writers (await), then vacuums each measured relation.
 func (r *versionSizeRig) settle(t *testing.T, artifactID string, number int) {
 	t.Helper()
 	r.await(t, artifactID, number)
@@ -334,18 +300,12 @@ func (r *versionSizeRig) settle(t *testing.T, artifactID string, number int) {
 	}
 }
 
-// versionSizes is one measure: pg_total_relation_size of each measured relation, the sum over its
-// partitions for a partitioned one, the sums of pg_column_size over artifact_versions' search and
-// markdown and over artifact_version_forms' delta, and the rows written to each of
-// versionOtherRelations since the statistics began.
 type versionSizes struct {
 	relations                map[string]int64
 	vectors, markdown, delta int64
 	writes                   map[string]versionWrites
 }
 
-// versionWrites is the rows inserted, updated and deleted in one relation, its partitions summed,
-// as pg_stat_user_tables counts them.
 type versionWrites struct {
 	inserted, updated, deleted int64
 }
@@ -363,8 +323,6 @@ func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 		}
 	}
 	for _, relation := range r.relations {
-		// pg_partition_tree lists no row for a table that is not partitioned, and a partitioned
-		// table's own size is none of its partitions'.
 		var bytes int64
 		if err := r.database.Pool.QueryRow(ctx, `
 			with measured (relation) as (select to_regclass('public.' || $1))
@@ -391,8 +349,6 @@ func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 	return sizes
 }
 
-// writes reads the rows written to each of versionOtherRelations that exists, once the counters
-// have stood unchanged for versionWritesSettle: the server's backends flush them on their own.
 func (r *versionSizeRig) writes(t *testing.T) map[string]versionWrites {
 	t.Helper()
 	ctx := t.Context()
@@ -427,8 +383,6 @@ func (r *versionSizeRig) writes(t *testing.T) map[string]versionWrites {
 	})
 }
 
-// compare logs what the uploads added between the two measures: the version text storage
-// (versionTextRelations less the vectors), the vectors, and each of versionOtherRelations.
 func (r *versionSizeRig) compare(t *testing.T, before, after versionSizes) {
 	t.Helper()
 	added := func(relation string) int64 { return after.relations[relation] - before.relations[relation] }
@@ -453,7 +407,6 @@ func (r *versionSizeRig) compare(t *testing.T, before, after versionSizes) {
 	}
 }
 
-// wholeRows is how many versions of the document hold markdown.
 func (r *versionSizeRig) wholeRows(t *testing.T, artifactID string) int {
 	t.Helper()
 	var whole int
@@ -464,7 +417,6 @@ func (r *versionSizeRig) wholeRows(t *testing.T, artifactID string) int {
 	return whole
 }
 
-// versionNumbers is the version numbers query answers.
 func versionNumbers(ctx context.Context, database *store.Store, query string, args ...any) ([]int, error) {
 	rows, err := database.Pool.Query(ctx, query, args...)
 	if err != nil {
@@ -482,7 +434,6 @@ func versionNumbers(ctx context.Context, database *store.Store, query string, ar
 	return numbers, rows.Err()
 }
 
-// abbreviatedNumbers names the first ten of numbers and counts the rest.
 func abbreviatedNumbers(numbers []int) string {
 	shown := numbers[:min(len(numbers), 10)]
 	text := strings.Trim(fmt.Sprint(shown), "[]")
@@ -492,11 +443,6 @@ func abbreviatedNumbers(numbers []int) string {
 	return text
 }
 
-// readThroughBrokenMembers reads version middle of the document through artifact_version_text in a
-// transaction that first sets the delta of every version between middle and top to "x", and rolls
-// it back: a read that walks from middle through the versions above it meets a broken delta, and
-// one that steps to top, the run's highest version, does not. It answers the text and the read's
-// time.
 func readThroughBrokenMembers(ctx context.Context, database *store.Store, artifactID string, middle, top int) (string, time.Duration, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -517,8 +463,6 @@ func readThroughBrokenMembers(ctx context.Context, database *store.Store, artifa
 	return text, time.Since(began), nil
 }
 
-// versionSizeWords is the size test's word list, in the order of its Zipf ranks, the most common
-// first. versionSizeSixLetterWords are the six-letter words an edit puts in place of another.
 var (
 	versionSizeWords = strings.Fields(`the of and to in is that for it as with on by this are be from at which each
 		text store change version document stored server client record number before should reader writer
@@ -539,10 +483,6 @@ var (
 	}()
 )
 
-// versionSizeProse is at most size bytes of Markdown prose, drawn from seed alone: a title, then
-// blocks until the next would pass size, each a paragraph of up to 400 bytes or, one time in ten
-// each, a heading or a list of two to five sentences. Its words are versionSizeWords, which a Zipf
-// law draws by rank. The server stores it as it is written.
 func versionSizeProse(seed uint64, size int) string {
 	rng := rand.New(rand.NewPCG(seed, 0))
 	zipf := rand.NewZipf(rng, 1.1, 2.7, uint64(len(versionSizeWords)-1))
@@ -557,8 +497,6 @@ func versionSizeProse(seed uint64, size int) string {
 	sentence := func() string { return phrase(6+rng.IntN(15)) + "." }
 	var text strings.Builder
 	text.WriteString("# " + phrase(3+rng.IntN(4)))
-	// A list right after a list would join it as one loose list, which the server stores with a
-	// blank line between its items, so a paragraph stands in for it.
 	list := false
 	for {
 		var block string
@@ -591,9 +529,6 @@ func versionSizeProse(seed uint64, size int) string {
 	}
 }
 
-// sixLetterEdit is text with one lowercase six-letter word replaced by another of
-// versionSizeSixLetterWords: the first such word at or after the point that edit of edits sets
-// across the text, or, past the last one, the first in the text.
 func sixLetterEdit(t *testing.T, text string, edit, edits int) string {
 	t.Helper()
 	letter := func(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }

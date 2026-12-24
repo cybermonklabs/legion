@@ -48,15 +48,10 @@ type RepackCheckReport struct {
 	LongestSourceStatement, ScratchWrites                                      time.Duration
 }
 
-// repackSourceTables are the source's tables the copy reads. Each must be a table, not a view or a
-// foreign table another login could plant, with row security off, so no policy can leave the
-// copy short; every name a statement reads is schema-qualified.
 var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms"}
 
-// longestRunReads is how many times RepackCheck reads the oldest version of the longest run.
 const longestRunReads = 20
 
-// manifestChunk is how many versions one read of the manifest holds in memory at once.
 const manifestChunk = 64
 
 // RepackCheck runs the repack on a copy of the source's documents in scratch, a database of the
@@ -134,29 +129,20 @@ func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, 
 	return report, loopErr
 }
 
-// repackDocument is a document RepackCheck copies: its id, its versions and their bytes of text.
 type repackDocument struct {
 	id       string
 	versions int
 	bytes    int64
 }
 
-// repackSource is the source's connection, beside the report that counts and times its
-// statements.
 type repackSource struct {
 	conn   *pgx.Conn
 	report *RepackCheckReport
 }
 
-// repackStoredBytes is what a version row of alias v, with its form row of alias f, holds in its
-// large columns: its markdown and file content as their lengths, its search vector and its delta
-// as stored. A batch of the copy is bounded by its sum.
 const repackStoredBytes = `coalesce(pg_catalog.octet_length(v.markdown)::bigint, 0) + coalesce(pg_catalog.octet_length(v.content)::bigint, 0)
 	+ coalesce(pg_catalog.pg_column_size(v.search)::bigint, 0) + coalesce(pg_catalog.pg_column_size(f.delta)::bigint, 0)`
 
-// sourceRows runs one statement on source and reads every row it answers through scan before it
-// returns, so no statement stays open while scratch is written; the statement is timed from its
-// send until its last row was read.
 func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
 	began := time.Now()
 	rows, err := source.conn.Query(ctx, sql, args...)
@@ -174,8 +160,6 @@ func rowValues(row pgx.CollectableRow) ([]any, error) {
 	return row.Values()
 }
 
-// copyFromSource opens the source's connection, chooses the documents and copies them into
-// scratch (RepackCheck's steps 1 and 2), and closes the connection.
 func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), scratch *pgx.Conn, options RepackCheckOptions, report *RepackCheckReport) ([]repackDocument, error) {
 	conn, err := connect(ctx)
 	if err != nil {
@@ -193,8 +177,6 @@ func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Con
 	return selected, nil
 }
 
-// selectRepackDocuments checks the source's tables and reads the documents RepackCheck copies
-// (RepackCheck's step 1).
 func selectRepackDocuments(ctx context.Context, source *repackSource, options RepackCheckOptions) ([]repackDocument, error) {
 	type table struct {
 		name        string
@@ -267,15 +249,6 @@ func selectRepackDocuments(ctx context.Context, source *repackSource, options Re
 	return selected, nil
 }
 
-// copyRepackDocuments copies the rows of documents from source into scratch (RepackCheck's step
-// 2). A foreign key of artifacts names an issue or a project the copy does not take, and a user
-// trigger would write rows of other tables, or change ref_key, for rows the copy takes as stored.
-//
-// Each document's artifacts row goes first, then its versions in ascending number, in batches of
-// at most batchBytes of repackStoredBytes, each version read with its form row in one statement.
-// The last batch reads every version above the one before it, so the copy holds each base a
-// delta it took names: no version is deleted, and a delta's base is a later version. Each batch is
-// read whole before scratch is written.
 func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx.Conn, documents []repackDocument, batchBytes int64) error {
 	rows, err := scratch.Query(ctx, `select conname::text from pg_constraint where conrelid = 'public.artifacts'::regclass and contype = 'f'`)
 	if err != nil {
@@ -379,7 +352,6 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 	return nil
 }
 
-// writeScratch copies rows into scratch's table, adding the time it took to report's.
 func writeScratch(ctx context.Context, scratch *pgx.Conn, report *RepackCheckReport, table string, columns []string, rows [][]any) error {
 	began := time.Now()
 	_, err := scratch.CopyFrom(ctx, pgx.Identifier{"public", table}, columns, pgx.CopyFromRows(rows))
@@ -387,10 +359,6 @@ func writeScratch(ctx context.Context, scratch *pgx.Conn, report *RepackCheckRep
 	return err
 }
 
-// copiedColumns answers every column of the source's table and the select list that reads them
-// from alias, each json or jsonb column as its text, which a decoded value would not keep byte for
-// byte. A column the scratch database's table lacks is an error: the copy would not hold the row
-// whole.
 func copiedColumns(ctx context.Context, source *repackSource, scratch *pgx.Conn, table, alias string) ([]string, string, error) {
 	const columnsOf = `
 		select attname::text, pg_catalog.format_type(atttypid, null) in ('json', 'jsonb')
@@ -433,19 +401,13 @@ func copiedColumns(ctx context.Context, source *repackSource, scratch *pgx.Conn,
 	return names, strings.Join(selectList, ", "), nil
 }
 
-// versionKey names a version: its artifact and its number.
 type versionKey struct {
 	artifact string
 	number   int
 }
 
-// manifest is each version's entry: the values every route composes its answer from, in one line
-// that holds digests and numbers, never text.
 type manifest map[versionKey]string
 
-// manifestStatement reads the manifest's SQL values of the versions of document $1: DocumentSizeOf,
-// artifact_version_text_sha256 (the approval content hash), the md5 of SearchOf, SchemaVersionOf,
-// and the sha256 and size columns.
 var manifestStatement = `
 	select v.number, ` + DocumentSizeOf("v") + `, artifact_version_text_sha256(v.artifact_id, v.number),
 	       md5((` + SearchOf("v") + `)::text), ` + SchemaVersionOf("v") + `, v.sha256, v.size
@@ -453,9 +415,6 @@ var manifestStatement = `
 	 where v.artifact_id = $1::uuid
 	 order by v.number`
 
-// manifestOf records the manifest of documents (RepackCheck's steps 3 and 6): for each version,
-// the SHA-256 of its text read through Texts and whether it is a file, beside manifestStatement's
-// values. A version whose chain is corrupt reads as unreadable, so the comparison names it.
 func manifestOf(ctx context.Context, q Querier, documents []string) (manifest, error) {
 	out := manifest{}
 	for _, document := range documents {
@@ -495,10 +454,6 @@ func manifestOf(ctx context.Context, q Querier, documents []string) (manifest, e
 	return out, nil
 }
 
-// manifestTexts reads the versions numbers of document through Texts and answers, for each, the
-// SHA-256 of its text and whether it is a file, "missing" where Texts holds no row of it, and
-// "unreadable" where its read is corrupt (ErrCorruptVersion), each read alone once their read
-// together is.
 func manifestTexts(ctx context.Context, q Querier, document string, numbers []int) (map[int]string, error) {
 	entry := func(stored Stored) string {
 		return fmt.Sprintf("%x file=%t", sha256.Sum256([]byte(stored.Text)), stored.File)
@@ -554,7 +509,6 @@ func (m manifest) sortedKeys() []versionKey {
 	return keys
 }
 
-// digest is the SHA-256 of m's entries in key order, in hex.
 func (m manifest) digest() string {
 	h := sha256.New()
 	for _, key := range m.sortedKeys() {
@@ -563,8 +517,6 @@ func (m manifest) digest() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// differing names each version whose entry in after is not its entry in m, or that only one of
-// them holds, as "<artifact> <number>", in artifact and then number order.
 func (m manifest) differing(after manifest) []string {
 	union := manifest{}
 	for key := range m {
@@ -584,15 +536,12 @@ func (m manifest) differing(after manifest) []string {
 	return out
 }
 
-// equalRun is a run of versions with equal text: its length, its document and its oldest version.
 type equalRun struct {
 	length   int
 	artifact string
 	oldest   int
 }
 
-// longestEqualRun is the longest run of document versions with equal text among documents, the
-// first found where two are as long (RepackCheck's step 4).
 func longestEqualRun(ctx context.Context, q Querier, documents []string) (equalRun, error) {
 	var longest equalRun
 	for _, document := range documents {
@@ -616,8 +565,6 @@ func longestEqualRun(ctx context.Context, q Querier, documents []string) (equalR
 	return longest, nil
 }
 
-// runRepackPass calls pass stopAfter times, then again until the pass owes nothing (RepackCheck's
-// step 5), and answers the rows its calls changed.
 func runRepackPass(ctx context.Context, scratch *pgx.Conn, stopAfter int, pass func(context.Context) (PassReport, error)) (int, error) {
 	changed := 0
 	failed := map[string]bool{}
@@ -659,9 +606,6 @@ func runRepackPass(ctx context.Context, scratch *pgx.Conn, stopAfter int, pass f
 	}
 }
 
-// stalledPass is the error of call n of the pass, which changed, claimed and marked nothing while
-// owed documents are owed or the sweep has not finished: it names each document a call counted as
-// failed, with the count of its versions.
 func stalledPass(ctx context.Context, scratch *pgx.Conn, n, owed int, finished bool, failed map[string]bool) error {
 	sweep := "has not finished"
 	if finished {
@@ -683,9 +627,6 @@ func stalledPass(ctx context.Context, scratch *pgx.Conn, n, owed int, finished b
 		n, owed, sweep, named)
 }
 
-// repackTextBytes runs VACUUM FULL on the copied tables and reads the bytes of version text
-// (RepackCheck's step 8): artifact_versions less its vectors, and artifact_version_forms, and the
-// live bytes of markdown and delta.
 func repackTextBytes(ctx context.Context, scratch *pgx.Conn) (text, live int64, err error) {
 	if _, err := scratch.Exec(ctx, `vacuum full public.artifacts, public.artifact_versions, public.artifact_version_forms`); err != nil {
 		return 0, 0, fmt.Errorf("vacuum the scratch database's version tables: %w", err)
@@ -701,8 +642,6 @@ func repackTextBytes(ctx context.Context, scratch *pgx.Conn) (text, live int64, 
 	return text, live, nil
 }
 
-// timeReads reads run's oldest version through Texts longestRunReads times and answers the 95th
-// percentile, by nearest rank, and the largest of those times (RepackCheck's step 7).
 func timeReads(ctx context.Context, q Querier, run equalRun) (p95, largest time.Duration, err error) {
 	took := make([]time.Duration, longestRunReads)
 	for i := range took {

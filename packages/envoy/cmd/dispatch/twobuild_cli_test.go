@@ -104,8 +104,6 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	return c.runAll(t, server, []string{home}, [][]string{args})[0]
 }
 
-// runAll runs each of calls through c against server, as many at once as homes, each worker in a
-// home of its own: two runs in one home at once would share its state directory.
 func (c cliBuild) runAll(t *testing.T, server *dispatchProcess, homes []string, calls [][]string) []cliRun {
 	t.Helper()
 	component, err := twoBuildDigests.open(c.argv[1])

@@ -57,8 +57,6 @@ class FixtureVersionTextTest(unittest.TestCase):
         load_fixture.psql(self.dsn, VERSIONS)
 
     def test_a_delta_row_reads_its_whole_text_through_the_function(self):
-        # The stand-in answers only the delta row's text, so a whole row read through it, rather
-        # than through its markdown, would be refused.
         load_fixture.psql(self.dsn, f"""
             create table delta_texts (artifact_id uuid, number integer, text text);
             insert into delta_texts values ('{ARTIFACT}', 1, '{OLDER}');

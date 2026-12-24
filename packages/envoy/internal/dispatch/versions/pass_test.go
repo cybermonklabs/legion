@@ -22,10 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// noProcessLacks is the gate of a fleet whose every live process reads delta rows.
 func noProcessLacks(context.Context, versions.Querier) ([]string, error) { return nil, nil }
 
-// testWriter writes a logger's lines to t's log.
 type testWriter struct{ t *testing.T }
 
 func (w testWriter) Write(p []byte) (int, error) {
@@ -38,7 +36,6 @@ func passLogger(t *testing.T) *slog.Logger {
 	return slog.New(slog.NewTextHandler(testWriter{t}, nil))
 }
 
-// passOnce runs one call of the pass with limits, failing t on its error.
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
 	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, limits, passLogger(t))
@@ -48,7 +45,6 @@ func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) version
 	return report
 }
 
-// passOwes reports whether the pass still owes db anything: an owed mark, or a sweep not finished.
 func passOwes(t *testing.T, db *store.Store) bool {
 	t.Helper()
 	var owes bool
@@ -60,7 +56,6 @@ func passOwes(t *testing.T, db *store.Store) bool {
 	return owes
 }
 
-// passToTheEnd calls the pass with limits until it owes nothing, and answers the calls' reports.
 func passToTheEnd(t *testing.T, db *store.Store, limits versions.PassLimits) []versions.PassReport {
 	t.Helper()
 	var reports []versions.PassReport
@@ -77,14 +72,11 @@ func passToTheEnd(t *testing.T, db *store.Store, limits versions.PassLimits) []v
 	return reports
 }
 
-// storedForm is a version row's stored form as the test reads it: whole, a delta on base, or a
-// file.
 type storedForm struct {
 	form string
 	base int
 }
 
-// storedForms reads the stored form of every version of artifactID, keyed by number.
 func storedForms(t *testing.T, q versions.Querier, artifactID string) map[int]storedForm {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -111,13 +103,8 @@ func storedForms(t *testing.T, q versions.Querier, artifactID string) map[int]st
 	return forms
 }
 
-// fileVersion marks a file version in a test's texts.
 const fileVersion = "\x00file"
 
-// requireTheRule holds the stored forms of artifactID, whose versions hold texts (fileVersion for
-// a file), to the storage rule: the newest document version is whole; a member (a version whose
-// next version holds its text) is a delta on its run's top; every other delta is on the version
-// after it; and a read of every version walks at most 15 steps.
 func requireTheRule(t *testing.T, q versions.Querier, artifactID string, texts []string) {
 	t.Helper()
 	forms := storedForms(t, q, artifactID)
@@ -167,7 +154,6 @@ func requireTheRule(t *testing.T, q versions.Querier, artifactID string, texts [
 	}
 }
 
-// requireTexts reads every version of artifactID through versions.Text and requires texts.
 func requireTexts(t *testing.T, q versions.Querier, artifactID string, texts []string) {
 	t.Helper()
 	for i, want := range texts {
@@ -187,7 +173,6 @@ func requireTexts(t *testing.T, q versions.Querier, artifactID string, texts []s
 	}
 }
 
-// insertFileVersion writes version number of artifactID as a file version.
 func insertFileVersion(t *testing.T, db *store.Store, artifactID string, number int) {
 	t.Helper()
 	if _, err := db.Pool.Exec(context.Background(), `
@@ -197,7 +182,6 @@ func insertFileVersion(t *testing.T, db *store.Store, artifactID string, number 
 	}
 }
 
-// writeVersions writes texts as versions 1 to len(texts) of artifactID, whole or a file.
 func writeVersions(t *testing.T, db *store.Store, artifactID string, texts []string) {
 	t.Helper()
 	for i, text := range texts {
@@ -209,7 +193,6 @@ func writeVersions(t *testing.T, db *store.Store, artifactID string, texts []str
 	}
 }
 
-// distinctTexts is n texts of name, each its own.
 func distinctTexts(name string, n int) []string {
 	texts := make([]string, n)
 	for i := range texts {
@@ -218,13 +201,10 @@ func distinctTexts(name string, n int) []string {
 	return texts
 }
 
-// versionFacts is what a reader of a version reads besides its text, each as the accessor or the
-// row gives it.
 type versionFacts struct {
 	size, sha, search, schema, summary, acceptedFrom, renamedByDelete *string
 }
 
-// readFacts reads the versionFacts of every version of artifactID, and their count.
 func readFacts(t *testing.T, q versions.Querier, artifactID string) map[int]versionFacts {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -394,8 +374,6 @@ func derefAll(f versionFacts) []string {
 	return []string{deref(f.size), deref(f.sha), deref(f.search), deref(f.schema), deref(f.summary), deref(f.acceptedFrom), deref(f.renamedByDelete)}
 }
 
-// breakMembersBetween sets, in tx, the delta of every version of artifactID above from and below
-// top to a JSON string no read can apply.
 func breakMembersBetween(t *testing.T, tx pgx.Tx, artifactID string, from, top int) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -498,8 +476,6 @@ func TestACallCutShortInsideAGrowingRunKeepsEveryRead(t *testing.T) {
 	requireTexts(t, db.Pool, artifactID, texts)
 }
 
-// oldFormCount is the test's own count of the rows the pass still owes a document of distinct
-// texts and no file: each whole version below the newest whose number is not a multiple of 16.
 func oldFormCount(t *testing.T, db *store.Store) int {
 	t.Helper()
 	var count int
@@ -512,7 +488,6 @@ func oldFormCount(t *testing.T, db *store.Store) int {
 	return count
 }
 
-// versionCount is the count of every version row.
 func versionCount(t *testing.T, db *store.Store) int {
 	t.Helper()
 	var count int
@@ -522,7 +497,6 @@ func versionCount(t *testing.T, db *store.Store) int {
 	return count
 }
 
-// markOf reads the owed mark of artifactID: whether it exists and whether a claim holds it.
 func markOf(t *testing.T, db *store.Store, artifactID string) (owed, claimed bool) {
 	t.Helper()
 	err := db.Pool.QueryRow(context.Background(), `
@@ -728,7 +702,6 @@ func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 		reached, resume := make(chan struct{}), make(chan struct{})
 		release := sync.OnceFunc(func() { close(resume) })
 		t.Cleanup(release)
-		// Not a sync.Once: a later call's Do would wait for the first call's, which waits on resume.
 		var stopped atomic.Bool
 		versions.SetBeforeWriteForTest(t, func(artifactID string) {
 			if artifactID != id || !stopped.CompareAndSwap(false, true) {
@@ -863,7 +836,6 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	}
 }
 
-// orphanForms counts the form rows whose version row is gone.
 func orphanForms(t *testing.T, db *store.Store) int {
 	t.Helper()
 	var count int
@@ -875,7 +847,6 @@ func orphanForms(t *testing.T, db *store.Store) int {
 	return count
 }
 
-// removeDocument deletes every version of artifactID under its room lock, as a removal does.
 func removeDocument(t *testing.T, db *store.Store, artifactID string) {
 	t.Helper()
 	ctx := context.Background()

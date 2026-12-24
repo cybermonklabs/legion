@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// gaveUpTries reads how many tries connectSource's give-up names.
 var gaveUpTries = regexp.MustCompile(`gave up connecting to the source after (\d+) tries`)
 
-// freeOnRefusal is connectSource's errOut that closes conn, a held connection of the login, when
-// connectSource first says the login refused it, so a later try finds a connection free however
-// long the runner takes to reach the first.
 type freeOnRefusal struct {
 	strings.Builder
 	conn *pgx.Conn

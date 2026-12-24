@@ -141,10 +141,7 @@ type Process struct {
 	FileStore              bool
 	KeywordSpecVectors     int
 	ExcerptsOwedByDocument bool
-	// VersionForms is the highest version form the process's build reads, as admit wrote it in
-	// server_process_version_forms: VersionForms for this build, and 0 for a process with no row
-	// there, a build before that table, which reads a delta row as a file version.
-	VersionForms int
+	VersionForms           int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
