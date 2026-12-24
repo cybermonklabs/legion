@@ -1,7 +1,7 @@
 # f11-entries-explain-nothing: No begun entry counts as able to explain a latch: only pending activation settles block. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -175,7 +175,7 @@
+@@ -197,7 +197,7 @@
    def entriesOf(i: int): Set[Entry] = s.entries.filter(e => e.i == i)
    // Whether an entry could explain the answer's latch: unless its read saw that same latch (id and
    // place). An answer with no latch names no transfer to explain.

@@ -1,7 +1,7 @@
 # 27-equal-place-other-id-same: An equal place under another transfer id is treated as the transfer the host has. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -328,19 +328,17 @@
+@@ -359,19 +359,17 @@
        // A latch below a place the host saw: catch-up rolled back.
        else if (lp > 0 and lp < l.seenHigh) faultPhase(l, "rollback")
        // An equal place under another transfer id.

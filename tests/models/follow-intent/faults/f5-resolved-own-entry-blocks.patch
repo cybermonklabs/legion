@@ -1,12 +1,12 @@
 # f5-resolved-own-entry-blocks: The own entry that the transfer branch resolves counts as a blocker of that decision. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -196,7 +196,7 @@
-       e.latchAtBegin != { t: a.latch, place: a.sessionPlace } and
-       not(j == i and (Set("absent", "lost").contains(a.head.kind) or
-         (Set("live", "retired").contains(a.head.kind) and (e.change != a.head.registration or a.head.transfer == 0)) or
--        (e.change == a.head.registration and a.head.transfer > 0 and
-+        (false and e.change == a.head.registration and a.head.transfer > 0 and
-           not(s.hosts.get(host(i)).recorded.contains(a.head.transfer))))))))
+@@ -222,7 +222,7 @@
+         e.latchAtBegin != { t: a.latch, place: a.sessionPlace } and
+         not(j == i and (Set("absent", "lost").contains(a.head.kind) or
+           (Set("live", "retired").contains(a.head.kind) and (e.change != a.head.registration or a.head.transfer == 0)))))))
+-    not(resolves) and counts
++    if (resolves) entriesOf(i).exists(e => e.change == a.head.registration and explains(e, a)) else counts
+   }
    // The highest place among transfers the host recorded and latches under which it adopted.
    pure def highestSeen(h: Host): int = h.seen.fold(0, (m, x) => if (x.place > m) x.place else m)

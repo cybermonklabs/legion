@@ -1,7 +1,7 @@
 # 32-binding-state-only: An acknowledged registration is checked on its binding's state alone, not its revision. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -542,7 +542,7 @@
+@@ -575,7 +575,7 @@
      val old = s.heads.get(ctx(i))
      // An acknowledged registration writes conditionally on its binding's revision: a head that became
      // live, or any write of the key since the read, answers a new challenge.

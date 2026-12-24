@@ -1,7 +1,7 @@
 # 13-refusal-recovery-without-tail: A recovery that a refusal starts registers without a flagged read. Violates registrationReadWhatItReplaced.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -543,7 +543,7 @@
+@@ -576,7 +576,7 @@
      // An acknowledged registration writes conditionally on its binding's revision: a head that became
      // live, or any write of the key since the read, answers a new challenge.
      val bindingMoved = old.kind == "live" or old.rev != l.answer.head.rev
@@ -10,10 +10,10 @@
      val challenge = not(l.ack) and old.kind != "live"
      val equal = old.kind == "live" and old.accepted == l.requested and old.follows == l.requested
      // The latch stays until a later activation replaces it: a generation above the latch's.
-@@ -718,7 +718,7 @@
-     val l = s.libs.get(i)
+@@ -764,7 +764,7 @@
      all {
        l.phase == "run", not(s.hosts.get(host(i)).unknown.contains(ctx(i))), not(l.hold),
+       not(refusal) or (s.calls.exists(k => k.i == i) and s.heads.get(ctx(i)).kind != "live"),
 -      s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read", ack: false, flagged: false,
 +      s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: if (refusal) "begin" else "read", ack: false, flagged: false,
          base: snapshotOf(s.hosts.get(host(i)), ctx(i)).base, position: s.hosts.get(host(i)).position }),

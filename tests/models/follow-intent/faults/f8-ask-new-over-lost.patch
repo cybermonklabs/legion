@@ -1,7 +1,7 @@
 # f8-ask-new-over-lost: A challenge answer without its echo over a lost mark asks contextIsNew, as over a head with no value. Violates contextIsNewOnlyOverAbsent.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -379,7 +379,7 @@
+@@ -410,7 +410,7 @@
      val l = s.libs.get(i)
      val h = s.hosts.get(host(i))
      val hd = l.answer.head

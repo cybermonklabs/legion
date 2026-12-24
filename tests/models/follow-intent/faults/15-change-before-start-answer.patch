@@ -1,7 +1,7 @@
 # 15-change-before-start-answer: A follow during the start is sent before the start registration is answered. Violates changesWaitForStartAndSettle.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -659,7 +659,7 @@
+@@ -700,7 +700,7 @@
      all {
        s.calls.contains(k), not(k.retry), old.kind == "live", id > 0,
        k.resend or not(s.calls.exists(q => q.i == i and not(q.retry) and not(q.resend) and q.n < k.n)),

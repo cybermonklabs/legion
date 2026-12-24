@@ -40,7 +40,7 @@ module follow_intent_core {
   // kind: "absent" (no value: R5 asks contextIsNew over it), "lost" (catch-up's lost mark, or a
   // registration that resolves unknown: reported without that question), "live" or "retired". rev is
   // the head key's revision: every write of the key raises it (a commit, a follow or unfollow, a
-  // retirement, a loss). A challenge's binding carries it.
+  // retirement, a loss). A challenge's binding carries it. norm keeps it as a rank within its context.
   type Head = { kind: str, registration: int, accepted: Set[str], transfer: int, place: int,
                follows: Set[str], newest: int, collected: Set[str], rev: int }
   // known: the contexts the host holds a record of (a settle or a lost-head decision of its own),
@@ -156,8 +156,21 @@ module follow_intent_core {
       .union(INSTANCES.filter(i => host(i) == h).map(i => st.libs.get(i).position))
   }
   pure def rankIn(r: Set[int], p: int): int = r.filter(q => q < p).size()
+  // Head revisions are compared only for equality, within one context: a registration's binding with
+  // the head it writes over, a challenge binding with askedAt and newAt, a restore's head with the head
+  // kept from before an activation. After each step every retained revision of a context is replaced
+  // by its rank among that context's retained revisions; -1 (no binding) stays. The head's own
+  // revision is the highest of its context, so a write's rev + 1 is never a retained one.
+  pure def retainedRevs(st: State, c: int): Set[int] =
+    Set(st.heads.get(c).rev).union(st.before.keys().map(g => st.before.get(g).get(c).rev))
+      .union(INSTANCES.filter(i => ctx(i) == c).map(i => {
+        val l = st.libs.get(i)
+        Set(l.answer.head.rev, l.askedAt, l.newAt)
+      }).flatten()).exclude(Set(-1))
+  pure def revRank(r: Set[int], v: int): int = if (v < 0) v else rankIn(r, v)
   pure def norm(st: State): State = {
     val r = HOSTS.mapBy(h => retainedPositions(st, h))
+    val revs = CONTEXTS.mapBy(c => retainedRevs(st, c))
     val ids = liveIds(st)
     { ...st,
       hosts: HOSTS.mapBy(h => {
@@ -167,7 +180,16 @@ module follow_intent_core {
           adopted: CONTEXTS.mapBy(c => { ...ho.adopted.get(c), position: rankIn(r.get(h), ho.adopted.get(c).position) }) }
       }),
       entries: st.entries.map(e => { ...e, position: rankIn(r.get(host(e.i)), e.position) }),
-      libs: INSTANCES.mapBy(i => { ...st.libs.get(i), position: rankIn(r.get(host(i)), st.libs.get(i).position) }),
+      libs: INSTANCES.mapBy(i => {
+        val l = st.libs.get(i)
+        val rv = revs.get(ctx(i))
+        { ...l, position: rankIn(r.get(host(i)), l.position),
+          answer: { ...l.answer, head: { ...l.answer.head, rev: rankIn(rv, l.answer.head.rev) } },
+          askedAt: revRank(rv, l.askedAt), newAt: revRank(rv, l.newAt) }
+      }),
+      heads: CONTEXTS.mapBy(c => { ...st.heads.get(c), rev: rankIn(revs.get(c), st.heads.get(c).rev) }),
+      before: st.before.keys().mapBy(g => CONTEXTS.mapBy(c =>
+        { ...st.before.get(g).get(c), rev: rankIn(revs.get(c), st.before.get(g).get(c).rev) })),
       acked: st.acked.filter(a => ids.contains(a.pair)),
     }
   }
@@ -183,21 +205,25 @@ module follow_intent_core {
   // This instance's own entries that could explain the latch, which the library may release where no
   // later answer can resolve them against a head.
   def releasable(i: int, a: Answer): Set[Entry] = s.entries.filter(e => e.i == i and explains(e, a))
-  // Checker: whether the rule blocked instance i's decision on answer a: the host held a pending
-  // activation settle, another instance of the host held an entry that could explain the latch, or i
-  // held such an entry of its own that the rule neither releases (over a head with no value every one;
-  // over a live or retired head each whose change is not the registration in force, and each whose
-  // change is where the head names no transfer) nor resolves (the entry whose change is the
-  // registration in force of a head naming a transfer the host has not recorded, which explains that
-  // transfer). It states the rule itself, never the library's comparison or the entries the library
-  // chose to release.
-  def blockedByRule(i: int, a: Answer): bool = INSTANCES.exists(j => host(j) == host(i) and
-    (s.libs.get(j).hold or s.entries.exists(e => e.i == j and a.latch > 0 and
-      e.latchAtBegin != { t: a.latch, place: a.sessionPlace } and
-      not(j == i and (Set("absent", "lost").contains(a.head.kind) or
-        (Set("live", "retired").contains(a.head.kind) and (e.change != a.head.registration or a.head.transfer == 0)) or
-        (e.change == a.head.registration and a.head.transfer > 0 and
-          not(s.hosts.get(host(i)).recorded.contains(a.head.transfer))))))))
+  // Checker: whether the rule blocked instance i's decision on answer a. R10 waits only on the latch
+  // branches: an answer whose head names a transfer the host has not recorded goes to the transfer
+  // branch, which resolves the set from the head and waits for nothing, so nothing blocks it. On the
+  // other branches that do not wait (no echo, a store fault, a recorded latch) the decision adopts
+  // nothing and decides no loss, so no check reads the record. Elsewhere the rule blocks where the
+  // host held a pending activation settle, another instance of the host held an entry that could
+  // explain the latch, or i held such an entry of its own that the rule does not release (over a head
+  // with no value every one; over a live or retired head each whose change is not the registration
+  // in force, and each whose change is where the head names no transfer). It states the rule itself,
+  // never the library's comparison or the entries the library chose to release.
+  def blockedByRule(i: int, a: Answer): bool = {
+    val resolves = a.head.transfer > 0 and not(s.hosts.get(host(i)).recorded.contains(a.head.transfer))
+    val counts = INSTANCES.exists(j => host(j) == host(i) and
+      (s.libs.get(j).hold or s.entries.exists(e => e.i == j and a.latch > 0 and
+        e.latchAtBegin != { t: a.latch, place: a.sessionPlace } and
+        not(j == i and (Set("absent", "lost").contains(a.head.kind) or
+          (Set("live", "retired").contains(a.head.kind) and (e.change != a.head.registration or a.head.transfer == 0)))))))
+    not(resolves) and counts
+  }
   // The highest place among transfers the host recorded and latches under which it adopted.
   pure def highestSeen(h: Host): int = h.seen.fold(0, (m, x) => if (x.place > m) x.place else m)
   // The host saw place p under a transfer id other than t.
@@ -250,17 +276,22 @@ module follow_intent_core {
   pure def faultPhase(l: Lib, kind: str): Lib = { ...l, phase: if (l.faultSignalled == kind) "unknown" else kind }
   // The failure bits that a write of topics over head old by instance i sets. A write may add a topic
   // its host dropped only where it is an activation and the topic is one of transferKeys, or where the
-  // drop was recorded after the write's change was composed (through host operations).
-  def writeFailures(i: int, old: Head, topics: Set[str], transferKeys: Set[str], through: int): Set[str] = {
+  // drop was recorded after the write's change was composed (through host operations). carried is the
+  // set of host unfollows that a registration's request composed and its write commits.
+  def writeFailures(i: int, old: Head, topics: Set[str], transferKeys: Set[str], through: int,
+                    carried: Set[str]): Set[str] = {
     val h = s.hosts.get(host(i))
     // A topic the writing host durably dropped, and has not followed again, is a host change, not a
     // silent drop, whether or not that host recorded the transfer. This holds with BASE_RULE "older".
-    // A session snapshot of a transfer whose move R3 erased is no newer transfer.
+    // So is an unfollow that the write carries, though the host followed the topic again after its
+    // request was composed. A session snapshot of a transfer whose move R3 erased is no newer transfer.
+    // An activation commits its transfer's set, which replaces the set of each transfer at a lower
+    // place (R10's replace rule), so the topics of those transfers that it lacks leave by design.
     val silent = s.owed.exists(o => o.c == ctx(i) and not(topics.contains(o.topic)) and
-      not(signalled(o.c, o.t, o.topic)) and not(dropped(h).contains(o.topic)) and
+      not(signalled(o.c, o.t, o.topic)) and not(dropped(h).contains(o.topic)) and not(carried.contains(o.topic)) and
       not(placeOf(h.session.transfer) > placeOf(o.t) and not(erasedByR3(h.session.transfer))) and
       not(endedByLossDecision(host(i), o.c, o.t)) and not(endedByAdoption(host(i), o.c, o.t)) and
-      not(erasedByR3(o.t)))
+      not(erasedByR3(o.t)) and not(transferKeys != Set() and placeOf(o.t) < placeOf(s.generation)))
     val returned = topics.exclude(old.follows).exclude(transferKeys).intersect(dropped(h))
       .exists(t => lastOp(h, t) < through)
     (if (silent) Set("noSilentDrop") else Set()).union(if (returned) Set("noDroppedHostTopicReturns") else Set())
@@ -411,10 +442,12 @@ module follow_intent_core {
         tags: s.tags.union(if (retired) Set("retiredAdoption") else Set()), lastEvent: "texts resolved" })
     }
   }
+  // R10 retries a failed texts read while the unknown state lasts, beside the tail check it reads again
+  // and decides again on, so the retry stays enabled while that re-read waits or decides.
   action retryTexts(i: int): bool = {
     val l = s.libs.get(i)
     all {
-      l.phase == "unknown", l.failedTexts,
+      Set("unknown", "wait", "decide").contains(l.phase), l.failedTexts,
       s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "resolve" }), lastEvent: "retry texts" })
     }
   }
@@ -559,6 +592,14 @@ module follow_intent_core {
     // activation does not: the head follows the transfer's topic keys, not the request.
     val carried = if (activates) Set()
       else 0.to(l.requestedThrough - 1).map(n => { h: host(i), c: ctx(i), n: n, pair: result.registration })
+    // The host unfollows that a committing full-set registration carries; an equal one writes nothing.
+    val unfollowed = if (activates or equal) Set() else carriedUnfollows(i, result.follows, l.requestedThrough)
+    // Variant V2c: on a registration that reaches the commit branch (one that commits, or finds its set
+    // equal to the head), where the key is activated and the latch is absent or below the key's place,
+    // catch-up writes the latch from the key in the registration's batch; a refused registration
+    // (transfer_pending, a moved binding or a challenge) writes no latch.
+    val repaired = if (s.key == "activated" and (s.latch == 0 or placeOf(s.latch) < placeOf(s.generation))) s.generation
+      else s.latch
     all {
       l.phase == "send",
       if (s.moving) s' = norm({ ...s, lastEvent: "transfer_pending" })
@@ -566,11 +607,11 @@ module follow_intent_core {
         entries: s.entries.filter(e => e.change != l.change), lastEvent: "registration_moved/challenge" })
       else s' = norm({ ...s, heads: s.heads.set(ctx(i), result),
         before: if (activates) s.before.set(s.generation, s.heads) else s.before,
-        latch: if (activates) s.generation else s.latch, key: if (activates) "activated" else s.key,
-        owed: endObligations(ctx(i), if (activates or equal) Set() else carriedUnfollows(i, result.follows, l.requestedThrough))
-          .union(newOwed),
+        latch: if (activates) s.generation else repaired, key: if (activates) "activated" else s.key,
+        owed: endObligations(ctx(i), unfollowed).union(newOwed),
         acked: s.acked.union(carried),
-        failures: s.failures.union(writeFailures(i, old, result.follows, if (activates) effective else Set(), l.requestedThrough))
+        failures: s.failures.union(writeFailures(i, old, result.follows, if (activates) effective else Set(), l.requestedThrough,
+          unfollowed))
           .union(if (unread) Set("registrationReadWhatItReplaced") else Set()),
         // An activation's own answer gets the place checks: a place below the highest place the
         // registration's read saw, or an equal place under another transfer id, is a store fault. An
@@ -669,7 +710,7 @@ module follow_intent_core {
           .map(n => { h: host(i), c: ctx(i), n: n, pair: old.registration })),
         libs: s.libs.set(i, { ...l, deltas: if (l.failedTexts)
           l.deltas.set(op.topic, if (op.add) "add" else "remove") else l.deltas }),
-        failures: s.failures.union(writeFailures(i, old, topics, Set(), k.through))
+        failures: s.failures.union(writeFailures(i, old, topics, Set(), k.through, Set()))
           .union(if (early) Set("changesWaitForStartAndSettle") else Set()),
         lastEvent: if (lost) "change lost answer" else "change committed" })
     }
@@ -714,10 +755,15 @@ module follow_intent_core {
     nondet k = s.calls.filter(k => k.i == i and k.n == n and k.retry).oneOf()
     retryChange(k)
   }
+  // A refusal recovery (R10: "a recovery that a refusal rather than a challenge starts") runs only on a
+  // refusal: catch-up refuses this library's queued or retried follow or unfollow over a head that is
+  // not live, and the refusal starts the recovery in the same step. A scope registration follows a host
+  // call, which the model leaves free.
   action recover(i: int, refusal: bool): bool = {
     val l = s.libs.get(i)
     all {
       l.phase == "run", not(s.hosts.get(host(i)).unknown.contains(ctx(i))), not(l.hold),
+      not(refusal) or (s.calls.exists(k => k.i == i) and s.heads.get(ctx(i)).kind != "live"),
       s' = norm({ ...s, libs: s.libs.set(i, { ...l, phase: "read", ack: false, flagged: false,
         base: snapshotOf(s.hosts.get(host(i)), ctx(i)).base, position: s.hosts.get(host(i)).position }),
         lastEvent: if (refusal) "refusal recovery" else "scope registration" })
@@ -901,7 +947,9 @@ module follow_intent_core {
 
   // Property 2 under its assumptions: every protocol step of each instance and every call of each
   // operation key, with a delivered answer, is weakly fair; echo and stores eventually stay healthy.
-  // The external-work budget bounds crashes, so each instance eventually stays up. Checked only by TLC.
+  // The external-work budget bounds crashes, so each instance eventually stays up. Every temporal
+  // property also assumes that a move back eventually ends: while it lasts catch-up refuses each
+  // registration transfer_pending, an environment that no library can outlast. Checked only by TLC.
   temporal fairProtocol = INSTANCES.forall(i =>
     weakFair(start(i), s) and weakFair(readTail(i), s) and weakFair(decide(i), s) and
     weakFair(echoChallenge(i), s) and weakFair(resolve(i), s) and weakFair(retryTexts(i), s) and
@@ -919,16 +967,23 @@ module follow_intent_core {
   // Property 2 also assumes that a rollback or conflicting place that each new read shows eventually
   // stops showing to the instance: each ends when its cause ends, which a lasting R1 (a latch below a
   // place the host saw, with no activation to come) never does.
-  temporal unknownEventuallyResolves = (fairProtocol and eventually(always(s.echo and not(s.storeFault)))) implies
+  temporal unknownEventuallyResolves =
+    (fairProtocol and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
     INSTANCES.forall(i => eventually(always(not(storeFaultShows(i)))) implies
       always((s.hosts.get(host(i)).unknown.contains(ctx(i)) and s.libs.get(i).phase != "down") implies
         eventually(not(s.hosts.get(host(i)).unknown.contains(ctx(i))))))
-  // The head of an activation eventually drops a topic its host dropped and has not followed again.
-  // Checked only by TLC, under the same assumptions.
-  temporal droppedTopicEventuallyLeavesHead = (fairProtocol and eventually(always(s.echo and not(s.storeFault)))) implies
-    INSTANCES.forall(i => TOPICS.forall(t => always((s.heads.get(ctx(i)).follows.contains(t) and
-      dropped(s.hosts.get(host(i))).contains(t) and s.libs.get(i).phase != "down") implies
-      eventually(not(s.heads.get(ctx(i)).follows.contains(t)) or not(dropped(s.hosts.get(host(i))).contains(t))))))
+  // The head of an activation eventually drops a topic its host dropped and has not followed again,
+  // where from some point on no host's intent for the context holds the topic: under R10 each host's
+  // registration brings the head to that host's own intent, so between hosts the last writer wins. A
+  // running library reads the flagged check again after its retry period (fairTailCheck), so the
+  // dropping host's intent reaches the head. Checked only by TLC, under the same assumptions.
+  temporal droppedTopicEventuallyLeavesHead =
+    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
+    INSTANCES.forall(i => TOPICS.forall(t =>
+      eventually(always(HOSTS.forall(h => not(follows(s.hosts.get(h), ctx(i)).contains(t))))) implies
+        always((s.heads.get(ctx(i)).follows.contains(t) and dropped(s.hosts.get(host(i))).contains(t) and
+          s.libs.get(i).phase != "down") implies
+          eventually(not(s.heads.get(ctx(i)).follows.contains(t)) or not(dropped(s.hosts.get(host(i))).contains(t))))))
   // R1 with two hosts: a topic that a host's intent holds for a transfer is eventually in the context's
   // live head, or signalled, unless the host's intent stops holding it for that transfer (a newer
   // transfer replaced it, the host dropped it, or a lost-head decision above its place ended it) or R3
@@ -941,15 +996,16 @@ module follow_intent_core {
     s.held.contains({ h: h, c: c, t: t, topic: topic }) and follows(s.hosts.get(h), c).contains(topic) and
       not(endedByLossDecision(h, c, t)) and not(erasedByR3(t))
   temporal heldTopicEventuallyInHeadOrSignalled =
-    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault)))) implies
+    (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.storeFault) and not(s.moving)))) implies
       HOSTS.forall(h => CONTEXTS.forall(c => Set(1, 2, 3, 4).forall(t => TOPICS.forall(topic =>
         always(heldInIntent(h, c, t, topic) implies eventually((s.heads.get(c).kind == "live" and
           s.heads.get(c).follows.contains(topic)) or signalled(c, t, topic) or not(heldInIntent(h, c, t, topic))))))))
   // An instance that waits for an entry or a pending settle that could explain a latch eventually
   // stops waiting. A waiting library reads again and decides again, so its decide steps belong to the
   // wait. Checked only by TLC.
-  temporal waitEventuallyEnds = (fairProtocol and fairTailCheck) implies INSTANCES.forall(i =>
-    always(s.libs.get(i).phase == "wait" implies eventually(not(Set("wait", "decide").contains(s.libs.get(i).phase)))))
+  temporal waitEventuallyEnds = (fairProtocol and fairTailCheck and eventually(always(not(s.moving)))) implies
+    INSTANCES.forall(i => always(s.libs.get(i).phase == "wait" implies
+      eventually(not(Set("wait", "decide").contains(s.libs.get(i).phase)))))
   // After R3, a restore that removes the latch (R2) or the end of the transfer key can take away every
   // answer that carries a place before the host that saw the erased place reads again, and a library
   // cannot signal what no answer shows. True while neither has followed R3 (R2 cannot come before R3).
@@ -960,7 +1016,7 @@ module follow_intent_core {
   // without the echo shows no place, so the echo must eventually stay on. Premise: no R2 and no end of
   // the key follows R3 before that host's read; the model keeps no record of a host's reads, so the
   // property holds the host to its signal only until such a step. Checked only by TLC.
-  temporal erasedTransferSignalled = (fairProtocol and fairTailCheck and eventually(always(s.echo))) implies
+  temporal erasedTransferSignalled = (fairProtocol and fairTailCheck and eventually(always(s.echo and not(s.moving)))) implies
     HOSTS.forall(h => always((s.hosts.get(h).seen.exists(x => erasedByR3(x.t)) and placesShownSinceR3 and
       INSTANCES.exists(i => host(i) == h and s.libs.get(i).phase != "down")) implies
       eventually(s.storeFaultSignals.exists(f => f.h == h) or not(placesShownSinceR3))))

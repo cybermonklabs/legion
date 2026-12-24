@@ -1,12 +1,12 @@
 # f2-release-other-instance-entry: A release over a head with no value takes the entries of every instance of the same host, not only its own. Violates lossOnlyForMissingTopics.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -182,7 +182,7 @@
+@@ -204,7 +204,7 @@
      (s.entries.exclude(released).exists(e => e.i == j and explains(e, a)) or s.libs.get(j).hold))
    // This instance's own entries that could explain the latch, which the library may release where no
    // later answer can resolve them against a head.
 -  def releasable(i: int, a: Answer): Set[Entry] = s.entries.filter(e => e.i == i and explains(e, a))
 +  def releasable(i: int, a: Answer): Set[Entry] = s.entries.filter(e => host(e.i) == host(i) and explains(e, a))
-   // Checker: whether the rule blocked instance i's decision on answer a: the host held a pending
-   // activation settle, another instance of the host held an entry that could explain the latch, or i
-   // held such an entry of its own that the rule neither releases (over a head with no value every one;
+   // Checker: whether the rule blocked instance i's decision on answer a. R10 waits only on the latch
+   // branches: an answer whose head names a transfer the host has not recorded goes to the transfer
+   // branch, which resolves the set from the head and waits for nothing, so nothing blocks it. On the

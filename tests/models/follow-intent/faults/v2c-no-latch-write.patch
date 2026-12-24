@@ -1,0 +1,13 @@
+# v2c-no-latch-write: V2c's repair removed: a committing registration leaves the latch as it is, so a registration after R2 makes a live head with no latch. Violates noSilentDrop.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -598,8 +598,7 @@
+     // equal to the head), where the key is activated and the latch is absent or below the key's place,
+     // catch-up writes the latch from the key in the registration's batch; a refused registration
+     // (transfer_pending, a moved binding or a challenge) writes no latch.
+-    val repaired = if (s.key == "activated" and (s.latch == 0 or placeOf(s.latch) < placeOf(s.generation))) s.generation
+-      else s.latch
++    val repaired = s.latch
+     all {
+       l.phase == "send",
+       if (s.moving) s' = norm({ ...s, lastEvent: "transfer_pending" })

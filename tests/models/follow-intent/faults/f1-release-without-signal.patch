@@ -1,7 +1,7 @@
 # f1-release-without-signal: A released own entry is settled with no set and the intent registered with no loss signal. Violates noSilentDrop.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -602,7 +602,7 @@
+@@ -643,7 +643,7 @@
      // signals those the intent lacks. Over a head that gives no set, transfer_topics decide, or, where
      // the answer has none, a loss naming the latch's transfer.
      val byDigests = l.answer.head.kind == "retired" or l.answer.hasTopics

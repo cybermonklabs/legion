@@ -17,8 +17,9 @@ set -u
 # faults, TEMPORAL names its temporal properties in order, CASE_ONLY=1 stops a guided run after its case
 # search (INVARIANTS_ONLY=1 after its invariants), and LEAVE_OUT names invariants that the combined run
 # leaves out; after a violation whose last state names failure bits, the run repeats without them. DIAG
-# names a TLA+ expression that a split or guided run checks as its one invariant instead, and ONLY_FAULTS
-# names catalog faults that it runs instead, each against the property it violates.
+# names a TLA+ expression that a split or guided run checks as its one invariant instead, ONLY_FAULTS
+# names catalog faults that it runs instead, each against the property it violates, and PROPS names the
+# temporal properties that a guided run checks in place of its case's.
 kind=$1 config=$2
 shift 2
 out=${OUT:-/work/fi-out}
@@ -257,7 +258,7 @@ case $kind in
       [ -z "${INVARIANTS_ONLY:-}" ] || continue
       label=$prefix.case tlc "$d" case_run 'INVARIANT q_inv' 'q_inv == ~caseReached'
       case $cases in
-        1|2) props=unknownEventuallyResolves faults=$unknown_faults ;;
+        1|2|9) props=unknownEventuallyResolves faults=$unknown_faults ;;
         3) props=droppedTopicEventuallyLeavesHead faults= ;;
         4) props=erasedTransferSignalled faults= ;;
         5) props= faults=16-resolved-read-drops-deltas ;;
@@ -266,6 +267,7 @@ case $kind in
         8) props= faults=f8-ask-new-over-lost ;;
         *) props=$temporal faults="$unknown_faults 16-resolved-read-drops-deltas f7-second-store-fault-signal 28-rollback-as-forward f8-ask-new-over-lost" ;;
       esac
+      [ -z "${PROPS:-}" ] || props=$PROPS
       for prop in $props; do
         temporal_run "$d" "$prefix" "$prop"
       done

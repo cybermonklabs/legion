@@ -1,7 +1,7 @@
 # 14-resend-without-guard: A superseded change is resent although a later host change reversed it. Violates noDroppedHostTopicReturns.
 --- a/tests/models/follow-intent/follow_intent.qnt
 +++ b/tests/models/follow-intent/follow_intent.qnt
-@@ -682,7 +682,7 @@
+@@ -723,7 +723,7 @@
      val op = h.log[k.n]
      val superseded = k.committedPair != current.registration
      val wanted = follows(h, ctx(k.i)).contains(op.topic) == op.add
