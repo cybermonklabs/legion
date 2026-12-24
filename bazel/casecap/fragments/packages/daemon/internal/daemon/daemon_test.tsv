@@ -1112,7 +1112,7 @@
 ["TestProjectReleaseTakesEachPodOfTheProject"]	120
 ["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
 ["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
-["TestProjectReleaseWaitsForTheControllersTurnToTheBound"]	120
+["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
 ["TestProjectReleaseWritesAgainAnAskItCouldNotWrite"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120
