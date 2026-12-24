@@ -460,7 +460,10 @@ The view keeps an answer only if the watch's local generation stays unchanged ac
 Until the watch has read every record, after a start, a connection gap or a detected bucket replacement, the record versions are unread, and the window certifies no completed input while they are unread.
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
-It sends them subject by subject, each with every question its verdict reads, in two tiers. First it serves members of a group in flight, the top-ranked subjects at those members' heads, and ready pull requests the merge bot would take, in the order it may admit them. It takes each subject whole when it fits the remaining budget. It uses the budget left for the other subjects, least recently served first.
+It sends them subject by subject, each with every question its verdict reads, in two tiers.
+First it serves members of a group in flight, the top-ranked subjects at those members' heads, and ready pull requests the merge bot would take, in the order it may admit them.
+It takes each subject whole when it fits the remaining budget.
+It uses the budget left for the other subjects, least recently served first.
 The budget is the worker's measured pace, the answers it gave the last pass the deadline stopped (64 before any pace is known), and a first-tier subject larger than it goes to the second tier; only a second-tier subject larger than the budget left is split, taking it whole on its turn from where its last turn stopped, and a subject's turn ends with its attempt, its unanswered questions resent on its next turn.
 The pass sends no request once less than the worker's five-second margin remains before its deadline.
 The evaluator also hands a judged snapshot and its evaluation to the configured [print-only merge bot](/legion/dispatch/merge-bot/).

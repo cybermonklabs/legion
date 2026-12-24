@@ -12,46 +12,12 @@ const (
 	CICheck   = contracts.CIJob
 )
 
-// VerdictJobName chooses between the split and one-job workflow layouts.
 func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
 const PrivateNamesCheck = "private-names"
 
-// IssueResults is what the caller read of one pull request's Dispatch issue: its acceptance
-// and the Verification document's before_merge checks (api.GateReader.ResultsAt).
-// Read means the reads succeeded, including a Git-history proof where needed. A check whose
-// answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
-// as well: whether the bot would take the pull request is not known. AcceptanceRequired means
-// the pull request has a Dispatch issue. AcceptancePassed means the right actor accepted this
-// pull request and, on a Legion pull request, each planned owner acceptance step passed too.
-// Each accepted commit must be at this head or carry across only merges of the base.
-// Failing names each before_merge check whose pass does not stand at this head, by its block id.
-// NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
-// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci
-// case absent for that cause alone), while no check of the issue names branches: the owner's
-// interim keeps no pull request out for them (Ready). The gate's answer still fails them, as the
-// results route does.
-// A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
-// check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
-// error instead (Bot.readIssue).
-// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
-// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
-// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
-// the pull request's stored open head and a check applies there: every applicable check fails.
-// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
-// owner/repo, with the value it holds: such a check fails at every pull request.
-// RecordUndecided names each of Failing whose answer at this head is that the listener's CI record
-// cannot decide it yet (record_undecided): the record's late facts can pass it with no change of
-// the window's facts or of the issue's revision, so View.WouldTake keeps no answer it decided. No
-// readiness rule reads it.
-// RecordKeys is the key of each CI record the gate's read at this head folded, each a
-// cistore.RevisionKey: the records of every pull request of the issue at the head's commit. A write
-// of one can change this answer with no change of the window's facts or of the issue's revision, so
-// the bot's view folds their revisions into the pull request's (View.Facts). No readiness rule reads
-// it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -61,27 +27,22 @@ type IssueResults struct {
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
-	RecordUndecided    []string
-	RecordKeys         []string
+	// The record's late facts can pass these with no change of the window's facts or of the issue's
+	// revision (record_undecided), so View.WouldTake keeps no answer that names one.
+	RecordUndecided []string
+	// A write of one of these CI records (cistore.RevisionKey) can change the answer with no change
+	// of the window's facts, so the bot's view folds their revisions (View.Facts).
+	RecordKeys []string
 }
 
-// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
-// (Asked), where they differ or the stored pull request is no longer open.
 type StaleHead struct {
 	Stored, Asked string
 }
 
-// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
 type UnreadableCIRepo struct {
 	Check, Value string
 }
 
-// Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
-// does not, the code of the one fact that keeps it out, with the check that code names (Check,
-// for LeftOutCheckNotPassed) or the fact not read (Fact, one of the LeftOutFact names, for
-// LeftOutFactNotRead), as the group's record gives them (LeftOut). Ready answers
-// LeftOutWaitsForLayer for the window's own wait for a lower layer, and Build names that layer
-// (LeftOut.Behind) from the window's verdict.
 type Readiness struct {
 	Ready  bool
 	Reason LeftOutReason
