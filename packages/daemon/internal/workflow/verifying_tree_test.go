@@ -124,16 +124,16 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-func TestOnlyAQueuedRootWithoutANextChangeCanBeAdopted(t *testing.T) {
+func TestAQueuedRootThatNeverRanCanBeAdopted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		tree       string
-		nextChange uint64
-		eligible   bool
+		name              string
+		tree              string
+		nextChange        uint64
+		admits, planWaits bool
 	}{
-		{name: "queued root that never ran", tree: waitChild, eligible: true},
-		{name: "queued root with an open next change", tree: waitChild, nextChange: changeGeneration},
+		{name: "queued root that never ran", tree: waitChild, admits: true, planWaits: true},
+		{name: "queued root with an open next change", tree: waitChild, nextChange: changeGeneration, admits: true},
 		{name: "member of another tree", tree: waitRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,9 +144,14 @@ func TestOnlyAQueuedRootWithoutANextChangeCanBeAdopted(t *testing.T) {
 			issue.Tree, issue.Generation, issue.NextChange, issue.HandedOver = tc.tree, changeGeneration, tc.nextChange, true
 			seedIssue(t, rig.pool, issue)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				got, err := rig.engine.CanAdoptQueuedRoot(t.Context(), tx, issue)
-				if err == nil && got != tc.eligible {
-					t.Errorf("adoption eligibility for %s = %t, want %t", tc.name, got, tc.eligible)
+				admits, err := rig.engine.CanAdoptQueuedRoot(t.Context(), tx, issue)
+				if err != nil {
+					return err
+				}
+				planWaits, err := rig.engine.planAwaitsAdoption(t.Context(), tx, issue, waitRoot)
+				if err == nil && (admits != tc.admits || planWaits != tc.planWaits) {
+					t.Errorf("for %s, admission adopts = %t and a plan for %s waits for adoption = %t, want %t and %t",
+						tc.name, admits, waitRoot, planWaits, tc.admits, tc.planWaits)
 				}
 				return err
 			})

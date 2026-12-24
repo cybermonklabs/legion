@@ -12,7 +12,7 @@ import (
 )
 
 func (e *Engine) CanAdoptQueuedRoot(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || record.OnNextChange(issue) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil
 	}
 	ran, err := e.RanAsRoot(ctx, tx, issue)
@@ -20,7 +20,7 @@ func (e *Engine) CanAdoptQueuedRoot(ctx context.Context, tx pgx.Tx, issue record
 }
 
 func (e *Engine) planAwaitsAdoption(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
-	if tree == "" || issue.Tree == tree {
+	if tree == "" || issue.Tree == tree || record.OnNextChange(issue) {
 		return false, nil
 	}
 	canAdopt, err := e.CanAdoptQueuedRoot(ctx, tx, issue)
