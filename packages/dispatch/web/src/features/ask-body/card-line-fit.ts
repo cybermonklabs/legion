@@ -70,9 +70,9 @@ function refitInBudget(refit: () => void): void {
   requestRefitFrame();
 }
 
-function onScreen(element: Element): boolean {
+function nearScreen(element: Element): boolean {
   const box = element.getBoundingClientRect();
-  return box.bottom > 0 && box.top < window.innerHeight;
+  return box.bottom > -window.innerHeight && box.top < 2 * window.innerHeight;
 }
 
 function px(length: string): number {
@@ -207,7 +207,7 @@ export function useCardLineFit({
       chosen.current = next;
       setChoice(next);
     };
-    const refit = () => (onScreen(end) ? refitNow(choose) : refitInBudget(choose));
+    const refit = () => (nearScreen(end) ? refitNow(choose) : refitInBudget(choose));
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     const watchSizes = () => {

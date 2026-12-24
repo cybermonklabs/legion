@@ -24,7 +24,7 @@ function FittedHeader({ id }: { readonly id: string }): ReactNode {
   );
 }
 
-function installFitPage(offScreen: readonly string[] = []) {
+function installFitPage(far: readonly string[] = []) {
   const resize = installResizeObserver();
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
@@ -46,7 +46,7 @@ function installFitPage(offScreen: readonly string[] = []) {
       page.now += 20;
     }
     const header = this.closest("[data-testid]")?.getAttribute("data-testid");
-    const top = header != null && offScreen.includes(header) ? window.innerHeight + 100 : 0;
+    const top = header != null && far.includes(header) ? 3 * window.innerHeight : 0;
     return new DOMRect(0, top, this.hasAttribute("data-strip") ? page.width : 30, 15);
   });
   const fonts = Object.getOwnPropertyDescriptor(document, "fonts");
@@ -102,7 +102,7 @@ test("a resized header refits before the frame that draws its new size", async (
   }
 });
 
-test("an off-screen header waits for the frame budget, an on-screen one refits at once even behind it, and a Copy label change refits before another frame", async () => {
+test("a header far off screen waits for the frame budget, one near the screen refits at once even behind it, and a Copy label change refits before another frame", async () => {
   const fit = installFitPage(["second"]);
   const { measured } = fit.page;
   const view = render(
