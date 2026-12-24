@@ -130,7 +130,7 @@ func init() {
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`},
 		{"/reference-row-count", "/reference-row-count" + referencedBy,
-			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*source_seq,\s*at_block\)`},
+			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*source_seq,\s*at_block,\s*dependency_kind\)`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},

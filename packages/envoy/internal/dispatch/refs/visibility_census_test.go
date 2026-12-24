@@ -737,7 +737,9 @@ func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any
 
 func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		r.statements = append(r.statements, queued.SQL)
+		if len(queued.Arguments) > 0 {
+			r.statements = append(r.statements, queued.SQL)
+		}
 	}
 	return r.inner.SendBatch(ctx, batch)
 }

@@ -631,25 +631,39 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if err != nil {
 		return nil, err
 	}
-	edges := []edgeRow{}
+	if len(query.onlyEdges) > 0 {
+		rows, err := q.Query(ctx, statement+edgeRowsOrder, query.planned(args)...)
+		if err != nil {
+			return nil, fmt.Errorf("read graph edges: %w", err)
+		}
+		defer rows.Close()
+		return scanEdgeRows(rows)
+	}
+	var edges []edgeRow
 	batch := &pgx.Batch{}
 	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
 	batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var row edgeRow
-			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
-				return fmt.Errorf("scan graph edge: %w", err)
-			}
-			edges = append(edges, row)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read graph edges: %w", err)
-		}
-		return nil
+		edges, err = scanEdgeRows(rows)
+		return err
 	})
 	restore()
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	return edges, nil
+}
+
+func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {
+	edges := []edgeRow{}
+	for rows.Next() {
+		var row edgeRow
+		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
+			return nil, fmt.Errorf("scan graph edge: %w", err)
+		}
+		edges = append(edges, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read graph edges: %w", err)
 	}
 	return edges, nil
 }
