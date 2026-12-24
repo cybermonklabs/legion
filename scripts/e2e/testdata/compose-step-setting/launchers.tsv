@@ -1,0 +1,113 @@
+.github/scripts/check-operating-limits-linked.sh	none	lists the server's Go dependencies; starts no server
+.github/scripts/check-release-credentials.test.sh	none	tests a workflow fixture that runs go run ./cmd/dispatch-grant
+.github/scripts/dispatch-boundary.sh	none	runs the dispatch-modules lint; starts no server
+.github/scripts/dispatch-modules-mode.test.sh	none	checks comments that name ./cmd/dispatch-modules
+.github/workflows/dispatch-browser-nightly.yaml	via	packages/dispatch/e2e/run-server.sh
+.github/workflows/dispatch-grant-backfill.yaml	none	renders grant documents with go run ./cmd/dispatch-grant
+.github/workflows/release-envoy-listener.yaml	none	a release workflow that builds and publishes the image
+docs/site/generators/dispatch-api.ts	none	runs envoy-dispatch routes, which takes any value
+docs/site/generators/dispatch-config.ts	none	runs envoy-dispatch settings, which takes any value
+docs/site/generators/dispatch-limits.ts	none	runs envoy-dispatch operating-limits, which takes any value
+packages/claude-envoy/tests/dispatch-first-hook.test.ts	none	names a temporary directory, not the binary
+packages/contracts/scripts/adopt-api-layout.sh	none	runs envoy-dispatch openapi, which takes any value
+packages/contracts/src/dispatch-tools.ts	none	names envoy-dispatch premortem-convert in a tool description
+packages/dispatch/e2e/acceptance/answered-decisions.sh	via	packages/dispatch/e2e/acceptance/lib-baseline.sh
+packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/decision-nodes.sh	via	packages/dispatch/e2e/acceptance/lib-baseline.sh
+packages/dispatch/e2e/acceptance/graph-sizing.sh	none	runs envoy-dispatch census and backfill-graph-store, which take any value
+packages/dispatch/e2e/acceptance/lens-schema.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/lib-baseline.sh	sets	
+packages/dispatch/e2e/acceptance/lib.sh	none	gives the default path of the binary its drivers start; starts no server
+packages/dispatch/e2e/acceptance/node-projects.sh	none	builds the binary and runs its census and backfill-graph-store, which take any value
+packages/dispatch/e2e/acceptance/node-visibility-census-lib.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/node-visibility-census.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/parent-pull-requests.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/premortem-conversion.sh	none	runs envoy-dispatch premortem-convert, which takes any value
+packages/dispatch/e2e/acceptance/restore-redirects.sh	via	packages/dispatch/e2e/acceptance/lib-baseline.sh
+packages/dispatch/e2e/acceptance/results-commit-pulls.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/acceptance/stores-moved-staging.sh	none	reads a staging run's envoy-dispatch container; starts no server
+packages/dispatch/e2e/cross-build-run.sh	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/cross-build.multiprocess.e2e.ts	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/iap-pair.ts	via	packages/dispatch/e2e/run-server.sh
+packages/dispatch/e2e/preview/build.sh	none	builds the server into a preview archive; starts no server
+packages/dispatch/e2e/run-server.sh	sets	
+packages/dispatch/e2e/tools/browser-cover/pod.sh	via	packages/dispatch/e2e/run-server.sh
+packages/envoy-client/test/dispatch-stack.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
+packages/envoy-client/test/envoy-stack.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
+packages/envoy-client/test/kind-at-cut/capture.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
+packages/envoy/cmd/dispatch-modules/dependency-order.yml	none	a lint configuration whose comments name ./cmd/dispatch-modules
+packages/envoy/cmd/dispatch/checkout-builds.sh	none	builds test binaries of the server; starts no server
+packages/envoy/deploy/compose/dispatch.acceptance.compose.yml	sets	
+packages/envoy/deploy/compose/dispatch.compose.yml	sets	
+packages/envoy/deploy/scripts/autodeploy.sh	via	packages/envoy/deploy/compose/dispatch.compose.yml
+packages/envoy/internal/dispatch/legion/legionbench/r7.sh	sets	
+packages/envoy/internal/dispatch/legion/legionbench/r8.sh	sets	
+packages/envoy/loadtest/cievents/load.sh	sets	
+packages/envoy/loadtest/cluster/cluster.sh	via	packages/envoy/loadtest/cluster/manifests/dispatch.yaml
+packages/envoy/loadtest/cluster/cluster.test.sh	none	tests cluster.sh with a fake kubectl and a fake envoy-dispatch; starts no server
+packages/envoy/loadtest/cluster/manifests/dispatch.yaml	sets	
+packages/envoy/loadtest/common.sh	via	packages/envoy/loadtest/stack.sh
+packages/envoy/loadtest/polls-limits.sh	via	packages/envoy/loadtest/stack.sh
+packages/envoy/loadtest/replay.sh	via	packages/envoy/loadtest/stack.sh
+packages/envoy/loadtest/run-step.sh	via	packages/envoy/loadtest/stack.sh
+packages/envoy/loadtest/stack.sh	sets	
+packages/envoy/loadtest/stack.test.sh	none	tests stack.sh's launch with a fake envoy-dispatch script; starts no server
+packages/envoy/loadtest/vm/vm.sh	sets	
+packages/envoy/scripts/approve-check.sh	via	packages/envoy/scripts/dev-stack.sh
+packages/envoy/scripts/build-dispatch-build.sh	none	builds the binary and its web dist at a commit; starts no server
+packages/envoy/scripts/capture-stored-formats.sh	sets	
+packages/envoy/scripts/card-questions.sh	sets	
+packages/envoy/scripts/dev-stack.sh	sets	
+packages/envoy/scripts/dispatch-build-test.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
+packages/envoy/scripts/e2e-local.sh	via	packages/envoy/scripts/e2e-merge-state.sh
+packages/envoy/scripts/e2e-merge-state.sh	sets	
+packages/envoy/scripts/excerpt-writes.sh	sets	
+packages/envoy/scripts/extract-envoy-image.sh	none	copies the binary out of an image; starts no server
+packages/envoy/scripts/going-smoke.sh	sets	
+packages/envoy/scripts/inbox-speed-job.sh	none	runs envoy-dispatch project-owner, which takes any value
+packages/envoy/scripts/search-smoke.sh	sets	
+packages/pi-envoy/extensions/envoy.test.ts	none	names session entry types, not the binary
+packages/pi-envoy/extensions/nats-broker-trade.test.ts	none	names a session entry type, not the binary
+packages/pi-envoy/extensions/session-surface-omp.test.ts	none	names a session entry type, not the binary
+packages/pi-envoy/src/dispatch-command-receipts.ts	none	names a session entry type, not the binary
+packages/pi-envoy/src/transcript-messages.ts	none	names a session entry type, not the binary
+packages/pi-envoy/src/untaken-messages.ts	none	names a session entry type, not the binary
+packages/pi-envoy/test/extension-harness.ts	none	names a temporary directory, not the binary
+packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts	via	packages/dispatch/e2e/run-server.sh
+packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts	none	builds ./cmd/dispatch-blocks; starts no server
+packages/pi-legion/scripts/skill-scenarios/rig.sh	via	packages/dispatch/e2e/run-server.sh
+packages/pi-shared/src/delivery-pictures.test.ts	none	names a session entry type, not the binary
+packages/pi-shared/src/dispatch-user-turn.ts	none	names a session entry type, not the binary
+scripts/e2e/answers-cursor.sh	sets	
+scripts/e2e/check-states-publish.sh	sets	
+scripts/e2e/claude-backend-tmux.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/dispatch-claimant-delivery.sh	sets	
+scripts/e2e/dispatch-cosine-retirement-two-releases.sh	via	scripts/e2e/lib/two-builds.sh
+scripts/e2e/dispatch-github-verified.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/dispatch-live-stop.sh	sets	
+scripts/e2e/dispatch-record-events/run.sh	sets	
+scripts/e2e/dispatch-served-addresses.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
+scripts/e2e/dispatch-session-settings.sh	sets	
+scripts/e2e/dispatch-task-form-rows.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/dispatch-witness-classes.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/envoy-session-delivery.sh	sets	
+scripts/e2e/envoy-session-states.sh	sets	
+scripts/e2e/issue-create-clients.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
+scripts/e2e/issue-create-production-kind.sh	via	packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go
+scripts/e2e/issue-create-receiver.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
+scripts/e2e/leading-mark-reads.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/lib/composed-archive.sh	none	builds the previous release's server; starts no server
+scripts/e2e/lib/dispatch-spec-job-container.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/lib/hnsw-freeze.sh	via	packages/envoy/cmd/dispatch-freeze-test/main.go
+scripts/e2e/lib/live-conversation-scenarios.ts	none	names a session entry type, not the binary
+scripts/e2e/lib/live-conversation-send-order.ts	none	names a session entry type, not the binary
+scripts/e2e/lib/session-settings-session-file.ts	none	names a session entry type, not the binary
+scripts/e2e/lib/tmux-deployment.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/lib/tmux-proof.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/lib/two-builds.sh	sets	
+scripts/e2e/results-many-heads.sh	sets	
+scripts/e2e/results-many-heads.ts	none	names each server build in its report; starts no server
+scripts/e2e/single-node-acceptance.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/typed-block-parity.sh	sets	
+scripts/e2e/verification-results.sh	sets	
+scripts/e2e/version-line-feeds-reads.sh	via	packages/dispatch/e2e/run-server.sh

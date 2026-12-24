@@ -121,6 +121,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `COMPOSED_WORKFLOWS_EVIDENCE_DIR`
 
+- `COMPOSE_STEP_SETTING_EVIDENCE_DIR`
+
 - `CONFLICT_ACCEPTING_EVIDENCE_DIR`
 
 - `CONFLICT_MERGER_EVIDENCE_DIR`

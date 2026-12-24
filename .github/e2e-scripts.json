@@ -1036,6 +1036,18 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "compose-step-setting.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "COMPOSE_STEP_SETTING_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "An amd64 Linux runner with docker and its compose plugin, go, git, jq, curl, python3, sudo and apt runs this proof against the job's loopback PostgreSQL service. It renders dispatch.compose.yml, starts Dispatch from dev-stack.sh, from start_scratch_dispatch against a PostgreSQL container of its own, and from the load tests' stack.sh on PostgreSQL 18 it installs from PGDG, and reaches no service of this repository's deployments. It is dispatch_only because its list read holds the head's launchers to the table written for that head, which a launcher a later change adds fails until a row names it.",
+      "jj": false,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
