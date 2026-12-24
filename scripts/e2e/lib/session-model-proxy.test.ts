@@ -67,7 +67,10 @@ for (const { authHeader, base, call, clientKey, first, second } of [
       expect(await before.text()).toBe("data: fixture event\n\n");
       await writeFile(`${tokenFile}.next`, "token-two\n");
       await rename(`${tokenFile}.next`, tokenFile);
-      const after = await send({ authorization: "Bearer local-test-key", "x-api-key": "do-not-forward" });
+      const after = await send({
+        authorization: "Bearer local-test-key",
+        "x-api-key": "do-not-forward",
+      });
       expect(after.status).toBe(200);
       expect(await after.text()).toBe("data: fixture event\n\n");
       await rm(tokenFile);
@@ -83,7 +86,8 @@ for (const { authHeader, base, call, clientKey, first, second } of [
         }))
       );
       const evidence = await readFile(log, "utf8");
-      expect(evidence.trim().split("\n").map((line) => JSON.parse(line).status)).toEqual([200, 200]);
+      const lines = evidence.trim().split("\n");
+      expect(lines.map((line) => JSON.parse(line).status)).toEqual([200, 200]);
       for (const secret of ["local-test-key", "token-one", "token-two", "do-not-forward"]) {
         expect(evidence).not.toContain(secret);
       }

@@ -54,11 +54,15 @@ LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:<port>/postgres?sslmode=disabl
 ```
 
 By default, the run uses the Legion role pod's projected model gateway token at `/var/run/operator/token`.
-It requires the gateway URL for each selected client. It gives Oh My Pi and Claude Code one authenticated loopback proxy, and Codex its own.
-The proxies reread the token file before each upstream request, including after the pod replaces the file. A missing or invalid token fails the request without sending it upstream.
+It requires the gateway URL for each selected client.
+It gives Oh My Pi and Claude Code one authenticated loopback proxy, and Codex its own.
+The proxies reread the token file before each upstream request, including after the pod replaces the file.
+A missing or invalid token fails the request without sending it upstream.
 The clients receive only the temporary credentials for those loopback proxies, not the projected token.
-Set `SESSION_DELIVERY_MODEL_KEY_FILE` to a different file to use a static credential. The script reads that file once and supplies its value only to the selected clients and the Codex preflight.
-The run refuses (exit 2) a missing, unreadable or empty credential file at setup. `--native-attachments` uses a scripted loopback model and reads no model credential.
+Set `SESSION_DELIVERY_MODEL_KEY_FILE` to a different file to use a static credential.
+The script reads that file once and supplies its value only to the selected clients and the Codex preflight.
+The run refuses (exit 2) a missing, unreadable or empty credential file at setup.
+`--native-attachments` uses a scripted loopback model and reads no model credential.
 
 For browser requests under `--serve`, send `X-Dispatch-User: live-delivery`.
 In Playwright, set it in `extraHTTPHeaders`.

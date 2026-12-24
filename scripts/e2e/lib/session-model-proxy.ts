@@ -14,7 +14,11 @@ export function createModelProxy(
   log?: string,
   interruptConversation = false
 ) {
-  if ((upstream.protocol !== "http:" && upstream.protocol !== "https:") || upstream.username || upstream.password) {
+  if (
+    (upstream.protocol !== "http:" && upstream.protocol !== "https:") ||
+    upstream.username ||
+    upstream.password
+  ) {
     throw new Error("Model proxy upstream must be an HTTP(S) URL without user information");
   }
   const client = upstream.protocol === "https:" ? https : http;
@@ -54,7 +58,8 @@ export function createModelProxy(
         delete headers.authorization;
         delete headers["x-api-key"];
         delete headers["proxy-authorization"];
-        headers[projected.authHeader] = projected.authHeader === "authorization" ? `Bearer ${token}` : token;
+        headers[projected.authHeader] =
+          projected.authHeader === "authorization" ? `Bearer ${token}` : token;
       }
       let call = {};
       let interrupt = false;
@@ -104,7 +109,9 @@ export function createModelProxy(
           headers,
         },
         (answer) => {
-          if (log) appendFileSync(log, `${JSON.stringify({ ...seen, status: answer.statusCode })}\n`);
+          if (log) {
+            appendFileSync(log, `${JSON.stringify({ ...seen, status: answer.statusCode })}\n`);
+          }
           response.writeHead(answer.statusCode ?? 502, answer.headers);
           answer.on("error", () => response.destroy());
           if (interrupt && log && answer.headers["content-type"]?.includes("text/event-stream")) {
@@ -112,7 +119,11 @@ export function createModelProxy(
             answer.setEncoding("utf8");
             answer.on("data", (chunk: string) => {
               pending += chunk;
-              for (let separator: RegExpExecArray | null; (separator = /\r?\n\r?\n/.exec(pending)) !== null;) {
+              for (
+                let separator = /\r?\n\r?\n/.exec(pending);
+                separator !== null;
+                separator = /\r?\n\r?\n/.exec(pending)
+              ) {
                 const end = separator.index + separator[0].length;
                 const event = pending.slice(0, end);
                 pending = pending.slice(end);
@@ -122,15 +133,18 @@ export function createModelProxy(
                   .filter((line) => line.startsWith("data:"))
                   .map((line) => line.slice(5).replace(/^ /, ""))
                   .join("\n");
-                let delta;
+                let delta: { type?: string; text?: string } | undefined;
                 try {
                   const frame = JSON.parse(data);
                   if (frame?.type === "content_block_delta") delta = frame.delta;
                 } catch {}
-                if (!cut && delta?.type === "text_delta" && delta.text?.length > 0) {
+                if (!cut && delta?.type === "text_delta" && (delta.text?.length ?? 0) > 0) {
                   cut = true;
                   answer.pause();
-                  appendFileSync(log, `${JSON.stringify({ ...seen, fixture: "interrupted after text delta" })}\n`);
+                  appendFileSync(
+                    log,
+                    `${JSON.stringify({ ...seen, fixture: "interrupted after text delta" })}\n`
+                  );
                   setTimeout(() => {
                     response.destroy();
                     answer.destroy();
@@ -146,7 +160,12 @@ export function createModelProxy(
         }
       );
       forwarded.on("error", () => {
-        if (log) appendFileSync(log, `${JSON.stringify({ ...seen, error: "model upstream connection failed" })}\n`);
+        if (log) {
+          appendFileSync(
+            log,
+            `${JSON.stringify({ ...seen, error: "model upstream connection failed" })}\n`
+          );
+        }
         if (response.headersSent) response.destroy();
         else response.writeHead(502).end("Model upstream connection failed");
       });
@@ -176,7 +195,11 @@ if (import.meta.main) {
     ) {
       throw new Error("Projected model proxy requires a local key and upstream auth header");
     }
-    projected = { tokenFile: MODEL_PROXY_TOKEN_FILE, localKey: MODEL_PROXY_LOCAL_KEY, authHeader: MODEL_PROXY_AUTH_HEADER };
+    projected = {
+      tokenFile: MODEL_PROXY_TOKEN_FILE,
+      localKey: MODEL_PROXY_LOCAL_KEY,
+      authHeader: MODEL_PROXY_AUTH_HEADER,
+    };
   }
   const server = createModelProxy(
     new URL(MODEL_PROXY_UPSTREAM),
