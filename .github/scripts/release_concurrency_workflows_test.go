@@ -19,7 +19,7 @@ const (
 	listenerFile  = "release-envoy-listener.yaml"
 	infraFile     = "release-envoy-infra.yaml"
 	providerFile  = "aws-provider.yaml"
-	intakeFile    = "release-tree-tested.yaml"
+	treeGateFile  = "release-tree-tested.yaml"
 	candidateFile = "image-candidate.yaml"
 	workerFile    = "worker-image.yaml"
 	ciFile        = "ci.yaml"
@@ -35,12 +35,12 @@ type recordedRun struct {
 var (
 	stage             = recordedRun{50696953315, "CI", ciFile, "push", "automation/merge-bot/01a295dc-8c4d-7359-b509-c2aeb15ede91/1", "dacabb8296f857c183aafec4dcb95e7b98f9a263", "success"}
 	nativeCI          = recordedRun{50760582330, "CI", ciFile, "merge_group", "gh-readonly-queue/main/pr-11249-b1ddce75e431fa459907f78c64122907951dd86b", "7ef78f498e5a8d54cc1781f989a7070c3aafc387", "success"}
-	ciDispatch        = recordedRun{50568649894, "CI", ciFile, "workflow_dispatch", "main", finalSHA, "success"}
+	bypassCI          = recordedRun{50568649894, "CI", ciFile, "workflow_dispatch", "main", "3d2dda5d5e46435948b86f1d7bd45387dc77d8b1", "success"}
 	candidateBuild    = recordedRun{50752719042, "Release Envoy Listener · 6b2d01490e963327", listenerFile, "workflow_dispatch", "legion/INFRA-7159.reach", "6428ea7f0a32da1d56f36b5bf06ce59cab7d1da0", "success"}
 	candidateReceiver = recordedRun{50753867730, "Image Candidate", candidateFile, "workflow_run", "main", "b1ddce75e431fa459907f78c64122907951dd86b", "success"}
-	overlapPush       = recordedRun{50458772296, "Release Packages", packagesFile, "push", "main", overlapHead, "success"}
+	overlapPush       = recordedRun{50458772296, "Release Envoy Listener", listenerFile, "push", "main", overlapHead, "success"}
 	overlapDispatch   = overlapPush.as(50459561159, "workflow_dispatch")
-	finalPush         = overlapPush.at(finalSHA).as(-1, "push")
+	finalPush         = recordedRun{-1, "Release Packages", packagesFile, "push", "main", finalSHA, "success"}
 	finalDispatch     = finalPush.as(-4, "workflow_dispatch")
 )
 
@@ -146,7 +146,7 @@ func loadWorkflows(t *testing.T) workflows {
 	root, err := filepath.Abs(root)
 	must(t, err)
 	w := workflows{root: root, docs: make(map[string]workflow)}
-	for _, file := range []string{packagesFile, listenerFile, infraFile, providerFile, intakeFile, candidateFile, workerFile, ciFile} {
+	for _, file := range []string{packagesFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
 		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", file))
 		must(t, err)
 		if file == ciFile {
@@ -284,11 +284,11 @@ func workflowInputs(t *testing.T, declared map[string]inputSpec, given, ctx obje
 	return out
 }
 
-func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recordedRun, inputs object) (slot, object) {
+func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recordedRun) (slot, object) {
 	t.Helper()
 	doc := w.docs[packagesFile]
 	ctx := w.context(t, run, packagesFile, source)
-	ctx["inputs"] = workflowInputs(t, doc.On["workflow_dispatch"].Inputs, inputs, ctx)
+	ctx["inputs"] = workflowInputs(t, doc.On["workflow_dispatch"].Inputs, nil, ctx)
 	if !receives(t, doc, ctx) {
 		return slot{}, ctx
 	}
@@ -408,7 +408,8 @@ func (w workflows) releaseJobs(t *testing.T) (gates, native names, calls map[str
 	t.Helper()
 	gates, native, calls = names{}, names{}, map[string]string{}
 	for name, job := range w.docs[packagesFile].Jobs {
-		if called(job) == intakeFile {
+		child := called(job)
+		if child == treeGateFile {
 			gates[name] = true
 		}
 		for _, step := range job.Steps {
@@ -416,7 +417,7 @@ func (w workflows) releaseJobs(t *testing.T) (gates, native names, calls map[str
 				native[name] = true
 			}
 		}
-		if child := called(job); child == listenerFile || child == infraFile {
+		if child == listenerFile || child == infraFile {
 			calls[name] = child
 		}
 	}

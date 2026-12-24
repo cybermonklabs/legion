@@ -158,11 +158,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	}
 	alreadyOpen := sameDocument && record.ToldStanding(*stored) &&
 		(stored.LatestVersion == gate.LatestVersion || gate.Verdict != nil && gate.Basis == nil)
-	var before *record.DesignGate
-	if registered {
-		before = &held
-	}
-	if err := e.tellRegisteredBasis(ctx, tx, *issue, before, gate, alreadyOpen && sameBasis(stored.Basis, gate.Basis)); err != nil {
+	if err := e.tellRegisteredBasis(ctx, tx, *issue, gate, alreadyOpen && sameBasis(stored.Basis, gate.Basis)); err != nil {
 		return intake.Result{}, err
 	}
 	switch {

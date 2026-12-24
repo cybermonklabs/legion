@@ -18,18 +18,22 @@ reject() {
   exit 97
 }
 request="$*"
-key='' filter=''
 [[ ${1-} = api ]] || reject "unrecorded command: $request"
 shift
-url='' status=''
+url='' method='' status='' branch='' sha='' filter='.'
 while (($#)); do
   case "$1" in
     --paginate) shift ;;
-    --method) [[ ${2-} = GET ]] || reject "not read-only: $request"; shift 2 ;;
+    --method) [[ ${2-} = GET ]] || reject "not read-only: $request"; method=$2; shift 2 ;;
     --jq) [[ $# -ge 2 ]] || reject "no filter: $request"; filter=$2; shift 2 ;;
     -f|-F)
-      [[ ${2-} = *=* ]] || reject "unrecorded field: $request"
-      if [[ $2 = status=* ]]; then status=${2#status=}; fi
+      case "${2-}" in
+        status=*) status=${2#status=} ;;
+        branch=*) branch=${2#branch=} ;;
+        head_sha=*) sha=${2#head_sha=} ;;
+        per_page=*) ;;
+        *) reject "unrecorded field: $request" ;;
+      esac
       shift 2 ;;
     "repos/$GITHUB_REPOSITORY/"*) [[ -z $url ]] || reject "multiple endpoints: $request"; url=$1; shift ;;
     *) reject "unrecorded argument: $request" ;;
@@ -37,12 +41,16 @@ while (($#)); do
 done
 path=${url#"repos/$GITHUB_REPOSITORY/"}
 path=${path%%\?*}
-if [[ $path = actions/workflows/release.yaml/runs && -n $status ]]; then
+if [[ $path = actions/workflows/release.yaml/runs ]]; then
+  [[ $method = GET && $status = success && $branch = main && $sha = "$GITHUB_SHA" ]] ||
+    reject "not a successful main release lookup for $GITHUB_SHA: $request"
   key="releases:$status"
 elif [[ $path =~ ^actions/runs/([0-9]+)/attempts/([0-9]+)/jobs$ ]]; then
   key="jobs:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+else
+  reject "unrecorded endpoint: $request"
 fi
-[[ -n $key ]] || reject "unrecorded endpoint: $request"
+# Return recorded rows verbatim: the replay also checks that the caller rejects a foreign SHA.
 body=$(jq -ce --arg key "$key" '.[$key]' "$GH_RECORDS") || reject "missing record $key: $request"
 jq -r "$filter" <<<"$body" || reject "invalid filter for $key: $request"
 printf '%s\n' "$key" >> "$GH_TRACE"
@@ -103,6 +111,8 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 	r.git(t, "config", "user.email", "replay@example.invalid")
 	r.seed = r.commit(t, "seed")
 	r.git(t, "tag", "legion-envoy-v1.0.0", r.seed)
+	must(t, os.WriteFile(filepath.Join(dir, "retained.txt"), []byte("from the superseded push\n"), 0o600))
+	r.git(t, "add", "retained.txt")
 	r.older = r.commit(t, "older")
 	r.newest = r.commit(t, "newest")
 	r.git(t, "clone", "--bare", "-q", dir, r.origin())
@@ -167,8 +177,8 @@ func (r gitReceipts) shellStep(t *testing.T, step workflowStep, commit string, r
 	output := r.env["GITHUB_OUTPUT"]
 	must(t, os.WriteFile(output, nil, 0o600))
 	bound := make(map[string]string, len(env)+len(step.Env)+1)
-	maps.Copy(bound, env)
 	bound["GITHUB_SHA"] = commit
+	maps.Copy(bound, env)
 	e := evaluator{context: ctx}
 	for key, value := range step.Env {
 		bound[key] = expressionText(interpolate(t, value, e))
@@ -194,10 +204,10 @@ func (r gitReceipts) shellStep(t *testing.T, step workflowStep, commit string, r
 	return status, out
 }
 
-func (r gitReceipts) version(t *testing.T, commit string) string {
+func (r gitReceipts) version(t *testing.T, commit, path string) string {
 	t.Helper()
 	step := r.listenerStep(t, "release_build", "version", "")
-	_, out := r.shellStep(t, step, commit, true, map[string]string{"LEGION_ENVOY_VERSION_ARGS": "-- library.txt"}, nil)
+	_, out := r.shellStep(t, step, commit, true, map[string]string{"LEGION_ENVOY_VERSION_ARGS": "-- " + path}, nil)
 	return expressionText(out["version"])
 }
 
@@ -236,16 +246,16 @@ type gateEvidence struct {
 	finished, marker object
 }
 
-func releaseRecords(evidence gateEvidence) object {
+func (e gateEvidence) records() object {
 	records := object{}
 	finished := []object{}
-	if evidence.finished != nil {
-		finished = append(finished, evidence.finished)
+	if e.finished != nil {
+		finished = append(finished, e.finished)
 		jobs := []object{}
-		if evidence.marker != nil {
-			jobs = append(jobs, evidence.marker)
+		if e.marker != nil {
+			jobs = append(jobs, e.marker)
 		}
-		records[fmt.Sprintf("jobs:%v:%v", evidence.finished["id"], evidence.finished["run_attempt"])] = object{"jobs": jobs}
+		records[fmt.Sprintf("jobs:%v:%v", e.finished["id"], e.finished["run_attempt"])] = object{"jobs": jobs}
 	}
 	records["releases:success"] = object{"workflow_runs": finished}
 	return records
@@ -261,9 +271,9 @@ func (r gitReceipts) trace(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidence gateEvidence) *decision {
+func (r gitReceipts) preflight(t *testing.T, checkout string, root object, evidence gateEvidence) *decision {
 	t.Helper()
-	data, err := json.Marshal(releaseRecords(evidence))
+	data, err := json.Marshal(evidence.records())
 	must(t, err)
 	must(t, os.WriteFile(r.env["GH_RECORDS"], data, 0o600))
 	must(t, os.WriteFile(r.env["GH_TRACE"], nil, 0o600))
@@ -271,15 +281,16 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 		reads := r.trace(t)
 		for _, read := range reads {
 			if strings.HasPrefix(read, "!") {
-				t.Fatalf("unexpected GitHub fixture reads for %s: %v", commit, reads)
+				t.Fatalf("unexpected GitHub fixture reads: %v", reads)
 			}
 		}
 	}()
 	github := root["github"].(object)
-	bound := map[string]string{"GITHUB_REF": expressionText(github["ref"]), "GITHUB_RUN_ID": expressionText(github["run_id"])}
-	doc := r.w.docs[intakeFile]
+	bound := map[string]string{"GITHUB_REF": expressionText(github["ref"]), "GITHUB_SHA": expressionText(github["sha"]),
+		"GITHUB_RUN_ID": expressionText(github["run_id"])}
+	doc := r.w.docs[treeGateFile]
 	job := jobNamed(t, doc, "check")
-	_, caller := oneCall(t, r.w.docs[packagesFile], intakeFile)
+	_, caller := oneCall(t, r.w.docs[packagesFile], treeGateFile)
 	inputs := workflowInputs(t, doc.On["workflow_call"].Inputs, caller.With, root)
 	steps := object{}
 	ctx := with(with(root, "inputs", inputs), "steps", steps)
@@ -288,11 +299,11 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 	}
 	for _, step := range job.Steps {
 		if step.Run == "" {
-			t.Fatalf("unmodelled intake action %q", step.Uses)
+			t.Fatalf("unmodelled gate action %q", step.Uses)
 		}
 		status, out := 0, object{}
-		if condition(t, step.If, evaluator{context: ctx}) && step.Run != "" {
-			status, out = r.shellStep(t, step, commit, false, bound, ctx)
+		if condition(t, step.If, evaluator{context: ctx}) {
+			status, out = r.shellStep(t, step, checkout, false, bound, ctx)
 		}
 		if step.ID != "" {
 			steps[step.ID] = object{"outputs": out}

@@ -43,7 +43,7 @@
 # job's `if:` reads it as main or as the train; one that names a job or two-builds-previous takes
 # that route here. A refused run starts nothing, since every work job needs `targets`. On a train
 # actor's dispatch of refs/heads/Force-March/x that takes the named or release route, every test
-# job and ci-ok still start, so its ci-ok (dispatch) can pass. main-bypass-check.sh compares the
+# job and ci-ok still start, so its ci-ok (dispatch) can pass; main-bypass-check.sh compares the
 # branch exactly and counts no such run.
 #
 # Inputs, from the runner and from the step's env:
