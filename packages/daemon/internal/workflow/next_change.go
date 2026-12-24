@@ -28,29 +28,8 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 	return ChangePlace{Tree: issue.Tree, Parent: issue.Parent}
 }
 
-func ChangeWaitsForRunsWords(key string) string {
-	return fmt.Sprintf("the next change of %s waits until the open runs of %s end; set %s to todo again then", key, key, key)
-}
-
-func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, bool, error) {
-	return e.carryWaits(ctx, tx, issue)
-}
-
-func (e *Engine) carryWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, bool, error) {
-	carry, err := e.pendingVersion(ctx, tx, issue)
-	if err != nil || carry == nil {
-		return nil, false, err
-	}
-	open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, false, err
-	}
-	if len(open) > 0 {
-		e.logOnCommit(ctx, "workflow: the next change that carries the plan waits for the issue's open runs", "issue", issue.Key,
-			"generation", issue.Generation, "runs", len(open))
-		return nil, true, nil
-	}
-	return carry, false, nil
+func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, error) {
+	return e.pendingVersion(ctx, tx, issue)
 }
 
 func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
@@ -61,16 +40,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	carry := place.Carry
 	if carry == nil {
-		var waits bool
 		var err error
-		if carry, waits, err = e.carryWaits(ctx, tx, issue); err != nil {
+		if carry, err = e.pendingVersion(ctx, tx, issue); err != nil {
 			return nil, err
-		}
-		if waits {
-			if place.Request != nil {
-				return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
-			}
-			return nil, nil
 		}
 	}
 	now := e.now()
