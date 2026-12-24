@@ -1,4 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch-migrate --migrations-dir` records the earlier text of an edited migration even when the file comes from a newer checkout. An older Dispatch server can boot on the new database when the migrations it already knows differ only in comments.
-time: 2026-12-24T16:26:33Z

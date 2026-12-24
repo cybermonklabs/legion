@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -63,6 +64,58 @@ func TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements(t *testing.T) {
 	}
 }
 
+const (
+	directoryListedVersion = 20261204090404
+	directoryListedFile    = "20261204090404_listed.up.sql"
+)
+
+func TestDirectoryRecordsListedTextsOnlyForFilesItHolds(t *testing.T) {
+	t.Parallel()
+	want := earlierTexts.Versions[directoryListedVersion]
+	if want == "" || len(earlierTexts.Versions) < 2 {
+		t.Fatal("need a listed text for the fixture and another listed version absent from the directory")
+	}
+	first := pgmigrate.Checksum([]byte("select 1;\n"))
+	if want == first {
+		t.Fatal("need a first text distinct from the listed text")
+	}
+	files := fstest.MapFS{
+		directoryListedFile: {Data: fmt.Appendf(nil, "-- replaces: %[1]s sha256:%[2]s\n-- replaces: %[1]s sha256:%[3]s\nselect 1;\n", directoryListedFile, first, want)},
+	}
+	set, err := loadDirectoryMigrations(files)
+	if err != nil {
+		t.Fatalf("load the directory without the other listed versions: %v", err)
+	}
+	if len(set) != 1 || set[0].Version != directoryListedVersion {
+		t.Fatalf("loaded %v, want only version %d", set, directoryListedVersion)
+	}
+	if got := set[0].AppliedChecksum(); got != want {
+		t.Errorf("%s records %s, want the listed text %s", directoryListedFile, got, want)
+	}
+}
+
+func TestDirectoryRefusesAFileThatDoesNotNameItsListedTextBeforeApplying(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{
+		"0001_directory_probe.up.sql": {Data: []byte("create table directory_probe (id integer);\n")},
+		directoryListedFile:           {Data: []byte("select 1;\n")},
+	}
+	store := openEmptyTestStore(t)
+	err := store.MigrateVersions(t.Context(), files, []int{1, directoryListedVersion})
+	if err == nil {
+		t.Error("MigrateVersions accepted a file that does not name its listed text")
+	} else {
+		for _, want := range []string{directoryListedFile, "neither is nor names in a replaces line"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("migration error = %q, want it to contain %q", err, want)
+			}
+		}
+	}
+	if found := existingTables(t, store, "schema_migrations", "directory_probe"); len(found) != 0 {
+		t.Errorf("refused directory left tables %v, want none", found)
+	}
+}
+
 func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 	t.Parallel()
 	set, err := EmbeddedMigrations()
@@ -114,7 +167,6 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 		versions []int
 	}{
 		{name: "embedded"},
-		{name: "newer_directory_all", files: directory},
 		{name: "newer_directory_explicit", files: directory, versions: versions},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +219,9 @@ func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 				t.Error("no version records a text other than its file's own")
 			}
 			if tc.files != nil {
+				if got := applied[edited.Version]; got != edited.Checksum {
+					t.Errorf("directory version %d records the applied text %q, want the original %s", edited.Version, got, edited.Checksum)
+				}
 				if err := store.MigrateForServing(ctx); err != nil {
 					t.Errorf("boot the older embedded release on the restored database: %v", err)
 				}

@@ -353,8 +353,12 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			if i < 0 {
 				return
 			}
-			if fromBaseline := deref(rows[i].Applied) == pinned[20].Applied; fromBaseline != (len(tc.ran) > 0) {
-				t.Errorf("version 20 records the applied text %s, the baseline's pinned one %v; want the baseline's %v", deref(rows[i].Applied), fromBaseline, len(tc.ran) > 0)
+			wantText := pinned[20].Applied
+			if len(tc.ran) == 0 {
+				wantText = pgmigrate.Checksum([]byte(baselineRunnerFileSQL(20)))
+			}
+			if got := deref(rows[i].Applied); got != wantText {
+				t.Errorf("version 20 records the applied text %q, want %s", got, wantText)
 			}
 		})
 	}
