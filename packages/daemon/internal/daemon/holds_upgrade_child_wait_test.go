@@ -102,8 +102,8 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 			return err
 		}
 		if kind == record.PlaceMerge {
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "head-44", Failing: []string{}}); err != nil {
+			if err := putLegacyOpenPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets",
+				Number: 44, Branch: branch, Base: "main", HeadSHA: "head-44", Failing: []string{}}); err != nil {
 				return err
 			}
 			run.PullRequest = &record.RunPullRequest{Repo: "acme/widgets", Number: 44}

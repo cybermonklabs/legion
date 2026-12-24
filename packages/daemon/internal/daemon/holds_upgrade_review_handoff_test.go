@@ -46,7 +46,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	branch := claim.IssueBranch(key)
-	pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo,
+	pr := record.PullRequest{Issue: key, Repo: repo,
 		Number: number, Base: "main", Branch: branch, HeadSHA: head, CheckedHead: head,
 		Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}},
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: now}
@@ -76,7 +76,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+		if err := putLegacyOpenPullRequest(ctx, tx, pr); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update step_starts set run='ended'

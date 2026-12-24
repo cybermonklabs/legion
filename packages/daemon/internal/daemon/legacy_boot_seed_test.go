@@ -53,6 +53,17 @@ func putLegacyPlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, t
 	return nil
 }
 
+func putLegacyOpenPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	_, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, base, head_sha, head_updated_at,
+		failing, check_runs, generation, snapshot, state, checked_head, mergeability, merge_state, state_read_at,
+		review_seen, review_seen_at, review_applied, review_applied_at, direct_review, fix_attempts, blocked_attempts, head_counted)
+		values ($1,$2,$3,$4,$5,$6,$7,coalesce($8::jsonb,'[]'),coalesce($9::jsonb,'null'),$10,'','open',$11,$12,$13,$14,
+		$15,$16,$17,$18,$19,0,0,'')`, pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt,
+		pr.Failing, pr.CheckRuns, pr.Generation, pr.CheckedHead, pr.Mergeability, pr.MergeState, pr.StateReadAt,
+		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.DirectReview)
+	return err
+}
+
 type legacyStepRun struct {
 	Step        record.PlanStep
 	Kind        string
