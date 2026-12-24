@@ -340,18 +340,22 @@ const (
 )
 
 type orderScope struct {
-	copies              int
+	copies, frames      int
+	plain               bool
+	firstHandling       bool
 	extras              int
 	features            orderFeature
-	firstHandling       bool
 	breakBeforeNewFrame bool
 	roles               []bool
 }
 
 var orderScopes = []orderScope{
-	{copies: 1, extras: 3, features: orderAll, firstHandling: true, roles: []bool{true, false}},
-	{copies: 2, extras: 1, features: orderAll, firstHandling: true, roles: []bool{true, false}},
-	{copies: 3, extras: 0, features: orderNaking, roles: []bool{true}},
+	{copies: 1, plain: true, firstHandling: true, extras: 3, features: orderAll, roles: []bool{true, false}},
+	{copies: 2, plain: true, extras: 1, features: orderAll, roles: []bool{true}},
+	{copies: 2, plain: true, extras: 2, features: orderBreaking | orderWithholding, roles: []bool{true}},
+	{copies: 2, firstHandling: true, features: orderNaking, roles: []bool{true}},
+	{copies: 3, plain: true, roles: []bool{true}},
+	{copies: 3, frames: 2, plain: true, extras: 1, features: orderBreaking, breakBeforeNewFrame: true, roles: []bool{true}},
 }
 
 type orderWalk struct {
@@ -525,13 +529,18 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 	}
 }
 
-func orderLayouts(copies int, firstHandling bool) [][]orderCopy {
+func (s orderScope) layouts() [][]orderCopy {
 	var layouts [][]orderCopy
 	var grow func(layout []orderCopy, frame int)
 	grow = func(layout []orderCopy, frame int) {
-		if len(layout) == copies {
-			layouts = append(layouts, layout)
-			if firstHandling && slices.ContainsFunc(layout, func(c orderCopy) bool { return !c.notice }) {
+		if len(layout) == s.copies {
+			if s.frames != 0 && frame != s.frames {
+				return
+			}
+			if s.plain {
+				layouts = append(layouts, layout)
+			}
+			if s.firstHandling && slices.ContainsFunc(layout, func(c orderCopy) bool { return !c.notice }) {
 				handled := slices.Clone(layout)
 				for i := range handled {
 					handled[i].firstHandling = !handled[i].notice
@@ -541,7 +550,7 @@ func orderLayouts(copies int, firstHandling bool) [][]orderCopy {
 			return
 		}
 		for _, notices := range [][]bool{{false}, {true}, {false, true}, {true, false}} {
-			if len(layout)+len(notices) > copies {
+			if len(layout)+len(notices) > s.copies {
 				continue
 			}
 			next := slices.Clone(layout)
@@ -664,15 +673,19 @@ type orderGroup struct {
 	shortest orderFailure
 }
 
-// Every order of the events of one stored message at one relay, up to three copies (a whole copy,
-// a notice, or both under one frame, first-handling or not, of a role message and of a direct
-// one), each copy's publish succeeding or failing, one restart, RestartAtFloor or hand-over, a
-// removal, one answer of the edge's socket that withholds a copy, and the answers the client
-// model sends to the copies that reach it, each reaching the relay before or after any later
-// event of the relay, every order ending at the relay's end. The relay's own record functions
-// count each order in process, with no NATS, and every count and gauge matches the oracle after
-// every step. A failure names the step, the series, the oracle's value and the relay's, and the
-// shortest order of each cause.
+// Every order, within orderScopes, of the events of one stored message at one relay: the relay
+// frames up to three copies (a whole copy, a notice, or both under one frame), each publish
+// succeeding or failing; the client model takes the copies in the order they were sent and
+// answers them, a copy's own answers reaching the relay before its publish returns or after; the
+// edge's socket can answer a copy withheld; a restart, a RestartAtFloor or a hand-over forgets the
+// run's frames; the presence observer can find the message removed; and the order ends at the
+// relay's end. The relay's own record functions count each order in process, with no NATS, and
+// after every step each count and gauge matches the oracle. The scopes keep the run under the case
+// cap: one copy with up to three of a failed publish, a forget, a removal, a withheld answer and the
+// client's close, of a role message and a direct one; two copies with one of them, or with a forget
+// and a withheld answer; two first-handling copies with none; three copies the host finishes; and
+// three copies over two frames with a forget before the second. A failure names the step, the
+// series, the oracle's value and the relay's, and the shortest order of each cause.
 func TestTheRelayCountsEveryOrderOfOneMessagesAnswersAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	sequences := make(chan orderSequence, 1024)
@@ -707,7 +720,7 @@ func TestTheRelayCountsEveryOrderOfOneMessagesAnswersAsTheOracleDoes(t *testing.
 	}
 	total, layouts := 0, 0
 	for _, scope := range orderScopes {
-		for _, copies := range orderLayouts(scope.copies, scope.firstHandling) {
+		for _, copies := range scope.layouts() {
 			layouts++
 			for _, role := range scope.roles {
 				message := orderMessage{role: role, age: time.Hour, copies: copies}
