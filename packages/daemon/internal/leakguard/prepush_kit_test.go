@@ -69,7 +69,7 @@ type prepushBound struct{ bound, work, grace, each, kill int }
 
 var prepushProductionBound = prepushBound{bound: 240, work: 215, grace: 10, each: 3, kill: 1}
 
-var prepushScaledBound = prepushBound{bound: 28, work: 10, grace: 3, each: 3, kill: 1}
+var prepushScaledBound = prepushBound{bound: 23, work: 6, grace: 2, each: 3, kill: 1}
 
 func (b prepushBound) line() string {
 	return fmt.Sprintf("bound=%d work=%d grace=%d each=%d kill=%d", b.bound, b.work, b.grace, b.each, b.kill)
