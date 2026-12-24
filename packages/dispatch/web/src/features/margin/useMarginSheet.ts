@@ -178,7 +178,7 @@ export function useMarginSheet(
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
-    ...issueQuery(issueKey),
+    ...issueQuery(issueKey, newPage),
     enabled: issueKey !== undefined,
     select: marginIssueOf,
   });
@@ -262,6 +262,7 @@ export function useMarginSheet(
     documentShown: placementsPublished,
     held: heldReplyKeys,
     issueClosed: issue.data?.closed,
+    newPage,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {
