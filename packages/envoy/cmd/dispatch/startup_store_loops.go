@@ -61,9 +61,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
-	runner.startJob(jobIndexRetirement, func() {
-		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
-	})
+	runner.recordJob(jobIndexRetirement)
 	runner.startJob(jobPriorityMembersFill, func() { api.RunPriorityMembersFill(ctx, database) })
 	runner.startJob(jobIssueResolvedFill, func() { api.RunIssueResolvedFill(ctx, database) })
 	runner.startJob(jobPriorityMembersFieldsFill, func() { api.RunPriorityMembersFieldsFill(ctx, database) })
