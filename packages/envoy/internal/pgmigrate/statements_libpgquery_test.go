@@ -937,6 +937,9 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 			pg_query.FunctionParameterMode_FUNC_PARAM_VARIADIC, pg_query.FunctionParameterMode_FUNC_PARAM_DEFAULT:
 			args = append(args, typeIdentity(p.ArgType))
 			f.copiesType = f.copiesType || p.ArgType.PctType
+			if names := p.ArgType.Names; len(names) > 0 {
+				f.underscoreArg = f.underscoreArg || strings.HasPrefix(names[len(names)-1].GetString_().GetSval(), "_")
+			}
 		}
 	}
 	f.Args = strings.Join(args, ", ")

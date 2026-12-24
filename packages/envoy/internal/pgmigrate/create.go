@@ -324,7 +324,7 @@ func (s *stmt) createFunction(i int) error {
 	}
 	closeArgs := s.closing(fn.to)
 	f := CreateFunction{Name: fn.name}
-	f.Args, f.copiesType = s.functionArgs(fn.to+1, closeArgs)
+	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(fn.to+1, closeArgs)
 	body, parsedBody := -1, false
 	for j := closeArgs + 1; j < len(s.toks); j++ {
 		switch {
@@ -396,10 +396,10 @@ func (s *stmt) createFunction(i int) error {
 	})
 }
 
-func (s *stmt) functionArgs(from, to int) (string, bool) {
+func (s *stmt) functionArgs(from, to int) (string, bool, bool) {
 	modes := map[string]bool{"in": true, "out": true, "inout": true, "variadic": true}
 	var args []string
-	copies := false
+	copies, underscore := false, false
 	for _, item := range s.items(from, to) {
 		end := item.to
 		for i := item.from; i < item.to; i++ {
@@ -431,8 +431,9 @@ func (s *stmt) functionArgs(from, to int) (string, bool) {
 		}
 		args = append(args, t.identity())
 		copies = copies || t.pct
+		underscore = underscore || len(t.parts) > 0 && strings.HasPrefix(t.name(), "_")
 	}
-	return strings.Join(args, ", "), copies
+	return strings.Join(args, ", "), copies, underscore
 }
 
 func (f CreateFunction) argTypes() []string {

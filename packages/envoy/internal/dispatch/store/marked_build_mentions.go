@@ -224,8 +224,7 @@ func readLaterText(sql string) *laterReading {
 				at = lineAt(sql, piece.Start+placed.At)
 			}
 			later.statements = append(later.statements, laterStatement{line: at, statement: placed.Statement})
-			moved, anyName := pgmigrate.MovedTypes(placed.Statement)
-			if f, ok := placed.Statement.(pgmigrate.CreateFunction); !unread && (ok && f.Name.Known() || len(moved) > 0 || anyName) {
+			if f, ok := placed.Statement.(pgmigrate.CreateFunction); !unread && (ok && f.Name.Known() || pgmigrate.MovesATypeName(placed.Statement)) {
 				later.overloads = append(later.overloads, placed.Statement)
 			}
 		}
