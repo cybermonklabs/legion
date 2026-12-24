@@ -122,6 +122,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryFile
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
@@ -247,17 +248,19 @@ base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
-    diagnostics = StringIO()
-    try:
-        with redirect_stderr(diagnostics):
-            check_bun_timeouts(graph, scratch, base)
-    except SystemExit as error:
-        if error.code != 1:
-            raise
-        (scratch / "bun-timeouts-failed").touch()
-    finally:
-        output = diagnostics.getvalue()
-        print(output, end="", file=sys.stderr)
+    # The timeout checker gives stderr to child processes, which need a real descriptor.
+    with TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
+        try:
+            with redirect_stderr(diagnostics):
+                check_bun_timeouts(graph, scratch, base)
+        except SystemExit as error:
+            if error.code != 1:
+                raise
+            (scratch / "bun-timeouts-failed").touch()
+        finally:
+            diagnostics.seek(0)
+            output = diagnostics.read()
+            print(output, end="", file=sys.stderr)
         record_errors(output, multiline=True)
 else:
     with open(scratch / "test-case-problems", "a") as case_problems:
