@@ -54,6 +54,7 @@ import {
 import {
   type CloseRefusal,
   type ConsumerDelivery,
+  type ConsumerDeliverySnapshot,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
@@ -154,6 +155,7 @@ import {
   RegistrationSessionChangedError,
   type RegistrationVisit,
   registrationLane,
+  settledWithin,
 } from "@legion/envoy-client/registration-lane";
 import {
   NoRelaySubjectError,
@@ -206,6 +208,7 @@ import {
   mergeInterestSources,
   type SubscribeResult,
   taskSubagentAddress,
+  type UnsubscribeInput,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
 import {
@@ -1041,7 +1044,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== sessionID) {
-      leaveFollows();
+      leaveFollows(previousSessionID);
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
       parentFollowSince.clear();
@@ -2986,7 +2989,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     });
   };
-  const leaveFollows = (): void => {
+  const keptFollows = new Map<string, readonly string[]>();
+  const keptFollowClocks = new Map<string, ConsumerDeliverySnapshot["follows"]>();
+  const leaveFollows = (left: string): void => {
+    if (left !== "") keptFollows.set(left, recordedSubjects(left));
     const opened = roleTopicFollows.role();
     if (opened !== undefined && registrationState.heldRole() === undefined) {
       closeSubjects(opened.sessionID, roleTopicFollows.close());
@@ -3074,10 +3080,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (inbox.length > 50) inbox.pop();
   };
 
-  const followedSubjects = (): string[] => {
-    if (sessionID === "") return [];
-    return replayFollowedSubjects(
-      legacyAgentSubject(sessionID),
+  const recordedSubjects = (id: string): string[] =>
+    replayFollowedSubjects(
+      legacyAgentSubject(id),
       followed,
       (subject) =>
         registrationState.isRoleBound(subject) ||
@@ -3085,7 +3090,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           (pending) => pending.subjects.has(subject) || pending.claimed.has(subject)
         )
     );
-  };
+  const followedSubjects = (): string[] => (sessionID === "" ? [] : recordedSubjects(sessionID));
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     const id = sessionID;
@@ -3400,9 +3405,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return true;
       },
     });
+    const kept = keptFollowClocks.get(id);
+    if (kept !== undefined) delivery.restore({ follows: kept });
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
-    persistedFollows = JSON.stringify(delivery.snapshot().follows);
+    persistedFollows = JSON.stringify(restored?.follows ?? {});
     return {
       sessionID: id,
       delivery,
@@ -3465,6 +3472,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const owner = relay;
     if (owner === undefined) return;
     relay = undefined;
+    keptFollowClocks.set(owner.sessionID, owner.delivery.snapshot().follows);
     if (shuttingDown) stoppedRelay = owner;
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
@@ -4764,48 +4772,64 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (refusal !== undefined) throw new Error(refusal);
   };
 
-  const closeSubjects = (held: string, subjects: readonly string[]): void => {
+  const unregisterRoleSubjects = (
+    id: string,
+    subjects: readonly string[],
+    unregister: (
+      removed: readonly string[],
+      options: Pick<UnsubscribeInput, "exactTopics" | "shortRegistryKeys">
+    ) => Promise<boolean>
+  ): Promise<boolean> => {
     for (const subject of subjects) dropFollow(subject);
-    const id = held === "" ? sessionID : held;
-    if (subjects.length === 0 || id === "") return;
-    void inTopicTurns(
+    return inTopicTurns(
       expandSubscriptionTopics(subjects),
       async () => {
-        const removed =
-          id === sessionID
-            ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
-            : subjects;
-        if (removed.length === 0) return;
-        const keptBase = takesFollowedBase(removed) && id === sessionID;
-        await active?.client
-          .unsubscribe({
-            sessionID: id,
-            topics: removed,
-            exactTopics: hasRelayedSubagentTopics && id === sessionID,
-            shortRegistryKeys: shortRegistryKeysFor(id),
-          })
-          .then(
-            () =>
-              keptBase
-                ? registerSession().then(
-                    () => undefined,
-                    (error: unknown) =>
-                      logger.warn(
-                        `envoy: a followed subject was not registered again; ${registrations.retryingText("the next heartbeat does it")}`,
-                        { sessionID: id, error: messageFor(error) }
-                      )
-                  )
-                : undefined,
-            (error: unknown) =>
-              logger.warn(
-                isBusUnanswered(error)
-                  ? busUnansweredRemoval("a role's notice subjects or topics")
-                  : "envoy: a role's notice subjects or topics were not taken out of the registry",
-                { topics: removed, sessionID: id, error: messageFor(error) }
-              )
-          );
+        const own = id === sessionID;
+        const removed = own
+          ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
+          : subjects;
+        if (removed.length === 0) return false;
+        const unregistered = await unregister(removed, {
+          exactTopics: hasRelayedSubagentTopics && own,
+          shortRegistryKeys: shortRegistryKeysFor(id),
+        });
+        return unregistered && own && takesFollowedBase(removed);
       },
       sharedInterestTurns
+    );
+  };
+
+  const closeSubjects = (held: string, subjects: readonly string[]): void => {
+    const id = held === "" ? sessionID : held;
+    if (id === "" || active === undefined) {
+      for (const subject of subjects) dropFollow(subject);
+      return;
+    }
+    const { client } = active;
+    void unregisterRoleSubjects(id, subjects, (removed, options) =>
+      client.unsubscribe({ sessionID: id, topics: removed, ...options }).then(
+        () => true,
+        (error: unknown) => {
+          logger.warn(
+            isBusUnanswered(error)
+              ? busUnansweredRemoval("a role's notice subjects or topics")
+              : "envoy: a role's notice subjects or topics were not taken out of the registry",
+            { topics: removed, sessionID: id, error: messageFor(error) }
+          );
+          return false;
+        }
+      )
+    ).then((baseKept) =>
+      baseKept
+        ? registerSession().then(
+            () => undefined,
+            (error: unknown) =>
+              logger.warn(
+                `envoy: a followed subject was not registered again; ${registrations.retryingText("the next heartbeat does it")}`,
+                { sessionID: id, error: messageFor(error) }
+              )
+          )
+        : undefined
     );
   };
 
@@ -4898,8 +4922,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       logger.debug("envoy: the tmux place reading failed", { error: messageFor(error) }),
   });
 
-  const registeredSessions = new Set<string>();
-
   const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
@@ -4959,7 +4981,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
       },
       answered: (result) => {
-        registeredSessions.add(registeringFor);
         if (
           result.registrationProofOrder !== undefined &&
           !shuttingDown &&
@@ -5010,6 +5031,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  let relayOpening:
+    | { readonly visit: RegistrationVisit; readonly opened: Promise<void> }
+    | undefined;
+  let rowRecoveryOwed: RegistrationVisit | undefined;
+
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
@@ -5017,8 +5043,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<SubscribeResult> => {
     const id = sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
-    return removing.then(() => {
+    const opening =
+      relayOpening?.visit === registrations.visit() &&
+      !(relay?.sessionID === id && relay.subscription !== undefined)
+        ? settledWithin(relayOpening.opened, passDeadlineMs())
+        : undefined;
+    if (removing === undefined && opening === undefined) {
+      return sendRegistrationNow(send, sent, relayMissing);
+    }
+    return Promise.all([removing, opening]).then(() => {
       if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
       return sendRegistrationNow(send, sent, relayMissing);
@@ -5167,32 +5200,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     heartbeatRegistered = true;
   };
 
-  const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
+  const followableTopics = (topics: readonly string[]): string[] =>
+    topics.filter((topic) => {
+      try {
+        expandSubscriptionTopics([topic]);
+        return true;
+      } catch (error) {
+        logger.warn("envoy: the session's record names a topic it cannot follow; passed over", {
+          topic,
+          error: messageFor(error),
+        });
+        return false;
+      }
+    });
+
+  const recoverRegisteredInterests = async (handle: TaskHandle): Promise<boolean> => {
     const registry = await handle.readInterest(sessionID);
+    handle.check();
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
     if (registry.known) {
-      handle.check();
       shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
     }
     const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
-    const remembered = rememberedTopics(state?.topics)
-      .map(normalizeSubscriptionTopic)
-      .filter((topic) => {
-        try {
-          expandSubscriptionTopics([topic]);
-          return true;
-        } catch (error) {
-          logger.warn("envoy: the session's record names a topic it cannot follow; passed over", {
-            topic,
-            error: messageFor(error),
-          });
-          return false;
-        }
-      });
+    const kept = keptFollows.get(sessionID) ?? [];
+    const remembered = followableTopics(
+      rememberedTopics([...(state?.topics ?? []), ...kept]).map(normalizeSubscriptionTopic)
+    );
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
@@ -5241,7 +5278,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
       ],
       state,
-      registrationFollows()
+      [...registrationFollows(), ...kept]
     ).filter(
       (topic) => !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
@@ -5304,44 +5341,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (dropped.length > 0) await dropRoleSubjects(handle, sessionID, dropped);
       }
     }
+    handle.check();
     roleRowCheck = sessionID;
+    return registry.known;
   };
   let roleRowCheck = "";
 
-  const dropRoleSubjects = async (
+  const dropRoleSubjects = (
     handle: TaskHandle,
     host: string,
     subjects: readonly string[]
-  ): Promise<boolean> => {
-    for (const subject of subjects) dropFollow(subject);
-    return await inTopicTurns(
-      expandSubscriptionTopics(subjects),
-      async () => {
-        const removed =
-          host === sessionID
-            ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
-            : subjects;
-        if (removed.length === 0) return false;
-        await handle.unregisterTopics(
-          host,
-          removed,
-          {
-            failed:
-              "envoy: could not unregister the role topics of a role this session does not hold",
-            busUnanswered: busUnansweredRemoval(
-              "the role topics of a role this session does not hold"
-            ),
-          },
-          {
-            exactTopics: hasRelayedSubagentTopics && host === sessionID,
-            shortRegistryKeys: shortRegistryKeysFor(host),
-          }
-        );
-        return takesFollowedBase(removed);
-      },
-      sharedInterestTurns
-    );
-  };
+  ): Promise<boolean> =>
+    unregisterRoleSubjects(host, subjects, async (removed, options) => {
+      await handle.unregisterTopics(
+        host,
+        removed,
+        {
+          failed:
+            "envoy: could not unregister the role topics of a role this session does not hold",
+          busUnanswered: busUnansweredRemoval(
+            "the role topics of a role this session does not hold"
+          ),
+        },
+        options
+      );
+      return true;
+    });
 
   const settleRoleTopics = async (
     handle: TaskHandle,
@@ -5355,7 +5380,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (
       opened !== undefined &&
       registrationState.heldRole() === undefined &&
-      (opened.sessionID !== host || opened.role !== wanted)
+      opened.role !== wanted
     ) {
       for (const subject of roleTopicFollows.close()) unregister.add(subject);
     }
@@ -5532,30 +5557,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let inboundFailure: unknown;
     const visit = registrations.visit();
     const opening = inbound && registrationState.inboundOpenVisit() !== visit;
+    const recoverAgain = inbound && !opening && rowRecoveryOwed === visit;
     if (
       opening ||
+      recoverAgain ||
       (inbound &&
         ((relay?.sessionID === host && relay.subscription === undefined) ||
           (agentStreamControlSession === host && agentStreamControl === undefined)))
     ) {
+      const relayOpened = opening ? Promise.withResolvers<void>() : undefined;
+      if (relayOpened !== undefined) relayOpening = { visit, opened: relayOpened.promise };
       try {
+        let recover = recoverAgain;
         if (opening) {
+          recover =
+            registrationState.visitedBefore(host) ||
+            (context.sessionManager.getBranch?.() ?? []).length > 0;
           handle.markAgentSessionOpen(host);
           const connected = await handle.connect();
           await connected.follow(followBoundMs(passDeadlineMs()));
           await handle.subscribe(legacyAgentSubject(host));
-          if (
-            (context.sessionManager.getBranch?.() ?? []).length > 0 ||
-            registeredSessions.has(host)
-          ) {
-            await recoverRegisteredInterests(handle);
-          }
         }
+        if (recover) {
+          const known = await recoverRegisteredInterests(handle);
+          rowRecoveryOwed = known ? undefined : visit;
+        }
+        handle.check();
         await openRelay(context, host, handle.connect);
+        if (relay?.sessionID === host) relay.delivery.markRowUnknown(rowRecoveryOwed === visit);
+        relayOpened?.resolve();
+        handle.check();
         await watchAgentStream(host, handle.connect);
         if (opening) handle.markInboundOpen(visit);
       } catch (error) {
         inboundFailure = error;
+      } finally {
+        relayOpened?.resolve();
       }
     }
     handle.check();

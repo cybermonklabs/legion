@@ -165,7 +165,9 @@ whose `deliver` throws is answered `nak`, and from its third delivery the delive
 reached somebody and `nak` when it did not, so a give-up nobody was told of waits on the stream
 for whoever takes the session next. A frame the ledger holds, one on
 a subject no followed topic matches, and one stored before its topic was followed (`setFollowed`)
-are answered `done` and never handed over. A frame delivered
+are answered `done` and never handed over. `setFollowed` forgets the follow time of each topic it
+does not name, except while the host marks the session's listener row unknown
+(`markRowUnknown(true)`): then it keeps them until the host clears the mark. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
 the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it

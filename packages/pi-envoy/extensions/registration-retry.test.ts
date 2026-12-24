@@ -258,6 +258,13 @@ interface ToolTopics {
   readonly frame: (topic: string, label: string, storedAt?: Date) => Promise<number>;
   readonly notices: (topic: string) => number;
   readonly remembered: () => readonly string[];
+  readonly interestReads: readonly string[];
+  readonly answerReads: (
+    sessionID: string,
+    answer: "unknown" | "row" | readonly string[],
+    after?: Promise<void>
+  ) => () => void;
+  readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
 }
 
 async function withToolTopics<T>(
@@ -279,6 +286,15 @@ async function withToolTopics<T>(
   }[] = [];
   const answers = new Map<string, Answer>();
   const rows = new Map<string, readonly string[]>();
+  const interestReads: string[] = [];
+  const readAnswers = new Map<
+    string,
+    {
+      readonly answer: "unknown" | "row" | readonly string[];
+      readonly after: Promise<void> | undefined;
+    }
+  >();
+  let heldClaim: { arrived: boolean; readonly released: PromiseWithResolvers<void> } | undefined;
   let frames = 0;
   const answerTo = async (registration: Registration): Promise<Answer | Response> => {
     const held = holds.find((each) => each.at === -1 && registration.topics.includes(each.topic));
@@ -303,11 +319,13 @@ async function withToolTopics<T>(
           received.push(registration);
           const answer = await answerTo(registration);
           if (answer === "accept" || (answer instanceof Response && answer.ok)) {
-            rows.set(registration.sessionID, registration.topics);
+            rows.set(registration.sessionID, [
+              ...new Set([...(rows.get(registration.sessionID) ?? []), ...registration.topics]),
+            ]);
           }
           return answer;
         },
-        other: (url, _timeline, init) => {
+        other: async (url, _timeline, init) => {
           const request = typeof init?.body === "string" ? JSON.parse(init.body) : {};
           if (url.pathname === "/v1/interests/unsubscribe") {
             const topics: string[] = Array.isArray(request.topics) ? request.topics : [];
@@ -323,6 +341,12 @@ async function withToolTopics<T>(
             return response({});
           }
           if (url.pathname === "/v1/roles/set") {
+            const held = heldClaim;
+            if (held !== undefined) {
+              heldClaim = undefined;
+              held.arrived = true;
+              await held.released.promise;
+            }
             return claimGranted(String(request.session_id), String(request.role));
           }
           if (
@@ -331,11 +355,21 @@ async function withToolTopics<T>(
             (init?.method ?? "GET") === "GET"
           ) {
             const session = decodeURIComponent(url.pathname.slice("/v1/interests/".length));
+            interestReads.push(session);
+            const read = readAnswers.get(session);
+            await read?.after;
+            if (read?.answer === "unknown") {
+              return Response.json({ error: "listener overloaded" }, { status: 503 });
+            }
             return response({
               session_id: session,
               machine_id: "test",
               dir: "/tmp",
-              topics: options.rows === true ? (rows.get(session) ?? []) : [],
+              topics: Array.isArray(read?.answer)
+                ? read.answer
+                : options.rows === true
+                  ? (rows.get(session) ?? [])
+                  : [],
             });
           }
           return undefined;
@@ -414,11 +448,22 @@ async function withToolTopics<T>(
                 each.content.includes(topic)
             ).length,
           remembered: () => rememberedTopics(newestReplayState(host.fixture.entries)?.topics),
+          interestReads,
+          answerReads: (sessionID, answer, after) => {
+            readAnswers.set(sessionID, { answer, after });
+            return () => readAnswers.delete(sessionID);
+          },
+          holdClaim: () => {
+            const held = { arrived: false, released: Promise.withResolvers<void>() };
+            heldClaim = held;
+            return { arrived: () => held.arrived, release: () => held.released.resolve() };
+          },
         });
       }
     );
   } finally {
     for (const held of holds) held.released.resolve();
+    heldClaim?.released.resolve();
   }
 }
 
@@ -2179,89 +2224,97 @@ describe("envoy OMP extension", () => {
         )()
     );
 
-    test(
-      "a session the host leaves and returns to carries its own topics again, and none the other session followed",
-      inRow(() =>
-        withToolTopics(
-          "switch-away-and-back",
-          async (session) => {
-            const id = session.host.context.sessionManager.getSessionId();
-            const other = "ses_switch_away_and_back_b";
-            const own = await session.tool("envoy_subscribe", { topics: [OWN] });
-            await session.host.switchTo(other, "new");
-            const others = await session.tool("envoy_subscribe", { topics: [OTHER] });
-            const before = session.received.length;
-            await session.host.switchTo(id, "resume");
-            const onReturn = session.received
-              .slice(before)
-              .filter(({ sessionID }) => sessionID === id);
-            const followed = await session.followed();
-            expect({
-              added: [own.details.added, others.details.added],
-              firstOnReturn: onReturn[0]?.topics,
-              carriedOther: onReturn.some(({ topics }) => topics.includes(OTHER)),
-              followed: [OWN, OTHER].filter((topic) => followed.includes(topic)),
-            }).toEqual({
-              added: [[OWN], [OTHER]],
-              firstOnReturn: [`notifications.agent.${id}`, OWN],
-              carriedOther: false,
-              followed: [OWN],
-            });
-          },
-          { transcripts: true }
-        )
-      )
+    test.each([
+      ["its session file written", "written"],
+      ["every write to its session file dropped", "lost"],
+      ["every write to its session file dropped and its topic never stored", "never stored"],
+    ] as const)(
+      "a session the host leaves and returns to, with %s, carries again the topics the listener stored for it and delivers a frame stored on them while away, and carries none the other session followed",
+      (_file, kind) =>
+        inRow(() => {
+          const query = `switch-away-and-back-${kind.replace(" ", "-")}`;
+          const id = `ses_${query.replaceAll("-", "_")}`;
+          return withToolTopics(
+            query,
+            async (session) => {
+              const other = `${id}_b`;
+              const stored = kind !== "never stored";
+              if (kind !== "written") session.host.dropWrites(() => true);
+              if (!stored) session.answerAll(OWN, "unavailable");
+              const own = await session.tool("envoy_subscribe", { topics: [OWN] });
+              session.host.dropWrites();
+              const transcript = (session.host.context.sessionManager.getBranch?.() ?? []).length;
+              await session.host.switchTo(other, "new");
+              const others = await session.tool("envoy_subscribe", { topics: [OTHER] });
+              const storedAt = new Date();
+              const realNow = Date.now;
+              const clock = spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+              try {
+                const before = session.received.length;
+                await session.host.switchTo(id, "resume");
+                const onReturn = session.received
+                  .slice(before)
+                  .filter(({ sessionID }) => sessionID === id);
+                const followed = await session.followed();
+                expect({
+                  added: [own.details.added, others.details.added],
+                  transcript: transcript > 0,
+                  firstOnReturn: onReturn[0]?.topics,
+                  carriedOther: onReturn.some(({ topics }) => topics.includes(OTHER)),
+                  followed: [OWN, OTHER].filter((topic) => followed.includes(topic)),
+                  shown: await session.frame(OWN, query, storedAt),
+                }).toEqual({
+                  added: [[OWN], [OTHER]],
+                  transcript: kind === "written",
+                  firstOnReturn: [`notifications.agent.${id}`, ...(stored ? [OWN] : [])],
+                  carriedOther: false,
+                  followed: stored ? [OWN] : [],
+                  shown: stored ? 1 : 0,
+                });
+              } finally {
+                clock.mockRestore();
+              }
+            },
+            { transcripts: kind === "written" ? true : { [id]: [] }, rows: true }
+          );
+        })()
     );
 
-    test(
-      "a session switched to whose records hold topics carries exactly those",
-      inRow(() => {
-        const next = "ses_switch_to_recorded_b";
-        return withToolTopics(
-          "switch-to-recorded",
-          async (session) => {
-            const before = session.received.length;
-            await session.host.switchTo(next, "resume");
-            const byNext = session.received
-              .slice(before)
-              .filter(({ sessionID }) => sessionID === next);
-            expect({
-              firstByNext: byNext[0]?.topics,
-              followed: (await session.followed()).includes(OTHER),
-            }).toEqual({ firstByNext: [`notifications.agent.${next}`, OTHER], followed: true });
-          },
-          { transcripts: recording(next, [OTHER]) }
-        );
-      })
-    );
-
-    test(
-      "a session switched to follows the topics its records hold from the switch on, before its first pass has opened its relay subject",
-      inRow(() => {
-        const next = "ses_switch_follows_recorded_at_once_b";
-        return withToolTopics(
-          "switch-follows-recorded-at-once",
-          async (session) => {
-            const relayOpened = Promise.withResolvers<void>();
-            const flushes = natsState.flushes.length;
-            natsState.heldFlush = relayOpened.promise;
-            const switched = session.host.switchTo(next, "resume");
-            await until(
-              "the switched-to session's relay subject to wait for its flush",
-              rowProbe(() => natsState.flushes.length > flushes)
-            );
-            const followedInPass = (await session.followed()).includes(OTHER);
-            natsState.heldFlush = undefined;
-            relayOpened.resolve();
-            await switched;
-            expect({
-              followedInPass,
-              followedAfter: (await session.followed()).includes(OTHER),
-            }).toEqual({ followedInPass: true, followedAfter: true });
-          },
-          { transcripts: recording(next, [OTHER]) }
-        );
-      })
+    test.each([
+      ["topics it can follow", [OTHER]],
+      ["also a topic that does not expand", [OTHER, "notifications.>"]],
+    ] as const)(
+      "a switch to a session whose record holds %s completes, deregistering the left session, and the session switched to carries exactly the recorded topics it can follow",
+      (_record, topics) =>
+        inRow(() => {
+          const next = `ses_switch_to_recorded_${topics.length}_b`;
+          return withToolTopics(
+            `switch-to-recorded-${topics.length}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const before = session.received.length;
+              const switched = await session.host.switchTo(next, "resume").then(
+                () => "switched",
+                (error: unknown) => String(error)
+              );
+              const byNext = session.received
+                .slice(before)
+                .filter(({ sessionID }) => sessionID === next);
+              expect({
+                switched,
+                leftDeregistered: session.host.deleted.some(({ sessionID }) => sessionID === id),
+                firstByNext: byNext[0]?.topics,
+                followed: (await session.followed()).includes(OTHER),
+              }).toEqual({
+                switched: "switched",
+                leftDeregistered: true,
+                firstByNext: [`notifications.agent.${next}`, OTHER],
+                followed: true,
+              });
+            },
+            { transcripts: recording(next, topics) }
+          );
+        })()
     );
 
     test(
@@ -2387,45 +2440,6 @@ describe("envoy OMP extension", () => {
         )()
     );
 
-    test(
-      "a session whose transcript holds nothing when the host leaves it follows and carries again the topics the listener accepted for it when the host returns, and none the other session followed",
-      inRow(() => {
-        const id = "ses_switch_return_empty_transcript";
-        return withToolTopics(
-          "switch-return-empty-transcript",
-          async (session) => {
-            const other = "ses_switch_return_empty_transcript_b";
-            session.host.dropWrites(() => true);
-            const own = await session.tool("envoy_subscribe", { topics: [OWN] });
-            session.host.dropWrites();
-            const branch = session.host.context.sessionManager.getBranch?.().length;
-            await session.host.switchTo(other, "new");
-            const others = await session.tool("envoy_subscribe", { topics: [OTHER] });
-            const before = session.received.length;
-            await session.host.switchTo(id, "resume");
-            const onReturn = session.received
-              .slice(before)
-              .filter(({ sessionID }) => sessionID === id);
-            const followed = await session.followed();
-            expect({
-              added: [own.details.added, others.details.added],
-              branch,
-              firstOnReturn: onReturn[0]?.topics,
-              carriedOther: onReturn.some(({ topics }) => topics.includes(OTHER)),
-              followed: [OWN, OTHER].filter((topic) => followed.includes(topic)),
-            }).toEqual({
-              added: [[OWN], [OTHER]],
-              branch: 0,
-              firstOnReturn: [`notifications.agent.${id}`, OWN],
-              carriedOther: false,
-              followed: [OWN],
-            });
-          },
-          { transcripts: { [id]: [] }, rows: true }
-        );
-      })
-    );
-
     test.each(["holds", "lacks"] as const)(
       "the session a new switch opens, whose record %s a topic the left session's ended role held as a plugin's notice, carries that topic exactly when its record holds it, from a registration sent while it opens its relay on",
       (record) =>
@@ -2465,37 +2479,307 @@ describe("envoy OMP extension", () => {
         })()
     );
 
-    test(
-      "a switch to a session whose record holds a topic that does not expand completes: the left session is deregistered and the session switched to registers its other recorded topics",
-      inRow(() => {
-        const next = "ses_switch_unexpandable_record_b";
-        return withToolTopics(
-          "switch-unexpandable-record",
-          async (session) => {
-            const id = session.host.context.sessionManager.getSessionId();
-            const before = session.received.length;
-            const switched = await session.host.switchTo(next, "resume").then(
-              () => "switched",
-              (error: unknown) => String(error)
-            );
-            const byNext = session.received
-              .slice(before)
-              .filter(({ sessionID }) => sessionID === next);
-            expect({
-              switched,
-              leftDeregistered: session.host.deleted.some(({ sessionID }) => sessionID === id),
-              firstByNext: byNext[0]?.topics,
-              followed: (await session.followed()).includes(OTHER),
-            }).toEqual({
-              switched: "switched",
-              leftDeregistered: true,
-              firstByNext: [`notifications.agent.${next}`, OTHER],
-              followed: true,
-            });
-          },
-          { transcripts: recording(next, [OTHER, "notifications.>"]) }
-        );
-      })
+    test.each([
+      ["answered unknown", "unknown"],
+      ["answered", "row"],
+    ] as const)(
+      "a pass of a session the host left that outlives its deadline in its interest read, %s afterwards, leaves the relay of the session the host moved to open",
+      (_read, answer) =>
+        inRow(() =>
+          withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, () =>
+            withToolTopics(
+              `switch-abandoned-read-${answer}`,
+              async (session) => {
+                const id = session.host.context.sessionManager.getSessionId();
+                const next = `${id}_b`;
+                await session.host.switchTo(`${id}_c`, "new");
+                const readAnswered = Promise.withResolvers<void>();
+                session.answerReads(id, answer, readAnswered.promise);
+                const reads = session.interestReads.length;
+                const readsOfLeft = () =>
+                  session.interestReads.slice(reads).filter((read) => read === id).length;
+                const returned = session.host.switchTo(id, "resume");
+                await until(
+                  "the return's interest read",
+                  rowProbe(() => readsOfLeft() > 0)
+                );
+                await returned;
+                await session.host.switchTo(next, "new");
+                const relay = natsState.controls.get(deliverSubject(next));
+                readAnswered.resolve();
+                await until(
+                  "every attempt of the left pass's interest read to be answered",
+                  rowProbe(
+                    () => readsOfLeft() >= (answer === "unknown" ? LISTENER_CALL_ATTEMPTS : 1)
+                  )
+                );
+                await settle();
+                const open = relay?.active() === true;
+                expect({
+                  open,
+                  shown: open
+                    ? await session.frame(`notifications.agent.${next}`, `abandoned-read-${answer}`)
+                    : 0,
+                }).toEqual({ open: true, shown: 1 });
+              },
+              { transcripts: true }
+            )
+          )
+        )()
+    );
+
+    test.each(["after", "before"] as const)(
+      "a claim of the left session's recorded role answered %s a new switch leaves the session switched to registering and following none of the role's topics",
+      (lands) =>
+        inRow(() =>
+          withRoleTopic(() =>
+            withToolTopics(
+              `switch-late-claim-${lands}`,
+              async (session) => {
+                const id = session.host.context.sessionManager.getSessionId();
+                const next = `${id}_b`;
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.host.switchTo(`${id}_c`, "new");
+                const claim = session.holdClaim();
+                const returned = session.host.switchTo(id, "resume");
+                await until(
+                  "the return's claim of its recorded role",
+                  rowProbe(() => claim.arrived())
+                );
+                if (lands === "before") {
+                  claim.release();
+                  await returned;
+                }
+                const before = session.received.length;
+                const switched = session.host.switchTo(next, "new");
+                claim.release();
+                await returned;
+                await switched;
+                const byNext = session.received
+                  .slice(before)
+                  .filter(({ sessionID }) => sessionID === next);
+                expect({
+                  firstByNext: byNext[0]?.topics,
+                  followed: (await session.followed()).includes(ROLE_TOPIC),
+                }).toEqual({ firstByNext: [`notifications.agent.${next}`], followed: false });
+              },
+              { transcripts: true }
+            )
+          )
+        )()
+    );
+
+    test.each([
+      [
+        "carries the topic the listener stored and delivers a frame stored on it while away",
+        "stored",
+      ],
+      ["does not carry a topic the listener never stored", "never stored"],
+    ] as const)(
+      "a return to a session whose record write was dropped and whose interest read fails %s",
+      (_outcome, kind) =>
+        inRow(() =>
+          withToolTopics(
+            `switch-return-unknown-row-${kind.replace(" ", "-")}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const stored = kind === "stored";
+              session.host.dropWrites(
+                (customType, data) =>
+                  customType === REPLAY_STATE_ENTRY &&
+                  typeof data === "object" &&
+                  data !== null &&
+                  "topics" in data &&
+                  Array.isArray(data.topics) &&
+                  data.topics.includes(OWN)
+              );
+              if (!stored) session.answerAll(OWN, "unavailable");
+              const own = await session.tool("envoy_subscribe", { topics: [OWN] });
+              session.host.dropWrites();
+              await session.host.switchTo(`${id}_b`, "new");
+              await session.tool("envoy_subscribe", { topics: [OTHER] });
+              const storedAt = new Date();
+              session.answerReads(id, "unknown");
+              const realNow = Date.now;
+              const clock = spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+              try {
+                const before = session.received.length;
+                await session.host.switchTo(id, "resume");
+                const onReturn = session.received
+                  .slice(before)
+                  .filter(({ sessionID }) => sessionID === id);
+                const followed = await session.followed();
+                const shown = stored ? await session.frame(OWN, "unknown-row", storedAt) : 0;
+                expect({
+                  added: own.details.added,
+                  firstOnReturn: onReturn[0]?.topics,
+                  followed: [OWN, OTHER].filter((topic) => followed.includes(topic)),
+                  shown,
+                }).toEqual({
+                  added: [OWN],
+                  firstOnReturn: [`notifications.agent.${id}`, ...(stored ? [OWN] : [])],
+                  followed: stored ? [OWN] : [],
+                  shown: stored ? 1 : 0,
+                });
+              } finally {
+                clock.mockRestore();
+              }
+            },
+            { transcripts: true, rows: true }
+          )
+        )()
+    );
+
+    test.each([
+      ["fails, by a later pass once the read answers", "unknown"],
+      ["answers, by the return", "row"],
+    ] as const)(
+      "a topic only the listener's row holds for a session the host returns to, whose interest read %s, is followed",
+      (_read, answer) =>
+        inRow(() =>
+          withToolTopics(
+            `switch-return-row-only-${answer}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const row = [`notifications.agent.${id}`, OWN];
+              await session.host.switchTo(`${id}_b`, "new");
+              session.answerReads(id, answer === "unknown" ? "unknown" : row);
+              await session.host.switchTo(id, "resume");
+              const onReturn = (await session.followed()).includes(OWN);
+              session.answerReads(id, row);
+              const before = session.received.length;
+              await session.host.run(() => SESSION_HEARTBEAT_MS);
+              await until(
+                "the later pass's registration",
+                rowProbe(() =>
+                  session.received.slice(before).some(({ sessionID }) => sessionID === id)
+                )
+              );
+              expect({
+                onReturn,
+                carriedLater: session.received
+                  .slice(before)
+                  .some(({ sessionID, topics }) => sessionID === id && topics.includes(OWN)),
+                followedLater: (await session.followed()).includes(OWN),
+              }).toEqual({ onReturn: answer === "row", carriedLater: true, followedLater: true });
+            },
+            { transcripts: true }
+          )
+        )()
+    );
+
+    test.each([
+      ["while the returning session's interest read is held", "held"],
+      ["after the returning session's interest read is answered", "answered"],
+    ] as const)(
+      "a subscribe tool called %s answers its real result, and a registration of the session carries its topic",
+      (_when, read) =>
+        inRow(() =>
+          withToolTopics(
+            `switch-return-tool-during-read-${read}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              await session.host.switchTo(`${id}_b`, "new");
+              const readAnswered = Promise.withResolvers<void>();
+              if (read === "held") session.answerReads(id, "row", readAnswered.promise);
+              const reads = session.interestReads.length;
+              const returned = session.host.switchTo(id, "resume");
+              if (read === "held") {
+                await until(
+                  "the return's interest read",
+                  rowProbe(() => session.interestReads.slice(reads).includes(id))
+                );
+              } else {
+                await returned;
+              }
+              const before = session.received.length;
+              const asking = session.tool("envoy_subscribe", { topics: [LATER] });
+              await settle();
+              readAnswered.resolve();
+              const answered = await asking;
+              await returned;
+              const byReturn = session.received
+                .slice(before)
+                .filter(({ sessionID }) => sessionID === id);
+              expect({
+                added: answered.details.added,
+                registrationError: answered.details.registrationError,
+                carried: byReturn.some(({ topics }) => topics.includes(LATER)),
+                followed: (await session.followed()).includes(LATER),
+              }).toEqual({
+                added: [LATER],
+                registrationError: undefined,
+                carried: true,
+                followed: true,
+              });
+            },
+            { transcripts: true }
+          )
+        )()
+    );
+
+    test.each([
+      ["stored after the switch keeps its follow time until a known read follows it", "accept"],
+      ["never stored loses its kept follow time once a known read leaves it out", "unavailable"],
+    ] as const)(
+      "on a return whose interest read fails, a topic whose registration on the wire at the switch the listener %s",
+      (_outcome, answer) =>
+        inRow(() =>
+          withToolTopics(
+            `switch-return-wire-clock-${answer}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const stored = answer === "accept";
+              session.answerAll(OWN, answer);
+              const held = session.hold(OWN, () => answer);
+              const asking = session.tool("envoy_subscribe", { topics: [OWN] });
+              await until(
+                "the tool's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const left = session.host.switchTo(`${id}_b`, "new");
+              await settle();
+              held.release();
+              await left;
+              await asking;
+              const storedAt = new Date();
+              session.answerReads(id, "unknown");
+              const realNow = Date.now;
+              const clock = spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+              try {
+                await session.host.switchTo(id, "resume");
+                const beforeKnown = stored
+                  ? await session.frame(OWN, `wire-clock-before-${answer}`, storedAt)
+                  : 0;
+                session.answerReads(id, "row");
+                const before = session.received.length;
+                await session.host.run(() => SESSION_HEARTBEAT_MS);
+                await until(
+                  "the later pass's registration",
+                  rowProbe(() =>
+                    session.received.slice(before).some(({ sessionID }) => sessionID === id)
+                  )
+                );
+                expect({
+                  beforeKnown,
+                  carriedLater: session.received
+                    .slice(before)
+                    .some(({ sessionID, topics }) => sessionID === id && topics.includes(OWN)),
+                  followedLater: (await session.followed()).includes(OWN),
+                  afterKnown: await session.frame(OWN, `wire-clock-after-${answer}`, storedAt),
+                }).toEqual({
+                  beforeKnown: stored ? 1 : 0,
+                  carriedLater: stored,
+                  followedLater: stored,
+                  afterKnown: stored ? 1 : 0,
+                });
+              } finally {
+                clock.mockRestore();
+              }
+            },
+            { transcripts: true, rows: true }
+          )
+        )()
     );
   });
 });

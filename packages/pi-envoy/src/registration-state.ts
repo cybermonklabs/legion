@@ -154,6 +154,7 @@ export interface RegistrationState {
   readonly holdIsUnconfirmed: () => boolean;
   readonly establishedFor: () => string;
   readonly inboundOpenVisit: () => RegistrationVisit | undefined;
+  readonly visitedBefore: (sessionID: string) => boolean;
   readonly roleSettledSession: () => string;
 }
 
@@ -177,6 +178,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   let establishedSession = "";
   let roleSettledFor = "";
   const agentSessions = new Set<string>();
+  const visitedSessions = new Set<string>();
   let inboundOpenFor: RegistrationVisit | undefined;
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
@@ -187,7 +189,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleTopic = topic;
     claimedRoleSessionID = sessionID;
     const role = heldRole();
-    if (role === undefined) return;
+    if (role === undefined || !deps.sessionOpen(sessionID)) return;
     const dropped = deps.roleTopics.open(role, sessionID);
     if (dropped.length > 0) deps.closeSubjects(sessionID, dropped);
   };
@@ -519,6 +521,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       markAgentSessionOpen: (id) => {
         guard();
         agentSessions.add(id);
+        visitedSessions.add(id);
       },
       markInboundOpen: (visit) => {
         guard();
@@ -629,6 +632,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     holdIsUnconfirmed: () => holdUnconfirmed,
     establishedFor: () => establishedSession,
     inboundOpenVisit: () => inboundOpenFor,
+    visitedBefore: (sessionID) => visitedSessions.has(sessionID),
     roleSettledSession: () => roleSettledFor,
   };
 }

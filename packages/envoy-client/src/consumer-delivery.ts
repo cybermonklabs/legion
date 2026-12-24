@@ -137,6 +137,7 @@ export interface ConsumerDelivery {
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
   setFollowed(topics: Iterable<string>): void;
+  markRowUnknown(unknown: boolean): void;
   unfollow(topics: Iterable<string>): void;
   persist(): void;
   resumePoint(): ResumePoint | undefined;
@@ -208,6 +209,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const receiver = `receipt-v1-${crypto.randomUUID()}.`;
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
+  let rowUnknown = false;
   let streamID: string | undefined;
   let held = new Map<number, string>();
   let written: number | undefined;
@@ -640,13 +642,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     },
     setFollowed(topics) {
       const at = now();
-      const next = new Map<string, number>();
+      const next = new Map<string, number>(rowUnknown ? follows : []);
       for (const topic of topics) {
         if (ownsSubject(topic)) continue;
         next.set(topic, follows.get(topic) ?? at);
       }
       follows = next;
       persist();
+    },
+    markRowUnknown(unknown) {
+      rowUnknown = unknown;
     },
     unfollow(topics) {
       for (const topic of topics) follows.delete(topic);

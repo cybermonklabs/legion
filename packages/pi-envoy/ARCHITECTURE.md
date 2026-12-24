@@ -23,7 +23,11 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return to the session restores one only where the listener accepted it into the session's row.
-  A session's followed topics are its own and its held role's: before a visit's first registration, the visit follows only what its session's own records hold, the session file's record and the session's listener row, and the topics of the held role and notices that continue into it, so no pending or accepted follow of one session reaches another.
+  A session's followed topics are its own and its held role's: before a visit's first registration, the visit follows only what its session's own records hold and the topics of the held role and notices that continue into it, so no pending or accepted follow of one session reaches another.
+  A session's own records are the session file's record, its listener row and, on a return in the same process, the follows and follow clocks the process kept when the host left it, whose clocks fill in what the file lost.
+  An unknown row read drops nothing: until a later pass reads the row, the relay keeps the follow clocks of the topics no registration names, and once a known read decides, the row's topics are followed with those clocks and the next registration drops the rest.
+  Recovery runs before the visit's relay opens, and a registration asked for meanwhile waits for the relay, within the pass's deadline.
+  After a switch nothing of the old visit acts on the new one: a pass checks its visit after each await before it touches the relay, the stream or the followed set, and a role claim that lands after its session was left opens none of the role's topics.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
