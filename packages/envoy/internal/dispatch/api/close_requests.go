@@ -187,11 +187,7 @@ func (s *server) preloadWorkDecisionCloses(r *http.Request, request engineevent.
 	}
 	pool := s.deps.Store.Pool
 	origin := r.PathValue("key")
-	var allowed bool
-	err = pool.QueryRow(ctx, `select exists (
-		select 1 from issues i where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
-		and i.run_epoch=$4 and i.mode_epoch=$5
-	) and not exists (select 1 from engine_requests where request_id=$3)`, origin, actor.ID, request.RequestID, request.RunEpoch, request.ModeEpoch).Scan(&allowed)
+	allowed, err := unrecordedEngineDecisionByCustodian(ctx, pool, origin, actor.ID, request.RequestID, request.RunEpoch, request.ModeEpoch)
 	if err != nil || !allowed {
 		return nil, err
 	}

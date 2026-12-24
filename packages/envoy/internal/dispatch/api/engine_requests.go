@@ -171,6 +171,15 @@ func (l engineRequestLedger) read(ctx context.Context, tx pgx.Tx, revision int64
 	return answer, true, nil
 }
 
+func unrecordedEngineDecisionByCustodian(ctx context.Context, q store.Queryer, issue, session, requestID string, runEpoch, modeEpoch int64) (bool, error) {
+	var allowed bool
+	err := q.QueryRow(ctx, `select exists (
+		select 1 from issues i where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
+		and i.run_epoch=$4 and i.mode_epoch=$5
+	) and not exists (select 1 from engine_requests where request_id=$3)`, issue, session, requestID, runEpoch, modeEpoch).Scan(&allowed)
+	return allowed, err
+}
+
 func (l engineRequestLedger) record(ctx context.Context, tx pgx.Tx, answer *engineevent.EngineHTTPAnswer) error {
 	answer.RequestID, answer.RequestKind = l.id, l.kind
 	if len(answer.Result) == 0 {
