@@ -41,6 +41,7 @@ envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id
   A delivery with `expects_reply: false` wants no answer.
 - A message is its sender's view at `at`. Before you act on what it says about a third thing (a deploy, a pull request, an ask), read that thing's live source.
 - Read `skill://envoy/references/deliveries.md` when a delivery field is unclear, or a message did not reach a session you expected.
+- Read `skill://envoy/references/sources.md` before you read a file that a Slack delivery's `files` lists.
 
 ## Whether a session is live
 

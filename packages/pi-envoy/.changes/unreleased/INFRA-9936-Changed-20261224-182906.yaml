@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `envoy` skill's `references/sources.md` says how an agent reads a file that a Slack message
+  carries: it checks that the payload's `url_private` is on `files.slack.com` and fetches it with
+  `curl` under `agent-secrets LEGION_SLACK_BOT_TOKEN`, so the session never holds the token.
+time: 2026-12-24T18:29:06Z
+custom:
+    Issue: INFRA-9936

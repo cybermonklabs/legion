@@ -1,6 +1,6 @@
 # Slack, Ghost Wispr and WhatsApp topics
 
-Read this when you subscribe to one of these sources or test its routing.
+Read this when you subscribe to one of these sources, test its routing, or read a file that a Slack message carries.
 
 ## Slack
 
@@ -16,6 +16,27 @@ Read this when you subscribe to one of these sources or test its routing.
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])
 ```
+
+### A file that a Slack message carries
+
+The payload's `files` lists the first ten files of the message, each with its `id`, `name`, `mimetype` and `url_private`, and `file_count` counts them all.
+The payload holds no file's content.
+
+1. Check that the file's `url_private` starts with `https://files.slack.com/`.
+   Another host holds a file that another app added from outside Slack: never send it the token.
+2. Fetch the file under the broker's client (`skill://agent-secrets`), which gives the Slack app's bot token to this one command:
+
+   ```sh
+   agent-secrets LEGION_SLACK_BOT_TOKEN --reason "<issue>: read file <id> posted in Slack channel <channel>" -- sh -c '
+     case "$1" in https://files.slack.com/*) ;; *) echo "not a file that Slack hosts: $1" >&2; exit 1;; esac
+     printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- -o "$2" -w "%{http_code} %{content_type}\n" "$1"' \
+     sh '<url_private>' '/tmp/<id>-<name>'
+   ```
+
+3. `200` with the file's `mimetype` is the file: read the saved path, which shows an image as a picture.
+   A `302` or `text/html` is Slack's refusal, and a retry gets the same answer: report it with the command's output.
+   Slack refuses when the app lacks the `files:read` scope or cannot see the conversation, and the broker gives a private project's session the token for posts alone.
+4. A file listed with its `id` alone has no `url_private`: read the file's record from `https://slack.com/api/files.info?file=<id>` under the same client, then go to step 1 with its `file.url_private`.
 
 ## Ghost Wispr
 
