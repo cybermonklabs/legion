@@ -103,6 +103,10 @@ Within each part, it takes lists that never failed at their head and base in num
 The refresh that confirms a pull request's approval reads them too.
 Both process ordinary work across the repositories they read before spending the time left on upgrade catch-up.
 In each group, a pass reads every repository's readiness-blocking lists, in repository read order, before reading any of the remaining lists.
+After missing and catch-up lists, the pass uses its remaining file-read time to reread up to ten complete lists across the repositories it read, oldest first.
+A list becomes eligible at six hours old, even if its head and base branch name have not changed: an ordinary merge to the base can change GitHub's list at the same head.
+A backlog can delay the reread past six hours.
+The window keeps using the list while it waits for a turn, and a failed reread defers another attempt for one hour.
 Each wakes the evaluator when it records any list.
 The window reads a list again if the pull request's head or base branch name changes, if its last pull_request body gives other counts of its change (`changed_files`, `additions`, `deletions`) than the list was read at, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
 `merge_window_base_force_pushes` records these base branch events.
@@ -215,9 +219,8 @@ each `merge_window_repairs` row, each whose head row holds another head than its
 It reads the CODEOWNERS file only where a push to the base touched a path GitHub reads it at or says too little to tell (forced, created, deleted, no commits or as many as GitHub lists, a commit naming no paths).
 A pass reads pull requests' changed files in one step after every repository's read, for every repository it read, a complete read or a repair, quiet or not (`readPassFiles`).
 The files' own state chooses what it reads:
-each pull request with no current list recorded at its head, its base and the counts (`changed_files`, `additions`, `deletions`) of its last pull_request body, at most 100 a repository a pass, those whose read never failed first (`passFileHeads`).
-So a push to an approved pull request has its code owners read in the pass that repairs it, a failed or cut file read is read again at the next pass, a backlog past 100 drains across passes, and a body that gives the counts at the same head, as every pull request's first body after the deploy does over a files row with none, has the files read again;
-a recorded read is never read again while its head, base and counts hold and no force push to its base invalidates it.
+each pull request with no current list recorded at its head, its base and the counts (`changed_files`, `additions`, `deletions`) recorded for that head, at most 100 a repository a pass, those whose read never failed first (`passFileHeads`).
+So a push to an approved pull request has its code owners read in the pass that repairs it, a failed or cut read of a missing list is read again at the next pass, a backlog past 100 drains across passes, and a body that gives different counts at the same head has the files read again.
 A repair stamps it only where every read the repository owed was made as well.
 A complete read that leaves an open pull request with no mergeable answer, GitHub still computing the merges after a base move, owes another complete read at the next pass, up to three more at that base (`windowUnknownReads`;
 `merge_window_repositories.mergeable_unknown_reads` counts the run for `mergeable_unknown_base`, so a new base move begins a run of its own):

@@ -567,6 +567,147 @@ func readCounts(counts map[int]int) string {
 	return strings.Join(pairs, " ")
 }
 
+func TestOldFileListRefreshesAfterAnOrdinaryBaseMerge(t *testing.T) {
+	t.Parallel()
+	const repo, oldPath, newPath = "acme/widgets", "skills/old/SKILL.md", "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file(oldPath, ""), file("README.md", "")}, 8: {file(oldPath, "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	requireOwners(t, "before the merge", codeOwnersPass(t, r)[7], owned, sjawharOwns(oldPath), false)
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_window_files set read_at = clock_timestamp() -
+			case number when 7 then interval '7 hours' else interval '5 hours' end
+		where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{
+		`{"kind":"pr","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","changed_files":"2","additions":"0","deletions":"0"}`,
+		`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"base","after":"merged","forced":"false","code_owners_owed":"false"}`,
+	} {
+		if wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, payload); err != nil || !wrote {
+			t.Fatalf("record %s: wrote %t, %v", payload, wrote, err)
+		}
+	}
+	g.mu.Lock()
+	g.files[7], g.files[8] = []any{file(newPath, "")}, []any{file(newPath, "")}
+	g.mu.Unlock()
+	check := func(step, path string, wantReads int) {
+		t.Helper()
+		read, err := ReadWindow(ctx, r.pool, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Repository == nil || read.Repository.BaseSHA != "merged" || len(read.PullRequests) != 2 {
+			t.Fatalf("%s: ordinary push did not advance the base with both pull requests still open", step)
+		}
+		for i, p := range read.PullRequests {
+			want := []string{path, oldPath}[i]
+			pr := windowReviewsOf(read)(windowPullRequest(p), p)
+			requireOwners(t, step, pr, owned, sjawharOwns(want), false)
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.fileReads[7] != wantReads || g.fileReads[8] != 1 {
+			t.Fatalf("%s: file reads %s; want 7:%d 8:1", step, readCounts(g.fileReads), wantReads)
+		}
+	}
+	check("after the ordinary push, before refresh", oldPath, 1)
+	for range 2 {
+		if errs := r.readPassFiles(ctx, r.clock.Now().Add(time.Minute), []string{repo}, &windowPassCost{}); len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		check("after the file phase", newPath, 2)
+	}
+}
+
+func TestAgedFileReadsWaitForMissingListsAndShareOnePassLimit(t *testing.T) {
+	t.Parallel()
+	const widgets, other = "acme/widgets", "acme/other"
+	repos := []string{widgets, other}
+	r, g := newSlowFilesReconcile(t, repos, 18, 0)
+	ctx := t.Context()
+	codeOwnersPass(t, r)
+	if files := windowFilesRead(t, r, repos...); len(files) != 24 {
+		t.Fatalf("initial pass recorded %d files, want 24", len(files))
+	}
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_window_files set read_at = statement_timestamp() - number * interval '1 hour'
+		where (repo = $1 and number % 2 = 1) or (repo = $2 and number % 2 = 0)`, widgets, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 8`, widgets); err != nil {
+		t.Fatal(err)
+	}
+	var listed []int
+	g.mu.Lock()
+	g.slowFiles = func(n int) {
+		g.mu.Lock()
+		listed = append(listed, n)
+		g.mu.Unlock()
+	}
+	g.filesRefused = map[int]bool{17: true}
+	g.mu.Unlock()
+	pass := func(want ...int) {
+		t.Helper()
+		codeOwnersPass(t, r)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if !slices.Equal(listed, want) {
+			t.Fatalf("listed %v, want %v", listed, want)
+		}
+		listed = nil
+	}
+	pass(8, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9)
+	requireSlowFilesRead(t, r, "after #17's failed refresh", widgets, []int{17}, nil)
+	pass(8, 7)
+	if _, err := r.pool.Exec(ctx, `update merge_window_file_failures set failed_at = clock_timestamp() - interval '61 minutes'
+		where repo = $1 and number = 17`, widgets); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	delete(g.filesRefused, 17)
+	g.mu.Unlock()
+	pass(17)
+	pass()
+}
+
+func TestAgedFileReadDoesNotOverrideNewerPullRequestCounts(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/x/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file(path, "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	requireOwners(t, "original list", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_files set read_at = clock_timestamp() - interval '7 hours'
+		where repo = $1 and number = 7`, repo); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	g.mu.Lock()
+	g.slowFiles = func(number int) {
+		if number == 7 {
+			once.Do(func() {
+				const payload = `{"kind":"pr","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","changed_files":"2","additions":"0","deletions":"0"}`
+				if wrote, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, payload); err != nil || !wrote {
+					t.Errorf("record newer counts: wrote %t, %v", wrote, err)
+				}
+			})
+		}
+	}
+	g.mu.Unlock()
+	requireOwners(t, "older listing overtaken by event", codeOwnersPass(t, r)[7], owned, nil, true)
+	g.mu.Lock()
+	g.files[7] = []any{file(path, ""), file("README.md", "")}
+	g.mu.Unlock()
+	requireOwners(t, "required read at the newer counts", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 	t.Parallel()
@@ -976,7 +1117,7 @@ func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
 	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.readHeadsFiles(ctx, target, heads, nil, &windowPassCost{}); err != nil {
+	if err := r.readHeadsFiles(ctx, target, heads, nil, false, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
