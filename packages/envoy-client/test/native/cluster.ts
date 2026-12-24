@@ -58,6 +58,7 @@ import {
   type MsgHdrs,
   type NatsConnection,
   type Payload,
+  RequestError,
 } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
@@ -330,8 +331,8 @@ export interface NativeCluster {
    * copy ENVOY_MAILBOXES' leader republishes, a stand-in's frame) never reaches `connection`.
    */
   storeInterestRouted(connection: NatsConnection, subject: string): Promise<void>;
-  /** Deletes the position bucket, as a store whose bucket no server serves yet: every position
-   *  read and write then gets no responder. */
+  /** Deletes the position bucket, as a store whose bucket no server serves yet, and returns once
+   *  no server answers a position read: every position read and write then gets no responder. */
   removePositions(): Promise<void>;
   /** Creates the position bucket again and returns once it serves, as `start` does. */
   createPositions(): Promise<void>;
@@ -352,6 +353,19 @@ export function useNativeClusterDirectory(): string {
 /** The milliseconds left before `deadline`, at least 1, for a call that takes a timeout. */
 export function remaining(deadline: number): number {
   return Math.max(1, Math.ceil(deadline - performance.now()));
+}
+
+/**
+ * The longest one attempt of a poll waits for its answer. A request can get no answer at all, not
+ * even a no-responders status (a direct get sent right after its stream's delete was answered got
+ * none for 43 s), so an attempt that waited until the poll's deadline would end the poll on one
+ * lost request.
+ */
+const ATTEMPT_MS = 5_000;
+
+/** The timeout of one attempt of a poll that ends at `deadline`. */
+function attempt(deadline: number): number {
+  return Math.min(remaining(deadline), ATTEMPT_MS);
 }
 
 /** A probe's failure that ends the poll at once rather than at its deadline. */
@@ -1114,8 +1128,8 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       timeout: remaining(deadline),
     });
     admin = connection;
-    const jsm = await manager(remaining(deadline));
-    const kvm = new Kvm(jetstream(connection, { timeout: remaining(deadline) }));
+    const jsm = await manager(attempt(deadline));
+    const kvm = new Kvm(jetstream(connection, { timeout: attempt(deadline) }));
     if (layout === undefined) {
       // The four creates are independent, and so are the four waits until each serves.
       await Promise.all([
@@ -1145,7 +1159,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         kvStream(ENVOY_PRESENCE_BUCKET),
       ].map((stream) => serving(stream, deadline))
     );
-    await positionsServing(deadline);
+    await positionReads("served", deadline);
   }
 
   /**
@@ -1156,6 +1170,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
    */
   async function createPlanned(connection: NatsConnection, plan: CatchupPlan, deadline: number) {
     const jsm = await manager(remaining(deadline));
+    const attempts = await manager(attempt(deadline));
     for (const { stream, consumers } of plan.stores) {
       const config =
         stream.name === ENVOY_MAILBOXES_STREAM
@@ -1165,11 +1180,11 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
             : stream.name === kvStream(ENVOY_POSITIONS_BUCKET)
               ? positionsConfig(plan)
               : stream;
-      await created(config.name, deadline, () => jsm.streams.add(config));
+      await created(config.name, deadline, () => attempts.streams.add(config));
       await led(config.name, deadline);
       for (const consumer of consumers) {
         await created(`${config.name}'s consumer ${consumer.durable_name}`, deadline, () =>
-          jsm.consumers.add(config.name, consumer)
+          attempts.consumers.add(config.name, consumer)
         );
       }
     }
@@ -1195,12 +1210,13 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     start?: number
   ): Promise<void> {
     const jsm = await manager(remaining(deadline));
+    const attempts = await manager(attempt(deadline));
     const { stream, consumer, target, source } = plan.head_source;
     const ofEpoch = (planned: string | undefined) => (planned ?? "").replace(/\d+$/, String(epoch));
     const durable = ofEpoch(consumer.durable_name);
     const deliver = ofEpoch(consumer.deliver_subject);
     await created(`${stream}'s head source consumer ${durable}`, deadline, () =>
-      jsm.consumers.add(stream, {
+      attempts.consumers.add(stream, {
         ...consumer,
         durable_name: durable,
         deliver_subject: deliver,
@@ -1216,7 +1232,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
 
   /** Waits until `stream`'s info names a leader and each of its other replicas current. */
   async function led(stream: string, deadline: number): Promise<void> {
-    const jsm = await manager(remaining(deadline));
+    const jsm = await manager(attempt(deadline));
     await poll(`stream ${stream} of NATS cluster ${name} led`, deadline, async () => {
       const { cluster } = await jsm.streams.info(stream);
       const replicas = cluster?.replicas ?? [];
@@ -1263,7 +1279,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       await poll(`${label(index)} reaching stream ${stream}'s leader`, deadline, async () => {
         const answer = await connection.request(subject, "", {
           headers: block,
-          timeout: remaining(deadline),
+          timeout: attempt(deadline),
         });
         if (answer.json<JetStreamRefusal>().error?.err_code === STREAM_NOT_MATCH) return true;
         throw new Abandoned(`the write to ${subject} was answered ${answer.string()}`);
@@ -1273,24 +1289,36 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     }
   }
 
-  /** A STORE read alone does not confirm that a session on another server can read through its
-   *  import; its first unavailable answer would park a session whose injected clock is held. */
-  async function positionsServing(deadline: number): Promise<void> {
+  /** Waits until a position read through the admin connection, and through the first session's
+   *  import on each server, is answered as `state` names: `served`, a 404 for a key the bucket does
+   *  not hold, or `gone`, no responders. A STORE read alone does not confirm that a session on
+   *  another server can read through its import; its first unavailable answer would park a session
+   *  whose injected clock is held. A stream delete is answered once the stream's leader removed its
+   *  copy, and each other server answers reads from its own copy until it applies the removal. */
+  async function positionReads(state: "served" | "gone", deadline: number): Promise<void> {
     const connection = admin;
     if (connection === undefined) throw new Error(`NATS cluster ${name} has not started`);
+    const answering = state === "served" ? "answering" : "no longer answering";
     async function answersRead(connection: NatsConnection, subject: string, what: string) {
       await poll(what, deadline, async () => {
-        const answer = await connection.request(subject, "", { timeout: remaining(deadline) });
-        if (answer.headers?.code === 404) return true;
-        throw new Error(
-          `a read of a key it does not hold answered ${answer.headers?.code ?? "a value"}`
-        );
+        let code: string;
+        try {
+          const answer = await connection.request(subject, "", { timeout: attempt(deadline) });
+          if (state === "served" && answer.headers?.code === 404) return true;
+          code = `${answer.headers?.code ?? "a value"}`;
+        } catch (error) {
+          if (state === "gone" && error instanceof RequestError && error.isNoResponders()) {
+            return true;
+          }
+          throw error;
+        }
+        throw new Error(`a read of a key it does not hold answered ${code}`);
       });
     }
     await answersRead(
       connection,
       kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, "readiness"),
-      `the position bucket of NATS cluster ${name} answering a read`
+      `the position bucket of NATS cluster ${name} ${answering} a read`
     );
     const user = options.sessions[0];
     if (user === undefined) return;
@@ -1306,7 +1334,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
         await answersRead(
           session,
           nativePositionDirectGetSubject(user.sid, user.ctx),
-          `${label(index)} answering an imported SESSION position read`
+          `${label(index)} ${answering} an imported SESSION position read`
         );
       } finally {
         await session.close();
@@ -1320,16 +1348,16 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     if (connection === undefined) throw new Error(`NATS cluster ${name} has not started`);
     const plan = layout?.plan;
     if (plan === undefined) {
-      const kvm = new Kvm(jetstream(connection, { timeout: remaining(deadline) }));
+      const kvm = new Kvm(jetstream(connection, { timeout: attempt(deadline) }));
       await created(ENVOY_POSITIONS_BUCKET, deadline, () =>
         kvm.create(ENVOY_POSITIONS_BUCKET, bucketConfig(ENVOY_POSITIONS_BUCKET))
       );
     } else {
-      const jsm = await manager(remaining(deadline));
+      const jsm = await manager(attempt(deadline));
       await created(ENVOY_POSITIONS_BUCKET, deadline, () => jsm.streams.add(positionsConfig(plan)));
     }
     await serving(kvStream(ENVOY_POSITIONS_BUCKET), deadline);
-    await positionsServing(deadline);
+    await positionReads("served", deadline);
   }
 
   return {
@@ -1500,6 +1528,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     async removePositions() {
       const jsm = await manager(timeLeft());
       await jsm.streams.delete(kvStream(ENVOY_POSITIONS_BUCKET));
+      await positionReads("gone", performance.now() + timeLeft());
     },
     async createPositions() {
       await createPositions(performance.now() + timeLeft());
