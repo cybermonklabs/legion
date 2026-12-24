@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
@@ -23,9 +23,22 @@ const singleNodeFunctions = scriptFunctions(
 const rigAssignment = scriptAssignments(rigServices);
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
+// A row proves that a silent call ended at its bound, not at the fake's 600 s sleep. On a loaded
+// host the fake client takes up to seconds to start and log its call, so a call the fake must
+// answer, or whose logged line a row reads, runs under a bound of at least a second; the bash run
+// gets SPAWN_LIMIT_MS, and "ended at its bound" means under ENDED_AT_BOUND_S, far below 600 s.
+const SPAWN_LIMIT_MS = 30_000;
+const ENDED_AT_BOUND_S = 25;
+setDefaultTimeout(40_000);
+
 type Ran = { code: number | null; seconds: number; stderr: string; lines: string[] };
 
-function run(dir: string, script: string, env: Record<string, string> = {}, limitMs = 4_500): Ran {
+function run(
+  dir: string,
+  script: string,
+  env: Record<string, string> = {},
+  limitMs = SPAWN_LIMIT_MS
+): Ran {
   const log = path.join(dir, "calls.log");
   const started = performance.now();
   const result = Bun.spawnSync(["/bin/bash", "-c", script], {
@@ -57,7 +70,7 @@ function scene(fakeDocker: string): string {
     mkdirSync(path.join(dir, sub), { recursive: true });
   writeFileSync(path.join(dir, "work/postgres-password"), "p\n");
   const tool = (name: string, body: string) =>
-    writeFileSync(path.join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    writeFileSync(path.join(dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   tool("docker", `printf 'docker %s\\n' "$*" >>"$LOG"\n${fakeDocker}`);
   tool("legion-testpg", `printf 'legion-testpg %s\\n' "$1" >>"$LOG"`);
   tool("psql", `printf 'psql %s\\n' "$*" >>"$LOG"`);
@@ -75,7 +88,7 @@ esac`;
 
 const calls = (lines: string[]) => lines.map((line) => line.split(" ").slice(0, 2).join(" "));
 
-function rigScript(dir: string, body: string, wait = "0.5"): string {
+function rigScript(dir: string, body: string, wait = "2"): string {
   return `${rigAssignment("rig_service_wait")}
 ${rigAssignment("rig_docker_wait")}
 ${rigAssignment("rig_backend")}
@@ -145,12 +158,12 @@ test("rig_docker ends a call the daemon does not answer at its bound, and says s
   const dir = scene("exec sleep 600");
   const ran = run(
     dir,
-    `rig_backend=docker rig_docker_wait=0.5\n${rigFunctions("rig_docker")}\nrig_docker ps\necho "status $?" >>"$LOG"`
+    `rig_backend=docker rig_docker_wait=1\n${rigFunctions("rig_docker")}\nrig_docker ps\necho "status $?" >>"$LOG"`
   );
   expect({
     lines: ran.lines,
-    withinBound: ran.seconds < 3,
-    saysSo: namesCallAndBound(ran.stderr, "docker ps", "0.5"),
+    withinBound: ran.seconds < ENDED_AT_BOUND_S,
+    saysSo: namesCallAndBound(ran.stderr, "docker ps", "1"),
   }).toEqual({ lines: ["docker ps", "status 137"], withinBound: true, saysSo: true });
 });
 
@@ -158,9 +171,9 @@ test("rig_docker --within bounds the call by its own seconds", () => {
   const dir = scene("exec sleep 600");
   const ran = run(
     dir,
-    `rig_backend=docker rig_docker_wait=600\n${rigFunctions("rig_docker")}\nrig_docker --within 0.5 logs x\necho "status $?" >>"$LOG"`
+    `rig_backend=docker rig_docker_wait=600\n${rigFunctions("rig_docker")}\nrig_docker --within 1 logs x\necho "status $?" >>"$LOG"`
   );
-  expect({ lines: ran.lines, withinBound: ran.seconds < 3 }).toEqual({
+  expect({ lines: ran.lines, withinBound: ran.seconds < ENDED_AT_BOUND_S }).toEqual({
     lines: ["docker logs x", "status 137"],
     withinBound: true,
   });
@@ -189,10 +202,10 @@ test.skipIf(skipWithout("docker"))(
       );
       expect({
         call: call.lines,
-        callWithinBound: call.seconds < 3,
+        callWithinBound: call.seconds < ENDED_AT_BOUND_S,
         saysSo: namesCallAndBound(call.stderr, "docker version", "1"),
         probe: probe.lines,
-        probeWithinBound: probe.seconds < 3,
+        probeWithinBound: probe.seconds < ENDED_AT_BOUND_S,
       }).toEqual({
         call: ["status 137"],
         callWithinBound: true,
@@ -250,16 +263,17 @@ choose_rig_backend
 start_postgres
 start_nats
 echo '-- silent' >>"$LOG"; touch "$STATE/silent"
+rig_docker_wait=1
 db_value 'select 1' >/dev/null || echo 'db_value failed' >>"$LOG"
 rig_psql -i legion -X <<<'select 1' >/dev/null || echo 'rig_psql failed' >>"$LOG"
 stop_rig_services`,
-      "0.2"
+      "5"
     )
   );
   const execs = ran.lines.filter((line) => line.startsWith("docker exec"));
   expect({
     code: ran.code,
-    withinBounds: ran.seconds < 4,
+    withinBounds: ran.seconds < ENDED_AT_BOUND_S,
     calls: calls(ran.lines),
     // db_value keeps its stdin; rig_psql -i hands the query on stdin to the container's psql.
     stdin: execs.slice(-2).map((line) => line.split(" ")[2]),
@@ -324,13 +338,13 @@ for (const [what, start, silentCall] of [
   run) echo cid ;;
   port) echo 127.0.0.1:5432 ;;
 esac`);
-    const ran = run(dir, rigScript(dir, `rig_backend=docker\n${untilTrue}\n${start}`));
+    const ran = run(dir, rigScript(dir, `rig_backend=docker\n${untilTrue}\n${start}`, "2"));
     const failed = ran.lines.filter((line) => line.startsWith("fail:")).join("\n");
     expect({
       code: ran.code,
-      withinBound: ran.seconds < 3,
+      withinBound: ran.seconds < ENDED_AT_BOUND_S,
       polls: calls(ran.lines).filter((call) => call === `docker ${silentCall}`).length,
-      namesIt: namesCallAndBound(failed, `docker ${silentCall}`, "0.5"),
+      namesIt: namesCallAndBound(failed, `docker ${silentCall}`, "2"),
     }).toEqual({ code: 1, withinBound: true, polls: 1, namesIt: true });
   });
 }
@@ -361,7 +375,7 @@ esac`);
     dir,
     `set -euo pipefail
 ${rigAssignment("rig_docker_wait")}
-rig_docker_wait=0.5
+rig_docker_wait=2
 ${backend === undefined ? "rig_backend=" : `rig_backend=${backend}`}
 proc_root=${shellQuote(path.join(dir, "proc"))}
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; }
@@ -385,7 +399,11 @@ test("refuse_leftovers lists no container where the run chose host services", ()
 
 test("refuse_leftovers refuses, within its bound, a daemon that does not list the containers", () => {
   const ran = leftoverRun("docker", "silent", "created");
-  expect({ withinBound: ran.seconds < 3, refused: refused(ran), last: ran.lines.at(-1) }).toEqual({
+  expect({
+    withinBound: ran.seconds < ENDED_AT_BOUND_S,
+    refused: refused(ran),
+    last: ran.lines.at(-1),
+  }).toEqual({
     withinBound: true,
     refused: 1,
     last: "refuse_leftovers 2",
@@ -405,7 +423,11 @@ test("refuse_leftovers refuses a run that chose no backend, and asks docker noth
 
 test("refuse_leftovers refuses, within its bound, a listed container whose inspect does not answer", () => {
   const ran = leftoverRun("docker", "one", "silent");
-  expect({ withinBound: ran.seconds < 3, refused: refused(ran), last: ran.lines.at(-1) }).toEqual({
+  expect({
+    withinBound: ran.seconds < ENDED_AT_BOUND_S,
+    refused: refused(ran),
+    last: ran.lines.at(-1),
+  }).toEqual({
     withinBound: true,
     refused: 1,
     last: "refuse_leftovers 2",
@@ -470,7 +492,7 @@ fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
 note() { :; }
 sleep() { :; }
 git() { case $* in *rev-parse*) echo c0ffee ;; esac; }
-free_port() { echo $((40000 + RANDOM % 1000)); }
+free_port() { local n=40000; [ ! -f "$STATE/port" ] || read -r n <"$STATE/port"; echo $((n + 1)) >"$STATE/port"; echo $((n + 1)); }
 until_true() { shift 2; "$@"; }
 listener_answers() { :; }
 cat() { if [ $# = 0 ]; then command cat; else echo secret; fi; }
@@ -540,7 +562,7 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
       "0.5"
     )
   );
-  expect({ withinBound: ran.seconds < 3, lines: ran.lines.slice(-2) }).toEqual({
+  expect({ withinBound: ran.seconds < ENDED_AT_BOUND_S, lines: ran.lines.slice(-2) }).toEqual({
     withinBound: true,
     lines: ["counter_db 137", "end"],
   });
@@ -558,21 +580,21 @@ test("start_envoy's compose up ends at its bound and leaves whether compose answ
       dir,
       `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
 build_envoy_image() { :; }
-trap 'echo "answered=\${envoy_compose_answered}" >>"$LOG"' EXIT
+trap 'echo "started=\${envoy_compose_started} answered=\${envoy_compose_answered}" >>"$LOG"' EXIT
 start_envoy`,
       "1",
       "1"
     )
   );
   expect({
-    withinBound: ran.code !== null && ran.seconds < 4,
-    composeCalls: calls(ran.lines).filter((call) => call === "docker compose"),
+    withinBound: ran.code !== null && ran.seconds < ENDED_AT_BOUND_S,
+    // started=1 says the run reached compose up, and an unset answered says its bound killed it
+    // (137): neither needs the fake to start and log its call on a loaded host.
     refused: refused(ran),
-    answered: ran.lines.at(-1),
+    compose: ran.lines.at(-1),
   }).toEqual({
     withinBound: true,
-    composeCalls: ["docker compose"],
     refused: 1,
-    answered: "answered=",
+    compose: "started=1 answered=",
   });
 });

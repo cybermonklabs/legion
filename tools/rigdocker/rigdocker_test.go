@@ -89,6 +89,7 @@ type checker struct {
 	sources    map[string][]source
 	unresolved map[string][]finding
 	vars       map[string]bool
+	runners    map[string]bool
 	verdict    verdict
 }
 
@@ -196,8 +197,9 @@ func commandName(call *syntax.CallExpr) string {
 	return name
 }
 
-// dockerVariables are the variables an assignment in the tree gives a docker value: X=docker,
-// X=(docker …), X="docker compose", X=$(command -v docker).
+// dockerVariables are the variables an assignment in the tree gives a docker program as its whole
+// value: X=docker, X="docker compose", X=(docker …), X=${DOCKER:-docker}, X=$(command -v docker).
+// A message that starts with the word docker ("docker ps did not end …") is no program.
 func dockerVariables(tree syntax.Node) map[string]bool {
 	vars := map[string]bool{}
 	syntax.Walk(tree, func(n syntax.Node) bool {
@@ -209,27 +211,96 @@ func dockerVariables(tree syntax.Node) map[string]bool {
 		if a.Array != nil && len(a.Array.Elems) > 0 {
 			value = a.Array.Elems[0].Value
 		}
-		if value == nil {
-			return true
-		}
-		text := rendered(value, "$")
-		if fields := strings.Fields(text); len(fields) > 0 && dockerWord.MatchString(fields[0]) {
+		if value != nil && dockerProgram(value) {
 			vars[a.Name.Value] = true
-		}
-		for _, part := range value.Parts {
-			if cs, ok := part.(*syntax.CmdSubst); ok && len(cs.Stmts) == 1 {
-				if call, ok := cs.Stmts[0].Cmd.(*syntax.CallExpr); ok && len(call.Args) == 2 {
-					head := commandName(call)
-					arg, _ := literal(call.Args[1])
-					if (head == "which" || head == "command") && dockerWord.MatchString(arg) {
-						vars[a.Name.Value] = true
-					}
-				}
-			}
 		}
 		return true
 	})
 	return vars
+}
+
+func dockerProgram(value *syntax.Word) bool {
+	if v, ok := literal(value); ok {
+		fields := strings.Fields(v)
+		return dockerWord.MatchString(v) || (len(fields) == 2 && dockerWord.MatchString(fields[0]) && fields[1] == "compose")
+	}
+	if dockerValued(value, nil) {
+		return true
+	}
+	parts := value.Parts
+	if len(parts) == 1 {
+		if q, ok := parts[0].(*syntax.DblQuoted); ok {
+			parts = q.Parts
+		}
+	}
+	if len(parts) != 1 {
+		return false
+	}
+	cs, ok := parts[0].(*syntax.CmdSubst)
+	if !ok || len(cs.Stmts) != 1 {
+		return false
+	}
+	call, ok := cs.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok {
+		return false
+	}
+	var words []string
+	for _, a := range call.Args {
+		w, ok := literal(a)
+		if !ok {
+			return false
+		}
+		words = append(words, w)
+	}
+	switch {
+	case len(words) == 2 && words[0] == "which":
+		return dockerWord.MatchString(words[1])
+	case len(words) == 3 && (words[0] == "command" && words[1] == "-v" || words[0] == "type" && words[1] == "-P"):
+		return dockerWord.MatchString(words[2])
+	}
+	return false
+}
+
+// runsArguments are the commands that run their arguments as a command line: the usual wrappers,
+// and each function of the closure whose body runs "$@" (until_true, bounded_call, start_process
+// …). A docker variable counts as an argument only of these: `printf '%s' "$rig_backend"` runs
+// nothing.
+var runsArguments = []string{"timeout", "env", "exec", "command", "nice", "nohup", "setsid", "stdbuf", "xargs", "flock", "sudo", "chronic"}
+
+// execWrappers are the functions of a tree whose body runs "$@" as a command.
+func execWrappers(tree syntax.Node) []string {
+	var names []string
+	syntax.Walk(tree, func(n syntax.Node) bool {
+		fn, ok := n.(*syntax.FuncDecl)
+		if !ok {
+			return true
+		}
+		syntax.Walk(fn.Body, func(m syntax.Node) bool {
+			call, ok := m.(*syntax.CallExpr)
+			if ok && len(call.Args) > 0 && allArguments(call.Args[0]) {
+				names = append(names, fn.Name.Value)
+				return false
+			}
+			return true
+		})
+		return true
+	})
+	return names
+}
+
+// allArguments says whether a word is "$@" or $@.
+func allArguments(w *syntax.Word) bool {
+	parts := w.Parts
+	if len(parts) == 1 {
+		if q, ok := parts[0].(*syntax.DblQuoted); ok {
+			parts = q.Parts
+		}
+	}
+	if len(parts) != 1 {
+		return false
+	}
+	pe, ok := parts[0].(*syntax.ParamExp)
+	return ok && pe.Param != nil && pe.Param.Value == "@" && pe.Exp == nil
 }
 
 func isJudged(file string) bool {
@@ -429,7 +500,14 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 		}
 	}
 	asCommand := dockerValued(args[0], vars)
-	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { return dockerValued(a, vars) })
+	// A literal docker word counts as an argument of any command; a variable or expansion only of a
+	// command that runs its arguments.
+	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool {
+		if v, ok := literal(a); ok {
+			return dockerWord.MatchString(v)
+		}
+		return c.runners[name] && dockerValued(a, vars)
+	})
 	if !asCommand && !asArgument {
 		return
 	}
@@ -470,7 +548,10 @@ func readsScript(call *syntax.CallExpr) bool {
 }
 
 func judgeRigs(files map[string]string, roots ...string) verdict {
-	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, unresolved: map[string][]finding{}, vars: map[string]bool{}}
+	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, unresolved: map[string][]finding{}, vars: map[string]bool{}, runners: map[string]bool{}}
+	for _, name := range runsArguments {
+		c.runners[name] = true
+	}
 	for file := range files {
 		if file != rigServices && c.reaches(file, rigServices, map[string]bool{}) {
 			c.verdict.rigs = append(c.verdict.rigs, file)
@@ -515,6 +596,9 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 		if t := c.tree(file); t != nil {
 			for name := range dockerVariables(t) {
 				c.vars[name] = true
+			}
+			for _, name := range execWrappers(t) {
+				c.runners[name] = true
 			}
 		}
 	}
@@ -628,6 +712,15 @@ trap 'docker rm -f x' EXIT
 "${DOCKER:-docker}" ps
 echo 'docker ps' | bash
 timeout 5 "$d" ps
+stop="docker $1 did not end"
+report() { printf '%s\n' "$stop"; note "$d"; }
+dc="docker compose"
+$dc up
+runit() { "$@"; }
+runit "$d" ps
+dw=$(command -v docker)
+"$dw" ps
+runit printf '%s\n' "$stop"
 `
 
 func sortedFindings(fs []finding) []string {
@@ -659,6 +752,9 @@ func TestTheCheckerReportsEachBypassShape(t *testing.T) {
 		"scripts/e2e/fixture-rig.sh:24: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:25: docker inside a piped shell string",
 		"scripts/e2e/fixture-rig.sh:26: docker is an argument of timeout",
+		"scripts/e2e/fixture-rig.sh:30: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:32: docker is an argument of runit",
+		"scripts/e2e/fixture-rig.sh:34: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:8: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:9: docker is an argument of timeout",
 		"scripts/e2e/lib/extra.sh:1: runs docker outside the choke point",
