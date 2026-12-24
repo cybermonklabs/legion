@@ -90,14 +90,15 @@ const negation =
 // issues.
 const asksAbout =
   /\b(?:on|under|below|beneath|in|for|about|of|to|regarding|concerning|investigate|investigating)\s+(?:the\s+)?(?:issue\s+)?$/i;
-// A clause with one of these words may leave a named issue out, compare it, or limit the read.
+// A clause with one of these words may leave a named issue out, compare it, relate it to other
+// issues, or limit the read.
 const negative =
-  /\b(?:not|no|never|none|nor|neither|without|except|exception|excluding|exclude|omit|omitting|skip|skipping|besides|apart|aside|other|others|minus|ignore|ignoring|disregard|disregarding|leave|leaving|but|beyond|outside|remove|removing|drop|dropping|less|only|just|rest|compare|comparing|versus|vs)\b/i;
+  /\b(?:not|no|never|none|nor|neither|without|except\w*|exception|exclu\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
 const sessionWithHost =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(?:host\s+)?([A-Za-z0-9][A-Za-z0-9._-]*)/i;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?projects?|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+fleet|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
+  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?)|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+(?:fleet|store|database|org|organi[sz]ation|company)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store)|outside\s+(?:of\s+)?(?:the|this|these)\s+(?:trees?|selection|scope)|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
 const otherProjects = /\b(?:in|across|from|among)\s+(?:the\s+)?other\s+projects\b/g;
 // The word "project" marks a project name in any case; a bare name counts only in capitals.
@@ -111,6 +112,10 @@ const rolling =
   /\b(?:last|past|previous)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
   /\b(?:(?:last|past|previous|recent)\s+(?:few|several|couple(?: of)?|many)\s+(?:minutes|hours|days|weeks|months)|last night|this morning|this afternoon|this evening|(?:over|during|on|at)?\s*(?:the|this|last)\s+weekend)\b/i;
+// Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
+// window, so Ask refuses it rather than answer over the selected window.
+const namedPeriod =
+  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th))\b/i;
 const yearOnly = /\b(in|during|since|for|throughout)\s+((?:19|20)\d{2})\b/i;
 const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
@@ -125,7 +130,9 @@ const monthOnly = new RegExp(
   `\\b(in|during|since|for|throughout)\\s+${monthWord}\\b(?:\\s+(\\d{4}))?`,
   "i"
 );
-const projectWork = /\b([A-Z][A-Z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
+// A project name followed by "issues" counts in any case ("Linux issues"); this fails toward a
+// refusal when a word is also a project name.
+const projectWork = /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
 
 function monthIndex(word: string): number {
   const lower = word.toLowerCase();
@@ -159,8 +166,8 @@ function utcMidnight(ms: number) {
 
 function periodOf(text: string, now: number): Period | null {
   const lower = text.toLowerCase();
-  const vaguePeriod = vague.exec(text);
-  if (vaguePeriod) return { phrase: vaguePeriod[0], vague: true };
+  const vaguePeriod = vague.exec(text) ?? namedPeriod.exec(text);
+  if (vaguePeriod) return { phrase: vaguePeriod[0].trim(), vague: true };
   const window = rolling.exec(text);
   if (window && insideWindow.test(text.slice(window.index + window[0].length))) return null;
   if (window) {
@@ -219,8 +226,9 @@ function periodOf(text: string, now: number): Period | null {
     const open = lead !== undefined && /since|from|after/i.test(lead);
     return { phrase, from: start, to: open ? now : start + dayMs };
   }
+  // After "in", "during" or "since", even "may" is the month.
   const whole = monthOnly.exec(text);
-  if (whole?.[2] && isMonth(whole[2])) {
+  if (whole?.[2]) {
     const month = monthIndex(whole[2]);
     const today = new Date(now);
     let year = whole[3] ? Number(whole[3]) : today.getUTCFullYear();
@@ -269,7 +277,8 @@ export function parseQuestion(
     const end = match.index + match[0].length;
     const listed =
       previous?.focus === true && listedAfter.test(text.slice(previous.end, match.index));
-    const kind = negative.test(clauseAround(text, match.index, end))
+    // An issue key's prefix can spell a negative word ("NEXT-3"), so keys are removed first.
+    const kind = negative.test(clauseAround(text, match.index, end).replace(issueToken, " "))
       ? unclear
       : asksAbout.test(before(text, match.index)) || listed
         ? focus
@@ -301,11 +310,12 @@ export function parseQuestion(
     }
   }
   const mentioned = new Set<string>();
-  for (const pattern of [projectWork, projectToken])
-    for (const match of text.matchAll(pattern)) {
-      const project = match[1];
-      if (project && projects.has(project)) mentioned.add(project);
-    }
+  for (const match of text.matchAll(projectToken))
+    if (match[1] && projects.has(match[1])) mentioned.add(match[1]);
+  for (const match of text.matchAll(projectWork)) {
+    const project = match[1]?.toUpperCase();
+    if (project && projects.has(project)) mentioned.add(project);
+  }
 
   const session = sessionWithHost.exec(text);
   return {

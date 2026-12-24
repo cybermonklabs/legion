@@ -238,6 +238,7 @@ test("a question with a condition beyond a bare shape never gets a verified type
   for (const [question, read] of [
     ["Which pull request number 31 events were not merged?", "pulls"],
     ["Investigate DEMO-16, but only its blocked children.", "investigate"],
+    ["Investigate DEMO-16 for merged pull requests.", "investigate"],
     ["Which sessions ran on host other-host?", "sessions"],
     ["Which Dispatch events were asks?", "dispatch"],
   ] as const) {
@@ -576,7 +577,7 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
     });
   };
   const { model, deps } = fixture(store);
-  const question = "Investigate DEMO-16. Why are there many sessions but no linked pull request?";
+  const question = "Investigate DEMO-16.";
   const first = await ask(deps, question);
   expect(first.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
   expect(first.text).toContain("1 recorded issue–session link overlaps the window");

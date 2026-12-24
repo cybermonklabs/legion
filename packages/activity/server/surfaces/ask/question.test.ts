@@ -101,6 +101,93 @@ test("refuses the exclusions acceptance round 4 found", () => {
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
 });
 
+// Fails if an issue key whose prefix spells a negative word ("NEXT") makes its own clause negative.
+test("an issue key prefix is not read as a word of the question", () => {
+  expect(parseQuestion("Investigate NEXT-3.", projects, now)).toMatchObject({
+    focus: ["NEXT-3"],
+    unclear: [],
+  });
+});
+
+// Fails if an exclusion or relation idiom lets a named issue narrow the read, or lets an excluded
+// root pass as a plain mention; each would read a population the question did not ask for.
+test("an issue named with an exclusion or relation word is never read silently", () => {
+  for (const question of [
+    "How many issues had sessions, save for DEMO-16?",
+    "How many issues had sessions, short of DEMO-16?",
+    "How many issues are unrelated to DEMO-16?",
+    "How many issues are there in addition to DEMO-16?",
+    "How many issues had sessions regardless of DEMO-16?",
+    "How many issues are independent of DEMO-16?",
+    "How many issues are free of DEMO-16?",
+    "How many issues had sessions, exclusive of DEMO-16?",
+    "How many issues are under DEMO-11 instead of DEMO-16?",
+    "Count issues under DEMO-11 in lieu of DEMO-16.",
+    "How many issues are under DEMO-11 in place of DEMO-16?",
+    "How many issues are siblings of DEMO-16?",
+    "Which issue is the parent of DEMO-16?",
+    "How many issues depend on DEMO-16?",
+    "How many issues are similar to DEMO-16?",
+    "How many issues sit next to DEMO-16?",
+    "How many issues are there, DEMO-11 excluded?",
+    "How many issues are there sans DEMO-11?",
+    "Excepting DEMO-11, how many issues are there?",
+    "How many issues are there, DEMO-11 omitted?",
+    "Discounting DEMO-11, how many issues are there?",
+    "How many issues are there with DEMO-11 left out?",
+    "Barring DEMO-11, how many issues are there?",
+    "How many issues are there, DEMO-11 dropped?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+});
+
+// Fails if a question that asks for issues beyond the selection gets an answer over the selection.
+test("refuses the wider-scope wordings acceptance round 5 found", () => {
+  for (const question of [
+    "Count every issue, not just the selection.",
+    "How many issues are there in total across every team?",
+    "How many issues exist outside this tree?",
+    "How many issues are in the whole store?",
+    "How many issues are there across the org?",
+    "How many issues are there in all teams?",
+    "How many issues are in the database?",
+    "How many issues are in any project?",
+    "Count issues across all of Legion.",
+    "How many issues are there in every tree?",
+    "How many Lab issues are there?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+});
+
+// Fails if a named period that is not the selected window reaches the model.
+test("refuses the named periods acceptance round 5 found", () => {
+  for (const question of [
+    "What happened in Q4?",
+    "What happened in H2?",
+    "What happened at Christmas?",
+    "What happened during the holidays?",
+    "What happened on New Year's Eve?",
+    "What happened on Boxing Day?",
+    "What happened on the 22nd?",
+    "What happened since the 22nd?",
+    "What happened in week 51?",
+    "What happened during the last sprint?",
+    "How many issues were done by the end of the day?",
+    "What happened by EOD?",
+    "What happened after lunch?",
+    "What happened in may?",
+    "List issues updated since then.",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "Which issues may 2 agents share?",
+    "Which issues took more than 2 days?",
+    "Show the 2nd session of DEMO-3.",
+    "Which issues mention sprint planning?",
+  ])
+    expect(check(question)).not.toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
 // Fails if a year, a weekday, a lower-case month after a preposition or a weekend reaches the
 // model as if it were the selected window.
 test("refuses the named periods acceptance round 4 found", () => {

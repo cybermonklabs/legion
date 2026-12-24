@@ -123,7 +123,7 @@ function isBareCount(text: string, named: readonly string[]) {
 // then run as exploratory SQL that shows its filter.
 const barePull =
   /^(?:show(?: me)? |list )?(?:the )?(merged )?(?:pull requests?|prs?) (?:number |#)\s*(\d+)[?.!]?$/i;
-const bareInvestigate = /^investigate (?:the )?(?:issue )?[A-Za-z][\w-]*-\d+[.!]?(?:\s|$)/i;
+const bareInvestigate = /^investigate (?:the )?(?:issue )?[A-Za-z][\w-]*-\d+[.!]?$/i;
 const evidenceRequest =
   /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)(?: (?:and|&) (?:the )?(?:links?|sources?))?(?: links)?[.!?]?$/i;
 const transcriptRequest = /^(?:show|open|give)(?: me)? (?:the |its |a )?transcripts?[.!?]?$/i;
