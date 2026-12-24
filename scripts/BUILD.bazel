@@ -10,26 +10,24 @@ live_proofs()
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
 
-tool_harness_test(
+bun_script_test(
     name = "check_biome_design",
     size = "small",
-    src = "check-biome-design.sh",
-    checkout = True,
+    command = [
+        "bash",
+        "scripts/check-biome-design.sh",
+    ],
     data = [
+        "check-biome-design.sh",
         "//:.gitignore",
         "//:biome.design.jsonc",
         "//packages/dispatch:design_lint_sources",
         "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
     ] + glob(["biome-design/*.grit"]),
-    env_inherit = [
-        "CI_COMPARISON_KIND",
-        "LEGION_BASE_SHA",
-    ],
-    tags = ["no-sandbox"],
-    tools = [
-        "bun_checkout",
-        "git",
-    ],
+    directory = "",
+    env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
+    tools = ["node"],
 )
 
 # keep

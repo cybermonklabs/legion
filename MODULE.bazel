@@ -399,6 +399,14 @@ change_base(
 )
 
 change_base(
+    name = "design_lint_base",
+    paths = [
+        "packages/dispatch/web/src/",
+        "packages/proof-editor/src/",
+    ],
+)
+
+change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
