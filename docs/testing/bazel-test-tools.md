@@ -61,15 +61,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
 
-- Dispatch's `api_write_guards_test` takes package metadata and compiler exports from `go_guard_inputs` (`bazel/go/guard_inputs.bzl`), a cached build action with the pinned SDK, offline module proxy and declared source inputs.
-  It selects `./internal/dispatch/...`, `./cmd/dispatch` and the guard fixture package, with cgo off as in the shipped server.
-  The test still parses and type-checks the selected first-party source and runs each whole-program guard.
-  Metadata source paths are relative to the declared checkout, and export paths are relative to the bundle, so neither needs the action's temporary directories or caches.
-  The test reads the bundle from its `source_tree` copy, as it reads the sources: a sandbox stages each file of a runfiles directory as a link out of that directory, which the bundle's confinement check refuses.
-  Under Bazel, a missing or invalid bundle, selected source or required export fails the test instead of starting live package discovery.
-  Direct non-Bazel `go test` keeps live discovery.
-  Measure the producer's cold compilation as build time, separately from uncached guard test time.
-
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.

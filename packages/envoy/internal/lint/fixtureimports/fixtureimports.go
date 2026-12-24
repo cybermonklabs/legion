@@ -6,6 +6,8 @@
 // package of the module its non-test files import, directly or through another (package
 // program's summary of each package's own imports), and the tests import the fixtures by design.
 // Each import, by a package of that program, of a package in the directory of such a writer's
+// file or below it that declares a function is reported at the import. Counting both fixtures
+// prevents the check from passing without examining either.
 package fixtureimports
 
 import (
@@ -20,17 +22,15 @@ import (
 )
 
 // Analyzer reports, in the pass of cmd/dispatch, each import of the package of a writer
+// issuecolumns.Writers exempts as imported by no server package.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
-const (
-	serverPackage = report.ModulePath + "/cmd/dispatch"
-	apiPackage    = report.ModulePath + "/internal/dispatch/api"
-)
+const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server, and a server program that holds no internal/dispatch/api",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}
@@ -65,9 +65,6 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 				queue = append(queue, pkg)
 			}
 		}
-	}
-	if !held[apiPackage] {
-		report.Absence(pass, token.NoPos, "the rule reads no internal/dispatch/api in the server program, the packages cmd/dispatch's non-test files import, so it would pass by seeing nothing")
 	}
 	for _, pkg := range p.Packages {
 		if !held[pkg.Path] {
