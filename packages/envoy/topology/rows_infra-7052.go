@@ -16,13 +16,13 @@ const notificationRetention = 72 * time.Hour
 
 const notificationMaxConsumers = 24_000
 
-const notificationMaxBytes = 74_896 << 20
+const notificationMaxBytes = 104_854 << 20
 
 const controlRetention = 48 * time.Hour
 
 const spentProofRetention = 181 * time.Second
 
-const spentProofMaxBytes = 22 << 20
+const spentProofMaxBytes = 31 << 20
 
 const measureSubjects = "envoy-measure.>"
 
@@ -127,9 +127,9 @@ func spentProofSizing() *Sizing {
 			What: "spent proofs",
 			Size: Number{
 				Value:       "172",
-				Source:      "Managed Prometheus, project theorem-agent-infra: KV_envoy_dpop_proofs' bytes over its messages on one server at one instant, the largest over 7 days (testdata/spent-proof-size-2026-12-10.json)",
-				Query:       `max_over_time((max by (stream_name) (nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} / (nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} > 0)))[7d:5m])`,
-				EvaluatedAt: time.Date(2026, 12, 10, 10, 30, 55, 269_000_000, time.UTC),
+				Source:      "Managed Prometheus, project theorem-agent-infra: KV_envoy_dpop_proofs' bytes over its messages, the largest over the day before 2026-12-24T00:00Z, as dispatch://INFRA-7052's Verification check storage-v-spent-proofs reads it: 172 B",
+				Query:       `max_over_time((nats_stream_total_bytes{namespace='envoy',stream_name='KV_envoy_dpop_proofs'} / nats_stream_total_messages{namespace='envoy',stream_name='KV_envoy_dpop_proofs'})[1d:5m])`,
+				EvaluatedAt: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
 			},
 			Rate: &Rate{
 				Number: Number{Value: "510", Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): about 510 writes a second at ten times, one for each request once INFRA-6428 removes the shared token"},
@@ -294,7 +294,7 @@ func rowsINFRA7052() []Store {
 		Measured:           &MeasuredStore{Bytes: 5_497_365_664, Subjects: 149_620, EvaluatedAt: measuredAt},
 		Sizing:             notificationSizing(),
 		MaxMsgSizeOwed:     notificationMaxMsgSize(),
-		Source:             "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.7⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
+		Source:             "dispatch://INFRA-7052/spec#b-storage-bytes: ⌈10 × the 7-day maximum ÷ 0.5⌉ over testdata/measured-2026-12-10.json; age, duplicate window and consumer cap from internal/bus's streamCfg; subjects internal/bus.StreamCarriedSubjects and the captures of dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", the held ones only by the held streams update; max_msgs_per_subject -1, allow_atomic absent and allow_batched declared, owed to the held streams update; max_msg_size owed to production's measurement of the largest retained source (MaxMsgSizeOwed)",
 	}
 	return []Store{
 		notifications,
@@ -358,7 +358,7 @@ func rowsINFRA7052() []Store {
 			WriteRule: "a create of one key per spent proof, its jti and target URI, which expires with the bucket's TTL; the one delete gives a proof back after a 503 an edge listener answered before serving anything",
 			Measured:  &MeasuredStore{Bytes: 15_480, Subjects: 165, EvaluatedAt: measuredAt},
 			Sizing:    spentProofSizing(),
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes (R1): 510 writes a second at ten times × the 181-second TTL × the measured proof size ÷ 0.7, rounded up to a MiB (Sizing); the TTL is cmd/listener/brokerauth.go spentProofRetention",
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes (R1): 510 writes a second at ten times × the 181-second TTL × the measured proof size ÷ 0.5, rounded up to a MiB (Sizing); the TTL is cmd/listener/brokerauth.go spentProofRetention",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{

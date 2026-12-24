@@ -7,7 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-const keyedSizingSource = "dispatch://INFRA-7052/artifact/plan-md, s-limits step 2 (decision 48), over dispatch://INFRA-7052/spec#b-storage-bytes (R1): ten times a bound on every key the bucket keeps, times each key's largest record and its history depth, ÷ 0.7, rounded up to a MiB, and the 64 MiB floor where that is smaller"
+const keyedSizingSource = "dispatch://INFRA-7052/artifact/plan-md, s-limits step 2 (decision 48), over dispatch://INFRA-7052/spec#b-storage-bytes (R1): ten times a bound on every key the bucket keeps, times each key's largest record and its history depth, ÷ 0.5, rounded up to a MiB, and the 64 MiB floor where that is smaller"
 
 const keyedRowsDecision = "dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679-7994672ba44f"
 
@@ -103,7 +103,7 @@ func rowsINFRA557() []Store {
 			Owner:     "INFRA-557",
 			Writer:    "every listener pod of the fleet (internal/bus)",
 			WriteRule: "one seen.<session token> key per session, outliving the session's 4-hour last-seen window by the interest reaper's 15 minutes",
-			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenMaxAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's, ⌈94,650 keys × 210 B + the hold barrier's 84 B ÷ 0.7⌉ = 28 MiB, so the 64 MiB floor",
+			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenMaxAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's, ⌈94,650 keys × 210 B + the hold barrier's 84 B ÷ 0.5⌉ = 38 MiB, so the 64 MiB floor",
 			Sizing:    lastSeenSizing(),
 		},
 	}

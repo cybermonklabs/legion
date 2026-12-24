@@ -174,7 +174,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.AllowRollup)
 			require.True(t, got.AllowDirect)
 			require.Zero(t, got.MaxAge)
-			require.EqualValues(t, 3181<<20, got.MaxBytes)
+			require.EqualValues(t, topology.IntakeBodiesBytes, got.MaxBytes)
 		},
 		"ENVOY_CI_COPIES": func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.ci.copies.>"}, got.Subjects)

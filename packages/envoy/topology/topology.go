@@ -5,12 +5,12 @@
 // case>.go, intake's in intake.go. Each call to Declared returns fresh values that callers may
 // change.
 //
-// Each byte limit keeps 30% of itself free at ten times today's load: a row production has held
-// for 7 days takes ⌈10 × its 7-day maximum ÷ 0.7⌉ bytes, rounded up to a whole MiB (Measured), or
-// 64 MiB where that maximum is 0; every other row takes at least ⌈its stated input at ten times ÷
-// 0.7⌉, rounded up to a MiB (Sizing), or its owner's recorded bound (Bound). A stream its spec
-// keeps half free, the CI events stream among them, takes ⌈that input ÷ 0.5⌉, rounded up to a MiB.
-// A keyed bucket keeps 64 MiB where its input ÷ 0.7 is smaller, or while a number of it is owed. A
+// Each byte limit is at least twice its stock at ten times today's load, so that ten times that
+// stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1): a row
+// production has held for 7 days takes ⌈10 × its 7-day maximum ÷ 0.5⌉ bytes, rounded up to a whole
+// MiB (Measured), or 64 MiB where that maximum is 0; every other row takes at least ⌈its stated
+// input at ten times ÷ 0.5⌉, rounded up to a MiB (Sizing), or its owner's recorded bound (Bound).
+// A keyed bucket keeps 64 MiB where its input ÷ 0.5 is smaller, or while a number of it is owed. A
 // stream whose input waits for its owners declares no byte limit at all, and one whose max_msg_size
 // waits for its owners declares no max_msg_size (Store.MaxMsgSizeOwed): either is unresolved
 // (Store.Unresolved), and no apply makes it.
@@ -271,8 +271,8 @@ var measuredAt = time.Unix(1796866529, 0).UTC()
 var subjectsReadAt = time.Unix(1796866595, 0).UTC()
 
 // Sizing is a row's stated input: the bytes its Terms hold at ten times today's load, each number
-// with its source. The row's byte limit is at least ⌈those bytes ÷ 0.7⌉, rounded up to a whole
-// MiB, so that 30% of it stays free.
+// with its source. The row's byte limit is at least ⌈those bytes ÷ 0.5⌉, rounded up to a whole
+// MiB, so that ten times the stock fills at most half of it.
 type Sizing struct {
 	Terms  []Term
 	Source string

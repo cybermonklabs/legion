@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var fill = big.NewRat(7, 10)
+var fill = big.NewRat(1, 2)
 
 const floorBytes = 64 * mib
 
@@ -32,10 +32,8 @@ func roundUpToMiB(bytes *big.Rat) int64 {
 
 func tenfold(bytes *big.Rat) int64 { return limitOver(new(big.Rat).Mul(bytes, big.NewRat(10, 1))) }
 
-var halfFreeStreams = []string{topology.CIEventsStream, topology.ControlStream}
-
-func limitAtHalf(bytes *big.Rat) int64 {
-	return roundUpToMiB(new(big.Rat).Mul(bytes, big.NewRat(2, 1)))
+func atThirtyPercentFree(bytes *big.Rat) int64 {
+	return roundUpToMiB(new(big.Rat).Quo(bytes, big.NewRat(7, 10)))
 }
 
 const owedBy = "states no value: owed by "
@@ -367,14 +365,10 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 			case stated == nil:
 			case keyed(store):
 				if want := max(int64(floorBytes), limitOver(stated)); limit != want {
-					fault("byte limit %d, want ⌈its input at ten times, %s B, ÷ 0.7⌉, rounded up to a MiB, %d, or the 64 MiB floor where larger: %d", limit, stated.FloatString(0), limitOver(stated), want)
-				}
-			case slices.Contains(halfFreeStreams, name):
-				if want := limitAtHalf(stated); limit != want {
-					fault("byte limit %d, want ⌈its input at ten times, %s B, ÷ 0.5⌉, rounded up to a MiB, %d", limit, stated.FloatString(0), want)
+					fault("byte limit %d, want ⌈its input at ten times, %s B, ÷ 0.5⌉, rounded up to a MiB, %d, or the 64 MiB floor where larger: %d", limit, stated.FloatString(0), limitOver(stated), want)
 				}
 			case limit < limitOver(stated):
-				fault("byte limit %d, below ⌈its input at ten times, %s B, ÷ 0.7⌉, rounded up to a MiB, %d", limit, stated.FloatString(0), limitOver(stated))
+				fault("byte limit %d, below ⌈its input at ten times, %s B, ÷ 0.5⌉, rounded up to a MiB, %d", limit, stated.FloatString(0), limitOver(stated))
 			}
 			continue
 		}
@@ -387,7 +381,7 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 		switch {
 		case stated != nil:
 			if want := max(ten, limitOver(stated)); limit != want {
-				fault("byte limit %d, want the larger of ⌈10 × %s B ÷ 0.7⌉ = %d and ⌈its input at ten times, %s B, ÷ 0.7⌉ = %d, each rounded up to a MiB", limit, maximum.FloatString(0), ten, stated.FloatString(0), limitOver(stated))
+				fault("byte limit %d, want the larger of ⌈10 × %s B ÷ 0.5⌉ = %d and ⌈its input at ten times, %s B, ÷ 0.5⌉ = %d, each rounded up to a MiB", limit, maximum.FloatString(0), ten, stated.FloatString(0), limitOver(stated))
 			}
 		case maximum.Sign() == 0:
 			if limit != floorBytes {
@@ -395,14 +389,19 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 			}
 		default:
 			if limit != ten {
-				fault("byte limit %d, want ⌈10 × %s B ÷ 0.7⌉, rounded up to a MiB, %d", limit, maximum.FloatString(0), ten)
+				fault("byte limit %d, want ⌈10 × %s B ÷ 0.5⌉, rounded up to a MiB, %d", limit, maximum.FloatString(0), ten)
 			}
 		}
 	}
 	return faults
 }
 
-func TestEachLimitHoldsTenTimesItsMeasuredBytesWithThirtyPercentFree(t *testing.T) {
+// Every finite byte limit is at least twice its stock at ten times today's load, so that ten times
+// that stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1): ⌈10 × the
+// 7-day maximum ÷ 0.5⌉ for a store production holds, ⌈the stated input at ten times ÷ 0.5⌉ for
+// any other, each rounded up to a MiB, a keyed bucket at the 64 MiB floor where that is larger.
+// The breaks it catches: a limit put back at ÷ 0.7, and a limit below twice its stock.
+func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
 	bytes := map[string]*big.Rat{}
@@ -433,8 +432,11 @@ func TestEachLimitHoldsTenTimesItsMeasuredBytesWithThirtyPercentFree(t *testing.
 	}{
 		{"a MiB lower", topology.Stream, func(limit int64) int64 { return limit - mib }},
 		{"a MiB lower", topology.CIEventsStream, func(limit int64) int64 { return limit - mib }},
-		{"at its input ÷ 0.7", topology.CIEventsStream, func(int64) int64 { return limitOver(ciInput) }},
-		{"a MiB below its input ÷ 0.7", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
+		{"at its input ÷ 0.7", topology.CIEventsStream, func(int64) int64 { return atThirtyPercentFree(ciInput) }},
+		{"at its input ÷ 0.7", topology.IntakeDeliveriesStream, func(int64) int64 { return atThirtyPercentFree(deliveries) }},
+		{"at its input ÷ 0.7", "KV_" + topology.DPoPProofBucket, func(int64) int64 { return atThirtyPercentFree(big.NewRat(510*181*172, 1)) }},
+		{"at ten times its 7-day maximum ÷ 0.7", "KV_" + topology.CIStateBucket, func(int64) int64 { return 16_231 * mib }},
+		{"a MiB below twice its input", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
 		{"halved", "KV_" + topology.LegionAgentBucket, func(limit int64) int64 { return limit / 2 }},
 		{"halved", "KV_" + topology.LastSeenBucket, func(limit int64) int64 { return limit / 2 }},
 		{"set while its input is owed", topology.ControlStream, func(int64) int64 { return floorBytes }},
@@ -494,7 +496,7 @@ func spentProofFaults(row topology.Store, retention, tenfoldLimit int64) []strin
 	bytes := new(big.Rat).Mul(rate, hold)
 	input := limitOver(bytes.Mul(bytes, size))
 	if got, want := row.Config().MaxBytes, max(input, tenfoldLimit); got != want {
-		fault("byte limit %d, want ⌈510 × %d × %s B ÷ 0.7⌉ = %d, or ten times the measured bytes, %d, where larger: %d", got, retention, size.FloatString(3), input, tenfoldLimit, want)
+		fault("byte limit %d, want ⌈510 × %d × %s B ÷ 0.5⌉ = %d, or ten times the measured bytes, %d, where larger: %d", got, retention, size.FloatString(3), input, tenfoldLimit, want)
 	}
 	return faults
 }

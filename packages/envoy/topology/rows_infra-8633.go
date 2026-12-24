@@ -465,7 +465,7 @@ func FanoutTermsAt(partitions int) map[string][]Term {
 	return terms
 }
 
-const fanoutSizingSource = "dispatch://INFRA-8633/artifact/plan-md, task f-caprows, over dispatch://INFRA-7052/spec#b-storage-bytes (R1): each term's largest record × its count at ten times × its history, ÷ 0.7, rounded up to a MiB, and the 64 MiB floor while a number of it is owed"
+const fanoutSizingSource = "dispatch://INFRA-8633/artifact/plan-md, task f-caprows, over dispatch://INFRA-7052/spec#b-storage-bytes (R1): each term's largest record × its count at ten times × its history, ÷ 0.5, rounded up to a MiB, and the 64 MiB floor while a number of it is owed"
 
 func rowsINFRA8633() []Store {
 	return []Store{

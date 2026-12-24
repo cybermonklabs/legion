@@ -21,8 +21,8 @@ const (
 	IntakeCopies               = 3
 	IntakeLargestMessage       = 1 << 20
 	IntakeInlineLimit          = 512 << 10
-	IntakeDeliveriesBytes      = 27 << 30
-	IntakeBodiesBytes          = 3181 << 20
+	IntakeDeliveriesBytes      = 38_570 << 20
+	IntakeBodiesBytes          = 4_453 << 20
 	intakeDeliveriesMessages   = 1_600_000
 	intakeDuplicateWindow      = 2 * time.Minute
 	intakeGitHubUnacknowledged = 1000

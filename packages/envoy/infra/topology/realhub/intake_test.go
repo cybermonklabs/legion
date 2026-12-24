@@ -141,7 +141,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	require.True(t, applied.Config.AllowRollup)
 	require.True(t, applied.Config.AllowDirect)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 3181 << 20})
+	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bodyBucket, Storage: nats.FileStorage, Replicas: 3, MaxBytes: topology.IntakeBodiesBytes})
 	require.NoError(t, err)
 	clientMade, err := js.StreamInfo(bodyStream)
 	require.NoError(t, err)

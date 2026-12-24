@@ -24,7 +24,7 @@ const (
 	ciEvidenceControlBytes        = 64 << 10
 )
 
-const ciEvidenceMaxBytes = 141_912 << 20
+const ciEvidenceMaxBytes = 198_676 << 20
 
 func ciEvidenceSizing() *Sizing {
 	heads := func(rule string) string {
@@ -60,7 +60,7 @@ func ciEvidenceSizing() *Sizing {
 				History: oneRecordPerKey(),
 			},
 		},
-		Source: ciEvidenceBudget + ", B = round_up_MiB(10 × [P × (2s + 4,096) + A × 8,192 + X × 4,096 + 65,536] / 0.7), P = 2N, A = 3N, X = 2N: the terms are its bracket at ten times, and the byte limit is their sum ÷ 0.7 once, rounded up to a MiB, B = 148,805,517,312 bytes as the measurement posts it (" + ciEvidenceMeasurement + ")",
+		Source: ciEvidenceBudget + ", B's bracket at ten times, P × (2s + 4,096) + A × 8,192 + X × 4,096 + 65,536 with P = 2N, A = 3N, X = 2N (" + ciEvidenceMeasurement + "): the byte limit is the terms' sum ÷ 0.5, rounded up to a MiB, so that ten times the stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1), in place of the budget's ÷ 0.7, 148,805,517,312 bytes",
 	}
 }
 

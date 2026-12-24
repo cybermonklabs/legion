@@ -10,7 +10,7 @@ body: |-
   judged as before, with its byte limit and the topology stamps not compared, so a bucket an older
   `create` made, with neither, is still present and left as it is. A server whose
   `max_file_store` has no room for a bucket's byte limit refuses its create: `envoy_ci_state`'s is
-  16,231 MiB.
+  22,723 MiB.
 time: 2026-12-24T10:30:08Z
 custom:
   Issue: INFRA-7052

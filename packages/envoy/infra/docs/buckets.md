@@ -61,7 +61,7 @@ stream carries the row's stamps, `envoy.topology.version` and `envoy.topology.in
 topology Job's `apply` and `check` find nothing to change on a bucket `create` made at the row's
 copies, 3 on a clustered hub. The server reserves each byte limit in its file store as it makes the
 bucket, and refuses the create where its `max_file_store` has no room for it: `envoy_ci_state`'s
-limit is 16,231 MiB. It reads each named bucket first, and changes no bucket that is there, so it
+limit is 22,723 MiB. It reads each named bucket first, and changes no bucket that is there, so it
 can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints

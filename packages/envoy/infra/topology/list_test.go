@@ -131,12 +131,12 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	deliveries := listed.Stores[rows["ENVOY_INTAKE_DELIVERIES"]]
 	require.Equal(t, "stream", deliveries.Kind)
 	require.Equal(t, []string{"envoy-intake-github", "envoy-intake-slack"}, deliveries.Consumers)
-	require.EqualValues(t, 27<<30, deliveries.MaxBytes)
+	require.EqualValues(t, 38_570<<20, deliveries.MaxBytes)
 	require.EqualValues(t, 1_600_000, deliveries.MaxMsgs)
 	require.Equal(t, 3, deliveries.Replicas)
 	bodies := listed.Stores[rows["OBJ_envoy_intake_bodies"]]
 	require.Equal(t, "object", bodies.Kind)
-	require.EqualValues(t, 3181<<20, bodies.MaxBytes)
+	require.EqualValues(t, 4_453<<20, bodies.MaxBytes)
 	require.Empty(t, bodies.Consumers)
 	require.Equal(t, 3, bodies.Replicas)
 }

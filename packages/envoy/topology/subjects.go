@@ -56,17 +56,11 @@ func (s Store) SubjectCount() Number {
 	return count
 }
 
-// StatedLimit is the byte limit the row's stated terms give, as its own sizing rule would: their
-// bytes at ten times ÷ 0.7, or ÷ 0.5 for a stream its spec keeps half free (ENVOY_CI_EVENTS,
-// ENVOY_CONTROL and ENVOY_MAILBOXES, dispatch://INFRA-7052/spec#b-storage-bytes), rounded up to a
-// whole MiB. Owed terms add nothing, so for a row whose input is owed it is a lower bound.
+// StatedLimit is the byte limit the row's stated terms give by the table's rule: their bytes at
+// ten times ÷ 0.5, rounded up to a whole MiB. Owed terms add nothing, so for a row whose input is
+// owed it is a lower bound.
 func (s Store) StatedLimit() int64 {
-	fill := big.NewRat(7, 10)
-	switch s.Name() {
-	case CIEventsStream, ControlStream, MailboxStream:
-		fill = big.NewRat(1, 2)
-	}
-	mibs := new(big.Rat).Quo(s.Sizing.totals().bytes, fill)
+	mibs := new(big.Rat).Mul(s.Sizing.totals().bytes, big.NewRat(2, 1))
 	return ceil(mibs.Quo(mibs, big.NewRat(1<<20, 1))).Int64() << 20
 }
 

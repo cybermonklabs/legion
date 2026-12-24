@@ -6,7 +6,7 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-const ciStateMaxBytes = 16_231 << 20
+const ciStateMaxBytes = 22_723 << 20
 
 const ciStateRetention = 7 * 24 * time.Hour
 
@@ -29,14 +29,14 @@ func rowsINFRA7056() []Store {
 			BackedUp:  true,
 			Copied:    true,
 			Measured:  &MeasuredStore{Bytes: 1_191_336_906, Subjects: 105_716, EvaluatedAt: measuredAt},
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 1,191,336,906 B ÷ 0.7⌉ = 16,230.68 MiB, so 16,231 MiB; the age is internal/bus.CIStateBucketMaxAge",
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 1,191,336,906 B ÷ 0.5⌉ = 22,722.95 MiB, so 22,723 MiB; the age is internal/bus.CIStateBucketMaxAge",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   WebhookRedeliveryBucket,
 				History:  1,
 				TTL:      webhookRedeliveryRetention,
-				MaxBytes: 82 << 20,
+				MaxBytes: 115 << 20,
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
@@ -45,7 +45,7 @@ func rowsINFRA7056() []Store {
 			WriteRule: "the sweep's cursor and records, each expiring after 72 hours",
 			BackedUp:  true,
 			Measured:  &MeasuredStore{Bytes: 6_002_879, Subjects: 18_889, EvaluatedAt: measuredAt},
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 6,002,879 B ÷ 0.7⌉ = 81.78 MiB, so 82 MiB; the age is internal/dispatch/redeliver's retention, 72 hours, GitHub's own redelivery horizon",
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 6,002,879 B ÷ 0.5⌉ = 114.50 MiB, so 115 MiB; the age is internal/dispatch/redeliver's retention, 72 hours, GitHub's own redelivery horizon",
 		},
 	}
 }

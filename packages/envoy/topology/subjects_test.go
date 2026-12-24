@@ -35,11 +35,11 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_" + topology.CIStateBucket:           {"1057160", "ten times", false},
 		"KV_" + topology.WebhookRedeliveryBucket: {"188890", "ten times", false},
 		topology.IntakeDeliveriesStream:          {"1600000", "max_msgs", false},
-		"OBJ_" + topology.IntakeBodiesBucket:     {"29078", "byte limit ÷ the mean size", false},
+		"OBJ_" + topology.IntakeBodiesBucket:     {"40706", "byte limit ÷ the mean size", false},
 		"KV_" + topology.ListenerStateBucket:     {"808541", "byte limit ÷ the mean size", false},
 		"KV_" + topology.LastSeenBucket:          {"319569", "byte limit ÷ the mean size", false},
 		"KV_" + topology.PrivateProjectsBucket:   {"418248", "byte limit ÷ the mean size", false},
-		"KV_" + topology.CIEvidenceBucket:        {"10785188", "byte limit ÷ the mean size", false},
+		"KV_" + topology.CIEvidenceBucket:        {"15099203", "byte limit ÷ the mean size", false},
 		"KV_" + topology.FanoutStateBucket:       {"151001859", "stated terms count", true},
 		"KV_" + topology.FanoutLivenessBucket:    {"156190", "byte limit ÷ the mean size", false},
 	}

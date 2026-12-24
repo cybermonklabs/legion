@@ -7,8 +7,8 @@ body: |-
   `topology.Store.SubjectCount` by R2's rule. A row whose byte limit is a placeholder below what
   its stated terms hold counts at those terms, in the subject index and in the file store's sum,
   as a lower bound named owed. At today's table and INFRA-546's `streamMaxBytes` the floor is
-  67.39 GiB, above the 32 GiB servers, so `natsMemory` 5Gi is refused; the store need is
-  2,132.09 GiB.
+  69.00 GiB, above the 32 GiB servers, so `natsMemory` 5Gi is refused; the store need is
+  2,291.59 GiB.
 time: 2026-12-24T18:30:00Z
 custom:
   Issue: INFRA-7052

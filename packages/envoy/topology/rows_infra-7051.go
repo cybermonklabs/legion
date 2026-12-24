@@ -8,7 +8,7 @@ func rowsINFRA7051() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   RoleClaimBucket,
 				History:  1,
-				MaxBytes: 85 << 20,
+				MaxBytes: 118 << 20,
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
@@ -18,7 +18,7 @@ func rowsINFRA7051() []Store {
 			BackedUp:  true,
 			Copied:    true,
 			Measured:  &MeasuredStore{Bytes: 6_170_137, Subjects: 36_067, EvaluatedAt: measuredAt},
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 6,170,137 B ÷ 0.7⌉ = 84.06 MiB, so 85 MiB",
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 6,170,137 B ÷ 0.5⌉ = 117.69 MiB, so 118 MiB",
 		},
 	}
 }
