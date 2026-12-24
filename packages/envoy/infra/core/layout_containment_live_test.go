@@ -352,10 +352,6 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 // reader import: one mapped onto a captured store subject, one from another store account, and any
 // stream import (TestTheVerifierRefuses/reader-import-mapped, /reader-foreign-store and
 // /reader-stream-import).
-//
-// The census, at start and after a reload, reads each of the ten reader accounts on each server and
-// finds no $JS.API.> import from $SYS in any, while JETSTREAM, which holds JetStream, lists that
-// import: the server adds it to each account that holds JetStream or imports no $JS.API.INFO.
 func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepContainment)
@@ -417,8 +413,10 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		other := stores[(i+1)%len(stores)].Name
 		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
 			t.Run("reads", func(t *testing.T) {
-				for _, subject := range readSubjects(stream) {
-					got := answered(t, reader.Conn, subject, nil)
+				subjects := readSubjects(stream)
+				answers := answeredEach(t, reader.Conn, subjects)
+				for _, subject := range subjects {
+					got := answers[subject]
 					require.Len(t, got, 1, "%s's %s", a.Name, subject)
 					require.Nil(t, apiErrorOf(got[0]), "%s's %s", a.Name, subject)
 				}
@@ -531,49 +529,74 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 			})
 		})
 	}
-	t.Run("no-system-api-route", func(t *testing.T) {
-		census, err := service(t, url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
-		require.NoError(t, err)
-		routed := func(t *testing.T, g natscensus.AccountGraph) bool {
-			t.Helper()
-			for _, raw := range g.Imports {
-				var imp struct {
-					Subject string `json:"subject"`
-					Account string `json:"account"`
-				}
-				require.NoError(t, json.Unmarshal(raw, &imp))
-				if imp.Account == natslayout.SystemAccount && imp.Subject == "$JS.API.>" {
-					return true
-				}
-			}
-			return false
-		}
-		read := func(t *testing.T) {
-			t.Helper()
-			got := censusOf(t, census, c.names, accountNames(l))
-			for _, server := range c.names {
-				var readers []string
-				jetStreamRouted := false
-				for _, g := range got.Accounts {
-					switch {
-					case g.Server != server:
-					case g.Account == natslayout.JetStreamAccount:
-						jetStreamRouted = routed(t, g)
-					case strings.HasPrefix(g.Account, "READER_"):
-						readers = append(readers, g.Account)
-						require.False(t, routed(t, g), "%s imports $JS.API.> from %s on %s", g.Account, natslayout.SystemAccount, server)
-					}
-				}
-				require.ElementsMatch(t, readerAccounts, readers, "the reader accounts the census read on %s", server)
-				require.True(t, jetStreamRouted, "the census read no $JS.API.> import from %s in %s on %s", natslayout.SystemAccount, natslayout.JetStreamAccount, server)
-			}
-		}
-		read(t)
+}
+
+// The census reads each of the ten reader accounts on each of three servers started from the
+// containment render with the fixture context-source rows, and finds no $JS.API.> import from $SYS
+// in any, while JETSTREAM, which holds JetStream, lists that import: the server adds it to each
+// account that holds JetStream or imports no $JS.API.INFO. A census waits out each request, so the
+// read at start and the read after a reload are two tests.
+func TestNoReaderAccountImportsTheSystemAPIRoute(t *testing.T) {
+	t.Parallel()
+	requireNoReaderSystemAPIRoute(t, false)
+}
+
+// TestNoReaderAccountImportsTheSystemAPIRoute's census, after each server reloads its
+// configuration.
+func TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload(t *testing.T) {
+	t.Parallel()
+	requireNoReaderSystemAPIRoute(t, true)
+}
+
+func requireNoReaderSystemAPIRoute(t *testing.T, reload bool) {
+	t.Helper()
+	h := newRigHub(t, natslayout.StepContainment)
+	in, fixture := productionInputs(t, nil), contextInputs()
+	in.ContextSourceServices, in.ContextSourceStreams = fixture.ContextSourceServices, fixture.ContextSourceStreams
+	l := h.layout(t, &in)
+	text := h.text(t, l)
+	c := startRigCluster(t, text)
+	h.startCallout(t, c.urls(), "held")
+	if reload {
 		for _, s := range c.servers {
 			s.reload(t, text)
 		}
-		read(t)
-	})
+	}
+	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
+	require.NoError(t, err)
+	got := censusOf(t, census, c.names, accountNames(l))
+	for _, server := range c.names {
+		var readers []string
+		jetStreamRouted := false
+		for _, g := range got.Accounts {
+			switch {
+			case g.Server != server:
+			case g.Account == natslayout.JetStreamAccount:
+				jetStreamRouted = systemAPIRouted(t, g)
+			case strings.HasPrefix(g.Account, "READER_"):
+				readers = append(readers, g.Account)
+				require.False(t, systemAPIRouted(t, g), "%s imports $JS.API.> from %s on %s", g.Account, natslayout.SystemAccount, server)
+			}
+		}
+		require.ElementsMatch(t, readerAccounts, readers, "the reader accounts the census read on %s", server)
+		require.True(t, jetStreamRouted, "the census read no $JS.API.> import from %s in %s on %s", natslayout.SystemAccount, natslayout.JetStreamAccount, server)
+	}
+}
+
+// systemAPIRouted is whether g, a census's graph of one account, imports $JS.API.> from $SYS.
+func systemAPIRouted(t *testing.T, g natscensus.AccountGraph) bool {
+	t.Helper()
+	for _, raw := range g.Imports {
+		var imp struct {
+			Subject string `json:"subject"`
+			Account string `json:"account"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &imp))
+		if imp.Account == natslayout.SystemAccount && imp.Subject == "$JS.API.>" {
+			return true
+		}
+	}
+	return false
 }
 
 // The inbox prefixes the deployment's JetStream reader and leader step-down service connect with,
