@@ -256,7 +256,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 48,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    tags = ["resources:memory:4000"],  # keep
     tools = [
         "git",
         "postgresql",
