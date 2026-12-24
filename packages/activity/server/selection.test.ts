@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { pageSize, type Selection } from "../shared/contract";
@@ -8,7 +9,11 @@ import { withPage } from "./pages";
 import { type SelectionRead, scopeFilter, withSelection } from "./selection";
 import { TimelineRead } from "./surfaces/timeline/read";
 
-const temp = temporaryDirectories("activity-selection");
+// Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
+// one row holds about 200 KB.
+const temp = temporaryDirectories("activity-selection", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1"] },
   window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },

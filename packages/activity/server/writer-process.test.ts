@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { openModel, openReadModel } from "./model";
 import type { Sources } from "./sources/types";
 import { superviseWriter } from "./writer-process";
 
-const temp = temporaryDirectories("activity-writer");
+// The writer migrates and publishes a SQLite file, so a busy shared disk would set the row's time.
+const temp = temporaryDirectories("activity-writer", { root: memoryRoot({ need: 1024 * 1024 }) });
 const empty: Sources = {
   async *issues() {},
   async *memberships() {},

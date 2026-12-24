@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
 import { migrate, openModel, openReadModel, type RefreshStep } from "./index";
@@ -265,7 +266,10 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
   }
 });
 
-const walDirectory = temporaryDirectories("activity-wal");
+// The row migrates and publishes a SQLite file, so a busy shared disk would set its time.
+const walDirectory = temporaryDirectories("activity-wal", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 
 test("a readonly WAL connection sees the old snapshot during publication and advances after commit", async () => {
   const path = join(await walDirectory(), "timeline.sqlite");
