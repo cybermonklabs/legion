@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -73,15 +75,19 @@ const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue
 //     the issue hold (ReleaseBacklinkIssues): the issues the round skipped are held by count
 //     passes, which let their claims go as they commit or as their process ends, or by the hold,
 //     and each round reads every issue's links again (backlinkFillRankSQL), so it runs one only
-//     once something it skipped may be free;
-//   - after a round that failed, which it logs, whose end a later commit refused (endFill), or that
-//     counted nothing and left an issue whose count, or whose wait at the fill's gate, the count's
-//     statement bound ended, and only then, a wait that starts at backlinkRetryFirst and doubles
-//     with each such round in a row up to backlinkRetryMax.
+//     once something it skipped may be free; a round that skipped nothing and left only issues
+//     whose retry is not yet due (below) waits for none of these;
+//   - after a round that failed, which it logs, or whose end a later commit refused (endFill), and
+//     only then, a wait that starts at backlinkRetryFirst and doubles with each such round in a
+//     row up to backlinkRetryMax;
+//   - after a round that counted nothing and left an issue whose retry is not yet due, and only
+//     then, the moment the first such retry is due.
 //
 // A round goes on past an issue whose count, or whose wait at the fill's gate, the count's
-// statement bound ended (SQLSTATE 57014), which keeps its marks and has no count stored, so a later
-// round counts it.
+// statement bound ended (SQLSTATE 57014), which keeps its marks and has no count stored. The
+// worker tries that issue again no sooner than its retry is due (cutAt), in a round that lists it
+// after every other issue; a round whose rank no longer holds it, since a count of it is stored,
+// forgets it.
 //
 // The end of each round that counted an issue, each of whose counts committed and let its issue's
 // claim go, wakes a mark loop whose last pass skipped an issue a claim held (RunBacklinkMarks), as
@@ -91,6 +97,10 @@ const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue
 // refused because the definition is no longer registered (ErrBacklinkCatalogMoved) wakes the
 // identity loop (RunBacklinkIdentity). While the process holds no definition it fills nothing.
 func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int) {
+	runBacklinkFillOn(ctx, clock.Real(), identity, passes)
+}
+
+func runBacklinkFillOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, passes int) {
 	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	var worker *BacklinkWorker
 	for {
@@ -98,10 +108,12 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 		identity.fillCommitted.clear()
 		freed := backlinkHoldFreed.wait()
 		var committed, unheld <-chan struct{}
-		var again <-chan time.Time
+		var again, due <-chan time.Time
+		var cutRetry clock.Timer
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
+				worker.clock = c
 			}
 			round, err := worker.fill(ctx, passes)
 			if ctx.Err() != nil {
@@ -123,11 +135,17 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 			case round.counted > 0:
 				retry.Reset()
 				continue
-			case round.refused || round.cut > 0:
+			case round.refused:
 				again = time.After(retry.Next())
 			default:
 				retry.Reset()
-				committed, unheld = identity.fillCommitted, freed
+				if round.cut == 0 || round.skipped > 0 {
+					committed, unheld = identity.fillCommitted, freed
+				}
+				if round.cut > 0 {
+					cutRetry = c.NewTimer(round.due)
+					due = cutRetry.C()
+				}
 			}
 		}
 		select {
@@ -137,13 +155,25 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 		case <-committed:
 		case <-unheld:
 		case <-again:
+		case <-due:
+		}
+		if cutRetry != nil {
+			cutRetry.Stop()
 		}
 	}
 }
 
 type backlinkFillRound struct {
-	counted, cut   int
-	ended, refused bool
+	counted, cut, skipped int
+	due                   time.Duration
+	ended, refused        bool
+}
+
+func (r *backlinkFillRound) leaveCut(wait time.Duration) {
+	if r.cut == 0 || wait < r.due {
+		r.due = wait
+	}
+	r.cut++
 }
 
 func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRound, error) {
@@ -166,18 +196,18 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	if err != nil {
 		return round, err
 	}
+	issues = w.fillOrder(issues, &round)
 	passCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cursor := &backlinkFillCursor{issues: issues}
-	var counted, cut atomic.Int64
+	var counted atomic.Int64
 	var failure error
 	var failed sync.Once
 	var running sync.WaitGroup
 	for range passes {
 		running.Go(func() {
-			n, m, err := w.fillPass(passCtx, passes, cursor)
+			n, err := w.fillPass(passCtx, passes, cursor)
 			counted.Add(int64(n))
-			cut.Add(int64(m))
 			if err != nil {
 				failed.Do(func() {
 					failure = err
@@ -187,7 +217,12 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 		})
 	}
 	running.Wait()
-	round.counted, round.cut = int(counted.Load()), int(cut.Load())
+	round.counted = int(counted.Load())
+	round.skipped = len(issues) - round.counted - len(cursor.cut)
+	now := w.now()
+	for _, issue := range cursor.cut {
+		round.leaveCut(w.cutAt(issue, now))
+	}
 	if failure != nil {
 		return round, failure
 	}
@@ -198,6 +233,34 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 		w.logger().Info("dispatch: backlink count fill ended", "process", w.Process, "definition", w.Definition)
 	}
 	return round, nil
+}
+
+// fillOrder is the round's list of issues: the ranked issues in their order, then those whose
+// count the count's statement bound ended in an earlier round and whose retry is due; it leaves
+// out each such issue whose retry is not yet due, and forgets each the rank no longer holds.
+func (w *BacklinkWorker) fillOrder(issues []backlinkFillIssue, round *backlinkFillRound) []backlinkFillIssue {
+	if len(w.cut) == 0 {
+		return issues
+	}
+	now := w.now()
+	ordered := make([]backlinkFillIssue, 0, len(issues))
+	var due []backlinkFillIssue
+	ranked := make(map[string]bool, len(w.cut))
+	for _, issue := range issues {
+		cut, ok := w.cut[issue.key]
+		switch {
+		case !ok:
+			ordered = append(ordered, issue)
+		case cut.due.After(now):
+			ranked[issue.key] = true
+			round.leaveCut(cut.due.Sub(now))
+		default:
+			ranked[issue.key] = true
+			due = append(due, issue)
+		}
+	}
+	maps.DeleteFunc(w.cut, func(key string, _ *backlinkCut) bool { return !ranked[key] })
+	return append(ordered, due...)
 }
 
 type backlinkFillIssue struct {
@@ -277,6 +340,7 @@ type backlinkFillCursor struct {
 	mu     sync.Mutex
 	issues []backlinkFillIssue
 	next   int
+	cut    []string
 
 	claiming sync.Mutex
 	claimed  int
@@ -309,6 +373,12 @@ func (c *backlinkFillCursor) skip(key string) {
 	}
 }
 
+func (c *backlinkFillCursor) recordCut(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cut = append(c.cut, key)
+}
+
 func (c *backlinkFillCursor) done() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -324,32 +394,30 @@ const (
 	backlinkFillCut
 )
 
-func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backlinkFillCursor) (int, int, error) {
-	counted, cut := 0, 0
+func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backlinkFillCursor) (int, error) {
+	counted := 0
 	for !cursor.done() {
 		woken := w.fillWake.wait()
 		try, err := w.fillCount(ctx, slots, cursor)
 		if err != nil {
-			return counted, cut, err
+			return counted, err
 		}
 		switch try {
 		case backlinkFillCounted:
 			counted++
-		case backlinkFillCut:
-			cut++
 		case backlinkFillNoSlot:
 			backOff := time.NewTimer(backlinkFillBackOff)
 			select {
 			case <-ctx.Done():
 				backOff.Stop()
-				return counted, cut, ctx.Err()
+				return counted, ctx.Err()
 			case <-woken:
 			case <-backOff.C:
 			}
 			backOff.Stop()
 		}
 	}
-	return counted, cut, nil
+	return counted, nil
 }
 
 const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
@@ -387,6 +455,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
 			if w.boundCut(err, next.key, began) {
 				cursor.skip(next.key)
+				cursor.recordCut(next.key)
 				return backlinkFillCut, nil
 			}
 			return 0, fmt.Errorf("wait for the fill gate of backlink count definition %s: %w", w.Definition, err)
@@ -424,6 +493,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	counted, err := w.countAndLog(ctx, tx, issue, began)
 	switch {
 	case errors.Is(err, errBacklinkCountCut):
+		cursor.recordCut(issue)
 		return backlinkFillCut, nil
 	case err != nil:
 		return 0, err

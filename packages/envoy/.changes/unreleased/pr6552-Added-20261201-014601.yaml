@@ -46,12 +46,13 @@ body: |-
   and the wait of the fill's one-at-a-time count for the counts beside it, runs under the 170 s
   statement timeout the issue read's own count has, not the server role's 30 s default; a count
   that timeout ends is logged with its issue and how long it ran and keeps its marks, the pass,
-  round or sweep goes on, the worker and the fill try that issue again after the others, and the
-  sweep leaves it as it leaves an issue another worker holds, so one slow issue holds back no
-  other. Each process logs and records once a minute the age of its oldest unacknowledged
-  mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
-  the sweep's lease and one for the socket's relay, 138 in all. On `envoy-infra:gcp:Dispatch`'s
-  default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
+  round or sweep goes on, the worker and the fill try that issue again after the others, a minute
+  after the cut at the soonest, the wait doubling with each cut in a row up to an hour, and the
+  sweep leaves it as it leaves an issue another worker holds and counts it in the line of its end,
+  so one slow issue holds back no other. Each process logs and records once a minute the age of
+  its oldest unacknowledged mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens
+  one connection more for the sweep's lease and one for the socket's relay, 138 in all. On
+  `envoy-infra:gcp:Dispatch`'s default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
   three app pods holding connections at once (414) and refuse four (552), as at 136 a pod: a
   deployment that holds four or more at once, a roll's surge pod and its terminating pods counted
   in, sets `databaseTier` for that count.

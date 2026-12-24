@@ -70,9 +70,12 @@ two servers never count one issue at once, since each count takes that issue's o
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no count notice, and log `dispatch: backlink count unchanged` with the same fields.
-  Every statement of a count's transaction runs under a statement timeout of 170 s, the one the issue read's own count has, rather than the server role's default of 30 s, which the loop's other statements keep.
+  Every statement of a count's transaction runs under a statement timeout of 170 s, the one the issue read's own count has, rather than the server role's default of 30 s, which the loop's other statements keep, its 5-second read of the oldest mark among them.
   A count that timeout ends logs, at WARN, `dispatch: backlink count cut by its statement bound` with `process`, `definition`, `issue`, `duration` (how long the count ran) and `bound`; the issue keeps its marks, so the queue line below still counts them, and the pass goes on to the next issue.
-  Each later pass of that server counts the issue after the other issues it lists, until it counts it; a restart forgets this, and the issue leads by its oldest mark again.
+  The server tries that issue again no sooner than one minute after the cut, and doubles the wait with each cut in a row up to one hour, as the sweep's retry does.
+  It lists one owed issue more for each issue so cut, and tries them only in a pass whose other issues do not fill its batch of 500, after those, so a cut issue holds back no other.
+  While only such issues are owed, the loop waits for the next mark's notice or the first retry, and its 5-second read still runs: it finds the cut issue's own mark, so the loop passes every 5 seconds, counts any issue whose mark's notice was lost, and leaves the cut issue to its retry.
+  A count of the issue, or a pass that finds it no longer owed, starts its waits anew; a restart forgets them, and the issue leads by its oldest mark again.
   Any other failed count ends the pass, which is retried as above.
 
 - **The fill.**
@@ -89,8 +92,9 @@ two servers never count one issue at once, since each count takes that issue's o
   That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one.
   The mark loop and the sweep take no slot.
   A round that counts nothing, its issues held by other counts or by the test hold, waits for the next count or release notice, a server leaving the registry (a claim its connection held is let go with no notice), or the hold's release; after the fill ends, the process runs no round until the registration of a definition it did not hold wakes it.
-  Each count of the fill, and the wait of a count it makes one at a time for the counts running beside it, run under the mark loop's 170 s timeout; a count or a wait that timeout ends is logged as the mark loop logs it, the round goes on to the next issue, and a later round counts that issue.
-  After a round that counted nothing but left such an issue, the next round starts a second later, then twice as long each time up to a minute.
+  Each count of the fill, and the wait of a count it makes one at a time for the counts running beside it, run under the mark loop's 170 s timeout; a count or a wait that timeout ends is logged as the mark loop logs it, and the round goes on to the next issue.
+  The server tries that issue again as the mark loop does, one minute after the cut at the soonest, the wait doubling with each cut in a row up to one hour, in a round that lists it after every other issue.
+  A round that counted nothing and left such an issue also waits for its retry, and one that skipped no other issue waits for nothing else.
 
 - **The report.**
   Once a minute each server reports how long the oldest mark of its definition has waited for its count, whether or not a mark waits:
@@ -136,6 +140,7 @@ two servers never count one issue at once, since each count takes that issue's o
   Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
   After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
   Each comparison runs under the mark loop's 170 s timeout; one that timeout ends is logged as the mark loop logs it and its issue left, as an issue whose claim another worker holds is, so the sweep goes on, completes and serves the day.
+  Such a comparison marks nothing, so its issue is not owed for it: `dispatch: backlink count sweep ended` counts it in `cut`, and the next day's sweep compares it again.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
 So while two versions with two definitions serve one database, each keeps its own counts and marks, and neither deletes a mark the other still needs.

@@ -49,8 +49,9 @@ const (
 // again after backlinkSweepRetry, in the same period, until one attempt serves it. After an
 // attempt the definition's unended fill held, it tries again at the fill's end, or after
 // backlinkSweepRetry where that comes first. A sweep leaves an issue whose comparison the count's
-// statement bound ended (SQLSTATE 57014), as it leaves one another worker's claim holds, and goes
-// on, so that issue does not stop it.
+// statement bound ended (SQLSTATE 57014), as it leaves one another worker's claim holds, counts it
+// in the line of its end, and goes on, so that issue does not stop it; the next day's sweep
+// compares it again.
 func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) {
 	runBacklinkSweepOn(ctx, clock.Real(), identity, leases)
 }
@@ -137,8 +138,8 @@ func (i *BacklinkIdentity) refreshForSweep(ctx context.Context) {
 }
 
 type backlinkSwept struct {
-	started, ended          time.Time
-	compared, parts, marked int
+	started, ended               time.Time
+	compared, parts, marked, cut int
 }
 
 type backlinkPartDifference struct {
@@ -184,7 +185,11 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 			return swept, err
 		}
 		compared, parts, differences, err := w.sweepIssue(ctx, issue)
-		if err != nil {
+		switch {
+		case errors.Is(err, errBacklinkCountCut):
+			swept.cut++
+			continue
+		case err != nil:
 			return swept, err
 		}
 		if compared {
@@ -210,7 +215,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	}
 	w.logger().Info("dispatch: backlink count sweep ended", "process", w.Process, "definition", w.Definition,
 		"started_at", swept.started, "ended_at", swept.ended, "length", swept.ended.Sub(swept.started),
-		"issues", swept.compared, "parts", swept.parts, "marked", swept.marked)
+		"issues", swept.compared, "parts", swept.parts, "marked", swept.marked, "cut", swept.cut)
 	return swept, nil
 }
 
@@ -268,7 +273,7 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	case err != nil && backlinkRetry(err):
 		return false, 0, nil, nil
 	case err != nil && w.boundCut(err, issue, began):
-		return false, 0, nil, nil
+		return false, 0, nil, errBacklinkCountCut
 	case err != nil:
 		return false, 0, nil, err
 	}
