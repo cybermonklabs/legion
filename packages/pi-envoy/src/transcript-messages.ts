@@ -799,3 +799,80 @@ export function transcriptMessages(
     messages.push(step.value);
   }
 }
+
+export interface KeptBranchProjection {
+  readonly read: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ) => Iterable<unknown>;
+  readonly messages: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ) => readonly unknown[];
+}
+
+export function keptBranchProjection(
+  noteDispatchFirst: (hasDispatchFirst: boolean) => void
+): KeptBranchProjection {
+  let kept:
+    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
+    | undefined;
+  function* projectAgain(
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ): Generator<unknown, unknown[], undefined> {
+    const messages: unknown[] = [];
+    const stream = transcriptMessageStream(branch, branch.slice(start), legionOriginOf);
+    for (;;) {
+      const step = stream.next();
+      if (step.done === true) {
+        noteDispatchFirst(step.value.hasDispatchFirst);
+        if (!step.value.placedByWholeBranch) {
+          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
+        }
+        return messages;
+      }
+      messages.push(step.value);
+      yield step.value;
+    }
+  }
+  const read = (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ): unknown[] | Generator<unknown, unknown[], undefined> => {
+    const held = kept;
+    if (
+      held !== undefined &&
+      held.start === start &&
+      branch.length >= held.length &&
+      branch[held.length - 1] === held.tip
+    ) {
+      const added = branch.slice(held.length);
+      if (!added.some(placedByWholeBranch)) {
+        const grown = transcriptMessages(added, added, legionOriginOf);
+        if (grown.hasDispatchFirst) noteDispatchFirst(true);
+        for (const message of grown.messages) held.messages.push(message);
+        held.length = branch.length;
+        held.tip = branch.at(-1);
+        return held.messages;
+      }
+    }
+    kept = undefined;
+    return projectAgain(branch, start, legionOriginOf);
+  };
+  return {
+    read,
+    messages: (branch, start, legionOriginOf) => {
+      const projection = read(branch, start, legionOriginOf);
+      if (Array.isArray(projection)) return projection;
+      for (;;) {
+        const step = projection.next();
+        if (step.done === true) return step.value;
+      }
+    },
+  };
+}
