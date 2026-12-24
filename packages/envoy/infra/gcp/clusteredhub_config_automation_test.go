@@ -190,7 +190,9 @@ func (a *closedLimitAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": group, "resources": resources})
 		return
 	case "/openapi/v2":
-		write(map[string]any{"swagger": "2.0", "info": map[string]string{"title": "fixture", "version": "v1.35.0"}, "paths": map[string]any{}, "definitions": map[string]any{}})
+		// client-go's discovery decodes this answer as protobuf whatever its content type; an empty body
+		// is the empty document.
+		w.Header().Set("Content-Type", "application/octet-stream")
 		return
 	}
 	if r.Method == http.MethodDelete {

@@ -172,27 +172,36 @@ func censusAutomationPlan(t *testing.T, path string) apitype.DeploymentPlanV1 {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	var versioned apitype.VersionedDeploymentPlan
-	require.NoError(t, json.Unmarshal(data, &versioned))
 	var plan apitype.DeploymentPlanV1
-	require.NoError(t, json.Unmarshal(versioned.Plan, &plan))
+	require.NoError(t, json.Unmarshal(data, &plan))
+	require.NotEmpty(t, plan.ResourcePlans, "%s holds no resource plans", path)
 	return plan
 }
 
+// assertCensusCheckpoint reads the checkpoint file the stack's file backend stores, not
+// stack.Export, whose `pulumi stack export --show-secrets` decrypts every secret.
 func assertCensusCheckpoint(t *testing.T, stack *auto.Stack, source string) {
 	t.Helper()
-	exported, err := stack.Export(t.Context())
+	backend := strings.TrimPrefix(stack.Workspace().GetEnvVars()["PULUMI_BACKEND_URL"], "file://")
+	files, err := filepath.Glob(filepath.Join(backend, ".pulumi", "stacks", "*", stack.Name()+".json"))
 	require.NoError(t, err)
-	var deployment struct {
-		Resources []struct {
-			Type, ID        string
-			Inputs, Outputs map[string]json.RawMessage
-			Dependencies    []string
+	require.Len(t, files, 1, "the file backend %s holds one checkpoint of %s", backend, stack.Name())
+	stored, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	var checkpoint struct {
+		Checkpoint struct {
+			Latest struct {
+				Resources []struct {
+					Type, ID        string
+					Inputs, Outputs map[string]json.RawMessage
+					Dependencies    []string
+				}
+			}
 		}
 	}
-	require.NoError(t, json.Unmarshal(exported.Deployment, &deployment))
+	require.NoError(t, json.Unmarshal(stored, &checkpoint))
 	found := false
-	for _, item := range deployment.Resources {
+	for _, item := range checkpoint.Checkpoint.Latest.Resources {
 		if item.Type != censusGateToken {
 			continue
 		}
