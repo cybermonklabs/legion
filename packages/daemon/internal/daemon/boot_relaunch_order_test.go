@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -176,6 +177,49 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	m, _ := r.sup.Machine(r.claims[dead].Token)
 	if got := m.View().Claim.Budgets; got.Deaths != 1 || got.LaunchFailures != 1 {
 		t.Fatalf("the recorded death's claim has budgets %+v, want the one death the previous daemon charged and its one launch failure", got)
+	}
+}
+
+func TestABootRelaunchGivesEachRecordedDeathATurnInItsPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		unfinished int
+		reconciled bool
+	}{
+		{name: "the boot reconciled its orphans", unfinished: 4, reconciled: true},
+		{name: "the boot's reconciliation failed", unfinished: 0, reconciled: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootRig(t, tc.unfinished, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
+			dead := r.claims[tc.unfinished].Token
+			deaths := recordedDeaths(r.claims)
+			if !slices.Equal(deaths, []claim.Token{dead}) {
+				t.Fatalf("the boot reads the recorded deaths %v, want %s alone", deaths, dead)
+			}
+			if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
+				t.Fatal("the fresh pacer's first place waits, want it let out at its join")
+			}
+			tokens := unfinishedOf(r.claims[:tc.unfinished])
+			r.s.plan.orphanSweep = time.Hour
+
+			r.s.relaunchUnfinished(tokens, deaths, tc.reconciled)
+			r.s.wg.Wait()
+
+			r.wantSpawned()
+			m, _ := r.sup.Machine(dead)
+			if m.View().WakeWaiting == nil {
+				t.Fatalf("the recorded death %s holds no wake after the boot's relaunch, want one waiting at a turn of its pass", dead)
+			}
+			for _, token := range tokens {
+				launch, _ := r.sup.Machine(token)
+				if launch.View().WakeWaiting == nil {
+					t.Fatalf("the unfinished launch %s holds no wake after the boot's relaunch, want one waiting at a turn of its pass", token)
+				}
+			}
+			r.wantNextTurn(1 + len(tokens) + len(deaths))
+		})
 	}
 }
 

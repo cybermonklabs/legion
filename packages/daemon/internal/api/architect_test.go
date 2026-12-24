@@ -440,11 +440,11 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
-	r.taken = append(r.taken, "PostMessage "+key)
+func (r *statusRecorder) PostComment(_ context.Context, key, _, _ string) error {
+	r.taken = append(r.taken, "PostComment "+key)
 	return nil
 }
-func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (r *statusRecorder) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 
@@ -636,7 +636,7 @@ func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) 
 func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
 	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
 }
-func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ string) (string, error) {
+func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	r.taken = append(r.taken, "UploadArtifactOver "+key)
 	return name, nil
 }
