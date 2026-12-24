@@ -180,7 +180,7 @@ func typedTimeout(opts []jetstream.JetStreamOpt) time.Duration {
 
 func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.ClientTrace {
 	return &jetstream.ClientTrace{
-		RequestSent:      func(subject string, _ []byte) { openRequest(c, s, subject, timeout) },
+		RequestSent:      func(subject string, _ []byte) { openRequest(c, s, subject, 0) },
 		ResponseReceived: func(subject string, _ []byte, _ nats.Header) { response(c, subject) },
 	}
 }
