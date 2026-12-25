@@ -368,7 +368,7 @@ function labelCheckout(): string {
   const co = profileCheckout();
   writeFileSync(
     path.join(co, "scripts/e2e/lib/install-key-file-model-route.sh"),
-    "echo \"the label's own route installer ran\" >&2\nexit 1\n"
+    'echo "the label\'s own route installer ran" >&2\nexit 1\n'
   );
   return co;
 }
