@@ -132,7 +132,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return lockWaits(t, ctx, service.store, "select pg_advisory_xact_lock(hashtext%") > 0
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -542,6 +542,37 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	run.await(t, "the compaction to return once the connections it waited for were released")
 	if run.err != nil || run.result.outcome != compactCompacted {
 		t.Fatalf("the compaction = (%+v, %v), want the rows folded once it had a connection", run.result, run.err)
+	}
+}
+
+func TestAWaitingCompactionStopsWhenItsInProcessLockWaitIsCanceled(t *testing.T) {
+	t.Parallel()
+	database, versioned, artifactID := newHeldCompactionDocument(t)
+	before := storedRows(t, database, artifactID)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := versioned.withRoomLock(context.Background(), artifactID, func(*pgxpool.Conn) error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := versioned.compactRoom(ctx, artifactID, tailRule, true)
+			done <- err
+		}()
+		waitForRoomLockUsers(t, versioned, artifactID, 2)
+		cancel()
+		if err, returned := testwait.Within(done, time.Second); !returned {
+			t.Error("compaction did not return after cancellation while the room lock was held")
+		} else if !errors.Is(err, context.Canceled) {
+			t.Errorf("compaction returned %v, want context cancellation", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("hold the room lock: %v", err)
+	}
+	requireRowsAsStored(t, database, artifactID, before)
+	if result := compactUnderTail(t, versioned, artifactID); result.outcome != compactCompacted {
+		t.Fatalf("the later compaction = %+v, want it compacted", result)
 	}
 }
 

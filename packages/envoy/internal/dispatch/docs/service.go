@@ -1465,7 +1465,9 @@ func (s *Service) closeRoomBehindHead(ctx context.Context, room string, live *cr
 	if !reserved {
 		return false, nil
 	}
-	closed, err = s.closeReservedRoom(ctx, reservation)
+	closeCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	closed, err = s.closeReservedRoom(closeCtx, reservation)
 	if err != nil && reservation.state.failure() != nil {
 		return false, nil
 	}
@@ -1524,15 +1526,18 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 		return false, nil
 	}
 	var closeErr error
-	err = s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err = s.srv.Apply(withResidentRoom(withOwnerVerified(WithoutRecoveryWait(ctx))), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if held != live {
 			return
 		}
 		if s.afterRoomClosePinned != nil {
 			s.afterRoomClosePinned(room)
 		}
-		closed, closeErr = s.srv.closeInstance(room, live)
+		closed, closeErr = s.srv.closeInstance(ctx, room, live)
 	})
+	if errors.Is(err, websocket.ErrRoomNotFound) {
+		return false, nil
+	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return false, err
 	}
@@ -1768,47 +1773,6 @@ func (s *Service) waitEvictions(ctx context.Context) {
 	_ = s.evictions.WaitContext(ctx)
 }
 
-type roomIssueState struct {
-	room string
-	open bool
-}
-
-const issueDocumentsStatement = `
-	select a.id::text, i.closed_at is null
-	from artifacts a join issues i on i.key = a.issue_key
-	where a.issue_key = $1 and a.kind = 'doc'`
-
-const residentIssuesStatement = `
-	select a.id::text, coalesce(i.closed_at is null, true)
-	from artifacts a left join issues i on i.key = a.issue_key
-	where a.id = any($1::uuid[]) and a.kind = 'doc'`
-
-func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) ([]roomIssueState, error) {
-	rows, err := s.store.Pool.Query(ctx, sql, arg)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (roomIssueState, error) {
-		var state roomIssueState
-		err := row.Scan(&state.room, &state.open)
-		return state, err
-	})
-}
-
-func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
-	states, err := s.readRoomIssueStates(ctx, issueDocumentsStatement, issueKey)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read the open state of an issue's documents", "issue", issueKey, "error", err)
-		}
-		return
-	}
-	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, state.open, true)
-		s.hooks.countNotifiedIssueClose(state.room)
-	}
-}
-
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
@@ -1827,36 +1791,25 @@ func (s *Service) closeDeletedRoom(ctx context.Context, artifactID string, live 
 	if live == nil || s.srv.GetDoc(artifactID) != live {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
-	defer cancel()
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
-		return fmt.Errorf("set the room close's transaction bound: %w", err)
-	}
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		if canceled := ctx.Err(); canceled != nil {
-			return errors.Join(err, canceled)
-		}
-		return err
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case !owner.Removed && !owner.Retired:
-		return nil
-	case owner.Removed:
-		instance := s.instanceOf(live)
-		if !owner.Retired && s.keepOpenFlagSockets(instance) {
+	return s.inBackgroundTx(ctx, "the close of a deleted document's room", func(ctx context.Context, tx pgx.Tx) error {
+		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !owner.Removed && !owner.Retired:
 			return nil
+		case owner.Removed:
+			instance := s.instanceOf(live)
+			if !owner.Retired && s.keepOpenFlagSockets(instance) {
+				return nil
+			}
+			s.closeDeletedRoomSockets(ctx, artifactID, instance)
 		}
-		s.closeDeletedRoomSockets(ctx, artifactID, instance)
-	}
-	return s.evictDeletedRoom(ctx, artifactID, live)
+		return s.evictDeletedRoom(ctx, artifactID, live)
+	})
 }
 
 func (s *Service) residentLoadedRooms() []string {
@@ -1870,23 +1823,6 @@ func (s *Service) residentLoadedRooms() []string {
 	return rooms
 }
 
-func (s *Service) recheckResidentIssues(ctx context.Context) {
-	rooms := s.residentLoadedRooms()
-	if len(rooms) == 0 {
-		return
-	}
-	states, err := s.readRoomIssueStates(ctx, residentIssuesStatement, rooms)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read the open state of the resident documents' issues", "rooms", len(rooms), "error", err)
-		}
-		return
-	}
-	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, state.open, false)
-	}
-}
-
 const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 func (s *Service) residentRemovedRooms(ctx context.Context) ([]string, error) {
@@ -1894,19 +1830,18 @@ func (s *Service) residentRemovedRooms(ctx context.Context) ([]string, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
-	defer cancel()
-	rows, err := s.store.Pool.Query(readCtx, residentArtifactsStatement, rooms)
 	var held []string
-	if err == nil {
+	err := s.inBackgroundTx(ctx, "the resident document removal check", func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, residentArtifactsStatement, rooms)
+		if err != nil {
+			return err
+		}
 		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
+		return err
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
-		}
-		if expired := readCtx.Err(); expired != nil && !errors.Is(err, expired) {
-			err = errors.Join(err, expired)
 		}
 		return nil, err
 	}
@@ -1972,8 +1907,8 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		if refusal != appendCloseAccess && s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
-			ctx := poolguard.WithTransactionTracking(context.Background())
 			if refusal == appendCloseIssue {
 				s.setRoomIssueOpen(ctx, room, false, true)
 			} else {
@@ -1981,11 +1916,13 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 			}
 			return
 		}
-		s.awaitCloseFrames(room, instance)
+		frameCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+		s.awaitCloseFrames(frameCtx, room, instance)
+		cancel()
 		if refusal == appendCloseIssue {
-			s.closeRefusedAppendRoom(poolguard.WithTransactionTracking(context.Background()), room, instance)
+			s.closeRefusedAppendRoom(ctx, room, instance)
 		} else {
-			s.evictRefusedInstance(room, instance)
+			s.evictRefusedInstance(ctx, room, instance)
 		}
 	}()
 }
@@ -1999,9 +1936,9 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 	return true
 }
 
-func (s *Service) evictRefusedInstance(room string, instance *roomInstance) {
+func (s *Service) evictRefusedInstance(ctx context.Context, room string, instance *roomInstance) {
 	var state *roomState
-	err := s.srv.closeOwned(room,
+	err := s.srv.closeOwned(ctx, room,
 		func() bool {
 			if s.instanceOf(s.srv.GetDoc(room)) != instance {
 				return false
@@ -2020,7 +1957,7 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		snapshot closeSnapshot
 		recorded bool
 	)
-	err := s.srv.closeOwned(room,
+	err := s.srv.closeOwned(ctx, room,
 		func() bool {
 			if s.instanceOf(s.srv.GetDoc(room)) != instance {
 				return false
@@ -2150,7 +2087,12 @@ const closeRowFactsTimeout = 2 * time.Second
 func (s *Service) readCloseRowFacts(ctx context.Context, room string) settlementRowFacts {
 	readCtx, cancel := context.WithTimeout(ctx, closeRowFactsTimeout)
 	defer cancel()
-	row, err := readSettlementRowFacts(readCtx, s.store.Pool, room)
+	var row settlementRowFacts
+	err := s.inBackgroundTx(readCtx, "the closing document's pending settlement read", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row, err = readSettlementRowFacts(ctx, tx, room)
+		return err
+	})
 	if err != nil {
 		s.log().Error("dispatch: read a closing document's pending settlement for its latest edit source", "room", room, "error", err)
 		return settlementRowFacts{}
@@ -2174,6 +2116,8 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 }
 
 func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	if err := s.srv.closeRoom(ctx, room, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
@@ -2181,7 +2125,13 @@ func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
 }
 
 func (s *Service) restoreLastActor(ctx context.Context, room string, creditSeq uint64) {
-	owed, lastActor, err := readOwedSettlement(ctx, s.store.Pool, room)
+	var owed bool
+	var lastActor *model.Actor
+	err := s.inBackgroundTx(ctx, "the reopened document's pending settlement read", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		owed, lastActor, err = readOwedSettlement(ctx, tx, room)
+		return err
+	})
 	if err != nil {
 		s.log().Error("dispatch: restore a reopened document's latest edit source", "room", room, "error", err)
 		return
@@ -2220,7 +2170,7 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 }
 
 func (s *Service) evictFailed(room string, state *roomState) error {
-	return s.srv.closeOwned(room,
+	return s.srv.closeOwned(context.Background(), room,
 		func() bool {
 			state.mu.Lock()
 			defer state.mu.Unlock()
@@ -2300,7 +2250,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
-		s.awaitCloseFrames(room, failed)
+		s.awaitCloseFrames(context.Background(), room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
 		}

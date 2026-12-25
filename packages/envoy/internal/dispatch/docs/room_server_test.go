@@ -22,7 +22,9 @@ func TestRoomTeardownEndsWithItsContext(t *testing.T) {
 	t.Run("close gate", func(t *testing.T) {
 		server := newRoomServer(nil)
 		gate := server.acquireGate("room")
-		gate.RLock()
+		if !gate.TryRLock() {
+			t.Fatal("the test could not hold the room gate for reading")
+		}
 		defer server.releaseGate("room", gate)
 		defer gate.RUnlock()
 
@@ -101,7 +103,9 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	generation := owedStamp(t, service, artifactID)
 
 	closing := service.srv.acquireGate(artifactID)
-	closing.Lock()
+	if err := closing.LockContext(t.Context()); err != nil {
+		t.Fatalf("hold the room gate for closing: %v", err)
+	}
 	released := false
 	release := func() {
 		if !released {

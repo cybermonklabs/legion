@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +40,21 @@ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID strin
 			return 0, 0, ctxErr
 		}
 		return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	return head, deletes, nil
+}
+
+func (s *Service) readBackgroundRoomHeadAndDeletes(ctx context.Context, room string) (head, deletes int64, err error) {
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return 0, 0, err
+	}
+	err = runBackgroundTx(ctx, "read a resident document room's stored head", rooms.Begin, func(ctx context.Context, tx pgx.Tx) error {
+		head, deletes, err = currentHeadAndDeletes(ctx, tx, room)
+		return err
+	})
+	if err != nil {
+		return 0, 0, err
 	}
 	return head, deletes, nil
 }

@@ -740,15 +740,22 @@ func TestADueCatchUpYieldsToAQueuedNoticeBeforeTheNextRoom(t *testing.T) {
 			run := rs.register(newListenerHub(service))
 			lane := catchUps.lane
 			if trigger == "due wake" {
-				due := catchUps.now().Add(-time.Second)
-				for _, room := range rooms {
-					catchUps.deferred[room] = due
-				}
+				now := catchUps.now()
+				catchUps.now = func() time.Time { return now }
+				catchUps.deferred[rooms[0]] = now.Add(-time.Second)
+				catchUps.deferred[rooms[1]] = now.Add(time.Hour)
 			} else {
 				lane.push(rs.connected)
 			}
 			payload := fmt.Sprintf(`{"r":%q,"p":%q}`, noticeRoom, service.processID)
-			lane.push(func(ctx context.Context) { catchUps.headNotified(ctx, payload) })
+			lane.push(func(ctx context.Context) {
+				catchUps.headNotified(ctx, payload)
+				if trigger == "due wake" {
+					catchUps.mu.Lock()
+					catchUps.deferred[rooms[1]] = catchUps.now()
+					catchUps.mu.Unlock()
+				}
+			})
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)

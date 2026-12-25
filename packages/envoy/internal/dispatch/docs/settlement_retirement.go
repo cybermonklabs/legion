@@ -6,6 +6,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Service) retireSettlementRoom(room string) {
@@ -31,13 +33,14 @@ func (s *Service) retireSettlementRoom(room string) {
 	}
 	var reserved *roomState
 	var retireErr error
-	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
-	err := s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	ctx, cancel := context.WithTimeout(context.Background(), store.ServerTransactionBound)
+	defer cancel()
+	err := s.srv.Apply(withResidentRoom(withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(ctx)))), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		_, retireErr = s.srv.retireInstance(room, held, func() bool {
-			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
+		_, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
+			if reserved = s.reserveRetirement(ctx, room, held); reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}
 			return reserved != nil
@@ -57,7 +60,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	}
 }
 
-func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
+func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc) *roomState {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
@@ -65,7 +68,9 @@ func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
 		}
 		if retiring := state.retiring; retiring != nil {
 			s.unlockState(room, state)
-			_ = s.awaitRetirement(context.Background(), room, retiring)
+			if err := s.awaitRetirement(ctx, room, retiring); err != nil {
+				return nil
+			}
 			continue
 		}
 		if state.warmed == nil || state.warmed.doc != held || !s.unusedLocked(state) {

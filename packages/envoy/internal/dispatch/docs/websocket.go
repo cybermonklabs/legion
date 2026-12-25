@@ -104,9 +104,22 @@ func isSettlementLoad(ctx context.Context) bool {
 	return load
 }
 
+type residentRoomContextKey struct{}
+
+func withResidentRoom(ctx context.Context) context.Context {
+	return context.WithValue(ctx, residentRoomContextKey{}, true)
+}
+
 type servicePersistenceAdapter struct {
 	store   VersionedStore
 	service *Service
+}
+
+func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
+		return nil, websocket.ErrRoomNotFound
+	}
+	return a.LoadDoc(room)
 }
 
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {

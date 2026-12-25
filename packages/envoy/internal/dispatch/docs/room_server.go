@@ -3,11 +3,13 @@ package docs
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -23,11 +25,20 @@ type roomServer struct {
 }
 
 type closeGate struct {
-	sync.RWMutex
+	sem     *semaphore.Weighted
 	holders int
 }
 
+func (g *closeGate) LockContext(ctx context.Context) error { return g.sem.Acquire(ctx, math.MaxInt64) }
+func (g *closeGate) TryLock() bool                         { return g.sem.TryAcquire(math.MaxInt64) }
+func (g *closeGate) Unlock()                               { g.sem.Release(math.MaxInt64) }
+func (g *closeGate) TryRLock() bool                        { return g.sem.TryAcquire(1) }
+func (g *closeGate) RUnlock()                              { g.sem.Release(1) }
+
 func newRoomServer(server *websocket.Server) *roomServer {
+	if server != nil {
+		server.CancelRoomCloseWaits = true
+	}
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
 }
 
@@ -37,7 +48,7 @@ func (r *roomServer) CloseRoom(room string, force bool) error {
 
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		return r.closeHeld(room, func() error { return r.Server.CloseRoom(room, force) })
+		return r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, force) })
 	})
 }
 
@@ -60,7 +71,9 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 			if r.awaitingCloseGate != nil {
 				r.awaitingCloseGate(room)
 			}
-			gate.Lock()
+			if err := gate.LockContext(ctx); err != nil {
+				return err
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			gate.Unlock()
@@ -89,32 +102,36 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	return err
 }
 
-func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
+func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	gate.Lock()
+	if err := gate.LockContext(ctx); err != nil {
+		return false, err
+	}
 	defer gate.Unlock()
 	if r.GetDoc(room) != doc {
 		return false, nil
 	}
-	if err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithin(room, doc, true) }); err != nil {
+	if err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithinContext(ctx, room, doc, true) }); err != nil {
 		if errors.Is(err, websocket.ErrRoomNotFound) {
 			return false, nil
 		}
-		return false, err
+		return ctx.Err() != nil && r.GetDoc(room) != doc, err
 	}
 	return true, nil
 }
 
-func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
+func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	gate.Lock()
+	if err := gate.LockContext(ctx); err != nil {
+		return false, err
+	}
 	defer gate.Unlock()
 	if r.GetDoc(room) != doc || !unadopted() {
 		return false, nil
 	}
-	err := r.Server.CloseRoomWithin(room, doc, false)
+	err := r.Server.CloseRoomWithinContext(ctx, room, doc, false)
 	switch {
 	case err == nil:
 		return true, nil
@@ -124,12 +141,12 @@ func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func()
 	return false, err
 }
 
-func (r *roomServer) closeOwned(room string, owns func() bool, after func(error) error) error {
-	return r.closeWhenFree(context.Background(), room, func() error {
+func (r *roomServer) closeOwned(ctx context.Context, room string, owns func() bool, after func(error) error) error {
+	return r.closeWhenFree(ctx, room, func() error {
 		if !owns() {
 			return nil
 		}
-		err := r.closeHeld(room, func() error { return r.Server.CloseRoom(room, true) })
+		err := r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, true) })
 		if errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
@@ -159,7 +176,7 @@ func (r *roomServer) acquireGate(room string) *closeGate {
 	defer r.gatesMu.Unlock()
 	gate := r.gates[room]
 	if gate == nil {
-		gate = &closeGate{}
+		gate = &closeGate{sem: semaphore.NewWeighted(math.MaxInt64)}
 		r.gates[room] = gate
 	}
 	gate.holders++

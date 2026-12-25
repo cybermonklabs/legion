@@ -287,11 +287,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	answer := roomAnswerPart{Holds: true}
 	switch query.Kind {
 	case roomQueryShare:
-		var updates []byte
-		shared, err := s.residentRoom(ctx, query.Room)
-		if err == nil && shared != nil {
-			updates, err = s.unstoredShare(query.Room, shared)
-		}
+		updates, err := s.backgroundRoomShare(ctx, query.Room)
 		if err != nil {
 			r.service.log().Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
 				"room", query.Room, "error", err)
@@ -319,6 +315,23 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	default:
 		r.send(ctx, query, answer, nil, nil)
 	}
+}
+
+func (s *Service) backgroundRoomShare(ctx context.Context, room string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	live, err := s.residentRoomWithHead(ctx, room, s.readBackgroundRoomHeadAndDeletes)
+	if err != nil || live == nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	updates, err := s.unstoredShare(room, live)
+	if err != nil {
+		return nil, err
+	}
+	return updates, ctx.Err()
 }
 
 func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnswerPart, actors []model.Actor, updates []byte) {
