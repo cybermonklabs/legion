@@ -10,16 +10,20 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const taskRunStartsMigration = "20261224144057_version_task_run_starts.up.sql"
+
 var versionFormMigrations = []string{
 	"20261222010748_artifact_versions_text_form.up.sql",
 	"20261222010749_artifact_version_text_functions.up.sql",
 	"20261222010750_server_processes_version_forms.up.sql",
+	taskRunStartsMigration,
 }
 
 var heldTables = []string{"artifact_versions", "server_processes"}
@@ -44,10 +48,25 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			t.Logf("%s takes %s", migration.Name, lock)
 		}
 		for _, finding := range heldTableLockFindings(locks) {
+			if migration.Name == taskRunStartsMigration && finding.lock.name == "artifact_version_forms" && finding.lock.mode == "AccessExclusiveLock" {
+				continue
+			}
 			t.Errorf("%s takes %s", migration.Name, finding)
+		}
+		var formID string
+		if migration.Name == taskRunStartsMigration {
+			t.Run("task run starts migration yields to an open form read", func(t *testing.T) {
+				formID = requireTaskRunStartsMigrationDoesNotQueue(t, read, migration)
+			})
 		}
 		if err := read.MigrateThrough(ctx, migration.Version); err != nil {
 			t.Fatalf("apply %s once its locks are read: %v", migration.Name, err)
+		}
+		if formID != "" {
+			var empty bool
+			if err := read.Pool.QueryRow(ctx, `select task_run_starts is null from artifact_version_forms where version_id = $1`, formID).Scan(&empty); err != nil || !empty {
+				t.Errorf("read the new column on the existing form: null=%t, err=%v", empty, err)
+			}
 		}
 	}
 
@@ -167,6 +186,92 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			t.Logf("the runner gave up on %s %s after its first wait for the lock began, on the database's clock: %v", name, waited.Round(time.Millisecond), err)
 		})
 	}
+}
+
+func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, migration pgmigrate.Migration) string {
+	t.Helper()
+	ctx := t.Context()
+	var formID string
+	if err := store.Pool.QueryRow(ctx, `
+		insert into artifact_version_forms (version_id)
+		select v.id from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.project_key = 'LOCK' and a.slug = 'notes' and v.number = 1
+		returning version_id::text`).Scan(&formID); err != nil {
+		t.Fatalf("seed the version form before the migration: %v", err)
+	}
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	const readForm = `select version_id::text from artifact_version_forms where version_id = $1`
+	var heldID string
+	if err := holder.QueryRow(ctx, readForm, formID).Scan(&heldID); err != nil || heldID != formID {
+		t.Fatalf("hold a read of form %s: read %q, err=%v", formID, heldID, err)
+	}
+
+	observer, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Release()
+	holderPID := holder.Conn().PgConn().PID()
+	var held bool
+	if err := observer.QueryRow(ctx, `
+		select exists (select 1 from pg_locks where pid = $1 and granted
+			and relation = 'public.artifact_version_forms'::regclass and mode = 'AccessShareLock')
+	`, holderPID).Scan(&held); err != nil || !held {
+		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
+	}
+
+	locking := store.locking
+	locking.Timeout = time.Minute
+	attempt, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attempt.Rollback(context.Background())
+	attemptPID := attempt.Conn().PgConn().PID()
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	finished := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		finished <- locking.Exec(probeCtx, attempt, migration, store.Pool.Config().BeforeConnect)
+	}()
+	defer func() {
+		cancel()
+		<-exited
+	}()
+	testwait.Until(t, "the task run starts migration to yield to the existing reader", func() (bool, bool) {
+		var queued bool
+		if err := observer.QueryRow(probeCtx, `
+			select exists (select 1 from pg_locks where pid = $1 and not granted
+				and relation = 'public.artifact_version_forms'::regclass and mode = 'AccessExclusiveLock')
+		`, attemptPID).Scan(&queued); err != nil {
+			t.Fatalf("observe the migration's lock attempt: %v", err)
+		}
+		if queued {
+			t.Fatal("the task run starts migration queued behind the open read")
+		}
+		select {
+		case err := <-finished:
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				t.Fatalf("migration beside the open read returned %v, want lock not available", err)
+			}
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	if err := attempt.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the contended migration: %v", err)
+	}
+	var freshID string
+	if err := observer.QueryRow(probeCtx, readForm, formID).Scan(&freshID); err != nil || freshID != formID {
+		t.Fatalf("read form %s while the original reader remains open: read %q, err=%v", formID, freshID, err)
+	}
+	return formID
 }
 
 func versionFormSet(t *testing.T) []pgmigrate.Migration {
