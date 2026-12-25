@@ -89,7 +89,7 @@ func (w *workflowRuntime) releaseCaughtUpKeys(ctx context.Context, position inta
 	var candidates map[string]intake.DispatchHold
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		target, candidates, err = w.admission.HoldCandidates(ctx, tx)
+		target, candidates, err = w.admission.HoldCandidates(ctx, tx, position.AckFloorStream)
 		return err
 	}); err != nil {
 		return err

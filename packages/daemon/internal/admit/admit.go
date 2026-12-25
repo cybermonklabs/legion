@@ -2499,7 +2499,7 @@ func (a *Admission) holdSnapshot() (int64, map[string]heldSummary) {
 	return a.target, maps.Clone(a.pending)
 }
 
-func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[string]intake.DispatchHold, error) {
+func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx, floor int64) (int64, map[string]intake.DispatchHold, error) {
 	target, pending := a.holdSnapshot()
 	if len(pending) == 0 {
 		return target, nil, nil
@@ -2510,6 +2510,9 @@ func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[s
 	}
 	candidates := make(map[string]intake.DispatchHold, len(progress))
 	for key, row := range progress {
+		if floor < target && row.Seq == 0 {
+			continue
+		}
 		hold := pending[key]
 		candidates[key] = intake.DispatchHold{Stamp: hold.stamp, AppliedSeq: row.Seq, ListedSeq: hold.summary.Seq}
 	}

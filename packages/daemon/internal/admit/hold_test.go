@@ -694,7 +694,7 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 	var proof intake.DispatchHoldProof
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx, 0); err != nil {
 			t.Fatalf("read the held keys whose events applied: %v", err)
 		}
 	})
@@ -707,18 +707,22 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 
 func givenUpSnapshotPosition(t *testing.T, pool *pgxpool.Pool, admission *Admission) intake.DispatchConsumerPosition {
 	t.Helper()
-	proof := caughtUpProof(t, pool, admission)
-	keys := make([]string, 0, len(proof.Keys))
-	for key := range proof.Keys {
-		keys = append(keys, key)
-	}
+	var proof intake.DispatchHoldProof
 	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx, admission.Target()); err != nil {
+			t.Fatalf("read the held snapshots at the floor: %v", err)
+		}
+		keys := make([]string, 0, len(proof.Keys))
+		for key := range proof.Keys {
+			keys = append(keys, key)
+		}
 		progress, err := record.NewStore().DispatchHoldProgress(t.Context(), tx, keys)
 		if err != nil {
 			t.Fatalf("read applied Dispatch progress: %v", err)
 		}
 		for key, candidate := range proof.Keys {
-			candidate.CheckedSeq = max(candidate.CheckedSeq, progress[key].KnownSeq)
+			candidate.CheckedSeq = max(candidate.AppliedSeq, candidate.ListedSeq, progress[key].KnownSeq)
 			candidate.SnapshotSeq = candidate.ListedSeq
 			proof.Keys[key] = candidate
 		}
