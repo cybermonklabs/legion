@@ -24,6 +24,7 @@ type DispatchHold struct {
 	ListedSeq   int64
 	CheckedSeq  int64
 	SnapshotSeq int64
+	Unrecorded  bool
 }
 
 type DispatchHoldProof struct {
@@ -70,7 +71,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if issue.Key != key || issue.LastSeq != through {
 				return nil
 			}
-			if hold.withoutWorkflowProgress() && snapshot == 0 && (issue.Status == "" ||
+			if hold.Unrecorded && snapshot == 0 && (issue.Status == "" ||
 				issue.Status == "todo" && (issue.HandedOver || issue.Parent != nil)) {
 				return nil
 			}
@@ -91,10 +92,6 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 	}
 	err := group.Wait()
 	return confirmed, errors.Join(err, read.Err())
-}
-
-func (h DispatchHold) withoutWorkflowProgress() bool {
-	return h.WorkflowSeq == 0 && h.AppliedSeq == 0
 }
 
 func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor uint64) (bool, error) {
@@ -180,7 +177,7 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 	for _, id := range history {
 		mutation := mutations[id]
 		if receipts[id] && (mutation <= hold.WorkflowSeq ||
-			hold.withoutWorkflowProgress() && mutation <= hold.ListedSeq) {
+			hold.Unrecorded && mutation <= hold.ListedSeq) {
 			continue
 		}
 		if floor < target || mutation > hold.ListedSeq {

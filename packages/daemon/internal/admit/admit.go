@@ -2513,6 +2513,7 @@ func (a *Admission) HoldCandidates(ctx context.Context, tx pgx.Tx) (int64, map[s
 		hold := pending[key]
 		candidates[key] = intake.DispatchHold{
 			Stamp: hold.stamp, AppliedSeq: row.Seq, WorkflowSeq: row.WorkflowSeq, ListedSeq: hold.summary.Seq,
+			Unrecorded: row.Unrecorded,
 		}
 	}
 	return target, candidates, nil
@@ -2546,13 +2547,13 @@ func (a *Admission) releasable(ctx context.Context, tx pgx.Tx, position intake.D
 	for key, row := range progress {
 		hold := pending[key]
 		proof := verified[key]
-		if row.Seq < proof.AppliedSeq || row.WorkflowSeq < proof.WorkflowSeq ||
+		if row.Unrecorded != proof.Unrecorded || row.Seq < proof.AppliedSeq || row.WorkflowSeq < proof.WorkflowSeq ||
 			proof.CheckedSeq < max(proof.AppliedSeq, proof.ListedSeq, row.KnownSeq) {
 			continue
 		}
 		ready[key] = hold
 		dependencies := row.Dependencies
-		if row.WorkflowSeq == 0 || row.Seq < proof.SnapshotSeq {
+		if row.Unrecorded || row.Seq < proof.SnapshotSeq {
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}

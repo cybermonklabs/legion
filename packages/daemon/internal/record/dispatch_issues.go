@@ -166,6 +166,7 @@ type DispatchHoldProgress struct {
 	Seq          int64
 	WorkflowSeq  int64
 	KnownSeq     int64
+	Unrecorded   bool
 	Dependencies []string
 }
 
@@ -173,6 +174,7 @@ func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []s
 	rows, err := tx.Query(ctx, `select held.key, least(coalesce(i.last_dispatch_seq, 0), coalesce(d.applied_seq, 0)),
 		coalesce(i.last_dispatch_seq, 0),
 		greatest(i.last_dispatch_seq, d.dispatch_seq, c.claim_seq, 0),
+		i.key is null,
 		array_remove(array[i.parent, i.tree, d.parent] || i.ancestry || d.blockers, null)
 		from unnest($1::text[]) as held(key)
 		left join issues i on i.key = held.key
@@ -186,7 +188,7 @@ func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []s
 	for rows.Next() {
 		var key string
 		var row DispatchHoldProgress
-		if err := rows.Scan(&key, &row.Seq, &row.WorkflowSeq, &row.KnownSeq, &row.Dependencies); err != nil {
+		if err := rows.Scan(&key, &row.Seq, &row.WorkflowSeq, &row.KnownSeq, &row.Unrecorded, &row.Dependencies); err != nil {
 			return nil, err
 		}
 		progress[key] = row
