@@ -677,9 +677,12 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding(s mergebot.Staging) {
 	if err != nil || inserted.RowsAffected() != 1 {
 		h.t.Fatalf("record accepted build pass for %s at %s: %v, %v", s.ID, s.SHA, inserted, err)
 	}
-	runs, err := mergebotstore.New(h.database.Pool).AcceptedStagingBuildRunsAt(ctx, s.Repo, s.SHA)
-	if err != nil || !slices.Contains(runs, mergebot.BuildRunRef{Staging: s.ID, Push: push.N}) {
-		h.t.Fatalf("accepted build runs at %s: %v, %v", s.SHA, runs, err)
+	events, err := mergebotstore.New(h.database.Pool).BuildEvents(ctx, s.Repo, s.ID, push.N)
+	at := slices.IndexFunc(events, func(event mergebot.BuildEvent) bool {
+		return event.Kind == mergebot.BuildResult
+	})
+	if err != nil || at < 0 || events[at].Result != "passed" {
+		h.t.Fatalf("accepted build result at %s for staging %s push %d: %v, %v", s.SHA, s.ID, push.N, events, err)
 	}
 }
 
