@@ -1412,29 +1412,43 @@ func (m *Machine) Claim() Claim {
 
 // SendReportReturn checks the original session's custody and tells send whether its launch is held suspended.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func(retained bool) error) error {
+	_, err := m.withReportLaunchCustody(ctx, issue, generation, session, send)
+	return err
+}
+
+// ReconcileReportReissueSuccessor keeps the original live or held launch in place during verification.
+func (m *Machine) ReconcileReportReissueSuccessor(ctx context.Context, issue string, generation uint64, session string, reconcile func() error) error {
+	ran, err := m.withReportLaunchCustody(ctx, issue, generation, session, func(bool) error { return reconcile() })
+	if err == nil && !ran {
+		return errors.New("the checked report session or launch changed before retirement verification")
+	}
+	return err
+}
+
+func (m *Machine) withReportLaunchCustody(ctx context.Context, issue string, generation uint64, session string, run func(retained bool) error) (bool, error) {
 	if !m.mu.TryLock() {
-		return ErrMachineBusy
+		return false, ErrMachineBusy
 	}
 	defer m.mu.Unlock()
 	c := &m.claim
 	if m.evicted.Load() || c.Issue != issue || session == "" || c.Session != session || c.Generation != generation {
-		return nil
+		return false, nil
 	}
 	retained := c.HoldsSuspendedSession()
 	if !retained && (c.Locator == nil || c.Gone() || m.processGone || !c.ProcessEndedAt().IsZero()) {
-		return nil
+		return false, nil
 	}
 	if m.rereadOwed != "" {
-		return wait.Errorf("the report return waits for the record of claim %s to be read again", c.Token)
+		return false, wait.Errorf("the report operation waits for the record of claim %s to be read again", c.Token)
 	}
 	if err := m.HoldsItsSession(ctx); err != nil {
 		var refusal claim.Refusal
 		if errors.As(err, &refusal) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
-	return send(retained)
+	return true, run(retained)
 }
 
 func (m *Machine) View() ClaimView {

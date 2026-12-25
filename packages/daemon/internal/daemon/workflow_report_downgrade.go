@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runreport"
@@ -71,6 +72,10 @@ func (w *workflowRuntime) cancelReportDowngrade(ctx context.Context) error {
 		return errors.New("report downgrade preparation is already running")
 	}
 	defer w.reportDrain.Unlock()
+	reconciled, err := w.reconcileReportReissueSuccessors(ctx)
+	if err != nil {
+		return err
+	}
 	var reissues []record.ReportLaunch
 	records := w.records
 	if records == nil {
@@ -96,11 +101,63 @@ func (w *workflowRuntime) cancelReportDowngrade(ctx context.Context) error {
 		return fmt.Errorf("reopen report binding admission: %w", err)
 	}
 	w.reportAdmission.reopen()
-	for _, launch := range reissues {
+	for _, launch := range append(reconciled, reissues...) {
 		w.wakeOutbox(launch.Issue, record.OutboxKindReportRead)
 	}
 	w.log.Info("report binding admission reopened", "project", w.dispatchProject)
 	return nil
+}
+
+func (w *workflowRuntime) reconcileReportReissueSuccessors(ctx context.Context) ([]record.ReportLaunch, error) {
+	launches, err := store.ReadOnly(ctx, w.pool, "read unverified report reissue successors before reopening admission", func(ctx context.Context, tx pgx.Tx) ([]record.ReportLaunch, error) {
+		return record.UnverifiedReportReissueSuccessors(ctx, tx, w.dispatchProject)
+	})
+	if err != nil || len(launches) == 0 {
+		return nil, err
+	}
+	client, capable := w.dispatch.(dispatch.DowngradeRunReports)
+	if !capable {
+		return nil, errors.New("cannot reopen report binding admission while Dispatch retirement verification is unavailable")
+	}
+	for _, launch := range launches {
+		if err := w.verifyReportReissueSuccessor(ctx, client, launch); err != nil {
+			return nil, fmt.Errorf("reconcile report reissue successor %s %s/%d before reopening admission: %w", launch.Issue, launch.Run, launch.Launch, err)
+		}
+	}
+	return launches, nil
+}
+
+func (w *workflowRuntime) verifyReportReissueSuccessor(ctx context.Context, client dispatch.DowngradeRunReports, launch record.ReportLaunch) error {
+	unlock := w.issueLocks.Lock(launch.Issue)
+	defer unlock()
+	runner := w.outboxWake.Load()
+	if runner == nil || runner.supervisor == nil {
+		return errors.New("the claim supervisor is unavailable")
+	}
+	machine, found := runner.supervisor.Machine(claim.Token(launch.Claim))
+	if !found {
+		return errors.New("the claim is unavailable for retirement verification")
+	}
+	current := machine.Published()
+	if current.Generation >= launch.Launch {
+		return fmt.Errorf("the worker has reached generation %d while the successor's retirement is still unverified", current.Generation)
+	}
+	return machine.ReconcileReportReissueSuccessor(ctx, launch.Issue, current.Generation, launch.Session, func() error {
+		run, err := w.reportReissueRun(ctx, launch)
+		if err != nil || run.Kept.ID == "" {
+			return err
+		}
+		receipt, err := runreport.RetireForDowngrade(ctx, w.pool, client, launch, "")
+		if err != nil {
+			return err
+		}
+		if receipt != nil {
+			return fmt.Errorf("Dispatch still holds receipt %s in state %q", receipt.ID, receipt.Status)
+		}
+		return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.VerifyRetiredReportLaunch(ctx, tx, launch)
+		})
+	})
 }
 
 func (w *workflowRuntime) prepareReportDowngrade(ctx context.Context) error {

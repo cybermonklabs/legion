@@ -151,6 +151,33 @@ func ReportDowngradeLaunches(ctx context.Context, tx pgx.Tx, project string) ([]
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportLaunch, error) { return scanReportLaunch(row) })
 }
 
+// UnverifiedReportReissueSuccessors reads attempted bindings that never gave work to a replacement process.
+func UnverifiedReportReissueSuccessors(ctx context.Context, tx pgx.Tx, project string) ([]ReportLaunch, error) {
+	rows, err := tx.Query(ctx, `select `+reportLaunchColumns+` from workflow_report_launches as successor
+		where successor.bind_started and successor.given is null and not successor.downgrade_verified
+		and exists (
+			select 1 from issues i
+			join workflow_report_downgrades d on d.project=i.project
+			join claims c on c.issue=i.key and c.token=successor.claim and c.session=successor.session and c.role=successor.role
+			join step_starts s on s.issue=i.key and s.generation=i.generation and s.claim=c.token
+			join outbox q on q.issue=i.key and q.kind=$2 and q.payload->>'reissue'='true'
+				and q.payload->>'run'=successor.run::text
+			join workflow_report_launches original on original.issue=i.key and original.run=successor.run
+				and original.claim=c.token and original.session=c.session and original.role=c.role
+				and original.launch::text=q.payload->>'launch'
+			where i.key=successor.issue and i.project=$1 and s.run='open'
+				and s.record->>'id'=successor.run::text and s.record->>'reportable'='true'
+				and (c.state not in ('retired', 'failed', 'suspended') or
+					(c.state='suspended' and c.suspended_by in ('operator', 'controller') and c.locator is null))
+				and original.given and original.downgrade_verified
+				and original.launch<=c.generation and successor.launch>=c.generation
+		) order by successor.issue, successor.run, successor.launch`, project, string(OutboxKindReportRead))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReportLaunch, error) { return scanReportLaunch(row) })
+}
+
 func VerifyRetiredReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) error {
 	tag, err := tx.Exec(ctx, `update workflow_report_launches set retired=true, downgrade_verified=true
 		where issue=$1 and run=$2 and launch=$3 and binding_id=$4`, launch.Issue, launch.Run, launch.Launch, launch.BindingID)

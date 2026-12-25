@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
@@ -97,6 +99,35 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	close(gated.release)
 	if err := testwait.Receive(t, "the relaunch decision", died); err != nil {
 		t.Fatalf("handle the death: %v", err)
+	}
+}
+
+func TestReportReissueWaitsForTheSessionHeldAfterItsClaimWasRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	before := h.m.Published()
+	if before.Locator == nil || before.Session == "" || before.Generation == 0 {
+		t.Fatalf("the delivery snapshot has no live worker: %+v", before)
+	}
+
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	held := h.claim()
+	if !held.HoldsSuspendedSession() || held.Session != before.Session || held.Generation != before.Generation {
+		t.Fatalf("suspension did not retain the snapshotted session: %+v", held)
+	}
+	request := RequestDeliver{Claim: h.token, ID: "outbox:42", Row: 42, Task: "Resume the current work.", ResendEntry: true}
+	if err := h.m.DeliverReportReissue(h.ctx, before.Issue, "another-session", before.Generation, request); err != nil {
+		t.Fatalf("a request for another session should finish: %v", err)
+	}
+	if err := h.m.DeliverReportReissue(h.ctx, before.Issue, before.Session, before.Generation+1, request); err != nil {
+		t.Fatalf("a request for another generation should finish: %v", err)
+	}
+	if err := h.m.DeliverReportReissue(h.ctx, before.Issue, before.Session, before.Generation, request); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("delivery to the exact manually held session = %v, want the outbox to keep the request", err)
+	}
+	if after := h.claim(); !after.HoldsSuspendedSession() || after.Pending != nil && after.Pending.ID == request.ID {
+		t.Fatalf("the reissue delivered during the suspension: %+v", after)
 	}
 }
 
