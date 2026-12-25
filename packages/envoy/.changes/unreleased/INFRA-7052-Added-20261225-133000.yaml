@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoy-infra` holds the runner with which a held operation previews and applies a Pulumi program
+  itself (`infra/internal/heldpulumi`); no command calls it yet. It runs only Pulumi 3.268.0, the
+  `pulumi-cli` row of `.github/ci-tools.yaml`: another `pulumi` on `PATH`, or a plan that another
+  version wrote, is refused before anything is applied. The preview saves a plan outside the
+  program's checkout, answers whether the plan creates, replaces, keeps or removes a named
+  resource, and `pulumi up` applies that plan alone. A checkout with a change that git does not
+  ignore is refused, since Pulumi would record it as `git.dirty` in the stack's history.
+time: 2026-12-25T13:30:00Z
+custom:
+  Issue: INFRA-7052
