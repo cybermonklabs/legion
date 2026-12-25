@@ -180,7 +180,7 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 		{name: "a SHA-256 repository's merged head, and no id of another length", issue: "LEGION-812", want: []string{strings.Repeat("d", 64)},
 			seed: func(issue string) {
 				r.issue(issue, issue)
-				r.pullRequest(issue, "legion/"+issue, 7, strings.Repeat("d", 64), record.PullRequestMerged)
+				r.pullRequest(issue, "legion/"+issue, 812, strings.Repeat("d", 64), record.PullRequestMerged)
 				r.merged(issue, 8, strings.Repeat("d", 63))
 				r.queuedStart(issue, issue, strings.Repeat("d", 65))
 			}},
