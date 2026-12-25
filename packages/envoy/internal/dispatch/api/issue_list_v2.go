@@ -302,12 +302,7 @@ var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 		from priority_members m
 		` + priorityMembersLive + `
 		where ` + v2ReaderCuts + ` and ` + issueAdvancesOwnAskedV2 + `
-		  and (not m.inherited
-		       or exists (select 1 from v2_cut_roots c where c.key = m.issue_key)
-		       or exists (
-			select 1 from issues p join advances_tainted t on t.key = p.parent_key
-			where p.key = m.issue_key and t.priority = m.priority_id
-		  ))
+		  and not m.inherited
 	)`
 
 var issueListAdvancesFilterV2Stored = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
@@ -773,9 +768,9 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		where c.priority is not null
 		group by c.start
 	), filter_advances_chain as not materialized (
-		select c.start collate "C" as start, c.key as issue_key, c.depth
+		select c.start collate "C" as start, c.key as issue_key, c.depth, c.seen_open
 		from filter_chain c
-		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+		where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
 	), filter_advances_current as (
 		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
 	), filter_advances as (
@@ -783,7 +778,9 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		       coalesce(array_agg(distinct cu.to_id)
 		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as own_ids,
 		       coalesce(array_agg(distinct cu.to_id)
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_ids
+		                filter (where cu.asserted and live.id is not null and c.depth > 0 and c.seen_open), '{}') as inherited_ids,
+		       coalesce(array_agg(distinct cu.to_id)
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_all_ids
 		from filter_advances_chain c
 		left join filter_advances_current cu on cu.from_id = c.issue_key
 		left join ` + prioritystore.AdvancesLiveJoin + `
@@ -807,7 +804,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 		           select fa.key from filter_advances fa
 		           where exists (
 		               select 1 from unnest(fa.own_ids) as p
-		               where not (p = any(fa.inherited_ids))
+		               where not (p = any(fa.inherited_all_ids))
 		                 and ($13::boolean or p = any($11::text[]))
 		           )
 		       )))
