@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -131,5 +134,141 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 	}
 	if tuple != endsAt || !rowSame {
 		t.Errorf("the private interaction ends at %q in its value tuple after the scrub (its row the same instant: %v), want %s in both", tuple, rowSame, endsAt)
+	}
+}
+
+// TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition copies at multiple 2 a private project
+// QZXP whose meaning vectors stand in a partition of their own, with its graphs, whose name, check,
+// index names and bound the server makes from the project's key (store.EnsureMeaningVectorPartitions,
+// store.BuildMeaningVectorIndexes). The copy renames the project: no spelling of QZXP, as the rows
+// hold it or as the schema writes it (lower case in a name, quoted in a check or a bound), stands in
+// the schema of the copy (a catalog read of its relations, types, constraints, indexes, partition
+// bounds, defaults, triggers, statistics, rules, policies and comments) or in any of its rows; its
+// issues and their replicas take the new key; and its meaning vectors, the replicas' among them,
+// stand in the partition of the new key, whose check names the new key and to which a new row of
+// the key routes.
+func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const private, spelled = "QZXP", "qzxp"
+	writeSmallCopySource(t, database, private, 2)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key, embedded_at)
+		select 'issue', i.key, 'text', 'h', 'h', 'm', array_fill(0.025::real, array[1536])::vector, i.project_key, now()
+		  from issues i where i.project_key = $1
+		on conflict (kind, id) do update set embedded_hash = embeddings.content_hash, model = 'm', embedding = excluded.embedding, embedded_at = now()`,
+		private); err != nil {
+		t.Fatalf("embed %s's issues: %v", private, err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	schemaSpelling := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select s.kind || ' ' || s.text from (
+			  select 'relation', c.relname::text from pg_class c where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'type', t.typname::text from pg_type t where t.typnamespace = 'public'::regnamespace
+			  union all
+			  select 'constraint', c.conname || ' ' || pg_get_constraintdef(c.oid) from pg_constraint c where c.connamespace = 'public'::regnamespace
+			  union all
+			  select 'index', pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid = i.indexrelid where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'bound', c.relname || ' ' || pg_get_expr(c.relpartbound, c.oid) from pg_class c where c.relispartition and c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'default', c.relname || '.' || a.attname || ' ' || pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d
+			    join pg_class c on c.oid = d.adrelid join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+			   where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'trigger', t.tgname::text from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'statistics', s.stxname::text from pg_statistic_ext s where s.stxnamespace = 'public'::regnamespace
+			  union all
+			  select 'rule', r.rulename::text from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'policy', p.polname::text from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace
+			  union all
+			  select 'comment', d.description from pg_description d join pg_class c on c.oid = d.objoid and d.classoid = 'pg_class'::regclass
+			   where c.relnamespace = 'public'::regnamespace
+			) s (kind, text)
+			where strpos(lower(s.text), $1) > 0
+			order by 1`, spelled)
+		if err != nil {
+			t.Fatalf("read the schema's names, definitions and bounds: %v", err)
+		}
+		named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the schema's names, definitions and bounds: %v", err)
+		}
+		return named
+	}
+	var copies int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.meaning_vectors_p_qzxp`).Scan(&copies); err != nil || copies != 2 {
+		t.Fatalf("the source's partition of %s holds %d copies (%v), want its 2 issues'", private, copies, err)
+	}
+	if named := schemaSpelling(); len(named) < 4 {
+		t.Fatalf("the source's schema spells %s in %d places, want its partition's name, check, indexes and bound: %v", private, len(named), named)
+	}
+
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{private}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	key := rec.PrivateProjects[0]
+	if key == private {
+		t.Errorf("the copy keeps the private key %s", private)
+	}
+	if named := schemaSpelling(); len(named) > 0 {
+		t.Errorf("the copy's schema spells the private key %s in %d places:\n%s", private, len(named), strings.Join(named, "\n"))
+	}
+	var held []string
+	cur := ""
+	for _, line := range strings.Split(dumpDataAsCopy(t, ctx, database), "\n") {
+		if strings.HasPrefix(line, "COPY ") {
+			cur = line
+		} else if strings.Contains(strings.ToLower(line), spelled) {
+			held = append(held, cur+" => "+line)
+		}
+	}
+	if len(held) > 0 {
+		t.Errorf("the copy's rows spell the private key %s in %d lines:\n%s", private, len(held), strings.Join(held[:min(len(held), 20)], "\n"))
+	}
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1 and key like $1 || '-%'`, key).Scan(&issues); err != nil || issues != 4 {
+		t.Errorf("the copy holds %d issues of %s keyed by it (%v), want the 2 renamed and their 2 replicas", issues, key, err)
+	}
+	var partition, check string
+	var tables []string
+	if err := database.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_name($1),
+		coalesce((select pg_get_constraintdef(c.oid) from pg_constraint c join pg_class r on r.oid = c.conrelid
+		  where r.relnamespace = 'public'::regnamespace and r.relname = public.meaning_vectors_partition_name($1)
+		    and c.conname = r.relname || '_project_check'), ''),
+		coalesce((select array_agg(distinct m.tableoid::regclass::text) from meaning_vectors m where m.project_key = $1), '{}'),
+		(select count(*) from meaning_vectors m where m.project_key = $1)`, key).Scan(&partition, &check, &tables, &copies); err != nil {
+		t.Fatal(err)
+	}
+	if want := "CHECK ((project_key = '" + key + "'::text))"; check != want {
+		t.Errorf("the copy's partition %s checks %q, want %q", partition, check, want)
+	}
+	if len(tables) != 1 || tables[0] != partition || copies != 4 {
+		t.Errorf("the copy holds %d copies of %s in %v, want the 2 renamed and their 2 replicas' in %s", copies, key, tables, partition)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var routed string
+	if err := tx.QueryRow(ctx, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		values ($1, 'issue', $1 || '-99', $1 || '-99', 'user', 'm', array_fill(0.025::real, array[1536])::vector::halfvec)
+		returning tableoid::regclass::text`, key).Scan(&routed); err != nil || routed != partition {
+		t.Errorf("a new copy of %s goes to %q (%v), want %s", key, routed, err, partition)
 	}
 }
