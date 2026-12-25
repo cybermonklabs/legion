@@ -92,7 +92,6 @@ describe("readRoleTopics", () => {
       "notifications.slack..C0ALERTS.message",
     ],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
     test(`refuses the whole variable for ${label}`, () => {
       const read = readRoleTopics(value);
       expect(read.error).toContain(names);
@@ -128,6 +127,7 @@ describe("createRoleTopicFollows", () => {
     const followed = new Set(already);
     const open = createRoleTopicFollows({
       roleTopics,
+      owns: (_session, subject) => already.includes(subject),
       follow: (topic) => {
         if (followed.has(topic)) return [];
         followed.add(topic);
@@ -179,11 +179,31 @@ describe("createRoleTopicFollows", () => {
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [`${BASE}.>`] })),
       follow: (topic) => (topic === `${BASE}.>` ? [`${BASE}.>`] : []),
+      owns: (_session, subject) => subject === BASE,
     });
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([BASE, `${BASE}.>`]);
     expect(open.roleOnly(BASE)).toBe(false);
     expect(open.close()).toEqual([`${BASE}.>`]);
+  });
+
+  test.each([
+    { label: "an own topic newly followed on a return", owns: true, added: true, closed: [] },
+    {
+      label: "an unowned topic newly followed for the role",
+      owns: false,
+      added: true,
+      closed: [ALERTS],
+    },
+    { label: "an own topic already followed", owns: true, added: false, closed: [] },
+  ])("ending a role preserves the session's own record: %p", (row) => {
+    const open = createRoleTopicFollows({
+      roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
+      follow: () => (row.added ? [ALERTS] : []),
+      owns: (session, subject) => session === "ses_b" && subject === ALERTS && row.owns,
+    });
+    open.open("ops-owner", "ses_b");
+    expect(open.close()).toEqual(row.closed);
   });
 
   test("remembers the role it opened for, until the role's end", () => {

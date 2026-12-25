@@ -11,6 +11,11 @@ body: |-
   subscribe belongs to the session the host was on when it was called, also after a move that no
   session event announced, and a role claim that lands after the host left its session takes
   effect for that session, not for the one the host is on.
+  Topic removals, unsubscribes and forgotten agent subjects also cancel the addressed session's
+  pending follows, so a later registration cannot restore a cancelled follow. A role opening
+  changes ownership only for the session it names. A topic recovered from the listener stays
+  that session's own across another departure, even when its listener row cannot be read on
+  the next return.
 time: 2026-12-25T00:47:47Z
 custom:
     Issue: INFRA-9352

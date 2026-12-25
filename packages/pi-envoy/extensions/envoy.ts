@@ -336,7 +336,12 @@ import {
   type RegistrationInput,
   type TaskHandle,
 } from "../src/registration-state";
-import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
+import {
+  createRoleTopicFollows,
+  FOLLOWED_FOR_OTHER_SESSION,
+  ROLE_TOPICS_VAR,
+  readRoleTopics,
+} from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
@@ -2973,6 +2978,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readonly owner: string;
     readonly subjects: Set<string>;
     readonly claimed: Set<string>;
+    readonly already: Set<string>;
   }
   const pendingFollows = new Set<PendingFollow>();
   const childRemovalsOnWire = new Map<string, Promise<void>>();
@@ -3038,15 +3044,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const accepted: string[] = [];
     for (const subject of subjects) {
       const followedHere = pending.subjects.delete(subject);
-      if (pending.claimed.delete(subject) || followedHere) accepted.push(subject);
+      const alreadyFollowed = pending.already.delete(subject);
+      if (pending.claimed.delete(subject) || followedHere || alreadyFollowed)
+        accepted.push(subject);
     }
-    if (pending.subjects.size === 0 && pending.claimed.size === 0) pendingFollows.delete(pending);
+    if (pending.subjects.size === 0 && pending.claimed.size === 0 && pending.already.size === 0)
+      pendingFollows.delete(pending);
     owe(pending.owner, accepted);
     return accepted.length > 0;
   };
   const disown = (owner: string, subjects: readonly string[]): void => {
     const owed = owedFollows.get(owner);
     for (const subject of subjects) owed?.delete(subject);
+    if (owed?.size === 0) owedFollows.delete(owner);
+    for (const pending of pendingFollows) {
+      if (pending.owner !== owner) continue;
+      for (const subject of subjects) {
+        pending.subjects.delete(subject);
+        pending.claimed.delete(subject);
+        pending.already.delete(subject);
+      }
+      if (pending.subjects.size === 0 && pending.claimed.size === 0 && pending.already.size === 0)
+        pendingFollows.delete(pending);
+    }
   };
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
     let ended = false;
@@ -3065,8 +3085,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const notices = new Set(registrationState.pluginRoleSubjects());
     for (const pending of pendingFollows) {
       for (const subject of [...pending.subjects, ...pending.claimed]) {
-        if (notices.has(subject) || roleTopicFollows.has(subject)) {
-          roleTopicFollows.releaseOwn(subject);
+        if (notices.has(subject) || openingWants(pending.owner, subject)) {
+          if (openingWants(pending.owner, subject)) roleTopicFollows.releaseOwn(subject);
         } else {
           dropFollow(subject);
         }
@@ -3178,7 +3198,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               },
             }
           : undefined,
-      close: unfollow,
+      close: (topic) => {
+        const closed = unfollow(topic);
+        if (closed) disown(id, expandSubscriptionTopics([topic]));
+        return closed;
+      },
       unregister: (topics) => {
         const expanded = expandSubscriptionTopics(topics);
         return inTopicTurns(
@@ -4833,7 +4857,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (id === sessionID) return followNew(topic);
       for (const subject of expandSubscriptionTopics([topic]))
         leftRecords.get(id)?.local.add(subject);
-      return undefined;
+      return FOLLOWED_FOR_OTHER_SESSION;
     },
     owns: (id, subject) => !roleOnlyIn(id)(subject),
   });
@@ -5393,8 +5417,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     for (const topic of fates.keys()) {
       if (!follows(topic, released)) continue;
-      await handle.subscribe(topic);
-      roleTopicFollows.claimOwn(topic);
+      const added = await handle.subscribe(topic);
+      const claimed = openingWants(sessionID, topic) ? roleTopicFollows.claimOwn(topic) : [];
+      if (added || claimed.length > 0) owe(sessionID, expandSubscriptionTopics([topic]));
     }
     const wanted = await desiredRole(
       handle,
@@ -5620,8 +5645,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (host !== lastHeard) lastHeard = "";
     }
     for (const other of handle.forgetOtherAgentSessions(host)) {
-      unfollow(legacyAgentSubject(other));
-      disown(host, [legacyAgentSubject(other)]);
+      const subject = legacyAgentSubject(other);
+      unfollow(subject);
+      const owners = new Set([
+        ...owedFollows.keys(),
+        ...[...pendingFollows].map((pending) => pending.owner),
+      ]);
+      for (const owner of owners) disown(owner, [subject]);
       leftSessions.add(other);
     }
     if (relay !== undefined && relay.sessionID !== host) closeRelay();
@@ -5671,6 +5701,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!opening && interestRowCheck === host) {
       try {
         await recoverRegisteredInterests(handle);
+        if (owedFollows.has(host)) await ledgerFollowedChanged();
       } catch (error) {
         inboundFailure ??= error;
       }
@@ -6931,15 +6962,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               owner: asking,
               subjects: new Set(),
               claimed: new Set(),
+              already: new Set(),
             };
             for (const topic of requested) {
               const subjects = followNew(topic);
               (subjects.length > 0 ? added : already).push(topic);
               for (const subject of subjects) pending.subjects.add(subject);
-              for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
+              if (openingWants(asking, topic)) {
+                for (const subject of roleTopicFollows.claimOwn(topic))
+                  pending.claimed.add(subject);
+              }
+              for (const subject of expandSubscriptionTopics([topic])) {
+                if (!pending.subjects.has(subject) && !pending.claimed.has(subject))
+                  pending.already.add(subject);
+              }
             }
             const claimed = pending.claimed.size > 0;
-            if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
+            if (requested.length > 0) pendingFollows.add(pending);
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
@@ -6949,10 +6988,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
-              pendingFollows.delete(pending);
-              owe(
-                asking,
-                requested.filter((subject) => followed.has(subject))
+              acceptFollows(
+                pending,
+                [...pending.subjects, ...pending.claimed, ...pending.already].filter((subject) =>
+                  followed.has(subject)
+                )
               );
               warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
@@ -6986,9 +7026,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const asking = hostSessionID();
           const inbox = legacyAgentSubject(target);
           const named = namedTopicsFor(parameters);
-          const candidates = (
-            named === undefined ? [...followed] : expandSubscriptionTopics(named)
-          ).filter((subject) => subject !== inbox);
+          const own = asking === target ? followed : (leftRecords.get(asking)?.own ?? []);
+          const local = asking === target ? [] : (leftRecords.get(asking)?.local ?? []);
+          const pending = [...pendingFollows].filter((each) => each.owner === asking);
+          const candidates = [
+            ...new Set(
+              named === undefined
+                ? [
+                    ...own,
+                    ...local,
+                    ...(owedFollows.get(asking) ?? []),
+                    ...pending.flatMap((each) => [
+                      ...each.subjects,
+                      ...each.claimed,
+                      ...each.already,
+                    ]),
+                  ]
+                : expandSubscriptionTopics(named)
+            ),
+          ].filter((subject) => subject !== inbox && subject !== legacyAgentSubject(asking));
           return await inTopicTurns(
             candidates,
             async () => {
@@ -6998,9 +7054,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               disown(asking, candidates);
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
-                notices.has(subject) || roleTopicFollows.has(subject);
+                notices.has(subject) || openingWants(asking, subject);
               const kept = candidates.filter(keeps);
-              const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
+              const released = kept.filter(
+                (subject) => openingWants(asking, subject) && roleTopicFollows.releaseOwn(subject)
+              );
               const removed = candidates.filter((subject) => !keeps(subject)).filter(dropFollow);
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));

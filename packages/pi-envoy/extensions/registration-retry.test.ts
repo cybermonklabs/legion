@@ -275,7 +275,7 @@ interface ToolTopics {
   readonly answeredReads: (sessionID: string) => number;
   readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
   readonly answerHolders: (answer: "unknown") => void;
-  readonly removal: (topic: string) => void;
+  readonly removal: (topic: string, storedAt?: Date) => void;
 }
 
 async function withToolTopics<T>(
@@ -515,7 +515,7 @@ async function withToolTopics<T>(
           answerHolders: (answer) => {
             holderReads = answer;
           },
-          removal: (topic) => {
+          removal: (topic, storedAt = new Date()) => {
             const id = host.context.sessionManager.getSessionId();
             const by = { kind: "user", id: "alice" };
             const payload = { session_id: id, by, topics: [topic] };
@@ -533,7 +533,7 @@ async function withToolTopics<T>(
                   payload,
                 }),
               }),
-              new Date()
+              storedAt
             );
           },
         });
@@ -2308,12 +2308,17 @@ describe("envoy OMP extension", () => {
       )
     );
 
-    test.each(["new", "resume"] as const)(
-      "a topic whose registration is on the wire at a %s switch is registered by none of the other session's registrations, and by the return once the left session's row holds it",
-      (reason) =>
+    test.each([
+      { reason: "new", read: "unknown" },
+      { reason: "resume", read: "unknown" },
+      { reason: "new", read: "row" },
+      { reason: "resume", read: "row" },
+    ] as const)(
+      "a listener-recovered topic survives a second departure and return: %p",
+      ({ reason, read }) =>
         inRow(() =>
           withToolTopics(
-            `switch-wire-${reason}`,
+            `switch-wire-${reason}-${read}`,
             async (session) => {
               const id = session.host.context.sessionManager.getSessionId();
               const next = `${id}_b`;
@@ -2333,16 +2338,29 @@ describe("envoy OMP extension", () => {
               const returned = session.received.length;
               await session.host.switchTo(id, "resume");
               const followed = await session.followed();
-              expect({
+              const firstReturn = {
                 carriedByNext: registrationsOf(session, next, left).flatMap((topics) =>
                   [OWN, LATER].filter((topic) => topics.includes(topic))
                 ),
                 firstOnReturn: registrationsOf(session, id, returned)[0],
                 followed: [OWN, LATER].filter((topic) => followed.includes(topic)),
+              };
+              await session.host.switchTo(next, "resume");
+              session.answerReads(id, read);
+              const returnedAgain = session.received.length;
+              await session.host.switchTo(id, "resume");
+              expect({
+                firstReturn,
+                firstOnSecondReturn: registrationsOf(session, id, returnedAgain)[0],
+                shown: await session.frame(LATER, `recovered-return-${reason}-${read}`),
               }).toEqual({
-                carriedByNext: [],
-                firstOnReturn: [agent(id), OWN, LATER].sort(),
-                followed: [OWN, LATER],
+                firstReturn: {
+                  carriedByNext: [],
+                  firstOnReturn: [agent(id), OWN, LATER].sort(),
+                  followed: [OWN, LATER],
+                },
+                firstOnSecondReturn: [agent(id), OWN, LATER].sort(),
+                shown: 1,
               });
             },
             { transcripts: true, rows: true }
@@ -2369,6 +2387,154 @@ describe("envoy OMP extension", () => {
           { rows: true }
         )
       )
+    );
+
+    test.each([
+      {
+        label: "a current removal after an already answer",
+        repeat: true,
+        stale: false,
+        kept: false,
+      },
+      {
+        label: "a current removal without a repeated subscribe",
+        repeat: false,
+        stale: false,
+        kept: false,
+      },
+      { label: "a stale removal before the new follow", repeat: true, stale: true, kept: true },
+    ])("a replayed removal cancels only the follow it addresses: %p", (row) =>
+      inRow(() =>
+        withToolTopics(
+          `switch-removal-debt-${row.repeat}-${row.stale}`,
+          async (session) => {
+            const id = session.host.context.sessionManager.getSessionId();
+            const staleAt = new Date(Date.now() - 120_000);
+            await session.tool("envoy_subscribe", { topics: [OWN] });
+            if (row.repeat) {
+              const repeated = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(repeated.details.already).toEqual([OWN]);
+            }
+            const from = session.received.length;
+            session.removal(OWN, row.stale ? staleAt : new Date());
+            if (!row.stale) {
+              await until(
+                "the registration without the removed topic",
+                rowProbe(() =>
+                  session.received.slice(from).some(({ topics }) => !topics.includes(OWN))
+                )
+              );
+            }
+            await settle();
+            const afterRemoval = (await session.followed()).includes(OWN);
+            await session.host.switchTo(`${id}_b`, "new");
+            session.answerReads(id, "unknown");
+            const returned = session.received.length;
+            await session.host.switchTo(id, "resume");
+            expect({
+              afterRemoval,
+              carried: registrationsOf(session, id, returned)[0]?.includes(OWN),
+              followed: (await session.followed()).includes(OWN),
+              shown: await session.frame(OWN, `removal-debt-${row.repeat}-${row.stale}`),
+            }).toEqual({
+              afterRemoval: row.kept,
+              carried: row.kept,
+              followed: row.kept,
+              shown: row.kept ? 1 : 0,
+            });
+          },
+          {
+            transcripts: true,
+            rows: true,
+            ...(row.stale && { drop: (customType: string) => customType === REPLAY_STATE_ENTRY }),
+          }
+        )
+      )()
+    );
+
+    test.each([true, false])(
+      "forgetting a foreign agent cancels every session's debt for its local subject: subscribed %p",
+      (subscribed) =>
+        inRow(() =>
+          withToolTopics(
+            `switch-forgotten-agent-debt-${subscribed}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const b = `${id}_b`;
+              const c = `${id}_c`;
+              session.host.moveTo(c);
+              if (subscribed) {
+                const answered = await session.tool("envoy_subscribe", { topics: [agent(id)] });
+                expect(answered.details.already).toEqual([agent(id)]);
+              }
+              await session.host.switchTo(b, "new");
+              const firstB = (await session.followed()).includes(agent(id));
+              await session.host.switchTo(c, "resume");
+              const returnedC = (await session.followed()).includes(agent(id));
+              await session.host.switchTo(b, "resume");
+              expect({
+                firstB,
+                returnedC,
+                returnedB: (await session.followed()).includes(agent(id)),
+                foreignOnWire: session.received.some(
+                  ({ sessionID, topics }) => sessionID !== id && topics.includes(agent(id))
+                ),
+              }).toEqual({
+                firstB: false,
+                returnedC: false,
+                returnedB: false,
+                foreignOnWire: false,
+              });
+            },
+            { transcripts: true, rows: true }
+          )
+        )()
+    );
+
+    test.each([
+      { label: "named topics", parameters: { topics: [OWN] } },
+      { label: "omitted topics", parameters: {} },
+    ])("an unsubscribe after a silent move cancels the asking session's owed follows: %p", (row) =>
+      inRow(() =>
+        withToolTopics(
+          `switch-unsubscribe-owed-${row.label.replaceAll(" ", "-")}`,
+          async (session) => {
+            const id = session.host.context.sessionManager.getSessionId();
+            const c = `${id}_c`;
+            await session.host.switchTo(c, "new");
+            await session.tool("envoy_subscribe", { topics: [OWN] });
+            await session.host.switchTo(id, "resume");
+            await session.tool("envoy_subscribe", { topics: [OTHER] });
+            session.host.moveTo(c);
+            await session.tool("envoy_unsubscribe", row.parameters);
+            session.answerReads(c, "unknown");
+            const returned = session.received.length;
+            await session.host.switchTo(c, "resume");
+            const firstReturn = {
+              carried: registrationsOf(session, c, returned)[0]?.includes(OWN),
+              followed: (await session.followed()).includes(OWN),
+            };
+            session.answerReads(id, "unknown");
+            await session.host.switchTo(id, "resume");
+            const otherKept = (await session.followed()).includes(OTHER);
+            await session.host.switchTo(c, "resume");
+            expect({
+              firstReturn,
+              otherKept,
+              followedAgain: (await session.followed()).includes(OWN),
+            }).toEqual({
+              firstReturn: { carried: false, followed: false },
+              otherKept: true,
+              followedAgain: false,
+            });
+          },
+          {
+            transcripts: true,
+            rows: true,
+            drop: (customType) => customType === REPLAY_STATE_ENTRY,
+          }
+        )
+      )()
     );
 
     test.each([
@@ -2670,62 +2836,186 @@ describe("envoy OMP extension", () => {
       )()
     );
 
+    const followOwnTopics = async (session: ToolTopics): Promise<void> => {
+      await session.tool("envoy_subscribe", { topics: [OWN, ROLE_TOPIC] });
+    };
+    const followRoleTopics = async (session: ToolTopics): Promise<void> => {
+      const id = session.host.context.sessionManager.getSessionId();
+      await session.tool("envoy_role_set", { role: ROLE });
+      await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
+    };
+    const registerOnReturn = async (session: ToolTopics, id: string, reclaimRole: boolean) => {
+      const reclaim = reclaimRole ? session.holdClaim() : undefined;
+      let returned = session.received.length;
+      const back = session.host.switchTo(id, "resume");
+      if (reclaim !== undefined) {
+        await until(
+          "the reclaim on the return",
+          rowProbe(() => reclaim.arrived())
+        );
+        returned = session.received.length;
+        reclaim.release();
+      }
+      await back;
+      await session.reconnect();
+      return registrationsOf(session, id, returned)[0] ?? [];
+    };
+
     test.each([
-      ["its own topic, after a new switch", "own-new"],
-      ["its own topic, after a resume switch", "own-resume"],
-      ["its own topic whose session file record was dropped", "own-unrecorded"],
-      ["a held role's topic and plugin notice, after a fork that continued the hold", "fork"],
-      ["its recorded role's topic, after a new switch ended the hold", "role-new"],
+      {
+        name: "own-new",
+        follow: followOwnTopics,
+        reason: "new",
+        expected: [OWN, ROLE_TOPIC],
+        reclaim: false,
+        dropRecord: false,
+      },
+      {
+        name: "own-resume",
+        follow: followOwnTopics,
+        reason: "resume",
+        expected: [OWN, ROLE_TOPIC],
+        reclaim: false,
+        dropRecord: false,
+      },
+      {
+        name: "own-unrecorded",
+        follow: followOwnTopics,
+        reason: "new",
+        expected: [OWN, ROLE_TOPIC],
+        reclaim: false,
+        dropRecord: true,
+      },
+      {
+        name: "fork",
+        follow: followRoleTopics,
+        reason: undefined,
+        expected: [ROLE_TOPIC, NOTICE],
+        reclaim: false,
+        dropRecord: false,
+      },
+      {
+        name: "role-new",
+        follow: followRoleTopics,
+        reason: "new",
+        expected: [ROLE_TOPIC],
+        reclaim: true,
+        dropRecord: false,
+      },
     ] as const)(
-      "a session the host returns to registers and follows each topic it followed before it was left: %s",
-      (_case, kind) =>
+      "a session the host returns to registers and follows each topic it followed before it was left: %p",
+      (row) =>
         inRow(() =>
           withRoleTopic(() =>
             withToolTopics(
-              `switch-returns-${kind}`,
+              `switch-returns-${row.name}`,
               async (session) => {
                 const id = session.host.context.sessionManager.getSessionId();
-                const role = kind === "fork" || kind === "role-new";
-                if (role) {
-                  await session.tool("envoy_role_set", { role: ROLE });
-                  await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
-                } else {
-                  await session.tool("envoy_subscribe", { topics: [OWN, ROLE_TOPIC] });
-                }
-                const expected =
-                  kind === "fork" ? [ROLE_TOPIC, NOTICE] : role ? [ROLE_TOPIC] : [OWN, ROLE_TOPIC];
-                await session.host.switchTo(
-                  `${id}_b`,
-                  kind === "fork" ? undefined : kind === "own-resume" ? "resume" : "new"
-                );
+                await row.follow(session);
+                await session.host.switchTo(`${id}_b`, row.reason);
                 await session.tool("envoy_subscribe", { topics: [OTHER] });
-                const reclaim = kind === "role-new" ? session.holdClaim() : undefined;
-                let returned = session.received.length;
-                const back = session.host.switchTo(id, "resume");
-                if (reclaim !== undefined) {
-                  await until(
-                    "the reclaim on the return",
-                    rowProbe(() => reclaim.arrived())
-                  );
-                  returned = session.received.length;
-                  reclaim.release();
-                }
-                await back;
-                await session.reconnect();
-                const carried = registrationsOf(session, id, returned)[0] ?? [];
+                const carried = await registerOnReturn(session, id, row.reclaim);
                 const followed = await session.followed();
                 expect({
-                  carried: expected.filter((topic) => carried.includes(topic)),
-                  followed: expected.filter((topic) => followed.includes(topic)),
-                }).toEqual({ carried: expected, followed: expected });
+                  carried: row.expected.filter((topic) => carried.includes(topic)),
+                  followed: row.expected.filter((topic) => followed.includes(topic)),
+                }).toEqual({ carried: row.expected, followed: row.expected });
               },
               {
                 transcripts: true,
                 rows: true,
-                ...(kind === "own-unrecorded" && {
+                ...(row.dropRecord && {
                   drop: (customType: string) => customType === REPLAY_STATE_ENTRY,
                 }),
               }
+            )
+          )
+        )()
+    );
+
+    test.each([
+      { label: "named unsubscribe", cancel: { topics: [ROLE_TOPIC] }, kept: false },
+      { label: "omitted-topic unsubscribe", cancel: {}, kept: false },
+      { label: "no cancellation", cancel: undefined, kept: true },
+    ])("a failed role-topic claim cannot regain cancelled ownership: %p", (row) =>
+      inRow(() =>
+        withRoleTopic(() =>
+          withToolTopics(
+            `switch-pending-claim-${row.label.replaceAll(" ", "-")}`,
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              await session.tool("envoy_role_set", { role: ROLE });
+              const acceptAgain = session.answerAll(ROLE_TOPIC, "unavailable");
+              const claimed = await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+              expect(typeof claimed.details.registrationError).toBe("string");
+              acceptAgain();
+              if (row.cancel !== undefined) {
+                await session.tool("envoy_unsubscribe", row.cancel);
+              }
+              await session.reconnect();
+              await session.tool("envoy_role_set", { role: "legion-reviewer" });
+              const from = session.received.length;
+              await session.reconnect();
+              expect({
+                carried: registrationsOf(session, id, from).some((topics) =>
+                  topics.includes(ROLE_TOPIC)
+                ),
+                followed: (await session.followed()).includes(ROLE_TOPIC),
+                shown: await session.frame(ROLE_TOPIC, `cancelled-claim-${row.kept}`),
+              }).toEqual({
+                carried: row.kept,
+                followed: row.kept,
+                shown: row.kept ? 1 : 0,
+              });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      )()
+    );
+
+    test.each([
+      { label: "named unsubscribe", cancel: { topics: [ROLE_TOPIC] }, kept: false },
+      { label: "omitted-topic unsubscribe", cancel: {}, kept: false },
+      { label: "no cancellation", cancel: undefined, kept: true },
+    ])(
+      "a role-topic claim cancelled while its registration waits stays cancelled when that registration is accepted: %p",
+      (row) =>
+        inRow(() =>
+          withRoleTopic(() =>
+            withToolTopics(
+              `switch-held-claim-${row.label.replaceAll(" ", "-")}`,
+              async (session) => {
+                const id = session.host.context.sessionManager.getSessionId();
+                await session.tool("envoy_role_set", { role: ROLE });
+                const held = session.hold(ROLE_TOPIC);
+                const claiming = session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+                await until(
+                  "the tool's registration at the listener",
+                  rowProbe(() => held.at() >= 0)
+                );
+                if (row.cancel !== undefined) {
+                  await session.tool("envoy_unsubscribe", row.cancel);
+                }
+                held.release();
+                const claimed = await claiming;
+                expect(claimed.details.already).toEqual([ROLE_TOPIC]);
+                await session.tool("envoy_role_set", { role: "legion-reviewer" });
+                const from = session.received.length;
+                await session.reconnect();
+                expect({
+                  carried: registrationsOf(session, id, from).some((topics) =>
+                    topics.includes(ROLE_TOPIC)
+                  ),
+                  followed: (await session.followed()).includes(ROLE_TOPIC),
+                  shown: await session.frame(ROLE_TOPIC, `held-claim-${row.kept}`),
+                }).toEqual({
+                  carried: row.kept,
+                  followed: row.kept,
+                  shown: row.kept ? 1 : 0,
+                });
+              },
+              { transcripts: true, rows: true }
             )
           )
         )()
@@ -2778,6 +3068,52 @@ describe("envoy OMP extension", () => {
         };
         await relay.subscribe(target, [topic]);
       };
+
+      test.each([
+        { operation: "unsubscribe", own: true, released: true, keptForCaller: false },
+        { operation: "subscribe", own: false, released: true, keptForCaller: true },
+      ] as const)(
+        "a tool call after a silent move does not change the left session's role opening: %p",
+        (row) =>
+          inRow(() => {
+            const id = `ses_scoped_opening_${row.operation}`;
+            const next = `${id}_c`;
+            return withRoleTopic(() =>
+              withToolTopics(
+                `scoped-opening-${row.operation}`,
+                async (session) => {
+                  if (row.own) {
+                    await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+                  }
+                  const claim = await parkClaim(session, ROLE);
+                  session.host.moveTo(next);
+                  claim.release();
+                  await claim.claiming;
+                  const from = session.unsubscribes.length;
+                  const answered = await session.tool(`envoy_${row.operation}`, {
+                    topics: [ROLE_TOPIC],
+                  });
+                  await session.host.switchTo(next, "new");
+                  await settle();
+                  expect({
+                    keptByOtherOpening: answered.details.kept ?? [],
+                    releasedFromLeft: session.unsubscribes
+                      .slice(from)
+                      .some(
+                        ({ sessionID, topics }) => sessionID === id && topics.includes(ROLE_TOPIC)
+                      ),
+                    followedByCaller: (await session.followed()).includes(ROLE_TOPIC),
+                  }).toEqual({
+                    keptByOtherOpening: [],
+                    releasedFromLeft: row.released,
+                    followedByCaller: row.keptForCaller,
+                  });
+                },
+                { transcripts: true, rows: true, claims: "grant" }
+              )
+            );
+          })()
+      );
 
       test(
         "a return made while a claim waits follows the returned session's own topic before its pass can run",
@@ -3272,7 +3608,7 @@ describe("envoy OMP extension", () => {
       );
 
       test(
-        "a hold that a 409 naming the claimant moved to the session the host is on is claimed again at the heartbeat, as main claims it, not read through its holder",
+        "a hold that a 409 naming the claimant moved to the session the host is on is claimed again at the heartbeat, not read through its holder",
         inRow(() => {
           const id = "ses_switch_reclaim_hold";
           const next = `${id}_b`;
