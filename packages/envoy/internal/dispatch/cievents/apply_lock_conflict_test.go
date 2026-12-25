@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -530,5 +531,107 @@ func TestAStatementACancelRequestEndsIsHandedBack(t *testing.T) {
 	result, err = applyAlone(t, pool, registry, raw)
 	if err != nil || result.Parked != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
 		t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
+	}
+}
+
+// A tree that holds a lock conflict beside a data or an integrity error is poison, not a conflict:
+// Postgres refuses that write on every delivery, so the message applied alone is parked, although
+// a deadlock of the same apply stands in front of the refusal. Mutant: a conflict anywhere in the
+// tree read as a lock conflict, whatever else it holds (the message is handed back; fails).
+func TestAnIntegrityErrorBesideALockConflictIsParkedPoison(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	deadlock := &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"}
+	registry := NewRegistry(failingFirst("ci_fake_integrity", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(deadlock, raising("23505")(ctx, tx))
+	}))
+	result, err := applyAlone(t, pool, registry, deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-integrity", `{}`))
+	if err != nil || result.Parked != ParkedPoison || result.Outcome != Acknowledge {
+		t.Errorf("the apply alone whose handler joined a deadlock in front of a 23505 = %+v, %v; want it parked poison and acknowledged",
+			result, err)
+	}
+	if row, ok := readParked(t, pool, applyEpoch, 1); !ok || row.reason != ParkedPoison || !strings.Contains(row.errText, "23505") {
+		t.Errorf("the parked row = %+v (held %t), want poison with the 23505 in its error", row, ok)
+	}
+}
+
+// asPgError answers a PostgreSQL error through an As method of its own and wraps nothing, as an
+// error of a library that carries a cause without unwrapping to it does.
+type asPgError struct{ err *pgconn.PgError }
+
+func (e asPgError) Error() string { return "a handler's own error: " + e.err.Error() }
+
+func (e asPgError) As(target any) bool {
+	into, ok := target.(**pgconn.PgError)
+	if ok {
+		*into = e.err
+	}
+	return ok
+}
+
+// A lock conflict an error answers through an As method of its own, holding it in no Unwrap, is
+// read like one the error wraps, so the message is handed back and applies when it comes again.
+// Mutant: each node of the tree read by its concrete type alone (the message is parked poison;
+// fails).
+func TestALockConflictAnAsMethodAnswersIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	conflict := asPgError{err: &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"}}
+	registry := NewRegistry(failingFirst("ci_fake_as", &handlerCalls{}, func(context.Context, pgx.Tx) error {
+		return fmt.Errorf("%w: %w", ErrPoison, conflict)
+	}))
+	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-as", `{}`)
+	result, err := applyAlone(t, pool, registry, raw)
+	if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
+		t.Errorf("the apply alone whose handler answered a deadlock through an As method = %+v, %v; want SQLSTATE 40P01 returned and nothing parked",
+			result, err)
+	}
+	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
+		t.Errorf("the message whose handler answered a deadlock through an As method is parked: %+v", row)
+	}
+	result, err = applyAlone(t, pool, registry, raw)
+	if err != nil || result.Parked != "" || result.Outcome != Acknowledge || len(result.Applied) != 1 {
+		t.Errorf("the message delivered again and applied alone = %+v, %v; want it applied and acknowledged", result, err)
+	}
+}
+
+// A parked repair answer whose handler answers a lock conflict inside NeedsMessage is left as it
+// was at the attempt cap too. A repair answer is never published again, so the replay would hold it
+// by its retry, which parks it poison at the cap; only the conflict read before every branch keeps
+// the row. Mutant: the replay's NeedsMessage taken before the lock conflict is read (the row at the
+// cap is parked poison; fails).
+func TestALockConflictInARepairAnswersNeedsMessageLeavesTheRowAtTheAttemptCap(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	answer := rawOf(t, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: testRepo, ObjectID: 9501, Need: "4", HeadSHA: strings.Repeat("a", 40),
+		Reason: contracts.RepairUnresolved, Boundary: 1, BoundaryEpoch: testEpoch, ReadAt: time.Now(), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":9501}`),
+	}, 1))
+	if results := applyCommitted(t, pool, NewRegistry(), answer); results[0].Parked != ParkedNoHandler {
+		t.Fatalf("the repair answer with no handler = %+v, want it parked no_handler", results[0])
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_parked set attempts = $1 where stream_epoch = $2 and stream_seq = $3`,
+		MaxReplayAttempts, testEpoch, 1); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readParked(t, pool, testEpoch, 1)
+	var published []contracts.Envelope
+	replayer := NewReplayer(NewRegistry(Handler{Kind: contracts.GithubCheckRun, Effect: "ci_fake_repair_needing", Version: 1,
+		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising("40P01")(ctx, tx))
+		}}), func(_ context.Context, item contracts.Envelope) error {
+		published = append(published, item)
+		return nil
+	})
+	outcome, err := replayer.Batch(ctx, pool, time.Now())
+	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 || len(published) != 0 {
+		t.Errorf("the replay of the parked repair answer at the attempt cap = %+v, %v, %d published; want SQLSTATE 40P01 returned, nothing poisoned and nothing published",
+			outcome, err, len(published))
+	}
+	after, ok := readParked(t, pool, testEpoch, 1)
+	if !ok || after != before {
+		t.Errorf("the repair answer's row at the attempt cap is now %+v (held %t), want %+v: the batch rolls back, leaving it as it was", after, ok, before)
 	}
 }
