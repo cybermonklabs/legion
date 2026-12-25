@@ -12,7 +12,7 @@ import re
 from before_window import before_window, evidence_chars
 from pull import SCHEDULER, agent_written, direct_target, sender_needle, transcript_loads
 
-from sources import (WITHHELD_FIELD, SourceError, ch_string, ch_window, days, instant,
+from sources import (WITHHELD_FIELD, PgTokenLogin, SourceError, ch_string, ch_window, days, instant,
                      redact_credentials, stream_rows, tq_stream, write_json, write_rows)
 
 ROW_FIELDS = "host, session_id, raw_file, raw_line, seq, toString(ts, 'UTC') AS ts, kind, role, text, tool_call_id"
@@ -90,20 +90,29 @@ def join_parts(rows):
 
 
 class LegionSessions:
-    def __init__(self, services):
+    def __init__(self, services, login=None):
         self.services = services
+        self.login = login
 
     @classmethod
     def from_environment(cls):
         file = os.environ.get('ANALYSIS_LEGION_PG_SERVICES_FILE')
         if not file:
             raise SourceError('ANALYSIS_LEGION_PG_SERVICES_FILE is required for Legion session reads')
-        return cls(json.loads(Path(file).read_text(encoding='utf-8')))
+        account = os.environ.get('ANALYSIS_LEGION_PG_IAM_ACCOUNT')
+        login = PgTokenLogin(account, os.environ['ANALYSIS_LEGION_PG_PASSFILE']) if account else None
+        return cls(json.loads(Path(file).read_text(encoding='utf-8')), login)
+
+    def env(self, host):
+        """The environment of a psql that reads `host`'s sessions, its login's token refreshed first."""
+        if self.login is not None:
+            self.login.refresh()
+        return {**os.environ, 'PGSERVICE': self.services[host]}
 
     def read(self, host, session_id, raw_file):
         if host not in self.services:
             return None
-        env = {**os.environ, 'PGSERVICE': self.services[host]}
+        env = self.env(host)
         relative = '/sessions/'
         paths = {raw_file}
         if relative in raw_file:

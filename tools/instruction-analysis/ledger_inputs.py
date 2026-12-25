@@ -806,7 +806,7 @@ def _legion(key, source, parse):
         'SELECT row_to_json(p) FROM (SELECT start_offset, content FROM parts, allowed WHERE ok '
         'ORDER BY kind, start_offset) p')
     command = ['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c', sql]
-    env = {**os.environ, 'PGSERVICE': source.services[host]}
+    env = source.env(host)
     try:
         text = join_parts(stream_rows(command, 'Legion Postgres', env=env))
     except SourceError:
