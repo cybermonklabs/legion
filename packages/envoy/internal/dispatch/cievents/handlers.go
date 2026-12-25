@@ -286,9 +286,11 @@ type parkedRow struct {
 }
 
 // Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, and marks owed in
-// it the check states of the issues at each head the rows changed (MarkOwed). An error other than a
-// row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch
-// back, leaving every row as it was.
+// it the check states of the issues at each head the rows changed (MarkOwed). Before the first row
+// it takes the hold lock of each head its status rows name, sorted as the status handler's Lock
+// takes them, so it never deadlocks with a batch of the intake. An error other than a row's own
+// (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the whole batch back,
+// leaving every row as it was.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
@@ -305,6 +307,15 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	msgs := make([]Message, 0, len(parked))
+	for _, row := range parked {
+		if msg, err := Decode(row.raw()); err == nil {
+			msgs = append(msgs, msg)
+		}
+	}
+	if err := lockStatusHeads(ctx, tx, statusKeysOf(msgs)); err != nil {
+		return outcome, err
+	}
 	var applied []Applied
 	for _, row := range parked {
 		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {
@@ -341,12 +352,16 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 	return parked, rows.Err()
 }
 
-func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
-	msg, err := Decode(Raw{
+func (row parkedRow) raw() Raw {
+	return Raw{
 		Stream:  parkedStream(row.subject),
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
 		PublishedAt: row.published,
-	})
+	}
+}
+
+func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
+	msg, err := Decode(row.raw())
 	if err != nil {
 		outcome.Poisoned++
 		return false, setParked(ctx, tx, row.key, ParkedUndecodable, err)
