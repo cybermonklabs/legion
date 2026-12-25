@@ -693,7 +693,7 @@ func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at 
 	return root
 }
 
-func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64) {
+func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64, why string) {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, "checker")
 	if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" || starts[0].OwedEffect != refused.Episode ||
@@ -705,7 +705,7 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
-	if got := refusalForArchitect(t, pool, key, checkerRefused(2)); got != refused {
+	if got := refusalForArchitect(t, pool, key, why); got != refused {
 		t.Fatalf("the refusal notice keeps obligation %+v, want %+v", got, refused)
 	}
 }
@@ -719,11 +719,38 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 		if runs := outboxStrings(t, pool, `select run::text from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 2`,
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
+	}
+}
+
+func TestAnUndefinedRoleKeepsItsStartPendingUntilTheRoleReturns(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "delete from plan_roles where issue = $1 and role = 'checker'", root.Key); err != nil {
+		t.Fatalf("remove the checker's role definition: %v", err)
+	}
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	const why = "step 2 names the role checker, which neither Legion nor the plan defines; no agent starts for it until a version of the plan defines the role again, or the owner gives the step another role"
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, why)
+	refused := refusalForArchitect(t, pool, root.Key, why)
+	seedTreeLifecycle(t, pool, root.Key)
+
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlanRoles(t.Context(), tx, root.Key, root.Generation, 2, []record.PlanRole{
+			{Issue: root.Key, Generation: root.Generation, Role: "checker", PlanVersion: 2, Type: plan.TypeTesting},
+		})
+	})
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, why)
 	}
 }
 
@@ -764,7 +791,7 @@ func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testi
 			rebooted(t, pool)
 			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
-			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation)
+			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation, checkerRefused(2))
 			if starts := roleStartsOf(t, pool, failing.Key, "checker"); len(starts) != 0 {
 				t.Fatalf("the checker's starts of %s = %+v, want none: its failed hand-back's writes roll back with it", failing.Key, starts)
 			}
@@ -816,39 +843,32 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	repaired.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-a", Prompt: "# Checker\n\nCheck the change."}}
 	mustTake(t, "the version that changes the checker's model", apply(planID(root.Key, root.Generation, 3), repaired))
 
-	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 }
 
-func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T) {
+func TestABootThatStillLacksTheModelKeepsARefusedStartPending(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	root, _ := refusedCheckerAtStep2(t, pool)
-	why := lostCheckerWhy(2)
+	root, refused := refusedCheckerAtStep2(t, pool)
 
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
-			t.Fatalf("task a after boot %d = %s (%q) at %+v, want stopped at step 2 with %q", boot, task.State, task.StoppedReason, task.Place, why)
+		assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
+		if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("the boot left a stopped-task notice for a still-pending start: %+v", stopped)
 		}
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) {
-			t.Fatalf("%s after boot %d stands in %s with hold %+v, want held for its stopped task", root.Key, boot, issue.Phase, issue.Hold)
+		if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/checker"] != 0 {
+			t.Fatalf("the boot tried to stop a checker that had not started: %v", stops)
 		}
-		stopped := noticesOf(t, pool, root.Key, "task-stopped")
-		if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-			t.Fatalf("the task-stopped notices after boot %d = %+v, want exactly one, the checker's, with the reason", boot, stopped)
-		}
-		refusalForArchitect(t, pool, root.Key, checkerRefused(2))
 	}
 
-	rebooted(t, pool)
-	applyRefusingNothing(t, pool, listingModels("m-a", "m-b"), intake.DaemonBooted{Boot: 3})
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
-		t.Fatalf("the boot that lists the checker's model again started it %+v, want none: task a stays stopped", starts)
-	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped {
-		t.Fatalf("task a after the boot that lists the checker's model again = %s, want stopped", task.State)
+	engine = listingModels("m-a", "m-b")
+	for boot := int64(3); boot <= 4; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 	}
 }
 

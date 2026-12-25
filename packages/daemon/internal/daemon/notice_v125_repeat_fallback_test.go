@@ -30,7 +30,7 @@ func TestARefusedMergeNoticeIsNotRepeatedWhenItsIssueRefusesThePost(t *testing.T
 
 func TestARefusedMergeNoticeDoesNotRetryAfterDispatchReportsKeyReuse(t *testing.T) {
 	t.Parallel()
-	refusedMergeNoticeOnce(t, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used with a different comment"})
+	refusedMergeNoticeOnce(t, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used with a different comment", Echoed: true})
 }
 
 func refusedMergeNoticeOnce(t *testing.T, postErr error) {
