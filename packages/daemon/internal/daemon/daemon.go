@@ -280,7 +280,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
-	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
@@ -318,7 +317,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
-		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
+		plan.firstMessageHeld = workflow.firstMessageHeld
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
@@ -407,7 +406,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
-	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, pauses)
 	if err != nil {
 		listener.Close()
 		workflow.stop()

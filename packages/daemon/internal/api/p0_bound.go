@@ -63,7 +63,7 @@ const (
 
 func (s *server) projectP0Bound(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a change of the P0 bound requires a controller grant"); ok {
@@ -73,7 +73,7 @@ func (s *server) projectP0Bound(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) projectP0BoundClear(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundClearRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if by, ok := s.controllerActor(w, r, req.GrantID, "a change of the P0 bound requires a controller grant"); ok {

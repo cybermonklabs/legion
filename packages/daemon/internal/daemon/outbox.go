@@ -1910,14 +1910,19 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
+	paced := pace.Pacer != nil
 	var waitedFor time.Duration
-	if notice.PacedTurns > 0 {
-		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+	var let wakepace.Let
+	var wait supervise.WakeWait
+	if paced {
+		if notice.PacedTurns > 0 {
+			waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+		}
+		let = wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}
+		wait = supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
 	}
-	fields := append([]any{"claim", string(architect)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, "", false, pace.Rate, pace.Burst,
-			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
+	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
+		supervise.WakeRanFields(supervise.WakeCatchUp, paced, waitedFor, let, "", false, pace.Rate, pace.Burst, wait)...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
@@ -2670,6 +2675,16 @@ func startRetry(token claim.Token, row int64, payload record.SuperviseRequest, w
 		Readmission: readmissionOf(payload), Start: work, From: supervise.WorkflowLaunch(row)}
 }
 
+const reportGivesItsLookIDEntry = 20261127185859
+
+func lookTaskFloor(floor int, lookID string) int {
+	if lookID == "" {
+		return floor
+	}
+	number, _ := api.ContractNumber(reportGivesItsLookIDEntry)
+	return max(floor, number)
+}
+
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	if payload.Readmission == nil {
 		return supervise.Readmission{}
@@ -2727,18 +2742,14 @@ func wakeReason(kind, detail string) string {
 	}
 }
 
-func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token claim.Token, c supervise.Claim) error {
-	if c.LastTurnStart.After(row.CreatedAt) {
+func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, token claim.Token, c supervise.Claim) error {
+	if c.LastTurnEnd.After(row.CreatedAt) {
 		return nil
 	}
-	if ends := row.CreatedAt.Add(firstMessageKeepBound); r.now().Before(ends) {
-		return wait.Routine(wait.Errorf("first message for %s has not started a turn; its keep ends by %s",
-			token, ends.UTC().Format(time.RFC3339)))
+	if c.LastTurnStart.After(row.CreatedAt) {
+		return wait.Routine(wait.Errorf("first message for %s started a turn that has not ended", token))
 	}
-	r.log.Info("first-message start released: its message's keep has ended and no turn started from it, so the claim's later starts run",
-		"row", row.ID, "issue", issue, "claim", string(token), "state", string(c.State), "queuedAt", row.CreatedAt.UTC(),
-		"bound", firstMessageKeepBound.String())
-	return nil
+	return wait.Routine(wait.Errorf("first message for %s has not started a turn", token))
 }
 
 func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload record.SuperviseRequest) error {
@@ -3025,7 +3036,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		floor := lookTaskFloor(payload.MinPluginContract, payload.LookID)
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent,
+			PlanTask: payload.PlanTask, MinPluginContract: floor}
 		switch {
 		case payload.CheckLook > 0:
 			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartCheckLook
@@ -3092,7 +3105,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: floor,
 				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
@@ -3175,6 +3188,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		case supervise.StateFailed:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
+				return nil
+			}
+			if payload.FirstMessage && current.FailedAt.After(row.CreatedAt) {
+				r.log.Info("outbox first-message start finished: its claim failed to start, so no turn can come from it", "row", row.ID, "issue", issue.Key, "role", payload.Role,
+					"cause", current.FailureCause)
 				return nil
 			}
 			again := startRetry(token, row.ID, payload, work)
@@ -3263,7 +3281,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if payload.FirstMessage {
-			return r.awaitFirstMessageTurn(row, issue.Key, token, machine.Claim())
+			return r.awaitFirstMessageTurn(row, token, machine.Claim())
 		}
 		return nil
 	case "end_session", "step_stop":

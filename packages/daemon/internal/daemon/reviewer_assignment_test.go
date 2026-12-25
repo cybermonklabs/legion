@@ -123,7 +123,6 @@ func newAssignedReviewerRigWithClaims(t *testing.T, github string, persistClaims
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: assignedReviewerProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
@@ -275,57 +274,14 @@ func TestAReviewAssignmentSurvivesLinkingThePullRequest(t *testing.T) {
 	}
 }
 
-func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testing.T) {
+func TestAnAssignedReviewerWhosePullRequestMovedFailsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
 	rig.assign(42, assignedHead)
 	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
-	got := rig.machine.Claim()
-	if got.State != supervise.StateLaunching || got.Budgets.LaunchFailures != 0 || !strings.Contains(got.LastStartFailure, assignedMovedHead) {
-		t.Fatalf("the reviewer whose assigned pull request moved is %s after %d charged launches, last refused %q; want launching, charged nothing, waiting on GitHub's head %s",
-			got.State, got.Budgets.LaunchFailures, got.LastStartFailure, assignedMovedHead)
-	}
-	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 0 {
-		t.Fatalf("the reviewer whose assigned pull request moved was launched %+v while it waits, want never", spawns)
-	}
-
-	rig.assign(42, assignedMovedHead)
-	rig.retry()
-	spawns := rig.rt.CallsOf("Spawn")
-	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedMovedHead || spawns[0].Spec.ReviewBase != assignedBase {
-		t.Fatalf("the reviewer's launches after the new assignment = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedMovedHead)
-	}
-	if got := rig.machine.Claim(); got.Budgets.LaunchFailures != 0 {
-		t.Errorf("the reviewer launched after its wait was charged %d failed launches, want none", got.Budgets.LaunchFailures)
-	}
-	if got := rig.prepares(); !slices.Equal(got, []preparedReview{{base: assignedBase, head: assignedMovedHead}}) {
-		t.Fatalf("the reviewer's commits were prepared %+v, want once, %s..%s", got, assignedBase, assignedMovedHead)
-	}
-}
-
-func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.T) {
-	t.Parallel()
-	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
-	rig.assign(42, assignedHead)
-	rig.handle(supervise.RequestSpawn{Claim: rig.token, From: supervise.AutomaticLaunch()})
-	raised := rig.machine.Claim().OwedStartSince()
-	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || raised.IsZero() {
-		t.Fatalf("setup: the reviewer whose assigned pull request moved is %s, raised at %s, last refused %q; want launching on a raised launch",
-			got.State, raised, got.LastStartFailure)
-	}
-
-	rig.clock.advance(raised.Add(firstMessageKeepBound - time.Minute).Sub(time.Now()))
-	rig.retry()
-	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Budgets.LaunchFailures != 0 {
-		t.Fatalf("a minute inside the bound the reviewer is %s after %d charged launches, last refused %q; want launching, charged nothing",
-			got.State, got.Budgets.LaunchFailures, got.LastStartFailure)
-	}
-
-	rig.clock.advance(2 * time.Minute)
-	rig.retry()
 	got := rig.machine.Claim()
 	if got.State != supervise.StateFailed {
-		t.Fatalf("past the bound the reviewer is %s, last refused %q; want failed once its launch budget ran out", got.State, got.LastStartFailure)
+		t.Fatalf("the reviewer is %s, last refused %q; want failed once its launch budget ran out", got.State, got.LastStartFailure)
 	}
 	if got.FailureCause != supervise.CauseAssignedHeadMoved || got.Budgets.LaunchFailures != 2 {
 		t.Errorf("the reviewer failed with cause %q after %d charged launches, want %q after 2: the cause the assignment route retries",

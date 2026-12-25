@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -299,15 +300,11 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
+	defer decided()
+	if err := m.Handle(pg.Worker(ctx, pg.ClassAPI), supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	})
-	if !ended {
-		return
-	}
-	defer decided()
-	if err != nil {
+	}); err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
@@ -373,26 +370,11 @@ func controllerSecretHeld(stored controller.Record, secret string) bool {
 }
 
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
-	if !s.controllerLaunched {
-		if stored.PluginContract == DaemonAPIVersion() {
-			return false
-		}
-		s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
-		refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
-		s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
-		return true
-	}
-	m, found := s.supervisor.Machine(claim.ControllerToken(s.project))
-	if !found {
+	if s.controllerLaunched || stored.PluginContract == DaemonAPIVersion() {
 		return false
 	}
-	c := m.Claim()
-	got, stale := s.staleClaim(c)
-	if !stale {
-		return false
-	}
-	s.logStaleRefusal(r, "session", stored.Session, got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
+	s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
+	refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
 }

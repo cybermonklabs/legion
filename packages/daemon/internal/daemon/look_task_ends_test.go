@@ -94,7 +94,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
 	sup.store = st
-	sup.deps.Store = st
+	sup.deps.Store, sup.deps.PluginContract = st, api.DaemonAPIVersion()
 	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
@@ -258,7 +258,7 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
-	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)
+	readyClaimOn(r.t, r.sup, token, claim.RoleTester, session, r.sup.deps.PluginContract)
 	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	return token, machine, conn
 }
@@ -286,7 +286,7 @@ func (r *lookEndsRig) reconnectAndReady(machine *supervise.Machine, token claim.
 	r.t.Helper()
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
-	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)
+	readyClaimOn(r.t, r.sup, token, claim.RoleTester, session, r.sup.deps.PluginContract)
 	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	return conn
 }

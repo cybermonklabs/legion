@@ -351,7 +351,7 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,

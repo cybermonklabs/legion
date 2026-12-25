@@ -357,7 +357,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 			Boot: time.Minute, RegistrationIntervals: 3, RPC: 5 * time.Second, Probe: 30 * time.Second, Stop: 10 * time.Second, LaunchBackoff: time.Millisecond,
 		},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	records := testpg.CloneStore(t, "legion_cmd_claims")
 	opts := api.Options{

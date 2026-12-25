@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -14,43 +13,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	refreshWaveStale           = 120
-	refreshWaveRoots           = 12
-	refreshWaveTurns           = 8
-	refreshWaveRounded         = refreshWaveTurns + 1
-	refreshWaveSweep           = 500 * time.Millisecond
-	refreshWaveRounds          = 25
-	refreshNoInstallRole       = claim.RoleReviewer
-	refreshWaveCluster         = "https://127.0.0.1:1"
-	observationUnderLaunchLine = "supervise: an observation of the process a waiting launch replaces decides nothing"
+	refreshWaveSweep  = 500 * time.Millisecond
+	refreshWaveRounds = 25
 )
-
-func refreshWaveConfig(t *testing.T) config.Config {
-	t.Helper()
-	cfg := kubernetesConfig(t, refreshWaveCluster)
-	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = testWakeRate, testWakeBurst
-	cfg.WorkerBootTimeout = time.Hour
-	cfg.ProbeInterval = time.Hour
-	cfg.WorkerBackends = map[claim.Role]runtime.Backend{refreshNoInstallRole: runtime.BackendClaude}
-	return cfg
-}
-
-func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer) *daemon {
-	t.Helper()
-	relaunchable := true
-	return startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
-		o.orphanSweep = refreshWaveSweep
-		o.pluginRelaunchable = &relaunchable
-	})
-}
 
 func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
 	t.Helper()
@@ -155,99 +126,6 @@ func (w *waveTurn) endTurn() {
 	w.send(shimwire.AgentEnd{})
 }
 
-func settledRefreshes(t *testing.T, d *daemon, what string) []api.WakeWaiting {
-	t.Helper()
-	var waiting, settled []api.WakeWaiting
-	reads := 0
-	testwait.Eventually(t, "a settled reading of the refreshes the pacing holds at "+what, func() bool {
-		waiting, settled = refreshWakesWaiting(t, d), waiting
-		reads++
-		return reads > 1 && slices.Equal(waiting, settled)
-	})
-	if len(waiting) > testWakeRate {
-		t.Fatalf("the lane holds %d refreshes in the pacing at %s, want at most the rate, %d: the gate grants one minute of the pacing at a time; the wakes are %+v",
-			len(waiting), what, testWakeRate, waiting)
-	}
-	return waiting
-}
-
-func awaitFullGate(t *testing.T, d *daemon) bool {
-	t.Helper()
-	return testwait.Holds(testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll, func() bool {
-		return len(refreshWakesWaiting(t, d)) == testWakeRate
-	})
-}
-
-func staleClaimsListed(t *testing.T, d *daemon) int {
-	t.Helper()
-	claims := d.claims()
-	var stored map[claim.Token]supervise.ClaimState
-	storedOf := func(token claim.Token) func() supervise.ClaimState {
-		return func() supervise.ClaimState {
-			if stored == nil {
-				stored = storedClaimStates(t, d, claims)
-			}
-			return stored[token]
-		}
-	}
-	left := 0
-	for _, c := range claims {
-		if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !holdsCapability(c, storedOf(c.Token)) {
-			continue
-		}
-		if supervise.IsPodRound(c.UpdateRound) || c.Role == refreshNoInstallRole {
-			continue
-		}
-		left++
-	}
-	return left
-}
-
-func holdsCapability(c api.OperatorClaim, stored func() supervise.ClaimState) bool {
-	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil) ||
-		claimHeldIn(c, supervise.StateRegistered, stored)
-}
-
-func storedClaimStates(t *testing.T, d *daemon, claims []api.OperatorClaim) map[claim.Token]supervise.ClaimState {
-	t.Helper()
-	tokens := make([]string, 0, len(claims))
-	for _, c := range claims {
-		tokens = append(tokens, string(c.Token))
-	}
-	rows, err := d.storePool().Query(t.Context(), "select token, state from claims where token = any($1)", tokens)
-	if err != nil {
-		t.Fatalf("read the stored states of the listed claims: %v", err)
-	}
-	defer rows.Close()
-	states := make(map[claim.Token]supervise.ClaimState, len(claims))
-	for rows.Next() {
-		var token claim.Token
-		var state supervise.ClaimState
-		if err := rows.Scan(&token, &state); err != nil {
-			t.Fatalf("read a stored state of the listed claims: %v", err)
-		}
-		states[token] = state
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the stored states of the listed claims: %v", err)
-	}
-	return states
-}
-
-func claimsLeftToRefresh(t *testing.T, d *daemon, what string) int {
-	t.Helper()
-	var served, listed int
-	for attempt := 1; attempt <= 5; attempt++ {
-		served, listed = d.state().ClaimsToRefresh, staleClaimsListed(t, d)
-		if served == listed {
-			return served
-		}
-	}
-	t.Fatalf("the state says %d claims are left to refresh at %s and the claim list holds %d of the set requirement R4 names, over five readings; the count is of another set",
-		served, what, listed)
-	return 0
-}
-
 func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake, head api.WakeWaiting, before int) {
 	t.Helper()
 	clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) > before })
@@ -265,261 +143,6 @@ func awaitLaunchAtItsTurn(t *testing.T, clock *waveClock, rt *waveRuntime, wake,
 				wake.Claim, launches[i].at, earliest, wake.DueAt)
 		}
 		return
-	}
-}
-
-func firstLaunchMoments(t *testing.T, rt *waveRuntime, tokens []claim.Token, origin time.Time) []time.Duration {
-	t.Helper()
-	first := map[claim.Token]time.Time{}
-	for _, launch := range rt.launches() {
-		if _, seen := first[launch.claim]; !seen {
-			first[launch.claim] = launch.at
-		}
-	}
-	moments := make([]time.Duration, 0, len(tokens))
-	for _, token := range tokens {
-		at, launched := first[token]
-		if !launched {
-			t.Fatalf("%s never launched, so this run measures no first launch for it", token)
-		}
-		moments = append(moments, at.Sub(origin))
-	}
-	slices.Sort(moments)
-	return moments
-}
-
-func baselineRootLaunches(t *testing.T) []time.Duration {
-	t.Helper()
-	cfg := refreshWaveConfig(t)
-	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
-		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
-	rt := newWaveRuntime(clock)
-	origin := clock.Now()
-
-	d := startRefreshWaveDaemon(t, cfg, clock, rt, logged)
-	defer d.stop()
-
-	waiting := awaitWave(t, d, rt, roots)
-	runWave(t, clock, rt, waiting, 1)
-	return firstLaunchMoments(t, rt, roots, origin)
-}
-
-func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *testing.T) {
-	t.Parallel()
-	baseline := baselineRootLaunches(t)
-
-	cfg := refreshWaveConfig(t)
-	bootTokenOf := func(i int) string { return fmt.Sprintf("the-turn-of-%s-%d", cfg.Project, i) }
-	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, refreshWaveStale-1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
-		switch {
-		case i <= refreshWaveTurns:
-			c.State = supervise.StateWorking
-			c.BootTokenHash = supervise.HashBootToken(bootTokenOf(i))
-		case i == refreshWaveRounded:
-			c.UpdateRound = supervise.PodRound(fmt.Sprintf("pod-of-%s-%d", cfg.Project, i))
-		}
-		return c
-	})
-	noInstall := waveClaimsFrom(t, cfg, refreshNoInstallRole, refreshWaveStale, 1, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
-		return c
-	})[0]
-	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
-		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	rounded := stale[refreshWaveRounded-1]
-
-	clock, logged := newWaveClock(), &syncBuffer{}
-	rt := newWaveRuntime(clock)
-	origin := clock.Now()
-
-	d := startRefreshWaveDaemon(t, cfg, clock, rt, logged)
-
-	address := waveStreamAddress(t, logged)
-	turns := make([]*waveTurn, 0, refreshWaveTurns)
-	for i := 1; i <= refreshWaveTurns; i++ {
-		turns = append(turns, dialWaveTurn(t, address, bootTokenOf(i), stale[i-1]))
-	}
-	for _, turn := range turns {
-		testwait.Eventually(t, fmt.Sprintf("%s to stand in its turn with its agent connected", turn.token), func() bool {
-			return claimHeldIn(d.claim(turn.token), supervise.StateWorking, nil)
-		})
-	}
-
-	staleAtBoot := claimsLeftToRefresh(t, d, "the boot")
-	if most := refreshWaveStale - 2; staleAtBoot > most || staleAtBoot < most-testWakeRate {
-		t.Fatalf("the state says the lane has %d claims to refresh at the boot, want between %d and %d: the %d live claims on the earlier contract less the one in a round (%s), the one no install reaches (%s) and at most the first round's own relaunches",
-			staleAtBoot, most-testWakeRate, most, refreshWaveStale, rounded, noInstall)
-	}
-
-	var (
-		rounds, admitted, turnsEnded, turnEndsRefused int
-		killed, drained                               claim.Token
-		refreshed                                     = map[claim.Token]bool{}
-	)
-	for pass := 1; rounds < refreshWaveRounds && pass <= 4*refreshWaveRounds; pass++ {
-		left := claimsLeftToRefresh(t, d, fmt.Sprintf("round %d", rounds+1))
-		if left == 0 {
-			break
-		}
-		if left > testWakeRate {
-			testwait.Holds(3*refreshWaveSweep+time.Second, testwait.Poll, func() bool {
-				return len(refreshWakesWaiting(t, d)) >= testWakeRate
-			})
-		}
-		waiting := settledRefreshes(t, d, fmt.Sprintf("round %d", rounds+1))
-		if len(waiting) == 0 {
-			testwait.Eventually(t, "the sweep after an empty gate to admit the next round", func() bool {
-				return len(refreshWakesWaiting(t, d)) > 0 || claimsLeftToRefresh(t, d, "an empty gate") == 0
-			})
-			continue
-		}
-
-		if turnsEnded == 0 && rounds > 0 {
-			full := awaitFullGate(t, d)
-			waiting = settledRefreshes(t, d, "the gate the turns end against")
-			for _, turn := range turns {
-				turn.endTurn()
-			}
-			for _, turn := range turns {
-				testwait.Eventually(t, fmt.Sprintf("the turn of %s to end", turn.token), func() bool {
-					return claimHeldIn(d.claim(turn.token), supervise.StateIdle, nil)
-				})
-				turnsEnded++
-				if !full {
-					continue
-				}
-				if got := rt.launchesOf(turn.token); got != 0 {
-					t.Fatalf("%s was relaunched %d times at its turn's end, want none: the gate is full, so its relaunch waits for a later sweep (dispatch://INFRA-2712 R2)", turn.token, got)
-				}
-				turnEndsRefused++
-			}
-			held := settledRefreshes(t, d, "the eight turns ending")
-			if full {
-				for _, wake := range held {
-					if !claimsOfWakes(waiting)[wake.Claim] {
-						t.Fatalf("the refresh of %s joined the pacing as eight turns ended, want none of them in it: a turn's end takes a credit of the gate or waits for the next sweep",
-							wake.Claim)
-					}
-				}
-			}
-			waiting = held
-		}
-
-		if killed == "" && turnsEnded > 0 && rounds <= 4 && awaitFullGate(t, d) {
-			waiting = settledRefreshes(t, d, "the gate the kill reads")
-			killed, drained = waiting[len(waiting)-1].Claim, waiting[0].Claim
-			killedClaim := d.claim(killed)
-			if killedClaim.Locator == nil {
-				t.Fatalf("the claim %s whose refresh wake waits records no process to kill: %+v", killed, killedClaim)
-			}
-			rt.fake().Emit(runtime.Observation{Locator: *killedClaim.Locator, Kind: runtime.Gone, At: clock.Now()})
-			testwait.Eventually(t, fmt.Sprintf("the daemon to read the death of %s under its waiting refresh wake", killed), func() bool {
-				for _, line := range loggedLines(t, logged.String(), observationUnderLaunchLine) {
-					if line["claim"] == string(killed) {
-						return true
-					}
-				}
-				return false
-			})
-			after := settledRefreshes(t, d, "the death of a claim holding a refresh wake")
-			if !claimsOfWakes(after)[killed] || len(after) != len(waiting) {
-				t.Fatalf("the lane holds %d refreshes after the death of %s, and its own wake is %v, want the %d it held with that wake among them: an observation of a process a waiting launch replaces decides nothing",
-					len(after), killed, claimsOfWakes(after)[killed], len(waiting))
-			}
-
-			sweeps := rt.gateSweeps()
-			sweeps.awaitSweep(t, "a sweep to read its claims and wait at its reconciliation")
-			status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/stop", nil, true)
-			if status != http.StatusOK {
-				t.Fatalf("the stop of %s, which holds an admitted refresh wake, = %d; body %s", drained, status, body)
-			}
-			testwait.Eventually(t, fmt.Sprintf("the refresh wake of %s to go with the process its stop ended", drained), func() bool {
-				return !claimsOfWakes(refreshWakesWaiting(t, d))[drained]
-			})
-			sweeps.letOne(t)
-			sweeps.awaitSweep(t, "the sweep let through to end its pass and the next sweep to wait at the gate")
-			testwait.Eventually(t, fmt.Sprintf("the credit the stop of %s took away to come back at the one sweep after it and admit another claim", drained), func() bool {
-				return len(refreshWakesWaiting(t, d)) == testWakeRate
-			})
-			sweeps.open()
-			if left := claimsLeftToRefresh(t, d, "the credit coming back"); left == 0 {
-				t.Fatal("the lane had nothing left to refresh when the credit came back, so this says nothing about a wave still draining")
-			}
-			waiting = settledRefreshes(t, d, "the credit coming back")
-		}
-
-		rounds++
-		admitted += len(waiting)
-
-		queue := waitingWakes(t, d)
-		for _, wake := range queue {
-			before := rt.launchesOf(wake.Claim)
-			awaitLaunchAtItsTurn(t, clock, rt, wake, queue[0], before)
-			if wake.Kind == supervise.WakePluginRefresh {
-				refreshed[wake.Claim] = true
-			}
-		}
-	}
-
-	if left := claimsLeftToRefresh(t, d, "the drained wave"); left != 0 {
-		t.Fatalf("the lane still has %d claims to refresh after %d rounds of the gate, want none: %d claims at the rate of %d is %d rounds, and this case allows %d",
-			left, rounds, staleAtBoot, testWakeRate, (staleAtBoot+testWakeRate-1)/testWakeRate, refreshWaveRounds)
-	}
-
-	for _, each := range []struct {
-		token claim.Token
-		why   string
-	}{{rounded, "its pod update round is carrying it"}, {noInstall, "no install of this daemon's reaches its plugin"}} {
-		if got := rt.launchesOf(each.token); got != 0 {
-			t.Fatalf("%s was relaunched %d times, want none: the lane passes it over while %s", each.token, got, each.why)
-		}
-		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || !claimHeldIn(c, supervise.StateIdle, d.stored(each.token)) {
-			t.Fatalf("%s is served %s (inTurn %t) on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.InTurn, c.PluginContract, each.why)
-		}
-	}
-
-	rootMoments := firstLaunchMoments(t, rt, roots, origin)
-	behind := 2*testWakeRate*testWakeInterval + refreshWaveRoots*testWakeInterval
-	worst := time.Duration(0)
-	for i, moment := range rootMoments {
-		if late := moment - baseline[i]; late > worst {
-			worst = late
-		}
-		if moment > baseline[i]+behind {
-			t.Fatalf("the %dth root launch of the wave ran %s after the boot and the same launch with no stale claim ran %s after it, %s later, want no more than %s: a newly admitted tree waits one minute of refreshes, not a fleet's worth\nthe wave's own roots: %v\nthe baseline: %v",
-				i+1, moment, baseline[i], moment-baseline[i], behind, rootMoments, baseline)
-		}
-	}
-
-	t.Logf("check c-bound: %d stale claims at the boot, %d roots measured, %d turns ended during the wave, %d claims refreshed in %d rounds of the gate (%d admissions); the credit the stop of %s took away came back at the one sweep let through after it, and the latest root launch ran %s behind the same launch with no stale claim, within the %s this case allows",
-		staleAtBoot, len(rootMoments), turnsEnded, len(refreshed), rounds, admitted, drained, worst, behind)
-	for _, count := range []struct {
-		what string
-		got  int
-	}{
-		{"stale claims at the boot", staleAtBoot},
-		{"roots whose first launch was measured", len(rootMoments)},
-		{"turns that ended during the wave", turnsEnded},
-		{"claims refreshed", len(refreshed)},
-	} {
-		if count.got == 0 {
-			t.Fatalf("%s = 0: a wave that never ran and a wave that ran well look the same to a bound", count.what)
-		}
-	}
-	if turnsEnded != refreshWaveTurns || len(rootMoments) != refreshWaveRoots {
-		t.Fatalf("%d turns ended and %d roots were measured, want the %d and the %d the surface of check c-bound names",
-			turnsEnded, len(rootMoments), refreshWaveTurns, refreshWaveRoots)
-	}
-	if turnEndsRefused != refreshWaveTurns {
-		t.Fatalf("%d of the %d turns ended against a full gate, want every one: the refusal a full gate makes is what assertion 2 reads, and a run that never filled the gate read none of it",
-			turnEndsRefused, refreshWaveTurns)
-	}
-	if killed == "" {
-		t.Fatal("no claim was killed under an admitted refresh wake and no credit was taken away: assertion 5 needs a full gate and this run never filled one")
 	}
 }
 
@@ -577,9 +200,15 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	cfg := waveConfig(t)
 	paceStale := 3 * testWakeRate
 	const paceRoots = 4
+	bootToken := func(token claim.Token) string { return "the-turn-of-" + string(token) }
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
+		c.LastTurnStart = time.Now().Add(-time.Hour)
+		c.BootTokenHash = supervise.HashBootToken(bootToken(token))
+		c.Pending = &supervise.Delivery{
+			ID: fmt.Sprintf("outbox:%d", i), Task: "implement the plan", Generation: c.Generation,
+			QueuedAt: c.LastTurnStart, MinPluginContract: api.DaemonAPIVersion(),
+		}
 		return c
 	})
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
@@ -593,6 +222,12 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		o.pluginRelaunchable = &relaunchable
 	})
 
+	address := waveStreamAddress(t, logged)
+	turns := make([]*waveTurn, 0, len(stale))
+	for _, token := range stale {
+		awaitHeldForTurn(t, logged, token)
+		turns = append(turns, dialWaveTurn(t, address, bootToken(token), token))
+	}
 	wave := append(append([]claim.Token{}, stale...), roots...)
 	launched := func() int {
 		done := 0
@@ -615,6 +250,9 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		}
 		return true
 	})
+	for _, turn := range turns {
+		turn.endTurn()
+	}
 	for round := 1; round <= refreshWaveRounds && launched() < len(wave); round++ {
 		waiting := waitingWakes(t, d)
 		if len(waiting) == 0 {
@@ -630,6 +268,18 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	}
 	if done := launched(); done != len(wave) {
 		t.Fatalf("%d of the wave's %d claims were launched, want every one: the windows below read the whole wave or nothing", done, len(wave))
+	}
+
+	refreshes := map[claim.Token]int{}
+	for _, line := range wakeLines(t, logged.String()) {
+		if line["kind"] == string(supervise.WakePluginRefresh) {
+			refreshes[claim.Token(fmt.Sprint(line["claim"]))]++
+		}
+	}
+	for _, token := range stale {
+		if refreshes[token] != 1 {
+			t.Fatalf("%s ran %d plugin-refresh wakes, want exactly one", token, refreshes[token])
+		}
 	}
 
 	moments, unpaced := wakeMomentsOfRun(t, logged, rt)

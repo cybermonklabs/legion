@@ -3,11 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -56,18 +57,22 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 	stale := DaemonAPIVersion() - 1
 
 	for _, tc := range []struct {
-		role   claim.Role
-		issue  string
-		served bool
+		role        claim.Role
+		issue       string
+		replacement bool
 	}{
-		{role: claudeRole, issue: "LEGION-208", served: true},
-		{role: claim.RoleTester, issue: "LEGION-209"},
+		{role: claudeRole, issue: "LEGION-208"},
+		{role: claim.RoleTester, issue: "LEGION-209", replacement: true},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			token, boot := h.launch(tc.issue, tc.role)
 			session := "ses_" + string(tc.role)
-			current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-			h.makeStale(t, token, session, current.Secret, stale)
+			current := h.registered(boot, session)
+			if tc.replacement {
+				h.makeStaleReplacement(t, token, session, current.Secret, stale)
+			} else {
+				h.makeStale(t, token, session, current.Secret, stale)
+			}
 			if c := h.stored(token); c.UpdateRound != "" {
 				t.Fatalf("%s is in round %q: this case proves nothing, since an open round serves a stale claim already", tc.role, c.UpdateRound)
 			}
@@ -79,16 +84,11 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 				SessionID: session, Secret: current.Secret, Tree: tc.issue, Issue: tc.issue,
 			}, nil)
 
-			if !tc.served {
-				wantRefusal(t, ready, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
-				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-				return
-			}
 			if ready.Code != http.StatusNoContent {
-				t.Fatalf("ready from a claim no install can carry = %d, want 204; body %s", ready.Code, ready.Body)
+				t.Fatalf("ready from a claim on contract %d = %d, want 204; body %s", stale, ready.Code, ready.Body)
 			}
 			if grants.Code != http.StatusOK {
-				t.Fatalf("grants for a claim no install can carry = %d, want 200; body %s", grants.Code, grants.Body)
+				t.Fatalf("grants for a claim on contract %d = %d, want 200; body %s", stale, grants.Code, grants.Body)
 			}
 			var grant GrantResponse
 			decodeInto(t, grants, &grant)
@@ -99,53 +99,49 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 	}
 }
 
-func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
+func TestAReplacementBelowItsFloorIsServedOnReadyAndGrants(t *testing.T) {
 	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	current := h.registered(boot, session)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, token, session, current.Secret, stale)
-	sentence := claim.StalePluginContract(stale, DaemonAPIVersion()).Message
+	h.makeStaleReplacement(t, token, session, current.Secret, stale)
 
-	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
-		}, nil),
-		http.StatusConflict, sentence)
-
-	grantsRecorder := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+	ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, nil)
+	if ready.Code != http.StatusNoContent {
+		t.Fatalf("ready from a replacement on contract %d below its floor %d = %d, want 204; body %s",
+			stale, DaemonAPIVersion(), ready.Code, ready.Body)
+	}
+	grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
 	}, nil)
-	refusedSaying(t, grantsRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", sentence)
+	if grants.Code != http.StatusOK {
+		t.Fatalf("grants for a replacement on contract %d below its floor = %d, want 200; body %s", stale, grants.Code, grants.Body)
+	}
+	var grant GrantResponse
+	decodeInto(t, grants, &grant)
+	if grant.GrantID == "" {
+		t.Fatalf("the grant %+v carries no handle", grant)
+	}
 
 	logged := logs.String()
-	if !strings.Contains(logged, `"msg":"api: refused a call from a process on another plugin contract"`) {
-		t.Fatalf("logs %s do not carry the refusal's Warn line", logged)
-	}
-	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, stale)) ||
-		!strings.Contains(logged, fmt.Sprintf(`"daemonApiVersion":%d`, DaemonAPIVersion())) {
-		t.Fatalf("logs %s do not name both contracts", logged)
+	if strings.Contains(logged, `"msg":"api: refused a call from a process on another plugin contract"`) {
+		t.Fatalf("logs %s carry a refusal of the replacement's calls", logged)
 	}
 	if strings.Contains(logged, current.Secret) {
 		t.Fatalf("logs %s carry the claim's secret", logged)
 	}
 }
 
-func TestStaleClaimIsRefusedOnHandoffComplete(t *testing.T) {
-	t.Parallel()
-	github := newHandoffGitHub(t)
-	h, _ := newHandoffHarness(t, github, nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	grantID := implementer.grant(t)
-	stale := DaemonAPIVersion() - 1
-	endTurn(t, h, implementer.token)
-	h.makeStale(t, implementer.token, implementer.session, implementer.secret, stale)
-
-	recorder := h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "implemented", Commit: "aabbcc"})
-	refusedSaying(t, recorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+func newRegisteredClaim(t *testing.T, h *harness, issue string, role claim.Role) liveClaim {
+	t.Helper()
+	token, boot := h.launch(issue, role)
+	session := "ses_" + string(role) + "_" + issue
+	registration := h.registered(boot, session)
+	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
 }
 
 func endTurn(t *testing.T, h *harness, token claim.Token) {
@@ -159,70 +155,304 @@ func endTurn(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
-func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
+func TestAStaleClaimIsServedInATurnAndBeforeItsReady(t *testing.T) {
 	t.Parallel()
 	stale := DaemonAPIVersion() - 1
 	for _, tc := range []struct {
-		name   string
-		inTurn bool
+		name  string
+		claim func(*testing.T, *harness, string) liveClaim
+		state supervise.ClaimState
 	}{
-		{name: "in a turn", inTurn: true},
-		{name: "out of its turn"},
+		{name: "in a turn", state: supervise.StateWorking, claim: func(t *testing.T, h *harness, issue string) liveClaim {
+			return newLiveClaim(t, h, issue, claim.RoleTester)
+		}},
+		{name: "registered and not yet ready", state: supervise.StateRegistered, claim: func(t *testing.T, h *harness, issue string) liveClaim {
+			return newRegisteredClaim(t, h, issue, claim.RoleTester)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := newHandoffGitHub(t)
 			h, _ := newHandoffHarness(t, github, nil, nil)
+			calls := func(tester liveClaim, grantID, written string) (ready, grants, completed *httptest.ResponseRecorder) {
+				t.Helper()
+				ready = h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+					ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret, Generation: h.stored(tester.token).Generation,
+				}, nil)
+				grants = h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
+					SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
+				}, nil)
+				completed = h.complete(HandoffCompleteRequest{
+					GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
+				})
+				return ready, grants, completed
+			}
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			tester := tc.claim(t, h, "LEGION-208")
 			grantID := tester.grant(t)
 			written := tester.report("test", 1)
-			if !tc.inTurn {
-				endTurn(t, h, tester.token)
-			}
-			h.makeStale(t, tester.token, tester.session, tester.secret, stale)
+			h.makeStaleReplacement(t, tester.token, tester.session, tester.secret, stale)
 			c := h.stored(tester.token)
 			if c.UpdateRound != "" {
 				t.Fatalf("the claim is in round %q: this case proves nothing, since an open round serves a stale claim already", c.UpdateRound)
 			}
-			if working := c.State == supervise.StateWorking; working != tc.inTurn {
-				t.Fatalf("the claim is %s, want working = %v", c.State, tc.inTurn)
+			if c.State != tc.state || c.PluginContract != stale {
+				t.Fatalf("the claim is %s at contract %d, want %s at %d", c.State, c.PluginContract, tc.state, stale)
 			}
 
-			ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-				ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret, Generation: c.Generation,
-			}, nil)
-			grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
-				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
-			}, nil)
-			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
-			})
+			ready, grants, completed := calls(tester, grantID, written)
 
-			if !tc.inTurn {
-				wantRefusal(t, ready, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
-				refused(t, grants, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-				refused(t, completed, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-				return
-			}
 			if ready.Code != http.StatusNoContent {
-				t.Fatalf("ready from a claim whose relaunch is held = %d, want 204; body %s", ready.Code, ready.Body)
+				t.Fatalf("ready from a stale claim %s = %d, want 204; body %s", tc.name, ready.Code, ready.Body)
 			}
 			if grants.Code != http.StatusOK {
-				t.Fatalf("grants for a claim whose relaunch is held = %d, want 200; body %s", grants.Code, grants.Body)
+				t.Fatalf("grants for a stale claim %s = %d, want 200; body %s", tc.name, grants.Code, grants.Body)
 			}
 			var grant GrantResponse
 			decodeInto(t, grants, &grant)
 			if grant.GrantID == "" {
-				t.Fatalf("the grant %+v carries no handle, so the turn has nothing to push with", grant)
+				t.Fatalf("the grant %+v carries no handle, so the claim has nothing to push with", grant)
 			}
-			if completed.Code != http.StatusOK {
-				t.Fatalf("handoff/complete from a claim whose relaunch is held = %d, want 200; body %s", completed.Code, completed.Body)
+			if tc.state == supervise.StateWorking {
+				if completed.Code != http.StatusOK {
+					t.Fatalf("handoff/complete from a stale claim in a turn = %d, want 200; body %s", completed.Code, completed.Body)
+				}
+				return
+			}
+			seedIssueAt(t, h, "LEGION-209", phase.Testing)
+			twin := tc.claim(t, h, "LEGION-209")
+			_, _, twinCompleted := calls(twin, twin.grant(t), twin.report("test", 1))
+			if completed.Code != twinCompleted.Code || failureCodeOf(t, completed) != failureCodeOf(t, twinCompleted) {
+				t.Fatalf("handoff/complete from the stale replacement = %d %s, want the answer of the current twin, %d %s",
+					completed.Code, completed.Body, twinCompleted.Code, twinCompleted.Body)
 			}
 		})
 	}
 }
 
-func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
+func failureCodeOf(t *testing.T, answer *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(answer.Body.Bytes(), &body)
+	return body.Code
+}
+
+func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	h.requireLaunchFloor(t, token, DaemonAPIVersion())
+	launched := h.stored(token)
+	if launched.Locator == nil {
+		t.Fatalf("the launch of %s records no process: this case proves nothing", token)
+	}
+	old := DaemonAPIVersion() - 1
+	register := claim.RegisterRequest{
+		BootToken: boot, SessionID: "ses_stale_launch", OmpSessionFile: "/sessions/stale-launch.jsonl",
+		AgentID: "agent-stale-launch", PluginContract: old,
+	}
+
+	answer := h.request(http.MethodPost, "/legion/v1/claims/register", register, nil)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the registration on contract %d below the launch's floor %d = %d, want 200; body %s",
+			old, DaemonAPIVersion(), answer.Code, answer.Body)
+	}
+	kept := h.stored(token)
+	if kept.State != supervise.StateRegistered || kept.Generation != launched.Generation || kept.PluginContract != old ||
+		kept.Session != "ses_stale_launch" || kept.Locator == nil || kept.Locator.Claim != launched.Locator.Claim ||
+		kept.Locator.Incarnation != launched.Locator.Incarnation || kept.FailureCause != "" {
+		t.Fatalf("the claim after the registration = %+v, want it registered on contract %d at generation %d on the process %+v, failed by nothing",
+			kept, old, launched.Generation, *launched.Locator)
+	}
+	again := h.request(http.MethodPost, "/legion/v1/claims/register", register, nil)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the same process registering again = %d, want 200; body %s", again.Code, again.Body)
+	}
+	var registered claim.RegisterResponse
+	decodeInto(t, again, &registered)
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_stale_launch", Secret: registered.Secret, Generation: launched.Generation,
+	}, nil); ready.Code != http.StatusNoContent {
+		t.Fatalf("ready after the registration below the floor = %d, want 204; body %s", ready.Code, ready.Body)
+	}
+
+	if n := launchesOf(h); n != 1 {
+		t.Fatalf("the runtime was asked for %d launches of %s, want the one launch that registered", n, token)
+	}
+	if stops := len(h.runtime.CallsOf("Stop")) + len(h.runtime.CallsOf("Release")); stops != 0 {
+		t.Fatalf("the runtime was asked to stop %d processes, want none: the process that registered keeps running", stops)
+	}
+	if c := h.stored(token); c.State != supervise.StateReady || c.Generation != launched.Generation || c.PluginContract != old || c.FailureCause != "" {
+		t.Fatalf("the claim after its ready = %+v, want it ready on contract %d at generation %d", c, old, launched.Generation)
+	}
+}
+
+type idleStale struct {
+	liveClaim
+	contract    int
+	generation  uint64
+	incarnation string
+	launches    int
+	grant       string
+}
+
+func newIdleStale(t *testing.T, h *harness, issue string, role claim.Role) idleStale {
+	t.Helper()
+	seedIssueAt(t, h, issue, phase.Testing)
+	c := newLiveClaim(t, h, issue, role)
+	grant := c.grant(t)
+	endTurn(t, h, c.token)
+	contract := DaemonAPIVersion() - 1
+	h.makeStale(t, c.token, c.session, c.secret, contract)
+	stored := h.stored(c.token)
+	if stored.State != supervise.StateIdle || stored.UpdateRound != "" || stored.PluginContract != contract || stored.Locator == nil {
+		t.Fatalf("the claim is %s in round %q at contract %d on %+v, want idle on a process in no round at %d: this case proves nothing",
+			stored.State, stored.UpdateRound, stored.PluginContract, stored.Locator, contract)
+	}
+	return idleStale{liveClaim: c, contract: contract, generation: stored.Generation, incarnation: stored.Locator.Incarnation,
+		launches: launchesOf(h), grant: grant}
+}
+
+func TestAnIdleStaleSessionsCallsAndRegistrationRetryAreServed(t *testing.T) {
+	handoffHarness := func(t *testing.T) *harness {
+		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+		return h
+	}
+	noContent := func(t *testing.T, _ *harness, _ idleStale, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if answer.Code != http.StatusNoContent {
+			t.Fatalf("= %d, want 204; body %s", answer.Code, answer.Body)
+		}
+	}
+	ok := func(into any) func(*testing.T, *harness, idleStale, *httptest.ResponseRecorder) {
+		return func(t *testing.T, _ *harness, _ idleStale, answer *httptest.ResponseRecorder) {
+			t.Helper()
+			if answer.Code != http.StatusOK {
+				t.Fatalf("= %d, want 200; body %s", answer.Code, answer.Body)
+			}
+			decodeInto(t, answer, into)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		harness func(*testing.T) *harness
+		call    func(*testing.T, *harness, idleStale) *httptest.ResponseRecorder
+		want    func(*testing.T, *harness, idleStale, *httptest.ResponseRecorder)
+	}{
+		{name: "POST /claims/ready", want: noContent, call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+				ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: c.generation,
+			}, nil)
+		}},
+		{name: "POST /claims/exit", want: noContent, call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
+				ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: c.generation, Reason: "the phase is done",
+			}, nil)
+		}},
+		{name: "POST /claims/turn-outcome", want: ok(&claim.TurnOutcomeResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+				AgentCaller: claim.AgentCaller{ClaimToken: c.token, SessionID: c.session, Secret: c.secret},
+				Generation:  c.generation, Sequence: 1, Outcome: claim.TurnClean,
+			}, nil)
+		}},
+		{name: "POST /claims/activity", want: noContent, call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+				ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Activity: claim.SessionActivity{At: time.Now().UTC()},
+			}, nil)
+		}},
+		{name: "POST /claims/owed", want: ok(&OwedResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/claims/owed", OwedRequest{ClaimToken: c.token, SessionID: c.session, Secret: c.secret}, nil)
+		}},
+		{name: "POST /claims/ready-for-update from a claim in no round",
+			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+				return h.readyForUpdate(claim.ReadyForUpdateRequest{
+					ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: c.generation, Round: testUpdateRound,
+				})
+			},
+			want: func(t *testing.T, _ *harness, _ idleStale, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if got := refusalSentence(t, answer, http.StatusConflict); !strings.Contains(got, supervise.ErrForeignUpdateRound.Error()) {
+					t.Fatalf("the refusal says %q, want the refusal of the round it names (%q)", got, supervise.ErrForeignUpdateRound)
+				}
+			}},
+		{name: "POST /claims/ready-for-update with an unknown field",
+			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+				return h.request(http.MethodPost, "/legion/v1/claims/ready-for-update", fmt.Sprintf(
+					`{"claimToken":%q,"sessionId":%q,"secret":%q,"generation":%d,"round":%q,"push":true}`,
+					c.token, c.session, c.secret, c.generation, testUpdateRound), nil)
+			},
+			want: func(t *testing.T, _ *harness, _ idleStale, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if got := refusalSentence(t, answer, http.StatusBadRequest); !strings.Contains(got, "push") {
+					t.Fatalf("the refusal says %q, want the decoder's error naming the unknown field", got)
+				}
+			}},
+		{name: "POST /grants, the claim form", want: ok(&GrantResponse{}), call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+			return h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{SessionID: c.session, Secret: c.secret, Tree: c.tree, Issue: c.issue}, nil)
+		}},
+		{name: "POST /handoff/complete, a grant it redeems", harness: handoffHarness, want: ok(&HandoffCompleteResponse{}),
+			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+				return h.complete(HandoffCompleteRequest{
+					GrantID: c.grant, Summary: "tests pass", Verdict: "pass", Report: c.report("test", 1),
+				})
+			}},
+		{name: "POST /claims/register on its older contract",
+			call: func(_ *testing.T, h *harness, c idleStale) *httptest.ResponseRecorder {
+				return h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+					BootToken: h.bootToken(c.token), SessionID: c.session, OmpSessionFile: "/sessions/" + c.session + ".jsonl",
+					AgentID: "agent-" + c.session, PluginContract: c.contract,
+				}, nil)
+			},
+			want: func(t *testing.T, h *harness, c idleStale, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if answer.Code != http.StatusOK {
+					t.Fatalf("registration retry = %d %s, want 200 from the adopted process", answer.Code, answer.Body)
+				}
+				again := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+					BootToken: h.bootToken(c.token), SessionID: c.session, OmpSessionFile: "/sessions/" + c.session + ".jsonl",
+					AgentID: "agent-" + c.session, PluginContract: c.contract,
+				}, nil)
+				if again.Code != http.StatusOK {
+					t.Fatalf("a second registration retry = %d %s, want 200 from the adopted process", again.Code, again.Body)
+				}
+				adopted := h.stored(c.token)
+				if adopted.State != supervise.StateIdle || adopted.Generation != c.generation || adopted.PluginContract != c.contract ||
+					adopted.Session != c.session || adopted.Locator == nil || adopted.Locator.Incarnation != c.incarnation {
+					t.Fatalf("registration retries moved the adopted process: %+v, want session %s on incarnation %s at generation %d",
+						adopted, c.session, c.incarnation, c.generation)
+				}
+				if n := launchesOf(h); n != c.launches {
+					t.Fatalf("the runtime was asked for %d launches of %s after the retries, want the %d before them", n, c.token, c.launches)
+				}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			build := row.harness
+			if build == nil {
+				build = newHarness
+			}
+			h := build(t)
+			c := newIdleStale(t, h, "LEGION-208", claim.RoleTester)
+			row.want(t, h, c, row.call(t, h, c))
+		})
+	}
+}
+
+func refusalSentence(t *testing.T, answer *httptest.ResponseRecorder, status int) string {
+	t.Helper()
+	if answer.Code != status {
+		t.Fatalf("= %d, want %d; body %s", answer.Code, status, answer.Body)
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &body); err != nil || body.Error == "" {
+		t.Fatalf("the refusal %s carries no sentence: %v", answer.Body, err)
+	}
+	return body.Error
+}
+
+func TestAnUndecodableGrantsBodyNamesTheFieldForAStaleClaimAsForACurrentOne(t *testing.T) {
 	t.Parallel()
 	h, logs := newStaleHarness(t)
 	body := func(session, secret string) string {
@@ -231,15 +461,17 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 
 	staleToken, staleBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	staleSession := "ses_stale"
-	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
+	staleCurrent := h.registered(staleBoot, staleSession)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, staleToken, staleSession, staleCurrent.Secret, stale)
+	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/grants", body(staleSession, staleCurrent.Secret), nil)
-	refused(t, staleRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	if staleRecorder.Code != http.StatusBadRequest || !strings.Contains(staleRecorder.Body.String(), "push") {
+		t.Fatalf("a stale claim's unknown-field grants body = %d %s, want 400 naming the field", staleRecorder.Code, staleRecorder.Body)
+	}
 
 	_, currentBoot := h.launch("LEGION-209", claim.RoleImplementer)
 	currentSession := "ses_current"
-	currentRegistered := h.registerContract(currentBoot, currentSession, DaemonAPIVersion(), true)
+	currentRegistered := h.registered(currentBoot, currentSession)
 	currentBody := fmt.Sprintf(`{"sessionId":%q,"secret":%q,"tree":"LEGION-209","issue":"LEGION-209","push":true}`, currentSession, currentRegistered.Secret)
 	currentRecorder := h.request(http.MethodPost, "/legion/v1/grants", currentBody, nil)
 	if currentRecorder.Code != http.StatusBadRequest {
@@ -256,7 +488,7 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 	}
 }
 
-func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
+func TestAnUndecodableReadyBodyNamesTheFieldForAStaleClaimAsForACurrentOne(t *testing.T) {
 	t.Parallel()
 	h, _ := newStaleHarness(t)
 	withClaim := func(token claim.Token, session, secret string) string {
@@ -265,15 +497,17 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 
 	staleToken, staleBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	staleSession := "ses_stale_ready"
-	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
+	staleCurrent := h.registered(staleBoot, staleSession)
 	stale := DaemonAPIVersion() - 1
-	h.makeStale(t, staleToken, staleSession, staleCurrent.Secret, stale)
+	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(staleToken, staleSession, staleCurrent.Secret), nil)
-	wantRefusal(t, staleRecorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+	if got := refusalSentence(t, staleRecorder, http.StatusBadRequest); !strings.Contains(got, "push") {
+		t.Fatalf("a stale claim's unknown-field ready body is refused %q, want the decoder's error naming the field", got)
+	}
 
 	currentToken, currentBoot := h.launch("LEGION-209", claim.RoleImplementer)
 	currentSession := "ses_current_ready"
-	currentRegistered := h.registerContract(currentBoot, currentSession, DaemonAPIVersion(), true)
+	currentRegistered := h.registered(currentBoot, currentSession)
 	currentRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(currentToken, currentSession, currentRegistered.Secret), nil)
 	if currentRecorder.Code != http.StatusBadRequest {
 		t.Fatalf("a current claim's unknown-field ready body = %d, want 400; body %s", currentRecorder.Code, currentRecorder.Body)
@@ -283,19 +517,20 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 	}
 }
 
-func TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
+func TestAnUndecodableHandoffCompleteBodyNamesTheFieldForAStaleClaimAsForACurrentOne(t *testing.T) {
 	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, _ := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	stale := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	stale := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	staleGrant := stale.grant(t)
-	endTurn(t, h, stale.token)
-	h.makeStale(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
+	h.makeStaleReplacement(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
 	staleBody := fmt.Sprintf(`{"grantId":%q,"summary":"implemented","commit":"aabbcc","push":true}`, staleGrant)
 
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/handoff/complete", staleBody, nil)
-	refused(t, staleRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	if staleRecorder.Code != http.StatusBadRequest || !strings.Contains(staleRecorder.Body.String(), "push") {
+		t.Fatalf("a stale claim's unknown-field handoff/complete body = %d %s, want 400 naming the field", staleRecorder.Code, staleRecorder.Body)
+	}
 
 	seedIssueAt(t, h, "LEGION-209", phase.Implementing)
 	current := newLiveClaim(t, h, "LEGION-209", claim.RoleImplementer)
@@ -327,32 +562,12 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 	}
 }
 
-func TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	stale := DaemonAPIVersion() - 1
-
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: boot, SessionID: "ses_implementer", OmpSessionFile: "/sessions/ses_implementer.jsonl",
-		AgentID: "agent-ses_implementer", PluginContract: stale,
-	}, nil)
-
-	wantRefusal(t, recorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
-	if !recorder.Flushed {
-		t.Fatal("the refusal was not flushed before the route returned")
-	}
-	if got, want := recorder.Result().Header.Get("Content-Length"), strconv.Itoa(recorder.Body.Len()); got != want {
-		t.Fatalf("the refusal states Content-Length %q, want %s, its body's length", got, want)
-	}
-}
-
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	t.Parallel()
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
-	h.makeStale(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
+	current := h.registered(boot, "ses_implementer")
+	h.makeStaleReplacement(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
 	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
 		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
 	}
@@ -372,7 +587,7 @@ func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), false)
+	current := h.registered(boot, session)
 	h.makeStale(t, token, session, current.Secret, DaemonAPIVersion()-1)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -432,15 +647,21 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 	refusedSaying(t, sessionRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)
 }
 
-func TestWrongSecretStillRefusedBeforeAnyStaleCheck(t *testing.T) {
+func TestAWrongSecretIsRefusedForAReplacementBelowItsFloor(t *testing.T) {
 	t.Parallel()
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
+	current := h.registered(boot, "ses_implementer")
+	old := DaemonAPIVersion() - 1
+	h.makeStaleReplacement(t, token, "ses_implementer", current.Secret, old)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_implementer", Secret: "the wrong secret", Generation: 1,
-	}, nil)
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: "the wrong secret", Generation: current.Generation,
+	}, nil), http.StatusForbidden, "Invalid session secret")
 
-	wantRefusal(t, recorder, http.StatusForbidden, "Invalid session secret")
+	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: current.Secret, Generation: current.Generation,
+	}, nil); recorder.Code != http.StatusNoContent {
+		t.Fatalf("ready with the right secret from a replacement on contract %d = %d, want 204; body %s", old, recorder.Code, recorder.Body)
+	}
 }

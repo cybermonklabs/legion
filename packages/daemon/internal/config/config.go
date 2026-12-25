@@ -144,12 +144,11 @@ type Config struct {
 }
 
 const (
-	defaultPort                 = 13370
-	defaultBind                 = "127.0.0.1"
-	defaultAdmissionCap         = 4
-	defaultWorkerWakesPerMinute = 0
-	defaultRuntimeName          = "tmux"
-	defaultEnvoyURL             = "http://127.0.0.1:9020"
+	defaultPort         = 13370
+	defaultBind         = "127.0.0.1"
+	defaultAdmissionCap = 4
+	defaultRuntimeName  = "tmux"
+	defaultEnvoyURL     = "http://127.0.0.1:9020"
 
 	DefaultGitHubGraphQLShare = 0.5
 	MinGitHubGraphQLShare     = 0.01
@@ -934,7 +933,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Bind:                    defaultBind,
 		Runtime:                 Runtime{Name: defaultRuntimeName},
 		AdmissionCap:            defaultAdmissionCap,
-		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
 		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},

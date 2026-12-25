@@ -221,7 +221,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		rt := fake.NewRuntime()
 		release := releasedMark(t)
 		s := &supervision{log: quietLogger(), plan: plan{clock: stillClock{}, project: "legion", orphanSweep: time.Hour, release: release},
-			runtime: rt, supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+			runtime: rt, supervisor: sup}
 		s.sweepOnce(context.Background())
 		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
 			t.Fatalf("the sweep reconciled orphans %d times while the release holds, want never", len(calls))
@@ -241,7 +241,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		rt := fake.NewRuntime()
 		release := releasedMark(t)
 		s := &supervision{log: quietLogger(), plan: plan{clock: stillClock{}, project: "legion", orphanSweep: 5 * time.Millisecond, release: release},
-			runtime: rt, supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+			runtime: rt, supervisor: sup}
 		t.Cleanup(func() {
 			cancel()
 			s.wg.Wait()

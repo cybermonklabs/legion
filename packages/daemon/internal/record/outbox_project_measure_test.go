@@ -474,11 +474,11 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return err
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "", "", "")
+			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "")
 			return e
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticesPending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
+			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue})
 			return e
 		}, []outboxStatementPlan{project}},
 		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},

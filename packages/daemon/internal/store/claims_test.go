@@ -887,7 +887,7 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Generation, want.Locator = supervise.StateLaunching, 3, nil
-	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3}
+	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3, MinPluginContract: 351}
 	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}

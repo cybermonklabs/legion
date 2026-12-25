@@ -227,12 +227,36 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+	var dropReason string
+	rereads := waiting.pluginMark != nil && m.claim.Locator != nil
+	if rereads && m.refreshOverturned() {
+		dropReason = "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work"
+	} else if rereads {
+		holds, err := m.pendingWorkHolds(ctx)
+		if err != nil {
+			m.watchAgain()
+			return err
+		}
+		if !holds {
+			dropReason = "supervise: this stale-plugin refresh is dropped because its claim no longer owes work"
+		}
+		if holds {
+			if !m.floorRelaunchable(*m.claim.Pending) {
+				dropReason = "supervise: this plugin refresh is dropped: a qualifying plugin is not available"
+			}
+		}
+	}
+	if dropReason != "" {
+		m.log.Info(dropReason,
+			"kind", waiting.kind, "state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		m.watchAgain()
 		if m.spendStart() {
-			return m.persistSpentStart(ctx)
+			if err := m.persistSpentStart(ctx); err != nil {
+				return err
+			}
+		}
+		if p := m.claim.Pending; p != nil && !m.claim.NeedsPluginContract(p.MinPluginContract) {
+			return m.sendPending(ctx)
 		}
 		return nil
 	}
@@ -245,7 +269,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		if err := m.checkLaunch(ctx); err != nil {
 			m.dropLoggedWake(waiting, wakeDropCause(err.Error()))
 			m.watchAgain()
-			return m.relaunchRefused(ctx, waiting.kind, from, again, err)
+			return m.relaunchRefused(ctx, from, again, err)
 		}
 		if m.claim.Locator != nil {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
@@ -261,7 +285,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			return err
 		}
 	}
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, from, again); left {
+	if left, err := m.startLeftWhileParked(ctx, from, again); left {
 		return err
 	}
 	m.holdPluginRelaunch(waiting.pluginMark)
@@ -448,7 +472,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	dropped.leave()
 	from := AskedLaunch()
 	dropped.asked = true
-	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{}, from
+	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{MinPluginContract: m.claim.Start.MinPluginContract}, from
 	return true, m.runWake(ctx, dropped, false)
 }
 

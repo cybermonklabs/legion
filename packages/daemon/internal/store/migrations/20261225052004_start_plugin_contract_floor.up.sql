@@ -1,0 +1,15 @@
+-- 20261225052004_start_plugin_contract_floor.up.sql — the release that holds a claim's start to
+-- its minimum plugin contract. It changes no table, and carries that release's way back.
+--
+-- A claim's start work keeps its minimum plugin contract in claims.start_obligation under the key
+-- minPluginContract (store's storedStartWork). A delivery's floor is
+-- pending_task_deliveries.plugin_contract_floor, which 20261223101324 adds and takes off.
+--
+-- Stop the daemons before running the way back. The update takes the key off every claim's start
+-- work; the delete makes the roll forward apply this no-op migration again.
+--
+-- begin;
+-- update claims set start_obligation = start_obligation - 'minPluginContract'
+-- where start_obligation ? 'minPluginContract';
+-- delete from schema_version where version = 20261225052004;
+-- commit;

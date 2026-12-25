@@ -355,6 +355,22 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			c.Over = over
 			claims[i] = c
 		}
+		if p := c.Pending; p != nil && p.ConfirmedAt.IsZero() {
+			if floor := lookTaskFloor(p.MinPluginContract, p.LookID); floor != p.MinPluginContract {
+				marked := *p
+				marked.MinPluginContract = floor
+				writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
+				err := s.deps.Store.PutDelivery(writing, c.Token, marked)
+				endWriting()
+				if err != nil {
+					return nil, err
+				}
+				s.log.Info("supervise: a production look's task an earlier release queued takes the plugin contract its look report needs",
+					"claim", c.Token, "delivery", marked.ID, "floor", floor)
+				c.Pending = &marked
+				claims[i] = c
+			}
+		}
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
@@ -828,9 +844,6 @@ func (b *inbox) close() {
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)
-		}
-		if stale, ok := item.ev.(supervise.StalePlugin); ok {
-			stale.Credit.Release()
 		}
 	}
 	b.items = nil

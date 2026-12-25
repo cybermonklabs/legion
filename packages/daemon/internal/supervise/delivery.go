@@ -463,12 +463,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	if m.gatePluginTask(*p) {
-		return nil
-	}
-	if m.staleRefusesClaim() {
-		return nil
-	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
@@ -491,22 +485,15 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
+		if raised, err := m.raiseStaleTaskRelaunchUnheard(ctx, *p); err != nil || raised {
+			return err
+		}
 		m.log.Info("supervise: no connection; the delivery waits for the shim's hello", "delivery", p.ID)
 		return nil
 	}
-	drop, err := m.pendingDrop(ctx, *p)
+	drop, says, err := m.pendingKept(ctx, *p)
 	if err != nil {
 		return err
-	}
-	says := true
-	if drop == keepsTask {
-		next, err := m.currentTaskText(ctx)
-		if err != nil {
-			return err
-		}
-		if says, err = m.currentNews(ctx, next); err != nil {
-			return err
-		}
 	}
 	if drop != keepsTask || !says {
 		switch drop {
@@ -543,16 +530,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return m.relaunchAfterDrop(ctx)
 	}
-	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
-		var refusal claim.Refusal
-		switch {
-		case !errors.As(err, &refusal):
-			m.logStoreFailure(ctx, err, slog.LevelWarn, sendHoldUnanswered, "delivery", p.ID)
-		case m.unheldDelivery != p.ID:
-			m.unheldDelivery = p.ID
-			m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
-				"delivery", p.ID, "session", m.claim.Session, "error", err)
-		}
+	if !m.sessionHeld(ctx, *p) {
 		return nil
 	}
 	if m.asksRoot(*p) {
@@ -573,18 +551,27 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
+		if m.gatePluginTask(*p) {
+			return nil
+		}
 		return deliver(ctx, conn)
 	}
 	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
+			if m.claim.NeedsPluginContract(p.MinPluginContract) {
+				return m.recordAgentTurn(ctx, "the agent is in its own turn; the pending task needs a newer plugin")
+			}
 			m.claim.State = StateWorking
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
 			news, _ := m.turnAnswers(ctx)
 			return m.confirmByQuestion(ctx, news)
 		}
+	}
+	if m.gatePluginTask(*p) {
+		return nil
 	}
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
@@ -599,6 +586,36 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 	}
 	return deliver(ctx, conn)
+}
+
+func (m *Machine) pendingKept(ctx context.Context, p Delivery) (taskDrop, bool, error) {
+	drop, err := m.pendingDrop(ctx, p)
+	if err != nil || drop != keepsTask {
+		return drop, false, err
+	}
+	next, err := m.currentTaskText(ctx)
+	if err != nil {
+		return drop, false, err
+	}
+	says, err := m.currentNews(ctx, next)
+	return drop, says, err
+}
+
+func (m *Machine) sessionHeld(ctx context.Context, p Delivery) bool {
+	err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile)
+	if err == nil {
+		return true
+	}
+	var refusal claim.Refusal
+	switch {
+	case !errors.As(err, &refusal):
+		m.logStoreFailure(ctx, err, slog.LevelWarn, sendHoldUnanswered, "delivery", p.ID)
+	case m.unheldDelivery != p.ID:
+		m.unheldDelivery = p.ID
+		m.log.Error("supervise: this claim records a session it does not hold, so no task is sent to its process; the task waits until the claim holds it: an operator gives the claim a new session, or records it as the rightful holder of a name held for none",
+			"delivery", p.ID, "session", m.claim.Session, "error", err)
+	}
+	return false
 }
 
 var (

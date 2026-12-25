@@ -100,7 +100,7 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 }
 
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "")
 	if err != nil || pending {
 		return err
 	}

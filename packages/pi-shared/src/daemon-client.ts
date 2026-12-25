@@ -282,7 +282,7 @@ function contractStanding(mine: number, daemon: number | undefined): string {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;
   }
   if (mine < daemon) {
-    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon and waits for its replacement.`;
+    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon, and waiting does not update it. If its launch installs the daemon's plugin, its next launch runs the newer build: the relaunch the daemon makes for a task that needs a newer contract, or any other, such as after a project pause or an operator's stop and retry. A Claude Code role in a pod runs its image's plugin and gets a newer build only when its pod is replaced.`;
   }
   if (mine > daemon) {
     return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. The daemon is older than this build.`;

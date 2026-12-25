@@ -137,18 +137,13 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	operatorWaiting := launch(207, "operator retry of still-waiting launch", own, false)
 	marked := launch(220, "Second launch marked after a turn", inherited, false)
 	var refreshes []*pacingWake
+	var refreshTurns []*staleTurn
 	for i := 301; i <= 303; i++ {
-		refreshes = append(refreshes, r.pacedWake(i, fmt.Sprintf("Second plugin refresh %d", i), levels[i-301],
-			false, supervise.WakePluginRefresh, r.stale))
+		refreshTurns = append(refreshTurns, r.staleInATurn(i, levels[i-301], fmt.Sprintf("Second plugin refresh %d", i)))
 	}
-	markedRefresh := r.pacedWake(304, "plugin refresh moved to First after the charged launch", own,
-		false, supervise.WakePluginRefresh, r.stale)
+	markedTurn := r.staleInATurn(304, own, "plugin refresh moved to First after the charged launch")
 
-	heldRefresh := r.stale(305, r.key(305))
-	heldRefresh.State = supervise.StateWorking
-	heldBootToken := "the-turn-of-" + string(heldRefresh.Token)
-	heldRefresh.BootTokenHash = supervise.HashBootToken(heldBootToken)
-	r.root(305, ordinary, heldRefresh)
+	heldTurn := r.staleInATurn(305, ordinary, "plugin refresh raised by the held turn's end")
 
 	live := map[int]supervise.Claim{}
 	for i, n := range []int{401, 402, 403, 404, 405, 406, 501, 502} {
@@ -162,10 +157,16 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
 		second[len(second)-1].issue, pacingSecond, row)
 	r.boot()
-	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
-	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
+	address := waveStreamAddress(t, r.logs)
+	for _, held := range append(append(slices.Clone(refreshTurns), markedTurn), heldTurn) {
+		held.dial(t, r, address)
+	}
 	burstTurn := r.burstOut(burst)
 	r.lineOf(burstTurn)
+	for _, held := range refreshTurns {
+		refreshes = append(refreshes, r.laterPluginRefresh(held))
+	}
+	markedRefresh := r.laterPluginRefresh(markedTurn)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
@@ -204,7 +205,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
 	laterCatch := r.laterCatchUp(catchChild, r.key(601))
-	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
+	laterRefresh := r.laterPluginRefresh(heldTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
 		if bootEstimates[w.key].After(bootEstimates[stopped.key]) {

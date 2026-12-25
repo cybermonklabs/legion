@@ -186,19 +186,9 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 	}
 	t.Run("the stale-plugin refresh lane's relaunch", func(t *testing.T) {
 		h := overARefusedRelaunch(t)
+		h.queueRefreshWork()
 		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		kept(t, h, WakePluginRefresh)
-	})
-	t.Run("a stale registration's relaunch", func(t *testing.T) {
-		h := overARefusedRelaunch(t)
-		h.m.deps.PluginRelaunchable = true
-		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-			t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-		}
-		kept(t, h, WakeLaunch)
 	})
 }
 

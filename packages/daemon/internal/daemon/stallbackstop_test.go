@@ -59,7 +59,6 @@ func newBackstopRig(t *testing.T) *backstopRig {
 			rig.rows[issue] = append(rig.rows[issue], payloads...)
 			return true, nil
 		}},
-		refreshGate: supervise.NewRefreshGate(0),
 	}
 	sup.deps.StallBackstopped = func(c supervise.Claim, stop supervise.StallBackstopStop) {
 		rig.mu.Lock()

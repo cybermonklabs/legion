@@ -263,14 +263,19 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	ctx := context.Background()
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
+	sup.deps.PluginRelaunchable = true
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
+	live.Pending = &supervise.Delivery{
+		ID: "outbox:marked-work", Task: "continue the plan", Generation: live.Generation,
+		QueuedAt: time.Now(), MinPluginContract: sup.deps.PluginContract,
+	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
-	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep", Credit: sup.deps.RefreshGate.Admit()}); err != nil {
+	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
 		t.Fatalf("raise the stale-plugin relaunch of the %s: %v", role, err)
 	}
 	if held := machine.View(); held.State != supervise.StateIdle || held.Locator == nil ||

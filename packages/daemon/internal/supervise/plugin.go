@@ -3,47 +3,50 @@ package supervise
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const PodUpdateContract = 46
 
-func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
-	if credit != nil {
-		if m.refreshCredit != nil {
-			credit.Release()
-		} else {
-			m.holdCredit(credit)
-		}
-	}
-	if m.claim.PluginContract == m.deps.PluginContract {
-		return nil
-	}
+func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if m.wake != nil {
 		return nil
 	}
-	if !HoldsCapability(m.claim.State) {
+	if !m.claim.PluginRefreshWanted() {
 		return nil
 	}
-	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if m.claim.State == StateWorking && !controller {
+	if m.claim.State == StateWorking {
 		m.holdStaleRelaunch(trigger)
 		return nil
 	}
-	if !controller && m.refreshCredit == nil {
-		c := m.admitRefresh()
-		if c == nil {
-			m.log.Info("supervise: this claim's stale-plugin relaunch reached the refresh gate with no credit of its own and the gate is full; its relaunch waits for the next sweep",
-				"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
-			return nil
-		}
-		m.holdCredit(c)
+	holds, err := m.pendingWorkHolds(ctx)
+	if err != nil || !holds {
+		return err
+	}
+	if !m.floorRelaunchable(*m.claim.Pending) {
+		return nil
 	}
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
+}
+
+func (c Claim) PluginContractFloor() int {
+	floor := c.Start.MinPluginContract
+	if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() {
+		floor = max(floor, c.Pending.MinPluginContract)
+	}
+	return floor
+}
+
+func (c Claim) PluginRefreshWanted() bool {
+	p := c.Pending
+	return SaidReady(c.State) && HoldsWork(p) && p.ConfirmedAt.IsZero() && c.NeedsPluginContract(p.MinPluginContract)
+}
+
+func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
+	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }
 
 func (m *Machine) holdStaleRelaunch(trigger string) {
@@ -97,6 +100,10 @@ func (m *Machine) holdPluginRelaunch(intent *pluginIntent) {
 	m.pluginRelaunch = intent
 }
 
+func (m *Machine) dropPluginIntent() {
+	m.pluginRelaunch = nil
+}
+
 func (m *Machine) commitPluginRelaunch() {
 	if intent := m.takePluginRelaunch(); intent != nil {
 		m.claim.PluginRelaunchFor = intent.contract
@@ -104,66 +111,103 @@ func (m *Machine) commitPluginRelaunch() {
 }
 
 func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
-	stale := ev.(StalePlugin)
-	return m.refreshPlugin(ctx, stale.Trigger, stale.Credit)
+	return m.refreshPlugin(ctx, ev.(StalePlugin).Trigger)
+}
+
+func (m *Machine) gatePluginTask(p Delivery) bool {
+	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
+		return false
+	}
+	if m.floorRelaunchable(p) {
+		m.raiseStaleTaskRelaunch()
+	}
+	return true
+}
+
+func (m *Machine) floorRelaunchable(p Delivery) bool {
+	if m.claim.UpdateRound != "" {
+		return false
+	}
+	var why string
+	if m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
+		why = fmt.Sprintf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it", m.claim.PluginRelaunchFor)
+	} else {
+		why = m.floorHoldReason(p.MinPluginContract)
+	}
+	if why == "" {
+		return true
+	}
+	m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+	return false
+}
+
+func (m *Machine) floorHoldReason(floor int) string {
+	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
+		return fmt.Sprintf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor)
+	}
+	if InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
+		return ""
+	}
+	return fmt.Sprintf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor)
+}
+
+func (m *Machine) raiseStaleTaskRelaunchUnheard(ctx context.Context, p Delivery) (bool, error) {
+	if !m.claim.NeedsPluginContract(p.MinPluginContract) || m.asksRoot(p) {
+		return false, nil
+	}
+	drop, says, err := m.pendingKept(ctx, p)
+	if err != nil || drop != keepsTask || !says {
+		return false, err
+	}
+	if !m.sessionHeld(ctx, p) {
+		return false, nil
+	}
+	m.askFirst = false
+	return m.gatePluginTask(p), nil
+}
+
+func (m *Machine) raiseStaleTaskRelaunch() {
+	ev := StaleTask{Claim: m.claim.Token, Generation: m.claim.Generation}
+	m.goroutines++
+	go func() {
+		if err := m.Handle(m.worker(), ev); errors.Is(err, wait.ErrWaiting) {
+			m.log.Info("supervise: the relaunch a task raised for a process on another plugin contract waits", "error", err)
+		} else if err != nil {
+			m.log.Error("supervise: the relaunch a task raised for a process on another plugin contract", "error", err)
+		}
+		m.mu.Lock()
+		m.goroutines--
+		m.idle.Broadcast()
+		m.mu.Unlock()
+	}()
+}
+
+func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
+	p := m.claim.Pending
+	if ev.(StaleTask).Generation != m.claim.Generation || m.launchWaits() || m.processGone ||
+		p == nil || !p.ConfirmedAt.IsZero() || !m.claim.NeedsPluginContract(p.MinPluginContract) {
+		return nil
+	}
+	if _, holds := m.pauseHolds(); holds {
+		return nil
+	}
+	holds, err := m.pendingWorkHolds(ctx)
+	if err != nil || !holds {
+		return err
+	}
+	if !m.floorRelaunchable(*p) {
+		return nil
+	}
+	return m.relaunchStale(ctx, WakeLaunch, "task")
 }
 
 func (m *Machine) refreshOverturned() bool {
-	return m.claim.PluginContract == m.deps.PluginContract || m.claim.State == StateWorking
-}
-
-func (m *Machine) staleRegistration(ctx context.Context, got int) error {
-	if got == m.deps.PluginContract {
-		return m.endCurrentPluginRound(ctx)
-	}
-	if !InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
-			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
-		return nil
-	}
-	if !m.deps.PluginRelaunchable {
-		m.log.Error(NoPluginSourceMessage,
-			"incarnation", m.claim.Locator.Incarnation, "pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
-		return nil
-	}
-	refusal := claim.StalePluginContract(got, m.deps.PluginContract)
-	if m.launchWaits() {
-		m.log.Info("supervise: a registration on another plugin contract reached a claim whose relaunch waits its turn; that turn replaces this process and nothing is relaunched or charged here",
-			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "due", m.wake.due())
-		return refusal
-	}
-	m.answerEarly(ctx, refusal)
-	var err error
-	if m.claim.PluginRelaunchFor == m.deps.PluginContract {
-		err = m.relaunchAfterFailure(ctx, runtime.OutcomeStalePlugin, endStalePlugin, nil)
-	} else {
-		err = m.relaunchStale(ctx, WakeLaunch, "registration")
-		if wait.OnlyRoutine(err) {
-			m.log.Info(staleRelaunchHeldLine, "pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "error", err)
-			err = nil
-		}
-	}
-	if err != nil {
-		return err
-	}
-	return refusal
-}
-
-const staleRelaunchHeldLine = "supervise: a registration on another plugin contract reached a claim whose relaunch the project release holds; nothing is relaunched or charged here"
-
-func StaleRefusesCalls(c Claim, daemonContract int, pluginRelaunchable bool, noPluginInstall func(Claim) bool) bool {
-	if !pluginRelaunchable || c.PluginContract == daemonContract || c.UpdateRound != "" {
-		return false
-	}
-	return InstallsPlugin(c, noPluginInstall)
+	return !m.claim.PluginRefreshWanted() || m.claim.State == StateWorking
 }
 
 func InstallsPlugin(c Claim, noPluginInstall func(Claim) bool) bool {
 	return noPluginInstall == nil || !noPluginInstall(c)
-}
-
-func (m *Machine) staleRefusesClaim() bool {
-	return StaleRefusesCalls(m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
 }
 
 func (c Claim) NeedsPluginContract(floor int) bool {
@@ -204,31 +248,6 @@ func OwnerStepOf(column []byte, id string) (*OwnerStepRun, error) {
 		return nil, nil
 	}
 	return &stored.Step, nil
-}
-
-func (m *Machine) floorHoldReason(floor int) string {
-	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
-		return fmt.Sprintf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor)
-	}
-	if InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		return ""
-	}
-	return fmt.Sprintf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor)
-}
-
-func (m *Machine) gatePluginTask(p Delivery) bool {
-	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
-		return false
-	}
-	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
-		return true
-	}
-	m.floorHeld = p.ID
-	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
-		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
-			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
-	}
-	return true
 }
 
 func (m *Machine) RaisePluginFloor(ctx context.Context, floor int, delivery string) error {
@@ -279,5 +298,3 @@ func (m *Machine) lockWithin(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-
-const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins"

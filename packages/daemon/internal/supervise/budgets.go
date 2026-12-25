@@ -80,7 +80,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 		return m.launchAfter(ctx, false, false, false, place, ending, from)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), from, func(ctx context.Context) error {
+		return m.relaunchRefused(ctx, from, func(ctx context.Context) error {
 			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}

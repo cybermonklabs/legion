@@ -150,11 +150,9 @@ func turnSpread(due, head time.Time) time.Duration { return due.Sub(head) / 3 }
 
 type waveRuntime struct {
 	runtime.Runtime
-	clock  *waveClock
-	mu     sync.Mutex
-	runs   []waveLaunch
-	held   chan struct{}
-	sweeps *sweepGate
+	clock *waveClock
+	mu    sync.Mutex
+	runs  []waveLaunch
 }
 
 type waveLaunch struct {
@@ -171,110 +169,12 @@ func (r *waveRuntime) fake() *fake.Runtime { return r.Runtime.(*fake.Runtime) }
 
 func (r *waveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.record(spec.Claim, false)
-	r.await(ctx)
 	return r.Runtime.Spawn(ctx, spec)
 }
 
 func (r *waveRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.record(spec.Claim, true)
-	r.await(ctx)
 	return r.Runtime.Resume(ctx, prev, spec)
-}
-
-func (r *waveRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
-	if grace > 0 {
-		r.await(ctx)
-		r.mu.Lock()
-		gate := r.sweeps
-		r.mu.Unlock()
-		gate.hold(ctx)
-	}
-	return r.Runtime.ReconcileOrphans(ctx, known, grace)
-}
-
-type sweepGate struct {
-	waiting chan *sweepHold
-	opened  chan struct{}
-	once    sync.Once
-	held    *sweepHold
-}
-
-type sweepHold struct {
-	through chan struct{}
-	gone    chan struct{}
-}
-
-func (r *waveRuntime) gateSweeps() *sweepGate {
-	gate := &sweepGate{waiting: make(chan *sweepHold), opened: make(chan struct{})}
-	r.mu.Lock()
-	r.sweeps = gate
-	r.mu.Unlock()
-	return gate
-}
-
-func (g *sweepGate) hold(ctx context.Context) {
-	if g == nil {
-		return
-	}
-	held := &sweepHold{through: make(chan struct{}), gone: make(chan struct{})}
-	select {
-	case g.waiting <- held:
-	case <-g.opened:
-		return
-	case <-ctx.Done():
-		return
-	}
-	select {
-	case <-held.through:
-	case <-g.opened:
-		close(held.gone)
-	case <-ctx.Done():
-		close(held.gone)
-	}
-}
-
-func (g *sweepGate) awaitSweep(t *testing.T, what string) {
-	t.Helper()
-	g.held = testwait.Receive(t, what, g.waiting)
-}
-
-func (g *sweepGate) letOne(t *testing.T) {
-	t.Helper()
-	held := g.held
-	g.held = nil
-	if held == nil {
-		t.Fatal("no sweep waits at the gate: awaitSweep reads the sweep that letOne lets through")
-	}
-	close(held.through)
-	select {
-	case <-held.gone:
-		t.Fatal("the sweep that waited at the gate left it before the test let it through, so no refresh pass ran for it: its daemon's context ended, or the gate was opened")
-	default:
-	}
-}
-
-func (g *sweepGate) open() { g.once.Do(func() { close(g.opened) }) }
-
-func (r *waveRuntime) holdLaunches() (release func()) {
-	held := make(chan struct{})
-	r.mu.Lock()
-	r.held = held
-	r.mu.Unlock()
-	var once sync.Once
-	return func() { once.Do(func() { close(held) }) }
-}
-
-func (r *waveRuntime) await(ctx context.Context) {
-	r.mu.Lock()
-	held := r.held
-	r.mu.Unlock()
-	if held == nil {
-		return
-	}
-	select {
-	case <-held:
-	case <-ctx.Done():
-	}
 }
 
 func (r *waveRuntime) record(token claim.Token, resumed bool) {
@@ -345,6 +245,11 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		}
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
+		}
+		if c.Pending != nil {
+			if err := st.PutDelivery(ctx, token, *c.Pending); err != nil {
+				t.Fatalf("record %s's pending task: %v", token, err)
+			}
 		}
 		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
@@ -1116,7 +1021,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	t.Parallel()
 	cfg := waveConfig(t)
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, api.DaemonAPIVersion())
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1125,6 +1030,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	origin := clock.Now()
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
+	reportStaleAddresses(t, d, rt, clock, tokens)
 
 	waiting := awaitWave(t, d, rt, tokens)
 	running := map[claim.Token]runtime.Locator{}
@@ -1180,8 +1086,8 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		}
 	}
 	moments := launchMoments(rt.launches())
-	assertSpread(t, "the stale-plugin relaunch wave", moments, origin)
-	assertWakeLines(t, logged, "plugin-refresh", moments)
+	assertSpread(t, "the repoint relaunch wave", moments, origin)
+	assertWakeLines(t, logged, "launch", moments)
 }
 
 func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.Locator {
@@ -1200,12 +1106,23 @@ func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.L
 	return runtime.Locator{}
 }
 
-func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testing.T) {
+func reportStaleAddresses(t *testing.T, d *daemon, rt *waveRuntime, clock *waveClock, tokens []claim.Token) {
+	t.Helper()
+	for _, token := range tokens {
+		c := d.claim(token)
+		if c.Locator == nil {
+			t.Fatalf("%s records no process to report at a stale address", token)
+		}
+		rt.fake().Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.StaleAddress, At: clock.Now()})
+	}
+}
+
+func TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, api.DaemonAPIVersion())
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1213,9 +1130,10 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
-	startWaveDaemon(t, cfg, clock, rt, logged, nil)
+	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
+	reportStaleAddresses(t, d, rt, clock, tokens)
 
-	testwait.Eventually(t, "every relaunch of the unpaced stale-plugin wave", func() bool {
+	testwait.Eventually(t, "every relaunch of the unpaced repoint wave", func() bool {
 		return len(rt.launches()) == len(tokens)
 	})
 	for _, launch := range rt.launches() {
@@ -1223,211 +1141,6 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 			t.Fatalf("an unpaced relaunch is at %s, want the one instant %s", launch.at, origin)
 		}
 	}
-}
-
-func staleController(t *testing.T, cfg config.Config) claim.Token {
-	t.Helper()
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := claim.ControllerToken(project)
-	c := liveClaim(0, token, supervise.PodUpdateContract-1)
-	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
-	c.LaunchProfile = runtime.RebuiltRoleProfile
-	putClaim(t, cfg, c)
-	return token
-}
-
-func refreshWakesWaiting(t *testing.T, d *daemon) []api.WakeWaiting {
-	t.Helper()
-	var refreshes []api.WakeWaiting
-	for _, wake := range waitingWakes(t, d) {
-		if wake.Kind == supervise.WakePluginRefresh {
-			refreshes = append(refreshes, wake)
-		}
-	}
-	return refreshes
-}
-
-func awaitGate(t *testing.T, d *daemon, count int) []api.WakeWaiting {
-	t.Helper()
-	var waiting, settled []api.WakeWaiting
-	testwait.Eventually(t, fmt.Sprintf("the gate to hold %d refreshes in the pacing", count), func() bool {
-		waiting, settled = refreshWakesWaiting(t, d), waiting
-		return len(waiting) == count && slices.Equal(waiting, settled)
-	})
-	return waiting
-}
-
-func gateFullLines(t *testing.T, logged *syncBuffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for line := range strings.Lines(logged.String()) {
-		entry := map[string]any{}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		if entry["msg"] == "supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep" {
-			lines = append(lines, entry)
-		}
-	}
-	return lines
-}
-
-func bootRefusal(t *testing.T, logged *syncBuffer) map[string]any {
-	t.Helper()
-	for _, line := range gateFullLines(t, logged) {
-		if line["trigger"] == "boot" {
-			return line
-		}
-	}
-	return nil
-}
-
-func claimsOfWakes(waiting []api.WakeWaiting) map[claim.Token]bool {
-	claims := map[claim.Token]bool{}
-	for _, wake := range waiting {
-		claims[wake.Claim] = true
-	}
-	return claims
-}
-
-func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds(t *testing.T) {
-	t.Parallel()
-	cfg := waveConfig(t)
-	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	stale := 3 * testWakeRate
-	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
-		return c
-	})
-	controller := staleController(t, cfg)
-	clock, logged := newWaveClock(), &syncBuffer{}
-	rt := newWaveRuntime(clock)
-	release := rt.holdLaunches()
-
-	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
-	t.Cleanup(release)
-
-	testwait.Eventually(t, "the boot pass to say it left claims to a later sweep", func() bool {
-		return bootRefusal(t, logged) != nil
-	})
-	release()
-	boot := bootRefusal(t, logged)
-	if boot["claims"] != float64(stale-testWakeRate) {
-		t.Fatalf("the boot pass left %v claims, want %d: it posts the rate and no more",
-			boot["claims"], stale-testWakeRate)
-	}
-	first := awaitGate(t, d, testWakeRate)
-	sweeps := len(rt.fake().CallsOf("ReconcileOrphans"))
-	testwait.Eventually(t, "three sweeps over the claims the boot pass left", func() bool {
-		return len(rt.fake().CallsOf("ReconcileOrphans")) >= sweeps+3
-	})
-	if held := refreshWakesWaiting(t, d); len(held) > testWakeRate {
-		t.Fatalf("the lane holds %d refreshes in the pacing after three more sweeps, want at most the rate, %d",
-			len(held), testWakeRate)
-	}
-	if got := len(rt.launches()); got > testWakeRate+1 {
-		t.Fatalf("%d processes were relaunched while the first refreshes still wait, want at most the rate and the controller's own", got)
-	}
-
-	testwait.Eventually(t, "the controller's own relaunch", func() bool { return rt.launchesOf(controller) == 1 })
-	line, wrote := wakeLineOf(t, logged, controller)
-	if !wrote || line["kind"] != string(supervise.WakePluginRefresh) || line["paced"] != false {
-		t.Fatalf("the controller's wake line is %v, want a %s wake the pacing did not hold",
-			line, supervise.WakePluginRefresh)
-	}
-
-	for _, wake := range first {
-		clock.advanceUntil(func() bool { return rt.launchesOf(wake.Claim) != 0 })
-		testwait.Eventually(t, fmt.Sprintf("the relaunch of %s at its turn", wake.Claim), func() bool {
-			return rt.launchesOf(wake.Claim) == 1
-		})
-	}
-
-	next := awaitGate(t, d, testWakeRate)
-	refreshed := claimsOfWakes(first)
-	for _, token := range tokens {
-		if rt.launchesOf(token) > 0 {
-			refreshed[token] = true
-		}
-	}
-	for _, wake := range next {
-		if refreshed[wake.Claim] {
-			t.Fatalf("the sweep after the first round posted %s again, want a claim the boot pass had left", wake.Claim)
-		}
-	}
-	if len(refreshed)+len(next) > stale {
-		t.Fatalf("the lane has acted on %d claims of %d, want no more than the fleet it read", len(refreshed)+len(next), stale)
-	}
-}
-
-const staleRelaunchHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
-
-func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *testing.T) {
-	t.Parallel()
-	cfg := waveConfig(t)
-	inATurn := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, 2*testWakeRate,
-		func(i int, token claim.Token) supervise.Claim {
-			return liveClaim(i, token, supervise.PodUpdateContract-1)
-		})
-	idle := waveClaimsFrom(t, cfg, claim.RoleImplementer, 2*testWakeRate+1, 2*testWakeRate, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
-		return c
-	})
-	clock, logged := newWaveClock(), &syncBuffer{}
-	rt := newWaveRuntime(clock)
-	release := rt.holdLaunches()
-
-	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
-	t.Cleanup(release)
-
-	testwait.Eventually(t, "the boot pass to say how many claims it left to a later sweep", func() bool {
-		return bootRefusal(t, logged) != nil
-	})
-	release()
-	boot := bootRefusal(t, logged)
-	if boot["claims"] != float64(len(idle)-testWakeRate) {
-		t.Fatalf("the boot pass left %v claims, want %d: the %d claims in a turn take no admission, so the %d idle ones less the rate are all it leaves",
-			boot["claims"], len(idle)-testWakeRate, len(inATurn), len(idle))
-	}
-
-	first := awaitGate(t, d, testWakeRate)
-	working := claimsOfTokens(inATurn)
-	for _, wake := range first {
-		if working[wake.Claim] {
-			t.Fatalf("the refresh of %s is in the pacing, want none of the claims in a turn there: their relaunch waits for the turn's end and takes no wake now", wake.Claim)
-		}
-	}
-
-	for _, token := range inATurn {
-		testwait.Eventually(t, fmt.Sprintf("%s to hold the relaunch the boot pass posted it", token), func() bool {
-			for _, line := range loggedLines(t, logged.String(), staleRelaunchHeldLine) {
-				if line["claim"] == string(token) && line["trigger"] == "boot" {
-					return true
-				}
-			}
-			return false
-		})
-		if got := rt.launchesOf(token); got != 0 {
-			t.Fatalf("%s was relaunched %d times while its turn runs, want none: the turn's end is what raises its relaunch", token, got)
-		}
-	}
-
-	if left := d.state().ClaimsToRefresh; left < len(inATurn) {
-		t.Fatalf("the state says the lane has %d claims to refresh, want at least the %d in a turn: their relaunch is still owed", left, len(inATurn))
-	}
-}
-
-func claimsOfTokens(tokens []claim.Token) map[claim.Token]bool {
-	set := make(map[claim.Token]bool, len(tokens))
-	for _, token := range tokens {
-		set[token] = true
-	}
-	return set
 }
 
 func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {

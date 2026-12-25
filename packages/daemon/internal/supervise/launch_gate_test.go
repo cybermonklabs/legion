@@ -592,12 +592,8 @@ func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, 1)
-			keep := h.clock.Now().Add(10 * time.Minute)
-			h.deps.FirstMessageKeepEnds = func(_ context.Context, c Claim) (time.Time, error) {
-				if c.Token == thirdToken && c.LastStartRow == 7 {
-					return keep, nil
-				}
-				return time.Time{}, nil
+			h.deps.FirstMessageHeld = func(_ context.Context, c Claim) (bool, error) {
+				return c.Token == thirdToken && c.LastStartRow == 7, nil
 			}
 			headReads := 0
 			head, headErr := "", errors.New("the review head read did not answer")

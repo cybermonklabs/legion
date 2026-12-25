@@ -321,7 +321,13 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 		t.Fatalf("read the claims for the lane: %v", err)
 	}
 	rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
-	rig.awaitClaim(claim.RoleImplementer, "the stale claim to be relaunched onto the daemon's plugins", func(c supervise.Claim) bool {
+	rig.sweepsSettled(1)
+	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady || len(rig.launchesOf(claim.RoleImplementer)) != 0 {
+		t.Fatalf("the ready stale implementer is %s with launches %+v after the pass, want it left ready until its next task", c.State, rig.launchesOf(claim.RoleImplementer))
+	}
+	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: rig.tokens[claim.RoleImplementer], Task: "implement the plan",
+		MinPluginContract: api.DaemonAPIVersion()})
+	rig.awaitClaim(claim.RoleImplementer, "the stale claim's task to relaunch it onto the daemon's plugins", func(c supervise.Claim) bool {
 		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion()
 	})
 	if resumes := rig.launchesOf(claim.RoleImplementer); len(resumes) == 0 {

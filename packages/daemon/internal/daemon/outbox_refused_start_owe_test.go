@@ -73,7 +73,7 @@ func newRefusedStartRig(t *testing.T) *refusedStartRig {
 		Limits: supervise.Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: 5 * time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
+		PluginContract: 24,
 		Specs: finalTaskFenceSpecs{base: recordSpecs{read: w.recordedIssue}, after: func(ctx context.Context, _ supervise.Claim) error {
 			boundary := r.boundary
 			r.boundary = nil

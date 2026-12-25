@@ -128,8 +128,8 @@ type plan struct {
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
-	firstMessageKeepEnds    func(ctx context.Context, c supervise.Claim) (time.Time, error)
+	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token) (head, base string, err error)
+	firstMessageHeld        func(ctx context.Context, c supervise.Claim) (bool, error)
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)

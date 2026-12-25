@@ -87,9 +87,6 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		return
 	}
 	c := machine.Claim()
-	if s.refuseIfStaleClaimFailure(w, r, c) {
-		return
-	}
 	grant, err := s.grants.Mint(c)
 	if err != nil {
 		s.log.Error("api: mint claim grant", "error", err)
@@ -110,24 +107,10 @@ func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, iss
 
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id GrantRequest
-	if json.Unmarshal(body, &id) != nil {
+	if json.Unmarshal(body, &id) != nil || id.Tree != "" || id.Issue != "" || (id.SessionID == "" && id.Secret == "") {
 		return false
 	}
-	switch {
-	case id.Tree != "" || id.Issue != "":
-		if id.SessionID == "" || id.Secret == "" {
-			return false
-		}
-		machine, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
-		if err != nil || !authenticated {
-			return false
-		}
-		return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
-	case id.SessionID != "" || id.Secret != "":
-		return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
-	default:
-		return false
-	}
+	return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
 }
 
 const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
@@ -145,12 +128,8 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
-	if !holds {
+	if _, holds := s.claimHolds(grant); !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-		return credential.Grant{}, false
-	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -165,27 +144,6 @@ func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
 		return nil, false
 	}
 	return machine, true
-}
-
-func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	var id struct {
-		GrantID string `json:"grantId"`
-	}
-	if json.Unmarshal(body, &id) != nil || id.GrantID == "" {
-		return false
-	}
-	grant, err := s.grants.Redeem(id.GrantID)
-	if err != nil {
-		return false
-	}
-	if grant.Controller {
-		return false
-	}
-	machine, holds := s.claimHolds(grant)
-	if !holds {
-		return false
-	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

@@ -93,7 +93,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req ClaimTaskRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	m, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerClaimTask, ClaimTaskResponse{},

@@ -399,7 +399,7 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.wake = nil
 	from := m.claim.LaunchFrom
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, from, waiting.again.bind(from)); left {
+	if left, err := m.startLeftWhileParked(ctx, from, waiting.again.bind(from)); left {
 		return err
 	}
 	m.podPark = nil

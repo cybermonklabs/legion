@@ -204,8 +204,7 @@ The daemon is one pipeline, and each stage has one home:
   When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
-  then the launch fails, charged, under the cause `assigned_head_moved`.
+  An assigned pull request GitHub answers at another head fails the launch, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.

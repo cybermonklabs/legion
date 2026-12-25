@@ -676,15 +676,16 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{PodUpdateContract - 1, PodUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
 
-			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", MinPluginContract: PodUpdateContract + 1})
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
@@ -697,7 +698,7 @@ func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
+func TestPodUpdateLeavesAnAdoptedProcessOnItsRegisteredContract(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -713,15 +714,14 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 		PluginContract: PodUpdateContract,
 	})
 
-	if err == nil {
-		t.Fatal("the stale registration was accepted, want the refusal that names both contracts")
+	if err != nil {
+		t.Fatalf("re-registration without marked work = %v, want acceptance", err)
 	}
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	c := h.wantRound("")
-	if c.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, PodUpdateContract+1)
+	if c := h.wantRound(""); c.PluginRelaunchFor != 0 || c.PluginContract != PodUpdateContract {
+		t.Fatalf("re-registration changed the adopted process's contract or refresh mark: %+v", c)
 	}
 }
 
@@ -951,7 +951,7 @@ func TestPodUpdateANewRoundReplacesTheEarlierRoundsUnreadAsk(t *testing.T) {
 	h.wantPrompts(sent)
 }
 
-func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
+func TestPodUpdateLeavesTheControllersStaleProcessWithoutWork(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	h.deps.PluginContract = PodUpdateContract
@@ -967,13 +967,11 @@ func TestPodUpdateRelaunchesTheControllersStalePluginAtOnce(t *testing.T) {
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	got := h.wantRound("")
-	if got.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want the contract the relaunch was made for %d",
-			got.PluginRelaunchFor, PodUpdateContract+1)
+	if got := h.wantRound(""); got.PluginRelaunchFor != 0 {
+		t.Errorf("PluginRelaunchFor = %d, want no replacement marked", got.PluginRelaunchFor)
 	}
 }
 

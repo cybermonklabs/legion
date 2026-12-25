@@ -1081,7 +1081,6 @@ func newBareHarness(t *testing.T) *harness {
 		Limits:         testLimits(),
 		Timeouts:       testTimeouts(),
 		PluginContract: 24,
-		RefreshGate:    NewRefreshGate(0),
 		LeftWorkflow:   leftWorkflow,
 	}
 	return h

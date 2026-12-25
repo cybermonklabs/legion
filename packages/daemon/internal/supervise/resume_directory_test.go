@@ -2,11 +2,9 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -51,8 +49,8 @@ func (r *byIDRig) wantNoLoop(failures int) {
 		r.t.Fatalf("the fresh agent's registration on the daemon's contract = %v; want it taken", err)
 	}
 	r.wantState(StateRegistered)
-	if c := r.claim(); c.PluginRelaunchFor != 0 || c.Session != newSession {
-		r.t.Errorf("the claim records session %q and PluginRelaunchFor %d after the current registration; want %s and none", c.Session, c.PluginRelaunchFor, newSession)
+	if c := r.claim(); c.Session != newSession {
+		r.t.Errorf("the claim records session %q; want %s", c.Session, newSession)
 	}
 	if err := r.handle(StalePlugin{Claim: r.token, Trigger: "sweep"}); err != nil {
 		r.t.Fatalf("a stale-plugin pass after the current registration = %v; want nothing decided", err)
@@ -78,6 +76,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r.m.deps.PluginContract++
 		keptOldPod(r.harness)
 		from := len(r.rt.Calls())
+		r.queueRefreshWork()
 
 		r.must(StalePlugin{Claim: r.token, Trigger: "sweep"})
 
@@ -100,14 +99,12 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		r := newByIDRig(t, queuedClaim(), keptOldPod)
 		r.launch()
 		r.connect()
-		from := len(r.rt.Calls())
-
-		err := r.registerAs(session, sessionFile, r.olderContract())
-
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
-			t.Fatalf("the registration on the image's older plugin = %v; want the stale-plugin refusal of its relaunch", err)
+		if err := r.registerAs(session, sessionFile, r.olderContract()); err != nil {
+			t.Fatalf("an unmarked registration on the image's older plugin was refused: %v", err)
 		}
+		r.ready()
+		from := len(r.rt.Calls())
+		r.must(RequestDeliver{Claim: r.token, Task: "work requiring the current plugin", MinPluginContract: r.deps.PluginContract})
 		r.wantFreshInPlaceOfResume(from, resumedFile, session, 0)
 		r.wantNoLoop(0)
 	})

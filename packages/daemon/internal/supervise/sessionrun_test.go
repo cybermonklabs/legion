@@ -136,27 +136,43 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
+	t.Run("e: an older plugin's registration, the daemon's end of the session and the relaunch work needs are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
 		h.dies()
 		h.wantEnds(1)
 
-		resumes, spawns := h.startsSoFar()
-		h.connect()
-		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}); err == nil {
-			t.Fatal("the stale registration was accepted, want it refused and relaunched")
+		older := h.deps.PluginContract - 1
+		registerOlder := func(when string) {
+			t.Helper()
+			h.connect()
+			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+				CapabilityHash: []byte("capability"), PluginContract: older})
+			h.ready()
+			if c := h.claim(); c.State != StateReady || c.PluginContract != older {
+				t.Fatalf("%s the claim is %s at contract %d, want ready at %d: an older plugin's registration stands", when, c.State, c.PluginContract, older)
+			}
 		}
-		h.wantResumedSince(resumes, spawns, session)
+		resumes, spawns := h.startsSoFar()
+		registerOlder("after the older plugin's registration")
+		if gotResumes, gotSpawns := h.startsSoFar(); gotResumes != resumes || gotSpawns != spawns {
+			t.Fatalf("the older plugin's registration started %d resumes and %d spawns, want none", gotResumes-resumes, gotSpawns-spawns)
+		}
 		h.wantEnds(1)
 
-		h.relaunched()
 		h.must(RequestEnd{Claim: h.token})
 		h.wantState(StateQueued)
 		resumes, spawns = h.startsSoFar()
 		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
+
+		h.wantResumedSince(resumes, spawns, session)
+		h.wantEnds(1)
+
+		h.wantState(StateLaunching)
+		registerOlder("after the resumed process's registration")
+		resumes, spawns = h.startsSoFar()
+		h.must(RequestDeliver{Claim: h.token, Task: controllerStart, MinPluginContract: h.deps.PluginContract, ID: "outbox:42", Row: 42})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)

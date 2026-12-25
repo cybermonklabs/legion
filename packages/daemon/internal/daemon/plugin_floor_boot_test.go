@@ -28,9 +28,14 @@ const olderPluginEntry int64 = 2
 
 func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim) {
 	t.Helper()
+	seedPhaseRun(t, r, issue, c, time.Time{})
+}
+
+func seedPhaseRun(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim, completed time.Time) {
+	t.Helper()
 	r.seed(r.root(issue, phase.Implementing), c)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: c.Role, Claim: c.Token}); err != nil {
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: c.Role, Claim: c.Token, CompletedAt: completed}); err != nil {
 			return err
 		}
 		_, err := recordtest.SeedEntry(ctx, tx, r.records, issue, c.Role,
@@ -123,6 +128,9 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
 	seedOwedPhase(t, r, issue, old)
+	if _, err := r.st.PutClaimActivity(r.ctx, old.Token, old.Generation, claim.SessionActivity{At: r.clock.Now().UTC()}); err != nil {
+		t.Fatalf("record %s's last activity report, with no background work: %v", old.Token, err)
+	}
 	r.boot()
 
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
@@ -151,6 +159,9 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 
 	sh := replacementUp(t, r, old.Token)
 	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
+	if ended := r.claim(old.Token).EndedWork; ended.Cause == "" || !strings.HasPrefix(prompt.Message, strings.SplitN(supervise.RelaunchSentence(ended), ". ", 2)[0]) {
+		t.Fatalf("the replacement's first prompt is %q with the relaunch recorded as %+v; want it to open with the relaunch's record, then the task", prompt.Message, ended)
+	}
 
 	if prompt.DeliveryID != held.ID || sent.ID != held.ID || !strings.Contains(sent.Task, "Resume the existing phase work.") ||
 		!strings.Contains(prompt.Message, sent.Task) {
@@ -213,6 +224,9 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 
 	sh := replacementUp(t, r, old.Token)
 	sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
+	if ended := r.claim(old.Token).EndedWork; ended.Cause == "" || !strings.HasPrefix(prompt.Message, strings.SplitN(supervise.RelaunchSentence(ended), ". ", 2)[0]) {
+		t.Fatalf("the replacement's first prompt is %q with the relaunch recorded as %+v; want it to open with the relaunch's record, then the task", prompt.Message, ended)
+	}
 
 	if prompt.DeliveryID != task.ID || sent.ID != task.ID || sent.MinPluginContract != floor || !strings.Contains(prompt.Message, task.Task) {
 		t.Fatalf("the replacement's first prompt is %+v for the task %+v; want %s carrying %q at floor %d", prompt, sent, task.ID, task.Task, floor)
@@ -393,4 +407,26 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
 		}
 	})
+}
+
+func TestTheBootLeavesAnOlderPluginsIdleWorkerThatOwesNoStepAlone(t *testing.T) {
+	t.Parallel()
+	floor := api.TaskPluginFloor()
+	r := floorRig(t)
+	issue := r.issue(1)
+	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	old.PluginContract = floor - 1
+	seedPhaseRun(t, r, issue, old, r.clock.Now().UTC())
+	r.boot()
+
+	if starts := olderPluginStarts(t, r, issue, old.Role); len(starts) != 0 {
+		t.Fatalf("the boot queued %+v for %s, whose step is completed, so it owes no work; want nothing", starts, old.Token)
+	}
+	handled := make(chan struct{})
+	r.supervisor().drained(old.Token, handled)
+	testwait.Receive(t, "every event posted to "+string(old.Token)+" before the mark handled", handled)
+	if c := r.claim(old.Token); c.Pending != nil || c.State != supervise.StateIdle || c.PluginContract != floor-1 || len(r.rt.launchesOf(old.Token)) != 0 {
+		t.Fatalf("%s below the floor and owing no step is %s at contract %d holding %+v after %d launches; want it idle on its plugin, holding nothing, never relaunched",
+			old.Token, c.State, c.PluginContract, c.Pending, len(r.rt.launchesOf(old.Token)))
+	}
 }

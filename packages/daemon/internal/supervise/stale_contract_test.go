@@ -2,17 +2,19 @@ package supervise
 
 import (
 	"testing"
+	"time"
 )
 
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
-	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
+	t.Run("idle, so its next task relaunches it", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
 		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginRelaunchable = true
 		recorded := h.locator()
 
-		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", MinPluginContract: PodUpdateContract})
 
 		h.wantState(StateLaunching)
 		h.wantPrompts(0)
@@ -29,7 +31,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		}
 	})
 
-	t.Run("in a turn, so it is relaunched once that turn ends", func(t *testing.T) {
+	t.Run("the turn is not interrupted or followed by a launch without work", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -49,15 +51,12 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 
 		h.must(StreamTurnEnd{Claim: h.token})
 
-		h.wantState(StateLaunching)
-		h.wantCalls("Resume", 1)
-		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
-		}
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
 	})
 }
 
-func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
+func TestAStalePluginBelowTheUpdateContractKeepsItsProcessAfterItsTask(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
@@ -69,8 +68,8 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 
 	h.must(StreamTurnEnd{Claim: h.token})
 
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateIdle)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(len(sent))
 	if p := h.claim().Pending; p != nil {
 		t.Errorf("pending after the relaunch = %+v, want the finished turn's task retired, not taken back for the new process", p)
@@ -81,9 +80,9 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.m.deps.PluginContract = PodUpdateContract
+	h.queueRefreshWork()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
@@ -101,14 +100,16 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
+	h.advance(time.Minute)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
+	h.advance(time.Minute)
 	h.m.deps.PluginContract = PodUpdateContract
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", MinPluginContract: PodUpdateContract})
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	sent := len(h.prompts())
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -125,7 +126,7 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	}
 }
 
-func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {
+func TestAnUnmarkedRegistrationNeedsNoInstaller(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
@@ -140,8 +141,10 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = PodUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true
-			h.m.deps.NoPluginInstall = func(Claim) bool { return true }
-			h.m.claim.PluginRelaunchFor = h.m.deps.PluginContract
+			h.m.deps.NoPluginInstall = func(Claim) bool {
+				t.Error("an ordinary re-registration read the installer")
+				return true
+			}
 
 			h.must(RequestRegister{
 				Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -152,10 +155,6 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 			c := h.claim()
 			if c.Budgets != (Budgets{}) {
 				t.Errorf("the registration left budgets %+v, want none charged", c.Budgets)
-			}
-			if c.PluginRelaunchFor != h.m.deps.PluginContract {
-				t.Errorf("PluginRelaunchFor = %d, want the mark the earlier relaunch left, %d",
-					c.PluginRelaunchFor, h.m.deps.PluginContract)
 			}
 			if c.PluginContract != testCase.declared {
 				t.Errorf("PluginContract = %d, want the contract the process declared, %d", c.PluginContract, testCase.declared)

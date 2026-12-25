@@ -339,7 +339,6 @@ var rebuildFields = map[string]string{
 	"turnOutcomeDecided":    "kept: a test's hook",
 	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
-	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
@@ -349,7 +348,6 @@ var rebuildFields = map[string]string{
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
-	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":       "kept: goes with previous",
@@ -402,7 +400,6 @@ var rebuildFields = map[string]string{
 	"askConfirmed":          built,
 	"askRetired":            built,
 	"staleRelaunch":         built,
-	"floorHeld":             built,
 	"turnRepoint":           built,
 	"busyTurn":              built,
 	"turnsDelivery":         built,
@@ -813,14 +810,15 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Parallel()
-	t.Run("a refresh credit and a paced wake", func(t *testing.T) {
-		h, gate := gatedHarness(t, wakeRate)
+	t.Run("a paced wake", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		h.deps.Store = s
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
-		h.mustRefreshPass(gate, "sweep")
+		h.queueRefreshWork()
+		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 		waiting := h.wantWaitingWake(WakePluginRefresh)
 
 		s.refuseCalls("PutClaim")
@@ -829,7 +827,6 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 			t.Fatalf("the turn's outcome returned %v, want the store's refusal", err)
 		}
 
-		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}

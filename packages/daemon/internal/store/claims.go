@@ -387,12 +387,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		}
 	}
 	startObligation := []byte("{}")
-	if c.Start.Obligation != (supervise.StartObligation{}) {
-		if !c.Start.Obligation.Valid() {
-			return rowWritten{}, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
-		}
-		if startObligation, err = json.Marshal(c.Start.Obligation); err != nil {
-			return rowWritten{}, fmt.Errorf("put claim %s: encode its start obligation: %w", c.Token, err)
+	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
+		return rowWritten{}, fmt.Errorf("put claim %s: incomplete start obligation", c.Token)
+	}
+	if c.Start.Obligation != (supervise.StartObligation{}) || c.Start.MinPluginContract != 0 {
+		if startObligation, err = json.Marshal(storedStartWork{
+			StartObligation: c.Start.Obligation, MinPluginContract: c.Start.MinPluginContract,
+		}); err != nil {
+			return rowWritten{}, fmt.Errorf("put claim %s: encode its start work: %w", c.Token, err)
 		}
 	}
 	repository, repositoryRound := roundRepositoryColumns(c)
@@ -1544,9 +1546,13 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.Step.StartedAt, c.Step.EndedAt = orZero(stepStarted), orZero(stepEnded)
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.ActivityBackgroundSince = orZero(backgroundSince)
-	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask}
-	if err := json.Unmarshal(startObligation, &c.Start.Obligation); err != nil {
-		return supervise.Claim{}, fmt.Errorf("read claim %s start obligation: %w", token, err)
+	var start storedStartWork
+	if err := json.Unmarshal(startObligation, &start); err != nil {
+		return supervise.Claim{}, fmt.Errorf("read claim %s start work: %w", token, err)
+	}
+	c.Start = supervise.StartWork{
+		Phase: phase.Phase(startPhase), Generation: uint64(startGeneration), PlanTask: startPlanTask,
+		Obligation: start.StartObligation, MinPluginContract: start.MinPluginContract,
 	}
 	if c.Start.Obligation != (supervise.StartObligation{}) && !c.Start.Obligation.Valid() {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: incomplete start obligation", token)
@@ -1716,6 +1722,11 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 		return nil, nil
 	}
 	return []byte(stored.Wait), nil
+}
+
+type storedStartWork struct {
+	supervise.StartObligation
+	MinPluginContract int `json:"minPluginContract,omitempty"`
 }
 
 type storedPluginContractFloor struct {
