@@ -309,36 +309,40 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 	return next
 }
 
-// lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
-// the last whole pass read the live processes by ($1) has lapsed since, the database's now(), and
-// the earliest heartbeat of a live process. Each is a range of server_processes_heartbeat_at
-// (migration 20261222175310_server_processes_heartbeat_at), whatever else the registry holds.
-const lapseRead = `
+const lapseReadPrefix = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
-		now(),
+		now(),`
+
+const lapseRead = lapseReadPrefix + `
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $2))`
 
-// lapsed is a pass at a lapse (lapseRead): whether a process the last whole pass read live has
-// lapsed since, and when the earliest heartbeat of a live process lapses (lapseAt).
+const censusLapseRead = lapseReadPrefix + `
+		(select json_agg(live) from
+			(select instance::text as "ID", commit, started_at as "StartedAt", heartbeat_at as "HeartbeatAt"
+			 from server_processes where heartbeat_at > now() - make_interval(secs => $2)) live)`
+
+// lapsed keeps the build decision tied to expired heartbeats after the last whole pass's cutoff.
+// A census also verifies membership: no expired row is left behind by a missed deregistration.
 func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	var lapsed bool
 	var now time.Time
-	var earliest *time.Time
 	before := a.clock.Now()
-	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
-		if a.pods != nil {
+	if a.pods != nil {
+		var live []processes.Process
+		if err := a.deps.Pool.QueryRow(ctx, censusLapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &live); err != nil {
 			a.pods.invalidate()
+			return false, time.Time{}, fmt.Errorf("refresh the live pod census: %w", err)
 		}
+		return lapsed, a.refreshCensus(live, databaseTime{at: now, before: before}), nil
+	}
+	var earliest *time.Time
+	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
 	}
-	next := lapseAt(now, before, earliest)
-	if a.pods != nil {
-		a.pods.observeLapse(lapsed, next)
-	}
-	return lapsed, next, nil
+	return lapsed, lapseAt(now, before, earliest), nil
 }
 
 func lapseAt(databaseNow, localNow time.Time, earliest *time.Time) time.Time {
@@ -358,7 +362,7 @@ type announced struct {
 	// cutoff is the database's now() less processes.LiveWindow, which the live processes the pass
 	// decided on heartbeated after.
 	cutoff time.Time
-	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
+	// lapse schedules the next registry check, before the earliest lapse when refreshing a census.
 	lapse time.Time
 }
 
@@ -412,9 +416,7 @@ func (a *Announcer) announce(ctx context.Context) (_ announced, err error) {
 			return announced{}, err
 		}
 		if a.pods != nil {
-			sample := databaseTime{at: now, before: before}
-			read.lapse = lapseAt(sample.at, sample.before, earliestHeartbeat(live))
-			a.pods.replace(live, sample, read.lapse)
+			read.lapse = a.refreshCensus(live, databaseTime{at: now, before: before})
 		}
 	}
 	if read.decided {
@@ -469,6 +471,16 @@ const passRead = `
 		exists (select from server_build_announcements where published_at is null),
 		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $1))`
+
+func (a *Announcer) refreshCensus(live []processes.Process, sample databaseTime) time.Time {
+	expires := lapseAt(sample.at, sample.before, earliestHeartbeat(live))
+	a.pods.replace(live, sample, expires)
+	early := expires.Add(-min(statementTimeout, processes.HeartbeatInterval))
+	if early.After(a.clock.Now()) {
+		return early
+	}
+	return expires
+}
 
 func earliestHeartbeat(live []processes.Process) *time.Time {
 	var earliest *time.Time

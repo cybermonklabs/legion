@@ -274,9 +274,22 @@ func TestFleetCensusStaysAvailableUntilTheLapseReadAnswers(t *testing.T) {
 	if got := announcer.FleetPods(); !slices.Equal(got, want) {
 		t.Fatalf("before the lapse check, fleet pods = %+v, want %+v", got, want)
 	}
-	fake.Set(read.lapse)
-	if got := announcer.FleetPods(); !slices.Equal(got, want) {
-		t.Fatalf("before the lapse check answered, fleet pods = %+v, want the last live census %+v", got, want)
+	announcer.cutoff = read.cutoff
+	next := read.lapse
+	for cycle := 1; cycle <= 2; cycle++ {
+		fake.Set(next)
+		if got := announcer.FleetPods(); !slices.Equal(got, want) {
+			t.Fatalf("cycle %d, before refresh: fleet pods = %+v, want %+v", cycle, got, want)
+		}
+		stampHeartbeat(t, database, member.ID, time.Hour)
+		lapsed, scheduled, err := announcer.lapsed(t.Context())
+		if err != nil || lapsed || !scheduled.After(fake.Now()) {
+			t.Fatalf("cycle %d: healthy refresh lapsed=%v, next=%s, error=%v", cycle, lapsed, scheduled, err)
+		}
+		if got := announcer.FleetPods(); !slices.Equal(got, want) {
+			t.Fatalf("cycle %d, after refresh: fleet pods = %+v, want %+v", cycle, got, want)
+		}
+		next = scheduled
 	}
 }
 

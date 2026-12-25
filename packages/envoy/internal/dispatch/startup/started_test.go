@@ -202,7 +202,7 @@ func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
 	t.Parallel()
 	fake := fakeLoopClock()
 	now := fake.Now()
-	const first, second, name = "first-registration", "second-registration", "dispatch-one"
+	const first, second, name = "z-registration", "a-registration", "dispatch-one"
 	keys := auth.SingleSigningKey("pod-report-test-key")
 	a := New(Deps{PodReports: &PodReportConfig{SigningKeys: keys}})
 	a.clock = fake

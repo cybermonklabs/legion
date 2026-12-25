@@ -72,7 +72,7 @@ func (d databaseTime) earliest(at time.Time) time.Time {
 	return d.before.Add(at.Sub(d.at))
 }
 
-func (p *podCensus) replace(live []processes.Process, sample databaseTime, nextLapse time.Time) {
+func (p *podCensus) replace(live []processes.Process, sample databaseTime, expires time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	members := make(map[string]podMember, len(live))
@@ -86,7 +86,7 @@ func (p *podCensus) replace(live []processes.Process, sample databaseTime, nextL
 	}
 	p.members, p.sample = members, sample
 	p.known = true
-	p.setNextLapse(nextLapse)
+	p.validUntil = expires
 }
 
 func (p *podCensus) invalidate() {
@@ -95,28 +95,7 @@ func (p *podCensus) invalidate() {
 	p.mu.Unlock()
 }
 
-func (p *podCensus) observeLapse(lapsed bool, next time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	switch {
-	case next.IsZero():
-		p.known = true
-		p.members = nil
-	case lapsed:
-		p.known = false
-	}
-	p.setNextLapse(next)
-}
-
-func (p *podCensus) setNextLapse(next time.Time) {
-	p.validUntil = next
-	if !next.IsZero() {
-		p.validUntil = next.Add(statementTimeout)
-	}
-}
-
 // FleetPods returns the last verified live census, or nil when none is current.
-// It allows one statement timeout for the scheduled lapse read to renew the census.
 func (a *Announcer) FleetPods() []FleetPod {
 	if a == nil || a.pods == nil {
 		return nil
@@ -158,7 +137,7 @@ func (m podMember) entry(name string, now time.Time) FleetPod {
 	return pod
 }
 
-// NotifyFleetPod accepts a fresh signed report only for a member of the current registry census.
+// NotifyFleetPod accepts a fresh signed report only for a registration seen in the last census.
 func (a *Announcer) NotifyFleetPod(notice string) {
 	p := a.pods
 	if p == nil {

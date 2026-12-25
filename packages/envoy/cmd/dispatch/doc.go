@@ -56,7 +56,7 @@
 //
 // fleet_pods reports membership separately from fleet_commit, so it can name both builds
 // during a rollout. A null census means the answering process cannot confirm membership.
-// An individual document_delete value is null until a fresh report arrives from that pod.
+// An individual document_delete value is null if the pod's report is missing or has expired.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
