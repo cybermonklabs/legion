@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -176,4 +177,117 @@ func (h *carryingReader) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, e
 		h.sawRead++
 	}
 	return Result{}, nil
+}
+
+func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	raw := migratedPool(t)
+	pool := testpg.ForProject(raw).(*store.Pool)
+	createWrites(t, raw)
+	const eventID = "reads-after-rollback"
+	fact := DispatchConsumerPosition{AckFloorStream: 1}
+	var applies, reads, committed int
+	var began time.Time
+	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, f Fact) (Result, error) {
+		applies++
+		if _, err := writeHandler("effect", nil).Apply(ctx, tx, f); err != nil {
+			return Result{}, err
+		}
+		pg.OnCommit(ctx, func() { committed++ })
+		if got, err := tryFactLock(ctx, raw); got || err != nil {
+			t.Fatalf("probe inside the handler got the advisory lock %t (%v), want it held", got, err)
+		}
+		DeferFactRead(ctx, func(ctx context.Context) context.Context {
+			t.Logf("first fact attempt through rollback and gate release, before reading the dependency: %s", time.Since(began))
+			reads++
+			if applies != 1 || committed != 0 || writeCount(t, raw) != 0 {
+				t.Fatalf("before the dependency read: %d applies, %d commit hooks, %d visible writes; want 1, 0, 0",
+					applies, committed, writeCount(t, raw))
+			}
+			marks, err := Applied(ctx, pool, "test", []string{eventID})
+			if err != nil || marks[eventID] {
+				t.Fatalf("before the dependency read, processed mark = %t (%v), want absent", marks[eventID], err)
+			}
+			if pg.CommitScoped(ctx) {
+				t.Fatal("the dependency read ran in a transaction")
+			}
+			if got, err := tryFactLock(ctx, raw); !got || err != nil {
+				t.Fatalf("the dependency read got the advisory lock %t (%v), want it released", got, err)
+			}
+			bounded, cancel := context.WithTimeout(ctx, turnGuard)
+			defer cancel()
+			release, err := pool.FactGate(bounded, true)
+			if err != nil {
+				t.Fatalf("the dependency read could not take the pool's fact gate: %v", err)
+			}
+			release()
+			return ctx
+		})
+		return Result{}, nil
+	})
+	began = time.Now()
+	failure := errors.New("a later handler failed")
+	if _, err := ApplyFact(ctx, pool, "test", eventID, fact, handler, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		return Result{}, failure
+	})); !errors.Is(err, failure) || applies != 1 || reads != 0 || committed != 0 || writeCount(t, raw) != 0 {
+		t.Fatalf("failed fact = %v, %d applies, %d dependency reads, %d commit hooks, %d writes; want the handler's error and 1, 0, 0, 0",
+			err, applies, reads, committed, writeCount(t, raw))
+	}
+	applies = 0
+	began = time.Now()
+	if result, err := ApplyFact(ctx, pool, "test", eventID, fact, handler); err != nil || result.Duplicate {
+		t.Fatalf("apply with the dependency: duplicate %t, error %v", result.Duplicate, err)
+	}
+	if result, err := ApplyFact(ctx, pool, "test", eventID, fact, handler); err != nil || !result.Duplicate {
+		t.Fatalf("apply the duplicate: duplicate %t, error %v", result.Duplicate, err)
+	}
+	if applies != 2 || reads != 1 || committed != 1 || writeCount(t, raw) != 1 {
+		t.Fatalf("after apply and duplicate: %d applies, %d dependency reads, %d commit hooks, %d writes; want 2, 1, 1, 1",
+			applies, reads, committed, writeCount(t, raw))
+	}
+}
+
+func TestAKeptReviewCanRequestTheOuterFactsRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	raw := migratedPool(t)
+	pool := testpg.ForProject(raw)
+	const repo, number = "sjawhar/legion", 42
+	at := time.Now().UTC()
+	review := PullRequestReview{Repo: repo, Number: number, ID: 73, State: "approved", CommitID: "head-captured"}
+	delivered := WithStreamPositionForTests(ctx, "LEGION", StreamPoint{Created: at, Seq: 1}, at)
+	if _, err := ApplyFact(delivered, pool, "github", "review-before-recording", review); err != nil {
+		t.Fatalf("keep the review: %v", err)
+	}
+	recordPullRequest(t, raw, "LEGION-208", number)
+	createWrites(t, raw)
+	var replayed, reads int
+	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		switch f := fact.(type) {
+		case PullRequestOpened:
+			return Result{}, NoteRecorded(ctx, tx, []string{f.Repo}, f.Number)
+		case PullRequestReview:
+			if f.ID != review.ID {
+				t.Fatalf("replayed review %d, want %d", f.ID, review.ID)
+			}
+			replayed++
+			DeferFactRead(ctx, func(ctx context.Context) context.Context {
+				reads++
+				if pg.CommitScoped(ctx) || writeCount(t, raw) != 0 {
+					t.Fatal("the kept review's first attempt had not rolled back before its read")
+				}
+				return ctx
+			})
+			return writeHandler("approved review", nil).Apply(ctx, tx, f)
+		}
+		return Result{}, nil
+	})
+	opened := PullRequestOpened{Repo: repo, Number: number, HeadSHA: review.CommitID}
+	if _, err := ApplyFact(ctx, pool, "github", "recording", opened, handler); err != nil {
+		t.Fatalf("apply the recording and its kept review: %v", err)
+	}
+	if replayed != 2 || reads != 1 || writeCount(t, raw) != 1 {
+		t.Fatalf("the kept review ran %d times, took %d reads and committed %d effects, want 2, 1, 1", replayed, reads, writeCount(t, raw))
+	}
 }

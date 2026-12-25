@@ -1875,8 +1875,15 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
+	readDependency := !joins
 	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, readDependency, resolver, attempt)
+		var read *factReadRequest
+		if readDependency && errors.As(err, &read) {
+			ctx = read.read(ctx)
+			readDependency = false
+			continue
+		}
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
@@ -1904,7 +1911,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 }
 
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+	hooks *TestHooks, joins, readDependency bool, resolver ReviewResolver, attempt int) (Result, error) {
 
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
@@ -1939,7 +1946,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	}
 	var result Result
 	all := handlers
-	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
+	if err := transact(readBeforeCommit(readDependency, func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
@@ -2022,7 +2029,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			}
 		}
 		return closeReplayed(ctx, tx, record.IntakeApplied)
-	}); err != nil {
+	})); err != nil {
 		return Result{}, err
 	}
 	return result, nil

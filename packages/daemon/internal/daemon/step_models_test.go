@@ -91,6 +91,34 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, answers: answerList(), model: ""})
 	})
+	t.Run("closing the tree counts a child's stopped step", func(t *testing.T) {
+		t.Parallel()
+		r := newStepRecordsRig(t, 1)
+		child, number := r.seedChildInReviewing()
+		own := r.tokenOf(child, claim.RoleImplementer)
+		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		}); err != nil {
+			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
+		}
+		writePrompt(t, r.cfg, own)
+		r.restart()
+		childImpl := r.workerOf(child, claim.RoleImplementer)
+		r.publishReview(number, "CHANGES_REQUESTED")
+		r.waitPhaseOf(child, phase.Implementing)
+		childImpl.take()
+		childImpl.answer()
+		r.personMoves(record.DoneStatus, "issue.closed")
+		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel,
+			answers: answerList(answerOf(stepRecordsModel, 2)), model: stepRecordsModel})
+		r.waitUsedRead("the read of "+string(own)+" that the start of "+stopped.ID+" used", func(line usedRead) bool {
+			return line.Side == "start" && line.Step == stopped.ID && line.Claim == string(own)
+		})
+		r.waitUsedRead("the read of "+string(own)+" that the end of "+stopped.ID+" used", func(line usedRead) bool {
+			return line.Side == "end" && line.Step == stopped.ID && line.Claim == string(own)
+		})
+	})
 }
 
 func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
@@ -223,34 +251,6 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		for _, line := range r.usedReads() {
 			if line.Side == "start" && line.Step == again.ID {
 				t.Fatalf("the start of %s used the read %+v, want none: the fact read only launch %d of %s, which had exited by its transaction", again.ID, line, gone, implementer.token)
-			}
-		}
-	})
-	t.Run("a child's step stopped by a fact that reads only its root's agents", func(t *testing.T) {
-		t.Parallel()
-		r := rig(t)
-		child, number := r.seedChildInReviewing()
-		own := r.tokenOf(child, claim.RoleImplementer)
-		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
-		}
-		writePrompt(t, r.cfg, own)
-		r.restart()
-		childImpl := r.workerOf(child, claim.RoleImplementer)
-		r.publishReview(number, "CHANGES_REQUESTED")
-		r.waitPhaseOf(child, phase.Implementing)
-		childImpl.take()
-		r.personMoves(record.DoneStatus, "issue.closed")
-		stopped := r.waitModels(child, 2, 1, stepModels{result: "stopped", setModel: stepRecordsModel, model: stepRecordsModel})
-		r.waitUsedRead("the read of "+string(own)+" that the start of "+stopped.ID+" used", func(line usedRead) bool {
-			return line.Side == "start" && line.Step == stopped.ID && line.Claim == string(own)
-		})
-		for _, line := range r.usedReads() {
-			if line.Side == "end" && line.Step == stopped.ID {
-				t.Fatalf("the end of %s, stopped by the root's done, used the read %+v, want none: that fact reads only the root's agents", stopped.ID, line)
 			}
 		}
 	})

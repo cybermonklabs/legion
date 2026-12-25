@@ -30,6 +30,7 @@ type factRuns struct {
 	carried       map[string][]record.Defect
 	slotStarts    []string
 	backward      map[string]string
+	totalsAgents  []claim.Token
 }
 
 type afterStart struct {

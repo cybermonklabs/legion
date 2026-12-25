@@ -42,94 +42,25 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 
 var _ intake.Reader = (*Engine)(nil)
 
-func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
-	switch fact.(type) {
-	case intake.ClaimLaunched, intake.DispatchResultChanged, intake.DispatchCheckState:
-		return withAppliedFact(ctx, fact, nil, nil)
-	}
-	var reads FactReads
-	var pending FactPendingFinals
-	if e.cfg.ReadTotals != nil {
-		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issues, err := e.factIssues(ctx, tx, fact)
-			if err != nil || len(issues) == 0 {
-				return nil, err
-			}
-			var all []claim.Token
-			for _, issue := range issues {
-				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				for _, c := range claims {
-					if !slices.Contains(all, c) {
-						all = append(all, c)
-					}
-				}
-			}
-			return all, nil
-		})
-		switch {
-		case err != nil:
-			e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
-		case len(agents) > 0:
-			reads, pending = e.cfg.ReadTotals(ctx, agents)
-		}
-	}
-	return withAppliedFact(ctx, fact, reads, pending)
+func (e *Engine) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fact) context.Context {
+	return withAppliedFact(ctx, fact, nil, nil)
 }
 
-func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
-	if issue, ok := intake.IssueOf(fact); ok {
-		return []string{issue}, nil
+func (e *Engine) requestTotals(ctx context.Context, agent claim.Token) {
+	applied, _ := appliedFactOf(ctx)
+	if _, launched := applied.fact.(intake.ClaimLaunched); launched {
+		return
 	}
-	if push, ok := fact.(intake.Push); ok {
-		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
-		if err != nil {
-			return nil, err
-		}
-		var issues []string
-		for _, pr := range prs {
-			if !slices.Contains(issues, pr.Issue) {
-				issues = append(issues, pr.Issue)
-			}
-		}
-		return issues, nil
+	runs, _ := factRunsOf(ctx)
+	if runs == nil || slices.Contains(runs.totalsAgents, agent) {
+		return
 	}
-	if repo, number, ok := pullRequestOf(fact); ok {
-		pr, err := e.pullRequestRow(ctx, tx, repo, number)
-		if err != nil || pr == nil {
-			return nil, err
-		}
-		return []string{pr.Issue}, nil
+	if intake.DeferFactRead(ctx, func(ctx context.Context) context.Context {
+		reads, pending := e.cfg.ReadTotals(ctx, runs.totalsAgents)
+		return withAppliedFact(ctx, applied.fact, reads, pending)
+	}) {
+		runs.totalsAgents = append(runs.totalsAgents, agent)
 	}
-	return nil, nil
-}
-
-func pullRequestOf(fact intake.Fact) (string, int, bool) {
-	switch fact := fact.(type) {
-	case intake.PullRequestReview:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestChecks:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMergeability:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMerged:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestClosed:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestDequeued:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestSynchronized:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestOpened:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestMergeStateUnread:
-		return fact.Repo, fact.Number, true
-	case intake.PullRequestDraft:
-		return fact.Repo, fact.Number, true
-	}
-	return "", 0, false
 }
 
 func factReads(ctx context.Context) FactReads {
@@ -166,6 +97,7 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.Step
 	key := record.LaunchKey{Claim: agent, Generation: launches.Generation}
 	var used *record.LaunchRead
 	if launches.Live {
+		e.requestTotals(ctx, agent)
 		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
 	}
 	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
@@ -395,6 +327,9 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	}
 	if e.cfg.ReadTotals == nil {
 		return nil
+	}
+	if before == 0 {
+		e.requestTotals(ctx, agent)
 	}
 	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), factPending(ctx))
 	setModel, answers, _ := countStep(spans)

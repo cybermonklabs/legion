@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
@@ -123,36 +125,67 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 	return intake.Result{}, h.writeCounts(ctx, tx, run, 0, &write)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	agent := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleImplementer, "")
-	if _, err := pool.Exec(t.Context(), `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
-		t.Fatal(err)
-	}
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	key := record.LaunchKey{Claim: agent, Generation: 2}
-	called := false
-	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
-		called = slices.Contains(agents, agent)
-		return nil, FactPendingFinals{key: true}
-	}
-	fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
-	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {
-		t.Fatalf("apply the end fact: %v", err)
-	}
-	if !called {
-		t.Fatal("ReadFact did not read the step agent")
-	}
-	var awaited []int64
-	if err := pool.QueryRow(t.Context(), `select awaits from step_late_counts where agent = $1`, string(agent)).Scan(&awaited); err != nil {
-		t.Fatalf("read the end's late count: %v", err)
-	}
-	if !slices.Equal(awaited, []int64{2}) {
-		t.Fatalf("the end awaits generations %v, want [2]", awaited)
+	for _, tc := range []struct {
+		name    string
+		joined  bool
+		carried bool
+		reads   int
+		awaits  bool
+	}{
+		{name: "a top-level end reads its agent once", reads: 1, awaits: true},
+		{name: "a joined end uses a carried snapshot", joined: true, carried: true, awaits: true},
+		{name: "a joined end with no snapshot makes no read", joined: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			raw := migratedPool(t)
+			pool := testpg.ForProject(raw)
+			seedAt(t, raw, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
+				GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			agent := seedPhaseWorker(t, raw, "LEGION-208", claim.RoleImplementer, "")
+			if _, err := raw.Exec(ctx, `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
+				t.Fatal(err)
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			key := record.LaunchKey{Claim: agent, Generation: 2}
+			pending := FactPendingFinals{key: true}
+			reads := 0
+			engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+				reads++
+				if !slices.Equal(agents, []claim.Token{agent}) {
+					t.Fatalf("the totals read named %v, want only %s", agents, agent)
+				}
+				return nil, pending
+			}
+			fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
+			apply := func(ctx context.Context, _ pgx.Tx) error {
+				_, err := intake.ApplyFact(ctx, pool, "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent})
+				return err
+			}
+			if tc.carried {
+				ctx = withAppliedFact(ctx, fact, nil, pending)
+			}
+			var err error
+			if tc.joined {
+				err = store.TransactScoped(ctx, pool, "join the end fact", treelock.Exclusive(), apply)
+			} else {
+				err = apply(ctx, nil)
+			}
+			if err != nil || reads != tc.reads {
+				t.Fatalf("apply the end fact: %v, %d totals reads, want no error and %d reads", err, reads, tc.reads)
+			}
+			var awaited []int64
+			err = raw.QueryRow(ctx, `select awaits from step_late_counts where agent = $1`, string(agent)).Scan(&awaited)
+			if tc.awaits {
+				if err != nil || !slices.Equal(awaited, []int64{2}) {
+					t.Fatalf("the end awaits generations %v (%v), want [2]", awaited, err)
+				}
+			} else if err != pgx.ErrNoRows {
+				t.Fatalf("look for the end's late count: %v, want no row", err)
+			}
+		})
 	}
 }
