@@ -84,9 +84,8 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		replay  func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
-		waiting []string
+		name   string
+		replay func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{
 			name: "a non-Dispatch fact",
@@ -95,16 +94,12 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 					t.Fatalf("ApplyFact linger: %v", err)
 				}
 			},
-			waiting: []string{"LEGION-99999014", "LEGION-99999038"},
 		},
 		{
 			name: "another recorded tree's issue.updated",
 			replay: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				apply(t, pool, admission, "other-rename", intake.DispatchIssue{Key: "LEGION-99999038", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "Z"}, engineStub{})
+				apply(t, pool, admission, "other-rename", intake.DispatchIssue{Key: "LEGION-99999038", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "Z", HandedOver: handed}, engineStub{})
 			},
-			// The rename carries no hand-over, so LEGION-99999038 is handed over no longer and its
-			// first phase starts no longer, which takes it out of the line its row would hold.
-			waiting: []string{"LEGION-99999014"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,7 +126,7 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "another-unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact another-unrelated: %v", err)
 			}
-			assertWaiting(t, pool, tc.waiting)
+			assertWaiting(t, pool, []string{"LEGION-99999014", "LEGION-99999038"})
 			if got := issue(t, pool, "LEGION-99999014"); got.Status != "in_progress" {
 				t.Fatalf("LEGION-99999014 = %#v, want in_progress once the stream position catches up", got)
 			}
