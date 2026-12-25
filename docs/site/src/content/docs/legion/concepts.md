@@ -894,8 +894,9 @@ the base's rules require for it, or of any App while the rules name no App for i
 or no run at the head, lets the merge go on. A success whose title starts
 `Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
 repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
-holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
-`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
+holds the head, its title starting `Held by`, `Confirmed hold by`, `Not judged:`,
+`Waiting for the queue cap:` or `Waiting for #` (a layer below it in its stack must enter the
+merge queue first), while it is any
 other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
 waits; the window's success reaches it as a CI settlement. A pull request already in the merge
 queue stays there. On

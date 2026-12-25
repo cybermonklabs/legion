@@ -661,7 +661,11 @@ Other checks are completed with the conclusion below.
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
 The summary of a confirmed hold with an unread comparison names both the hold and the missing input.
+On a shared head, the hold decides the check only if it comes from a top-ranked subject or there are no ranked ready subjects.
 The structured verdict keeps the holder list unread until the window can finish it.
+A measured conflict with the default branch stays in the summary while an independent comparison is unread.
+The check completes with success only if the measured base conflicts cover every pull request using the shared check.
+GitHub blocks those pull requests on their base conflicts.
 
 A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, an issue's delivery rank (`the delivery rank of the Dispatch issue of #<n> (<why>)`), a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), its base's review rules (`the review rules of #<n>'s base`), a turned-on rule that readiness does not enforce (`the rule <rule> of #<n>'s base`), its code owners (`the code owners of #<n>`), GitHub's review decision where a team owns a changed file (`GitHub's review decision of #<n> at <sha7>`), the owners of a path that names an email as an owner (`the owners of <path> in #<n>`), `the stack of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), the merge bot's facts (`the merge bot's groups, exclusions and issue results of <repo>`), a fact the merge bot could not read of a pull request that may hold others by rank (`the Dispatch results of #<n>'s issue`, `the <fact> of #<n>` with the fact as `mergebot.factWords` names it, or `GitHub's mergeable answer of #<n>`; `window.botUnread`), or GitHub itself.
 None of these justifies a new success.

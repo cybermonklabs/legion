@@ -976,6 +976,7 @@ type judgement struct {
 	kind             VerdictKind
 	holders          []Holder
 	confirmedHolds   []Holder
+	baseConflict     bool
 	unread           facts
 	subjectUnread    bool
 	unanswered       bool
@@ -1232,7 +1233,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, confirmedHolds: holders, unread: unread, subjectUnread: true, unanswered: true,
+		return judgement{kind: NotJudged, confirmedHolds: holders, baseConflict: baseConflict, unread: unread, subjectUnread: true, unanswered: true,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
@@ -1410,13 +1411,20 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	var confirmed []int
+	baseConflicts, partialBase := 0, 0
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
+		if j.baseConflict || j.kind == ConflictsWithBase {
+			baseConflicts++
+		}
+		if j.baseConflict && partialBase == 0 {
+			partialBase = w.prs[i].Number
+		}
 		for _, holder := range j.confirmedHolds {
-			if !slices.Contains(confirmed, holder.Number) {
+			if (len(h.tops) == 0 || slices.Contains(h.tops, k)) && !slices.Contains(confirmed, holder.Number) {
 				confirmed = append(confirmed, holder.Number)
 			}
 		}
@@ -1431,13 +1439,21 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		verdict.Conclusion = "success"
 		verdict.Title = fmt.Sprintf("In the merge queue: #%d lands", queuedNumber)
 	} else {
-		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers, confirmed)
+		// A success is shared too. GitHub must independently hold every member before a
+		// measured base conflict can replace a pending shared check.
+		if baseConflicts != len(h.members) {
+			partialBase = 0
+		}
+		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers, confirmed, partialBase)
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
 		v.Line = w.line(i, *v, topNumbers)
 		for _, holder := range h.judged[k].confirmedHolds {
 			v.Line += " " + w.heldSentence(w.prs[i], holder)
+		}
+		if h.judged[k].baseConflict {
+			v.Line += " " + baseConflictTitle(v.Number, w.s.DefaultBranch) + "."
 		}
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)

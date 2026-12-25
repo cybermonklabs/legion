@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -161,6 +162,87 @@ func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *t
 	cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
 	if _, v := verdictOf(t, cutEval.Heads, 31); v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#31 without its own comparisons: %+v, want not judged", v)
+	}
+}
+
+func TestAnUnreadLowerRankedStackCannotFailItsSharedCheck(t *testing.T) {
+	t.Parallel()
+	s := window(pull(20, issueAt("ACME", 5), queued), pull(21, issueAt("ACME", 6), queued),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 3), atHead(headOf(31))))
+	s.Queue = inQueue(20, 21)
+	whole := answer(s)
+	known := mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(30), Head: headOf(31), Protected: headOf(20)}
+	missing := mergewindow.ConflictKey{Base: s.BaseSHA, Below: headOf(30), Head: headOf(31), Protected: headOf(21)}
+	if _, ok := whole[known]; !ok {
+		t.Fatal("fixture did not ask about the stack's conflict with #20")
+	}
+	if _, ok := whole[missing]; !ok {
+		t.Fatal("fixture did not ask about the stack's conflict with #21")
+	}
+	whole[known] = conflicts.Answer{Question: whole[known].Question, Method: conflicts.MethodVersion, Verdict: conflicts.VerdictConflict, Files: []string{"stack.txt"}}
+	for _, verdict := range []conflicts.Verdict{conflicts.VerdictClean, conflicts.VerdictConflict} {
+		a := whole[missing]
+		a.Verdict = verdict
+		whole[missing] = a
+		h, higher := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 33)
+		if h.Conclusion != "success" || higher.Kind != mergewindow.Free {
+			t.Fatalf("with %s answer for #21 the shared check is %q and #33 is %+v, want success and #33 free", verdict, h.Conclusion, higher)
+		}
+	}
+
+	delete(whole, missing)
+	e := mergewindow.Evaluate(s, whole)
+	h, lower := verdictOf(t, e.Heads, 31)
+	_, higher := verdictOf(t, e.Heads, 33)
+	if h.Conclusion != "" || lower.Kind != mergewindow.NotJudged || higher.Kind != mergewindow.Free ||
+		!strings.Contains(h.Summary, "#20 merges first") || !strings.Contains(h.Summary, "the conflict of #31 with #21") {
+		t.Fatalf("with only the lower stack's comparison missing: check = %q %q, #31 = %+v, #33 = %+v; want pending with both facts and #33 free", h.Conclusion, h.Summary, lower, higher)
+	}
+
+	base := whole[known]
+	base.Verdict = conflicts.VerdictChangeConflictsBase
+	whole[known] = base
+	h, lower = verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 31)
+	if h.Conclusion != "" || lower.Kind != mergewindow.NotJudged || !strings.Contains(lower.Line, "#31 conflicts with main") {
+		t.Fatalf("with a base conflict measured only on the lower-ranked stack: check = %q %q, #31 = %+v; want pending with the conflict in #31's summary", h.Conclusion, h.Title, lower)
+	}
+}
+
+func TestAnUnreadComparisonKeepsAMeasuredBaseConflictVisible(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
+	a := answer(s)
+	measured := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(3), Protected: headOf(1)}
+	missing := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(3), Protected: headOf(2)}
+	if _, ok := a[measured]; !ok {
+		t.Fatal("fixture did not ask the comparison that measures #3's base conflict")
+	}
+	if _, ok := a[missing]; !ok {
+		t.Fatal("fixture did not ask #3's independent comparison with #2")
+	}
+	const title = "#3 conflicts with main: GitHub holds it until main is merged in"
+	answerToMissing := a[missing]
+	delete(a, missing)
+	h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+	if h.Conclusion != "" || v.Kind != mergewindow.NotJudged {
+		t.Fatalf("without a measured base conflict: check = %q %q, #3 = %+v, want pending", h.Conclusion, h.Title, v)
+	}
+
+	a[measured] = conflicts.Answer{Question: a[measured].Question, Method: conflicts.MethodVersion, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"base.txt"}}
+	for range 3 {
+		h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+		if h.Conclusion != "success" || h.Title != title || v.Kind != mergewindow.NotJudged ||
+			!strings.Contains(h.Summary, "conflicts with main") || !strings.Contains(h.Summary, "the conflict of #3 with #2") {
+			t.Fatalf("with a measured base conflict: check = %q %q, #3 = %+v, want GitHub to hold and the summary to name both facts", h.Conclusion, h.Summary, v)
+		}
+	}
+
+	a[missing] = answerToMissing
+	h, v = verdictOf(t, mergewindow.Evaluate(s, a).Heads, 3)
+	if v.Kind != mergewindow.ConflictsWithBase || h.Conclusion != "success" || h.Title != title {
+		t.Fatalf("after restoring the comparison: check = %q %q, #3 = %+v, want the same check with a settled base conflict", h.Conclusion, h.Title, v)
 	}
 }
 

@@ -10,16 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
-// queueCapPrefix, layerWaitPrefix and gaveWayPrefix, a success the merger may merge on).
+// The check titles and per-pull-request summary use these prefixes. The merger can merge on a
+// success with gaveWayPrefix.
 const (
-	heldPrefix      = "Held by "
-	notJudgedPrefix = "Not judged: "
-	gaveWayPrefix   = "Could not judge, holds nothing: "
-	queueCapPrefix  = "Waiting for the queue cap: "
-	layerWaitPrefix = "Waiting for #"
-	mergeGroupTitle = "Merge group: the queued pull requests land"
+	heldPrefix          = "Held by "
+	confirmedHoldPrefix = "Confirmed hold by "
+	notJudgedPrefix     = "Not judged: "
+	gaveWayPrefix       = "Could not judge, holds nothing: "
+	queueCapPrefix      = "Waiting for the queue cap: "
+	layerWaitPrefix     = "Waiting for #"
+	mergeGroupTitle     = "Merge group: the queued pull requests land"
 )
 
 // MaxSummaryBytes bounds a check run's summary, below GitHub's 65,535 characters.
@@ -35,7 +35,7 @@ const maxCauseRunes = 200
 // headCheck names the strongest reason the head blocks a merge. A confirmed hold takes
 // precedence over an unread fact. Queue wait titles omit counts that change as the queue moves,
 // so a change of those counts patches the summary without waking the merger.
-func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, confirmed []int) (string, string) {
+func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, confirmed []int, baseBlocked int) (string, string) {
 	var holders []int
 	for _, v := range verdicts {
 		if v.Kind != Held {
@@ -53,7 +53,10 @@ func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, confir
 	}
 	if len(confirmed) > 0 {
 		slices.Sort(confirmed)
-		return clipTitle("Confirmed hold by ", pullNames(confirmed, nil)), "failure"
+		return clipTitle(confirmedHoldPrefix, pullNames(confirmed, nil)), "failure"
+	}
+	if baseBlocked != 0 {
+		return baseConflictTitle(baseBlocked, defaultBranch), "success"
 	}
 	for _, v := range verdicts {
 		var prefix, conclusion string
@@ -95,11 +98,15 @@ func headCheck(verdicts []PullRequestVerdict, defaultBranch string, tops, confir
 		n := verdicts[chosen].Number
 		switch kind {
 		case ConflictsWithBase:
-			return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", n, defaultBranch, defaultBranch), "success"
+			return baseConflictTitle(n, defaultBranch), "success"
 		}
 		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n), "success"
 	}
 	return "", "success"
+}
+
+func baseConflictTitle(number int, branch string) string {
+	return fmt.Sprintf("#%d conflicts with %s: GitHub holds it until %s is merged in", number, branch, branch)
 }
 
 // clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many
