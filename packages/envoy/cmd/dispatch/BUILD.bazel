@@ -650,8 +650,6 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
-        "@crypto_hkdf//:hkdf",
-        "@encoding_json_v2//:json",
     ],
 )
 

@@ -7,11 +7,14 @@
     "ask_revision": {
       "minimum": 1,
       "type": "integer"
+    },
+    "deadline": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "task_wait": {
+      "$ref": "#/components/schemas/TaskWaitDeclaration"
     }
   },
-  "required": [
-    "ask_id",
-    "ask_revision"
-  ],
   "type": "object"
 }

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. An identical wait ID returns the existing declaration. A person's action on that revision can already answer the wait. A different ask or revision cannot replace the declaration.",
+    "description": "Declare a wait on the named revision of an ask of this issue. The issue's current architect, using its proven session, names the exact ask and revision. An identical wait ID returns the existing declaration. A person's action on that revision can already answer the wait. A different ask or revision cannot replace the declaration. A daemon can declare a wait for an exact current task launch.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsById",
     "parameters": [
       {
@@ -32,7 +32,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/WorkflowWaitDeclaration"
+            "$ref": "#/components/schemas/WorkflowWaitRequest"
           }
         }
       },
@@ -122,6 +122,9 @@
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
       "ROLE_HOLDER_FORBIDDEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
+      "RUN_REPORT_INPUT": 400,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_EXPIRED": 401,

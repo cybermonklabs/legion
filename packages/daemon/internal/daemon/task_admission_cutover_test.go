@@ -173,7 +173,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			answer = dispatch.WorkflowSnapshot{
 				Issue: root, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: "in_progress", Labeled: true,
-				Plan: &dispatch.WorkflowPlan{ID: parentTask, Generation: 1, Source: "owner"},
+				Plan:  &dispatch.WorkflowPlan{ID: parentTask, Generation: 1, Source: "owner"},
 				Tasks: []dispatch.WorkflowTaskSlot{{Key: parentTask, Child: &dispatch.WorkflowIssueState{Issue: child, Open: true, Status: r.board.statusOf(child)}}},
 			}
 			signal(rootRead)
@@ -223,9 +223,9 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			signal(unrelatedRead)
 		case req.Method == http.MethodPost && req.URL.Path == childPath+"/tasks/"+block+"/take":
 			var take struct {
-				Team string `json:"team_run"`
-				Request string `json:"request_id"`
-				Readiness int64 `json:"readiness_revision"`
+				Team      string `json:"team_run"`
+				Request   string `json:"request_id"`
+				Readiness int64  `json:"readiness_revision"`
 			}
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.Team == "" || take.Request == "" || take.Readiness != 2 ||
 				r.board.statusOf(child) != "in_progress" || !taskAdmissionSlot(req.Context(), t, r, child) {

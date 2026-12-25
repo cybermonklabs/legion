@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Check whether the task's current confirmed launch may receive its work. The caller's credential must prove the exact bound worker session.",
+    "description": "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. The bound worker proves its own session and omits those headers when receiving notices about its launch.",
     "operationId": "getApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -122,7 +122,7 @@
     }
   },
   "put": {
-    "description": "Confirm the current task attempt's launch for its team, or bind a projected step run. Only the issue's proven daemon writes it. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A downgrade seal refuses the first bind of that exact launch.",
+    "description": "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A downgrade seal refuses the first bind of that exact launch.",
     "operationId": "putApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -254,7 +254,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Retire the exact launch as the issue's own proven daemon. If the launch already has an accepted or applied report, answer {receipt} without retiring it. With cancel=true, retire it even if a report stands; the receipt stays unchanged and readable. With result=checkout_mismatch, require X-Dispatch-Task-Binding for the exact launch and return the recorded result. A retired launch cannot accept a new current report.",
+    "description": "Retire the exact launch as the issue's own proven daemon. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. If the daemon finds that report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. Downgrade retirement also returns any accepted report stranded by an earlier retirement. An absent launch is sealed against a later first bind. A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. With result=checkout_mismatch, require X-Dispatch-Task-Binding for the exact launch and return the recorded result. The result option cannot be combined with cancel or downgrade. Ordinary retirement returns 404 for an absent launch and answers with the stored result or {} for a retired launch. A retired launch cannot accept a new current report.",
     "operationId": "deleteApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -286,6 +286,20 @@
         "in": "query",
         "schema": {
           "type": "boolean"
+        }
+      },
+      {
+        "name": "downgrade",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "obsolete_receipt",
+        "in": "query",
+        "schema": {
+          "type": "string"
         }
       },
       {

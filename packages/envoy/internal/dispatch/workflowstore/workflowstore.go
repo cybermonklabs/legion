@@ -321,7 +321,7 @@ type PlanTask struct {
 	ChildIssue       string                 `json:"child_issue,omitempty"`
 	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
 	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	FixesDefect string `json:"fixes_defect,omitempty"`
+	FixesDefect      string                 `json:"fixes_defect,omitempty"`
 
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`

@@ -21,6 +21,9 @@
     "block_id": {
       "type": "string"
     },
+    "child_issue": {
+      "type": "string"
+    },
     "fixes_defect": {
       "format": "uuid",
       "type": "string"

@@ -2512,27 +2512,27 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed []string `json:"changed,omitzero"`
-	Ancestors []string `json:"ancestors,omitzero"`
-	ThreadLogins []string `json:"thread_logins,omitzero"`
-	Forced *ForcedCreate `json:"forced,omitempty"`
-	P0Role string `json:"p0_role,omitempty"`
-	StatusRights bool `json:"status_rights,omitempty"`
-	StatusRole string `json:"status_role,omitempty"`
-	LegionLabelChange string `json:"legion_label_change,omitempty" enum:"added,removed"`
-	WriteID string `json:"write_id,omitempty"`
-	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
-	ClosedByPerson bool `json:"closed_by_person,omitempty"`
-	Cause *IssueEventCause `json:"cause,omitempty"`
-	OpeningGitHubReference *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
-	Close *IssueCloseMark `json:"close,omitempty"`
+	Changed                  []string                `json:"changed,omitzero"`
+	Ancestors                []string                `json:"ancestors,omitzero"`
+	ThreadLogins             []string                `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate           `json:"forced,omitempty"`
+	P0Role                   string                  `json:"p0_role,omitempty"`
+	StatusRights             bool                    `json:"status_rights,omitempty"`
+	StatusRole               string                  `json:"status_role,omitempty"`
+	LegionLabelChange        string                  `json:"legion_label_change,omitempty" enum:"added,removed"`
+	WriteID                  string                  `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string                  `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool                    `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause        `json:"cause,omitempty"`
+	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
+	Close                    *IssueCloseMark         `json:"close,omitempty"`
 }
 
 // OpeningGitHubReference records the native import's original repository, number and verified kind.
 type OpeningGitHubReference struct {
 	Repository string `json:"repository"`
-	Number int `json:"number"`
-	Kind string `json:"kind,omitempty"`
+	Number     int    `json:"number"`
+	Kind       string `json:"kind,omitempty"`
 }
 
 const (
@@ -2541,9 +2541,9 @@ const (
 )
 
 type IssueCloseMark struct {
-	Disposition string `json:"disposition"`
-	RequestID *string `json:"request_id"`
-	Actor Actor `json:"actor"`
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4157,7 +4157,7 @@ type PlanTask struct {
 	ChildIssue       string                 `json:"child_issue,omitempty"`
 	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
 	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	FixesDefect string `json:"fixes_defect,omitempty" format:"uuid"`
+	FixesDefect      string                 `json:"fixes_defect,omitempty" format:"uuid"`
 
 	Text       string           `json:"text,omitempty"`
 	Guidance   PlanTaskGuidance `json:"guidance"`

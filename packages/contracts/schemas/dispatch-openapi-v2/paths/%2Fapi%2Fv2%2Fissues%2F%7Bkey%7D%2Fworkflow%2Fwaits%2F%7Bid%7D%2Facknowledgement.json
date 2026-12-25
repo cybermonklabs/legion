@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "The current proven architect records that it received the exact answer of this wait, or that the answer is superseded. The request names the answer event ID. A different event or wait cannot clear the notice. Repeating the same disposition returns the existing receipt.",
+    "description": "The current proven architect records that it received the exact answer of this wait, or that the answer is superseded. The request names the answer event ID. A different event or wait cannot clear the notice. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsByIdAcknowledgement",
     "parameters": [
       {
@@ -118,6 +118,9 @@
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
       "ROLE_HOLDER_FORBIDDEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
+      "RUN_REPORT_INPUT": 400,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_EXPIRED": 401,

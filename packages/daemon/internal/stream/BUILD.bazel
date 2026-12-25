@@ -60,6 +60,5 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
-        "@testing_synctest//:synctest",
     ],
 )

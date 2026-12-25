@@ -52,12 +52,12 @@ type planTaskInput struct {
 	Merges      *bool                 `json:"merges,omitempty"`
 	Repository  string                `json:"repository,omitempty"`
 	PullRequest int                   `json:"pull_request,omitempty"`
-	ChildIssue string `json:"child_issue,omitempty"`
-	FixesDefect string `json:"fixes_defect,omitempty" format:"uuid"`
+	ChildIssue  string                `json:"child_issue,omitempty"`
+	FixesDefect string                `json:"fixes_defect,omitempty" format:"uuid"`
 }
 
 type planTaskCancellation struct {
-	Task string `json:"task" required:"true"`
+	Task   string `json:"task" required:"true"`
 	Reason string `json:"reason" required:"true"`
 }
 

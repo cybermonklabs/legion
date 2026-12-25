@@ -42,6 +42,9 @@
       "minimum": 1,
       "type": "integer"
     },
+    "attempt": {
+      "type": "string"
+    },
     "current": {
       "type": "boolean"
     },
@@ -77,6 +80,12 @@
           "type": "null"
         }
       ]
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "task_wait": {
+      "$ref": "#/components/schemas/TaskWait"
     },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"

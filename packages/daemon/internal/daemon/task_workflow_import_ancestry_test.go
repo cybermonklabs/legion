@@ -183,7 +183,7 @@ func seedAncestryImport(t *testing.T, st *store.Store, work, review, held string
 		"issue": map[string]any{"repo": "acme/widgets", "github_repo": "acme/widgets"},
 		"tasks": tasks,
 		"steps": steps,
-		"runs": runs,
+		"runs":  runs,
 		"attestations": []map[string]any{
 			{"generation": 1, "task": "a", "attester": "c", "position": 1, "entry": 7, "source_head": work, "read_head": review,
 				"task_block_id": "block-a", "attester_block_id": "block-c", "step_id": ancestryReview, "verdict": "pass"},

@@ -39,12 +39,12 @@ type retainedAncestryArchive struct {
 		JoinedInputs map[string]string `json:"joined_inputs"`
 	} `json:"tasks"`
 	Steps []struct {
-		Task       string    `json:"task"`
-		Generation uint64    `json:"generation"`
-		Position   int       `json:"position"`
-		Role       string    `json:"role"`
+		Task       string        `json:"task"`
+		Generation uint64        `json:"generation"`
+		Position   int           `json:"position"`
+		Role       string        `json:"role"`
 		Type       stepplan.Type `json:"type"`
-		AgentKey   string    `json:"agent_key"`
+		AgentKey   string        `json:"agent_key"`
 	} `json:"steps"`
 	Attestations []struct {
 		Generation      uint64 `json:"generation"`

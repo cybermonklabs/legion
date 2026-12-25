@@ -359,7 +359,6 @@ go_test(
         "@io_k8s_client_go//testing",
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
-        "@testing_synctest//:synctest",
     ],
 )
 

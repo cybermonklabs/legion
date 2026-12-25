@@ -141,7 +141,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
-        "@encoding_json_jsontext//:jsontext",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
@@ -459,7 +458,6 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
-        "@testing_synctest//:synctest",
     ],
 )
 

@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "attempt": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "binding_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "team_run": {
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_key",
+    "attempt",
+    "launch",
+    "session",
+    "team_run",
+    "binding_id"
+  ],
+  "type": "object"
+}

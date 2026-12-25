@@ -704,7 +704,9 @@ func defaultStepSequence(t Task, found *reasons) {
 	}
 	for _, role := range roles {
 		if at := second[role]; at > 0 {
-			found.yet(roleTwice, t.ID, func() string { return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), first[role], at) })
+			found.yet(roleTwice, t.ID, func() string {
+				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), first[role], at)
+			})
 		}
 	}
 	if implementer := first["implementer"]; implementer == 0 {
