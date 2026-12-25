@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"math"
 	"math/rand/v2"
@@ -127,9 +126,7 @@ func TestRecoveryReferenceRequiresAScheduleDrop(t *testing.T) {
 	}
 }
 
-// legacyOpenLoop is openLoop as it was before -schedule, at one rate: the reference that a step
-// without a schedule must still draw.
-func legacyOpenLoop(rngSeed, stream uint64, rate float64, start, winStart, winEnd time.Time, fire func(r *rand.Rand, at time.Time, in bool)) {
+func constantRateArrivals(rngSeed, stream uint64, rate float64, start, winStart, winEnd time.Time, fire func(r *rand.Rand, at time.Time, in bool)) {
 	if rate <= 0 {
 		return
 	}
@@ -139,7 +136,7 @@ func legacyOpenLoop(rngSeed, stream uint64, rate float64, start, winStart, winEn
 		if !next.Before(winEnd) {
 			return
 		}
-		fire(r, next, inWindow(next, winStart, winEnd))
+		fire(r, next, !next.Before(winStart))
 	}
 }
 
@@ -150,18 +147,19 @@ type arrival struct {
 }
 
 func TestOpenLoopWithoutAScheduleDrawsTheSameArrivals(t *testing.T) {
-	start := time.Now().Add(-2 * time.Hour)
+	start := time.Unix(0, 0)
 	winStart, winEnd := start.Add(30*time.Second), start.Add(210*time.Second)
 	for _, c := range []struct {
 		seed, stream uint64
 		rate         float64
 	}{{1, 1, 4}, {1, 2, 60}, {7, 1, 40}, {3, 2, 600}, {1, 1, 0}} {
 		var want, got []arrival
-		legacyOpenLoop(c.seed, c.stream, c.rate, start, winStart, winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		constantRateArrivals(c.seed, c.stream, c.rate, start, winStart, winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			want = append(want, arrival{at, in, r.Uint64()})
 		})
-		openLoop(context.Background(), c.seed, c.stream, ratePlan(c.rate, start, winStart, nil), winStart, winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		openLoopPlan(c.seed, c.stream, ratePlan(c.rate, start, winStart, nil), winStart, winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
 			got = append(got, arrival{at, in, r.Uint64()})
+			return true
 		})
 		if len(got) != len(want) {
 			t.Fatalf("seed %d stream %d rate %g: %d arrivals, the schedule before -schedule drew %d", c.seed, c.stream, c.rate, len(got), len(want))
@@ -175,15 +173,15 @@ func TestOpenLoopWithoutAScheduleDrawsTheSameArrivals(t *testing.T) {
 }
 
 func TestOpenLoopFollowsTheSchedule(t *testing.T) {
-	start := time.Now().Add(-2 * time.Hour)
+	start := time.Unix(0, 0)
 	winStart := start.Add(100 * time.Second)
 	s := schedule{{Factor: 1, DurationS: 100}, {Factor: 5, DurationS: 100}, {Factor: 0.5, DurationS: 200}}
-	winEnd := winStart.Add(s.total())
+	winEnd := winStart.Add(400 * time.Second)
 	const rate = 20.0
-	counts := make([]int, 4) // warm-up, then the three segments
+	counts := make([]int, 4)
 	bounds := []time.Time{winStart, winStart.Add(100 * time.Second), winStart.Add(200 * time.Second), winEnd}
 	inCount := 0
-	openLoop(context.Background(), 5, 1, ratePlan(rate, start, winStart, s), winStart, winEnd, func(_ *rand.Rand, at time.Time, in bool) {
+	openLoopPlan(5, 1, ratePlan(rate, start, winStart, s), winStart, winEnd, func(_ *rand.Rand, at time.Time, in bool) bool {
 		k := 0
 		for k < len(bounds)-1 && !at.Before(bounds[k]) {
 			k++
@@ -195,6 +193,7 @@ func TestOpenLoopFollowsTheSchedule(t *testing.T) {
 		if in {
 			inCount++
 		}
+		return true
 	})
 	wants := []float64{rate * 1 * 100, rate * 1 * 100, rate * 5 * 100, rate * 0.5 * 200}
 	for k, want := range wants {

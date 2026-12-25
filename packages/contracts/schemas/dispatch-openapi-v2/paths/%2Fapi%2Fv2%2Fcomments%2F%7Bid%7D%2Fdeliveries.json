@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as its send settled, or still pending where it waits behind an earlier event of the comment's owner, or where Dispatch could not read whether it must; a comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
+    "description": "Retry delivering one of a comment's mentions: a new attempt in the mode delivery names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several mentions must name; another mode, no target on a comment of several mentions, and a target that is none of its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as the relay settled it within a second, or pending; a comment with no mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
     "operationId": "postApiV2CommentsByIdDeliveries",
     "parameters": [
       {
@@ -82,6 +82,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "COMMENT_NOT_FOUND": 404,
+      "DELEGATION_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -102,6 +103,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "POST_DELETED": 409,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -109,6 +111,7 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

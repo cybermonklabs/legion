@@ -1,16 +1,13 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { chmodSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { nkeys } from "nats";
 import { readSecretFile } from "../secret-file";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-/** The message `run` rejects with. */
 async function refusal(run: () => Promise<unknown>): Promise<string> {
   try {
     await run();
@@ -30,6 +27,16 @@ describe("readSecretFile", () => {
     expect(await readSecretFile("DISPATCH_TOKEN_FILE", file)).toBe("the-token");
   });
 
+  test("reads a group-readable file", async () => {
+    const dir = makeDirectory();
+    const file = path.join(dir, "token");
+    writeFileSync(file, "  the-token\n");
+    chmodSync(file, 0o640);
+    expect(await readSecretFile("LEGION_BOOT_TOKEN_FILE", file)).toBe("the-token");
+    expect(statSync(file).mode & 0o777).toBe(0o640);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("throws naming the variable, never the path, for an unreadable or empty file", async () => {
     const dir = makeDirectory();
     const missing = path.join(dir, "missing");
@@ -43,8 +50,6 @@ describe("readSecretFile", () => {
     );
   });
 
-  // A seed pasted into the pointer in place of its path is the path, which the old text, and the
-  // runtime's ENOENT text after it, both quoted; the session's notices and the model read it.
   test("a secret pasted into the pointer in place of its path is named in no error", async () => {
     const seed = new TextDecoder().decode(nkeys.createUser().getSeed());
     const unread = await refusal(() => readSecretFile("NATS_NKEY_SEED_FILE", seed));
@@ -52,7 +57,6 @@ describe("readSecretFile", () => {
     expect(unread).not.toContain(seed);
   });
 
-  // A multi-line secret cannot be one bearer, and fetch's refusal of the header would quote it.
   test("throws naming the variable, never the path or the secret, for one with whitespace inside", async () => {
     const dir = makeDirectory();
     for (const contents of ["S3CRET\nnotes\n", "S3CRET TOKEN", "S3CRET\u0000"]) {

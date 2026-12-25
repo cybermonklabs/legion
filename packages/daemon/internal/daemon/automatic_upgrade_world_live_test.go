@@ -1,19 +1,12 @@
 //go:build e2e
 
-// The world around the automatic-upgrade live proof (automatic_upgrade_live_test.go): the model
-// stand-in every pod's Oh My Pi reaches, which scripts the implementer's acts in its workspace —
-// a commit it does not push, a push, a read of which commits the workspace holds — and records
-// every request whole; the run's own https git server, the origin every clone, fetch and push of
-// the run reaches through the daemon's git_base_url and git_ca_file; and GitHub's REST stand-in,
-// which answers the repository and its branches from that server. The stand-in reads no word of
-// a role prompt or a daemon message: which act a turn takes is the driver's queue, and an act
-// that waits for the daemon's refusal waits on the store's record of it.
 package daemon
 
 import (
 	"bytes"
 	"cmp"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,56 +26,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 )
 
-// upgradeHoldBound is the longest the stand-in holds an answer open for the driver
-// (upgradeModel.let): it writes the answer's start at once and a ping every fifteen seconds while
-// it holds, so the turn stays open as a long model answer does.
 const upgradeHoldBound = 15 * time.Minute
 
-// upgradeAction is one act the stand-in scripts for a turn of the implementer that a message
-// opens; the follow-up a tool's result makes takes none.
 type upgradeAction struct {
-	// kind is "commit" (a new commit of work in the workspace, not pushed), "push" (the work to
-	// the issue's branch on origin) or "verify" (which commits of held the workspace holds).
-	kind string
-	// n is the work's number of a commit.
-	n int
-	// held are the commits a commit (before it commits) and a verify read the workspace for.
-	held []string
-	// gate, where set, is what a turn must meet to take the act: a turn that opens while gate
-	// answers false is answered with no tool, and the act stays queued.
-	gate func() bool
-	// holdTurn holds the turn that takes the act open, before the call, until the driver lets it
-	// go (let), so the act is the answer to the message that opened that turn and lands only
-	// once the driver has read what stood before it.
+	kind     string
+	n        int
+	held     []string
+	gate     func() bool
 	holdTurn bool
-	// holdEnd holds the turn open after the call's result, before the turn ends, until the driver
-	// lets it go: the role is in a turn, so no release or round read of the pod passes over it as
-	// quiet, until the driver has set up what the turn's end must meet.
-	holdEnd bool
+	holdEnd  bool
 }
 
-// upgradeRequest is one request the stand-in took.
 type upgradeRequest struct {
-	seq  int
-	at   time.Time
-	kind string
-	// who is "implementer" or "controller" where the request's system prompt names that claim's
-	// topic first (ownTopic), and "" for any other.
-	who string
-	// results are the tool results the request's last message carries, by tool call id: a
-	// request with none opens a turn.
+	seq     int
+	at      time.Time
+	kind    string
+	who     string
 	results map[string]string
 	toolUse string
 	req     roleProfileMessages
 	file    string
 }
 
-// opensTurn is whether the request is a turn a message opened, not a tool result's follow-up.
 func (r *upgradeRequest) opensTurn() bool { return r.kind == "turn" && len(r.results) == 0 }
 
-// upgradeModel is the stand-in.
 type upgradeModel struct {
 	t                       *testing.T
 	url                     string
@@ -101,9 +71,6 @@ type upgradeModel struct {
 	heldSeq  int
 }
 
-// serveUpgradeModel starts the stand-in on bind and names it at host, recording each request
-// under dir. issue is the issue whose branch a push writes, and marker the run's word a commit's
-// file holds.
 func serveUpgradeModel(t *testing.T, bind, host, dir, issue, marker, implementer, controller string) *upgradeModel {
 	t.Helper()
 	m := &upgradeModel{t: t, dir: dir, issue: issue, marker: marker, implementer: implementer, controller: controller,
@@ -168,10 +135,6 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// answerImplementer answers one turn request of the implementer: a tool result's follow-up keeps
-// the result and ends the turn, held first where its act holds the end; a turn a message opened
-// takes the queued act it meets, held first where the act holds the turn, and ends with no tool
-// where none is due.
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
@@ -188,9 +151,9 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
-		event, _ := anthropicHead(w, model)
-		pingUntil(event, m.hold(r.seq))
-		anthropicTail(event, "end_turn", ends)
+		stream := anthropicHead(w, model)
+		pingUntil(stream, m.hold(r.seq))
+		anthropicTail(stream, "end_turn", ends)
 		return
 	}
 	act, ok := m.next()
@@ -208,16 +171,14 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "tool_use", call)
 		return
 	}
-	event, _ := anthropicHead(w, model)
-	if !pingUntil(event, m.hold(r.seq)) {
-		anthropicTail(event, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
+	stream := anthropicHead(w, model)
+	if !pingUntil(stream, m.hold(r.seq)) {
+		anthropicTail(stream, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
 		return
 	}
-	anthropicTail(event, "tool_use", call)
+	anthropicTail(stream, "tool_use", call)
 }
 
-// next takes the first queued act, where it has no gate or its gate answers true now; the gate's
-// read runs outside the lock, so a slow store read holds no other request.
 func (m *upgradeModel) next() (upgradeAction, bool) {
 	m.mu.Lock()
 	if len(m.queue) == 0 {
@@ -235,7 +196,6 @@ func (m *upgradeModel) next() (upgradeAction, bool) {
 	return act, true
 }
 
-// hold is the channel the answer to the request numbered seq waits on, which let closes.
 func (m *upgradeModel) hold(seq int) <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -244,14 +204,12 @@ func (m *upgradeModel) hold(seq int) <-chan struct{} {
 	return held
 }
 
-// enqueue adds act to the acts the implementer's next turns take.
 func (m *upgradeModel) enqueue(act upgradeAction) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.queue = append(m.queue, act)
 }
 
-// holding is the request whose answer the stand-in holds open, 0 for none.
 func (m *upgradeModel) holding() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -261,7 +219,6 @@ func (m *upgradeModel) holding() int {
 	return m.heldSeq
 }
 
-// let lets the answer the stand-in holds go.
 func (m *upgradeModel) let() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -271,9 +228,7 @@ func (m *upgradeModel) let() {
 	}
 }
 
-// pingUntil writes a ping every fifteen seconds until held is closed, and answers whether it was,
-// or false once upgradeHoldBound has passed.
-func pingUntil(event func(name, data string), held <-chan struct{}) bool {
+func pingUntil(stream *modelfake.Stream, held <-chan struct{}) bool {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	bound := time.After(upgradeHoldBound)
@@ -284,19 +239,17 @@ func pingUntil(event func(name, data string), held <-chan struct{}) bool {
 		case <-bound:
 			return false
 		case <-ticker.C:
-			event("ping", `{"type":"ping"}`)
+			stream.Ping()
 		}
 	}
 }
 
-// last is the number of the newest request.
 func (m *upgradeModel) last() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.seq
 }
 
-// since is every request of who after the one numbered seq.
 func (m *upgradeModel) since(seq int, who string) []*upgradeRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -309,8 +262,6 @@ func (m *upgradeModel) since(seq int, who string) []*upgradeRequest {
 	return out
 }
 
-// output is the result of the act the request numbered seq was answered with, and whether its
-// result has come back.
 func (m *upgradeModel) output(seq int) (string, string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -323,8 +274,6 @@ func (m *upgradeModel) output(seq int) (string, string, bool) {
 	return "", "", false
 }
 
-// command is the shell command of act, run by the implementer's own bash tool in its workspace.
-// Each line it prints that the driver reads starts with UPGRADE-.
 func (m *upgradeModel) command(act upgradeAction) string {
 	var lines []string
 	lines = append(lines, `cd "${LEGION_WORKSPACE:-$PWD}" || exit 1`)
@@ -348,7 +297,6 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	return strings.Join(lines, "\n")
 }
 
-// lastToolResults is each tool result the request's last message carries, by its call's id.
 func lastToolResults(req roleProfileMessages) map[string]string {
 	results := map[string]string{}
 	if len(req.Messages) == 0 {
@@ -378,8 +326,6 @@ func lastToolResults(req roleProfileMessages) map[string]string {
 	return results
 }
 
-// carries is whether the request's messages hold the tool call id: the session the request is a
-// turn of holds that call.
 func (r *upgradeRequest) carries(id string) bool {
 	for _, raw := range r.req.Messages {
 		if bytes.Contains(raw, []byte(`"`+id+`"`)) {
@@ -389,14 +335,12 @@ func (r *upgradeRequest) carries(id string) bool {
 	return false
 }
 
-// The lines a command prints that the driver reads.
 var (
 	upgradeWorkLine   = regexp.MustCompile(`UPGRADE-WORK (\d+) ([0-9a-f]{40})`)
 	upgradeHeldLine   = regexp.MustCompile(`UPGRADE-HELD ([0-9a-f]{40}) ?([0-9a-f]{40})?`)
 	upgradePushedLine = regexp.MustCompile(`UPGRADE-PUSHED ([0-9a-f]{40})`)
 )
 
-// workOf is the commit the output names for work n, "" where it names none.
 func workOf(output string, n int) string {
 	for _, match := range upgradeWorkLine.FindAllStringSubmatch(output, -1) {
 		if match[1] == strconv.Itoa(n) {
@@ -406,7 +350,6 @@ func workOf(output string, n int) string {
 	return ""
 }
 
-// outputHolds is whether the output says the workspace holds commit.
 func outputHolds(output, commit string) bool {
 	for _, match := range upgradeHeldLine.FindAllStringSubmatch(output, -1) {
 		if match[1] == commit {
@@ -416,12 +359,6 @@ func outputHolds(output, commit string) bool {
 	return false
 }
 
-// ---- the run's git server -----------------------------------------------------------------------
-
-// upgradeOrigin is the run's own git server: git's http-backend over TLS, under a CA of the run's
-// own, serving one bare repository at base/<owner>/<name> and taking pushes with no credential. It
-// is the origin the daemon's git_base_url names, so every clone, fetch and push of the run reaches
-// it, and the driver reads which commits it holds from the repository itself.
 type upgradeOrigin struct {
 	t            *testing.T
 	git          string
@@ -434,8 +371,6 @@ type upgradeOrigin struct {
 	logMu        sync.Mutex
 }
 
-// serveUpgradeOrigin makes the bare repository with one commit on its default branch, writes the
-// CA, and serves the repository on bind, named at host.
 func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo ghrepo.Repository) *upgradeOrigin {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -484,8 +419,6 @@ func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo gh
 	return o
 }
 
-// must runs git in dir ("" for none) with the run's own identity and no configuration of the
-// host's, and answers its trimmed output; a failure fails the test.
 func (o *upgradeOrigin) must(dir string, args ...string) string {
 	o.t.Helper()
 	out, err := o.try(dir, args...)
@@ -495,7 +428,6 @@ func (o *upgradeOrigin) must(dir string, args ...string) string {
 	return out
 }
 
-// try runs git as `must` does and answers its output and error.
 func (o *upgradeOrigin) try(dir string, args ...string) (string, error) {
 	cmd := exec.Command(o.git, args...)
 	cmd.Dir = dir
@@ -506,7 +438,6 @@ func (o *upgradeOrigin) try(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// head is the commit the branch name points at on origin, "" where origin has no such branch.
 func (o *upgradeOrigin) head(name string) string {
 	out, err := o.try("", "--git-dir="+o.bare, "rev-parse", "--verify", "--quiet", "refs/heads/"+name+"^{commit}")
 	if err != nil {
@@ -515,7 +446,6 @@ func (o *upgradeOrigin) head(name string) string {
 	return out
 }
 
-// holds is each branch of origin that reaches commit, none where origin lacks it.
 func (o *upgradeOrigin) holds(commit string) []string {
 	out, err := o.try("", "--git-dir="+o.bare, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads")
 	if err != nil || out == "" {
@@ -524,15 +454,10 @@ func (o *upgradeOrigin) holds(commit string) []string {
 	return strings.Split(out, "\n")
 }
 
-// setBranch points the branch name at commit on origin, making it where it is missing.
 func (o *upgradeOrigin) setBranch(name, commit string) {
 	o.must("", "--git-dir="+o.bare, "update-ref", "refs/heads/"+name, commit)
 }
 
-// serveGitHub is GitHub's REST root as the daemon reads it, from the run's git server: the
-// repository and its default branch, each branch's head, the create of a branch (on the git
-// server itself, so the issue's pod fetches it), and a GraphQL root that knows no pull request.
-// Every other request is logged and answered 404.
 func (o *upgradeOrigin) serveGitHub(evidence string) string {
 	t := o.t
 	repoPath := "/repos/" + o.repo.String()
@@ -581,6 +506,12 @@ func (o *upgradeOrigin) serveGitHub(evidence string) string {
 			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, create.Ref, create.SHA)
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/contents/"):
+			o.serveBlob(w, req, req.URL.Query().Get("ref"), strings.TrimPrefix(path, repoPath+"/contents/"))
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/git/blobs/"):
+			o.serveBlob(w, req, strings.TrimPrefix(path, repoPath+"/git/blobs/"), "")
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/git/trees/"):
+			o.serveTree(w, strings.TrimPrefix(path, repoPath+"/git/trees/"), req.URL.Query().Get("recursive") != "")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -588,8 +519,71 @@ func (o *upgradeOrigin) serveGitHub(evidence string) string {
 	}})
 }
 
-// upgradeHostIP is the address this process reaches the kind network at, which the script names
-// (LEGION_E2E_HOST) from docker's own record of the driver's container.
+var upgradeObjectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (o *upgradeOrigin) gitBytes(args ...string) ([]byte, error) {
+	cmd := exec.Command(o.git, append([]string{"--git-dir=" + o.bare}, args...)...)
+	cmd.Env = append(os.Environ(), "HOME="+o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	return cmd.Output()
+}
+
+func notFound(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+}
+
+func (o *upgradeOrigin) serveBlob(w http.ResponseWriter, req *http.Request, object, path string) {
+	if !upgradeObjectID.MatchString(object) || strings.HasPrefix(path, "/") {
+		notFound(w)
+		return
+	}
+	name := object
+	if path != "" {
+		name = object + ":" + path
+	}
+	out, err := o.gitBytes("cat-file", "blob", name)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	if strings.Contains(req.Header.Get("Accept"), "raw") {
+		w.Header().Set("Content-Type", "application/vnd.github.raw")
+		_, _ = w.Write(out)
+		return
+	}
+	answer := map[string]any{"encoding": "base64", "size": len(out), "content": base64.StdEncoding.EncodeToString(out)}
+	if path != "" {
+		answer["type"], answer["path"], answer["name"] = "file", path, path[strings.LastIndexByte(path, '/')+1:]
+	}
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func (o *upgradeOrigin) serveTree(w http.ResponseWriter, sha string, recursive bool) {
+	if !upgradeObjectID.MatchString(sha) {
+		notFound(w)
+		return
+	}
+	args := []string{"ls-tree"}
+	if recursive {
+		args = append(args, "-r", "-t")
+	}
+	out, err := o.gitBytes(append(args, "--end-of-options", sha+"^{tree}")...)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	entries := []map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		meta, file, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		fields := strings.Fields(meta)
+		if !cut || len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "tree": entries, "truncated": false})
+}
+
 func upgradeHostIP(t *testing.T) string {
 	t.Helper()
 	host := roleProfileEnv(t, "LEGION_E2E_HOST")

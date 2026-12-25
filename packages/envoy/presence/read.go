@@ -1,0 +1,250 @@
+package presence
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	presenceStream = "KV_" + native.PresenceBucket
+	keyPrefix      = "$KV." + native.PresenceBucket + "."
+)
+
+const kvOperationHeader = "KV-Operation"
+
+func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
+	if !native.ValidNativeSessionID(sid) {
+		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
+	}
+	ctx, cancel := withinDefault(ctx, js)
+	defer cancel()
+	conn := js.Conn()
+	before := conn.LastError()
+	prefix := apiPrefix(js.Options())
+	info := prefix + "STREAM.INFO." + presenceStream
+	subjects, err := sessionSubjects(ctx, conn, info, keyPrefix+sid+".*")
+	if err != nil {
+		return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
+	}
+	var keys []string
+	var instances []PresenceEntry
+	for _, subject := range subjects {
+		if id, missing, ok := instanceOf(sid, strings.TrimPrefix(subject, keyPrefix)); ok {
+			keys = append(keys, subject)
+			instances = append(instances, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing})
+		}
+	}
+	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	if err != nil {
+		return nil, failure(op, err, nil, nil)
+	}
+	messages, err := leaderMessages(ctx, legacy, keys)
+	if err != nil {
+		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+	}
+	entries := make([]PresenceEntry, 0, len(keys))
+	for i, message := range messages {
+		if message == nil || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
+			continue
+		}
+		entry := instances[i]
+		entry.Revision, entry.StoredAt = message.Sequence, message.Time
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
+	return entries, nil
+}
+
+func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
+	timeout := js.Options().DefaultTimeout
+	if _, bounded := ctx.Deadline(); bounded || timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+const leaderGetsInFlight = 32
+
+func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects []string) ([]*nats.RawStreamMsg, error) {
+	messages := make([]*nats.RawStreamMsg, len(subjects))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		gets   sync.WaitGroup
+		once   sync.Once
+		failed error
+	)
+	fail := func(err error) {
+		once.Do(func() {
+			failed = err
+			cancel()
+		})
+	}
+	next := make(chan int)
+	for range min(leaderGetsInFlight, len(subjects)) {
+		gets.Add(1)
+		go func() {
+			defer gets.Done()
+			for i := range next {
+				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+				switch {
+				case errors.Is(err, nats.ErrMsgNotFound):
+				case err != nil:
+					fail(fmt.Errorf("read %s from the stream's leader: %w", strings.TrimPrefix(subjects[i], keyPrefix), err))
+				default:
+					messages[i] = message
+				}
+			}
+		}()
+	}
+	for i := range subjects {
+		select {
+		case next <- i:
+			continue
+		case <-ctx.Done():
+		}
+		fail(ctx.Err())
+		break
+	}
+	close(next)
+	gets.Wait()
+	if failed != nil {
+		return nil, failed
+	}
+	return messages, nil
+}
+
+func apiPrefix(options jetstream.JetStreamOptions) string {
+	switch {
+	case options.Domain != "":
+		return "$JS." + options.Domain + ".API."
+	case options.APIPrefix != "":
+		return strings.TrimSuffix(options.APIPrefix, ".") + "."
+	}
+	return jetstream.DefaultAPIPrefix
+}
+
+type streamInfoPage struct {
+	Error   *jetstream.APIError `json:"error"`
+	Total   int                 `json:"total"`
+	Offset  int                 `json:"offset"`
+	Limit   int                 `json:"limit"`
+	Cluster *struct {
+		Leader string `json:"leader"`
+	} `json:"cluster"`
+	State struct {
+		streamState
+		Subjects map[string]uint64 `json:"subjects"`
+	} `json:"state"`
+}
+
+type streamState struct {
+	Messages uint64 `json:"messages"`
+	LastSeq  uint64 `json:"last_seq"`
+}
+
+var errNoLeader = errors.New("a page of the presence stream's info names no leader")
+
+func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
+	reply, err := conn.RequestWithContext(ctx, request, body)
+	if err != nil {
+		return streamInfoPage{}, err
+	}
+	var page streamInfoPage
+	if err := json.Unmarshal(reply.Data, &page); err != nil {
+		return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
+	}
+	switch {
+	case page.Error != nil:
+		return streamInfoPage{}, page.Error
+	case page.Cluster == nil || page.Cluster.Leader == "":
+		return streamInfoPage{}, errNoLeader
+	}
+	return page, nil
+}
+
+func sessionSubjects(ctx context.Context, conn *nats.Conn, request, filter string) ([]string, error) {
+	seen := map[string]bool{}
+	total, pages := -1, 0
+	var first streamState
+	for offset := 0; total < 0 || offset < total; pages++ {
+		body, err := json.Marshal(struct {
+			SubjectsFilter string `json:"subjects_filter"`
+			Offset         int    `json:"offset,omitempty"`
+		}{filter, offset})
+		if err != nil {
+			return nil, err
+		}
+		page, err := leaderPage(ctx, conn, request, body)
+		if err != nil {
+			return nil, err
+		}
+		held := len(page.State.Subjects)
+		switch {
+		case offset == 0 && page.Total == 0 && held == 0:
+			return nil, nil
+		case page.Offset != offset:
+			return nil, fmt.Errorf("the presence stream's info asked from offset %d answered from offset %d", offset, page.Offset)
+		case total >= 0 && page.Total != total:
+			return nil, fmt.Errorf("the presence stream's info counted %d subjects, then %d at offset %d", total, page.Total, offset)
+		case page.Limit <= 0 || held != min(page.Limit, page.Total-offset):
+			return nil, fmt.Errorf("the presence stream's info at offset %d of %d subjects, a page of at most %d, holds %d", offset, page.Total, page.Limit, held)
+		}
+		if total < 0 {
+			total, first = page.Total, page.State.streamState
+		}
+		for subject := range page.State.Subjects {
+			seen[subject] = true
+		}
+		offset += held
+	}
+	if len(seen) != total {
+		return nil, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
+	}
+	if pages > 1 {
+		after, err := leaderPage(ctx, conn, request, nil)
+		if err != nil {
+			return nil, err
+		}
+		if state := after.State.streamState; state != first {
+			return nil, fmt.Errorf("the presence stream held %d messages to sequence %d at the first page of its info and %d to sequence %d after the last, so a page may have shifted",
+				first.Messages, first.LastSeq, state.Messages, state.LastSeq)
+		}
+	}
+	subjects := make([]string, 0, len(seen))
+	for subject := range seen {
+		subjects = append(subjects, subject)
+	}
+	slices.Sort(subjects)
+	return subjects, nil
+}
+
+func instanceOf(sid, key string) (id string, missing, ok bool) {
+	token, found := strings.CutPrefix(key, sid+".")
+	if !found {
+		return "", false, false
+	}
+	if token == native.PresenceMissingInstance {
+		return "", true, true
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || len(raw) == 0 {
+		return "", false, false
+	}
+	if canonical, err := native.PresenceKey(sid, string(raw)); err != nil || canonical != key {
+		return "", false, false
+	}
+	return string(raw), false, true
+}

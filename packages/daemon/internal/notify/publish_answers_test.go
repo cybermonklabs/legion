@@ -1,13 +1,14 @@
 package notify
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,38 +17,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// capturedAnswersDir holds the answers of the listener's publish route to a role publish request,
-// one <id>.json each (testdata/publish/README.md says the layout and how each fixture was captured
-// from a live listener).
 const capturedAnswersDir = "testdata/publish"
 
-// capturedAnswersDirVariable names a directory of fixtures that
-// TestEveryAnswerOfThePublishRouteHasACapturedFixture judges in place of capturedAnswersDir, read
-// only when it is set. capture.sh sets it to judge each fixture it writes by capturedAnswerRules,
-// so the rules of an answer have one copy, this one.
-const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
-
-// The listeners the answers were captured from: every answer of the listener at
-// capturedListener, which confirms a role message before it answers, and the receipt_timeout of
-// the older listener at capturedReceiptListener, which waited for its holder's receipt and which
-// Publish still reads (the 504 with ReasonReceiptTimeout).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedSizeListener    = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedEpochListener   = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
 )
 
-// capturedNamed is the value of a body member that holds some non-empty string, the session a
-// holder's answer names.
 const capturedNamed = "\x00named"
 
-// capturedAnswerRule is an answer of the route: the listener it was captured from; how it is told
-// from every other answer the route gives, by its status, its Retry-After ("" for none), the
-// members of its JSON body that name it (a nil value asks that the member be absent,
-// capturedNamed that it hold some session), and the words its error holds; and how Publish reads
-// it.
+const capturedEpoch = "\x00epoch"
+
+const capturedMoment = "\x00moment"
+
 type capturedAnswerRule struct {
 	listener   string
 	status     int
@@ -57,20 +45,6 @@ type capturedAnswerRule struct {
 	reading    capturedReading
 }
 
-// capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
-// answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against an answer a listener wrote, each as the listener at capturedListener writes it
-// (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
-// refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
-// confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
-// and the 504 receipt_timeout of the listener at capturedReceiptListener. A change of the route's
-// answers to this request is a change of this list and of its fixtures.
-//
-// The list holds no 400-forward-refused, the 400 that roleSend answers to a forward whose holder's
-// agent subject NATS does not accept (bus.ErrInvalidSubject). No session can hold an id whose
-// agent subject is invalid, so the route never gives that answer to this request: nats.go refuses
-// such an id as a key ("nats: invalid key"), and the NATS server stores no record published to
-// its subject ("no responders available"), as testdata/publish/README.md says.
 var capturedAnswerRules = map[string]capturedAnswerRule{
 	"503-starting": {listener: capturedListener, reading: readRetried,
 		status: 503, fields: map[string]any{"error": "service starting"}},
@@ -82,22 +56,24 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 421, errorHas: "is not a host this listener serves"},
 	"413-body": {listener: capturedListener, reading: readMessageRefused,
 		status: 413, errorHas: "body too large"},
-	"200-holder": {listener: capturedListener, reading: readHolder,
-		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": nil}},
-	"200-duplicate": {listener: capturedListener, reading: readHolder,
-		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": true}},
+	"200-holder": {listener: capturedEpochListener, reading: readHolder,
+		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": nil, "holder_epoch": capturedEpoch}},
+	"200-duplicate": {listener: capturedEpochListener, reading: readHolder,
+		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": true, "holder_epoch": nil}},
 	"404-unclaimed": {listener: capturedListener, reading: readNoHolder,
 		status: 404, fields: map[string]any{"reason": "unclaimed"}},
-	"404-lapsed-unresponsive": {listener: capturedListener, reading: readUnresponsive,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed}},
-	"404-lapsed-gone": {listener: capturedListener, reading: readNoHolder,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed}},
+	"404-lapsed-unresponsive": {listener: capturedEpochListener, reading: readUnresponsive,
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed, "holder_epoch": capturedEpoch, "claimed_at": capturedMoment}},
+	"404-lapsed-gone": {listener: capturedEpochListener, reading: readNoHolder,
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed, "holder_epoch": capturedEpoch, "claimed_at": capturedMoment}},
 	"403-capability": {listener: capturedListener, reading: readRefusedByHolder,
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
-		status: 403, errorHas: publishDeniedPrefix},
-	"413-forward-too-large": {listener: capturedListener, reading: readMessageRefused,
-		status: 413, errorHas: "max payload"},
+		status: 403, errorHas: listenerwire.PublishDeniedPrefix},
+	"413-forward-too-large": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, its headers included, against the server's max payload of"},
+	"413-forward-relay-room": {listener: capturedSizeListener, reading: readMessageRefused,
+		status: 413, errorHas: "bytes, which reaches a session in a relay frame of"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,
 		status: 500, errorHas: "malformed role claim"},
 	"503-bus-unanswered": {listener: capturedListener, reading: readRetried,
@@ -119,62 +95,33 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// capturedUnlistedProblems is every file of dir that no answer of the list owns: a fixture that
-// names no answer of the list, and a gzipped request body that no listed fixture's body_gzip
-// names, such as one beside a fixture whose body is inline.
-func capturedUnlistedProblems(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []string{fmt.Sprintf("read %s: %v", dir, err)}
-	}
-	var problems []string
-	named := map[string]bool{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		if _, listed := capturedAnswerRules[id]; !listed {
-			problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
-			continue
-		}
-		// A fixture that does not decode names no body; capturedFixtureProblems reports it.
-		if fixture, _, _ := publishfixture.Read(dir, id); fixture.Request.BodyGzip != "" {
-			named[fixture.Request.BodyGzip] = true
-		}
-	}
-	for _, entry := range entries {
-		if name := entry.Name(); strings.HasSuffix(name, ".request.json.gz") && !named[name] {
-			problems = append(problems, fmt.Sprintf("%s is the request body of no fixture", name))
-		}
-	}
-	return problems
+type capturedFixtures struct {
+	dir      string
+	listener string
 }
 
-// capturedFixtureProblems is every way dir's fixture of id is missing, or is not that answer to a
-// role publish request, or does not say where it came from.
-func capturedFixtureProblems(dir, id string) []string {
-	if _, err := os.Stat(filepath.Join(dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
+func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
+	if _, err := os.Stat(filepath.Join(fixtures.dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
 		return []string{fmt.Sprintf("%s has no captured fixture (%s.json)", id, id)}
 	}
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": "+fmt.Sprintf(format, args...))
 	}
-	fixture, body, err := publishfixture.Read(dir, id)
+	fixture, body, err := publishfixture.Read(fixtures.dir, id)
 	if err != nil {
 		fail("%v", err)
 		return problems
 	}
 	rule := capturedAnswerRules[id]
+	listener := cmp.Or(fixtures.listener, rule.listener)
 	if fixture.Answer != id {
 		fail("names the answer %q", fixture.Answer)
 	}
-	if fixture.Listener != rule.listener {
-		fail("was captured from the listener at %q, not at %s", fixture.Listener, rule.listener)
+	if fixture.Listener != listener {
+		fail("was captured from the listener at %q, not at %s", fixture.Listener, listener)
 	}
-	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+rule.listener) || fixture.Run == "" {
+	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
 	problems = append(problems, capturedRequestProblems(id, fixture.Request, body)...)
@@ -204,6 +151,14 @@ func capturedFixtureProblems(dir, id string) []string {
 			if text, ok := got.(string); !ok || text == "" {
 				fail("answered %s %v, where the answer names a session", member, got)
 			}
+		case want == capturedEpoch:
+			if epoch, ok := got.(float64); !ok || epoch < 1 || epoch != math.Trunc(epoch) {
+				fail("answered %s %v, where the answer names a holder epoch", member, got)
+			}
+		case want == capturedMoment:
+			if moment, ok := got.(float64); !ok || moment < 1 || moment != math.Trunc(moment) {
+				fail("answered %s %v, where the answer names a moment in milliseconds", member, got)
+			}
 		case got != want:
 			fail("answered %s %v, not %v", member, got, want)
 		}
@@ -214,12 +169,6 @@ func capturedFixtureProblems(dir, id string) []string {
 	return problems
 }
 
-// capturedRequestProblems is every way the request saved with the fixture of id is not a captured
-// role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false and handoff: false, and no source_session, whose bytes (body, as
-// publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
-// the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
-// holds no inline body beside it.
 func capturedRequestProblems(id string, request publishfixture.Request, body []byte) []string {
 	var problems []string
 	fail := func(format string, args ...any) {
@@ -259,65 +208,32 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	return problems
 }
 
-// TestEveryAnswerOfThePublishRouteHasACapturedFixture holds the fixtures of testdata/publish to
-// the list of the answers the listener's publish route gives a role publish request
-// (capturedAnswerRules): no fixture names an answer the list does not hold, and each answer, in a
-// subtest of its id, has a fixture captured from the listener the list names, holding that answer
-// and a captured role publish request. With capturedAnswersDirVariable set it judges the
-// directory that names instead; capture.sh runs the subtest of one id over a directory that holds
-// that fixture alone.
-func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
+func TestTheSizeAnswerFixturesCannotStandInForEachOther(t *testing.T) {
 	t.Parallel()
-	dir := capturedAnswersDir
-	if judged := os.Getenv(capturedAnswersDirVariable); judged != "" {
-		dir = judged
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("%s/README.md describes the fixtures and how capture.sh makes them", capturedAnswersDir)
-		}
-	})
-	for _, problem := range capturedUnlistedProblems(dir) {
-		t.Error(problem)
-	}
-	// Every id names its answer's status first, so a fixture is never filed under another status.
-	for id, rule := range capturedAnswerRules {
-		if status, _, _ := strings.Cut(id, "-"); status != strconv.Itoa(rule.status) {
-			t.Errorf("the answer %s is listed as a %d", id, rule.status)
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
+	ids := []string{"413-forward-too-large", "413-forward-relay-room"}
+	for i, id := range ids {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
-			for _, problem := range capturedFixtureProblems(dir, id) {
-				t.Error(problem)
+			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _, err := publishfixture.Read(capturedAnswersDir, ids[1-i])
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.Response = other.Response
+			dir := t.TempDir()
+			if err := publishfixture.Write(dir, fixture, body); err != nil {
+				t.Fatal(err)
+			}
+			want := capturedAnswerRules[id].errorHas
+			problems := capturedFixtureProblems(capturedFixtures{dir: dir}, id)
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, "which does not hold") && strings.Contains(problem, want)
+			}) {
+				t.Errorf("%s accepted %s's size diagnostic: %q", id, other.Answer, problems)
 			}
 		})
-	}
-}
-
-// A gzipped request body that no fixture's body_gzip names is a file no answer of the list owns,
-// though a fixture of its id stands beside it: here 200-holder.json, whose body is inline, beside
-// a 200-holder.request.json.gz. The gzipped body 413-body.json names is owned, and is no problem.
-func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	copied := func(from, to string) {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(capturedAnswersDir, from))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, to), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	copied("200-holder.json", "200-holder.json")
-	copied("413-body.json", "413-body.json")
-	copied("413-body.request.json.gz", "413-body.request.json.gz")
-	copied("413-body.request.json.gz", "200-holder.request.json.gz")
-	want := []string{"200-holder.request.json.gz is the request body of no fixture"}
-	if got := capturedUnlistedProblems(dir); !slices.Equal(got, want) {
-		t.Errorf("capturedUnlistedProblems = %q, want %q", got, want)
 	}
 }

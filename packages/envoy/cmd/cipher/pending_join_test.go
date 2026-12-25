@@ -1,0 +1,179 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	heldRequestID = "5c2f9a8e-1d3b-4c6a-9e7f-0a1b2c3d4e5f"
+	heldRefusal   = "a request for one or more of these secrets is already pending: request " + heldRequestID + " is still pending"
+)
+
+type heldBroker struct {
+	*httptest.Server
+	mu    sync.Mutex
+	calls []string
+}
+
+func newHeldBroker(t *testing.T, refusal string, states ...string) *heldBroker {
+	t.Helper()
+	b := &heldBroker{}
+	asks, reads := 0, 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		asks++
+		first := asks == 1
+		b.mu.Unlock()
+		if first {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, map[string]string{"code": "REQUEST_PENDING", "error": refusal})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"request_id": "req-own", "state": "granted", "grant_id": "grant-own", "record_id": nil, "approver": nil,
+			"secrets": []map[string]string{{"name": "HELD_ME", "decision": "automatic"}},
+		})
+	})
+	mux.HandleFunc("GET /v1/requests/"+heldRequestID, func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		reads++
+		state := "pending"
+		if reads > 1 && len(states) > 0 {
+			state = states[min(reads-1, len(states))-1]
+		}
+		b.mu.Unlock()
+		var grantID any
+		if state == "granted" {
+			grantID = "grant-held"
+		}
+		writeJSON(w, map[string]any{"state": state, "grant_id": grantID, "record_id": "rec-held", "approver": "ada@example.com"})
+	})
+	for _, grant := range []string{"grant-own", "grant-held"} {
+		mux.HandleFunc("POST /v1/grants/"+grant+"/values", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"values": map[string]string{"HELD_ME": grant + "-value"}, "expires_at": time.Now().Add(time.Hour)})
+		})
+	}
+	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, fakeSettings)
+	})
+	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/settings" {
+			b.mu.Lock()
+			b.calls = append(b.calls, r.Method+" "+r.URL.Path)
+			b.mu.Unlock()
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(b.Close)
+	return b
+}
+
+func (b *heldBroker) took() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.calls)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	const (
+		ask     = "POST /v1/requests"
+		read    = "GET /v1/requests/" + heldRequestID
+		ownRuns = "POST /v1/grants/grant-own/values"
+	)
+	for _, row := range []struct {
+		name    string
+		refusal string
+		wait    string
+		states  []string
+		exit    int
+		calls   []string
+		says    []string
+	}{
+		{
+			name: "--wait 0s", refusal: heldRefusal, wait: "0s", exit: exitPending,
+			calls: []string{ask, read},
+			says: []string{
+				"request " + heldRequestID + " to ", " holds one or more of these secrets, asks for other secrets, another --target or another --ttl, and is waiting for approval",
+				"is still waiting for approval; no new request was made and nothing was run. Check it with: agent-secrets status " + heldRequestID + "\n",
+			},
+		},
+		{
+			name: "granted while it waits", refusal: heldRefusal, wait: "1m", states: []string{"granted"}, exit: 0,
+			calls: []string{ask, read, read, ask, ownRuns},
+			says:  []string{"request " + heldRequestID + " to ", " was granted; asking for these secrets now\n"},
+		},
+		{
+			name: "denied while it waits", refusal: heldRefusal, wait: "1m", states: []string{"denied"}, exit: 0,
+			calls: []string{ask, read, read, ask, ownRuns},
+			says:  []string{" was denied; asking for these secrets now\n"},
+		},
+		{
+			name:    "a refusal that names no request",
+			refusal: "a request for one or more of these secrets is already pending", wait: "1m", exit: 1,
+			calls: []string{ask},
+			says:  []string{"already pending (REQUEST_PENDING); asked "},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			broker := newHeldBroker(t, row.refusal, row.states...)
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
+				"HELD_ME", "--reason", "read the invoices", "--wait", row.wait, "--", "sh", "-c", `test "$HELD_ME" = grant-own-value && echo ran-the-child`)
+			ran := strings.Contains(stdout, "ran-the-child")
+			if exit != row.exit || ran != (row.exit == 0) {
+				t.Fatalf("exit %d, child ran %t; want exit %d, child ran %t: stdout=%q stderr=%q", exit, ran, row.exit, row.exit == 0, stdout, stderr)
+			}
+			if got := broker.took(); !slices.Equal(got, row.calls) {
+				t.Errorf("the broker took %q, want %q: stderr=%q", got, row.calls, stderr)
+			}
+			for _, want := range row.says {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want it to carry %q", stderr, want)
+				}
+			}
+			if row.exit != 1 && strings.Contains(stderr, "(REQUEST_PENDING)") {
+				t.Errorf("stderr = %q: a refusal the command waited out is said as a refusal", stderr)
+			}
+		})
+	}
+}
+
+func TestTheRequestAPendingRefusalNames(t *testing.T) {
+	t.Parallel()
+	refusal := func(status int, code, said string) error {
+		return &apiError{Status: status, Code: code, Message: said, said: &said}
+	}
+	for _, row := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"the broker's sentence", refusal(http.StatusConflict, "REQUEST_PENDING", heldRefusal), heldRequestID},
+		{"with more words after it", refusal(http.StatusConflict, "REQUEST_PENDING", heldRefusal+`; it was made by session session-a for "read the invoices"`), heldRequestID},
+		{"wrapped", fmt.Errorf("ask: %w", refusal(http.StatusConflict, "REQUEST_PENDING", heldRefusal)), heldRequestID},
+		{"no request named", refusal(http.StatusConflict, "REQUEST_PENDING", "a request for one or more of these secrets is already pending"), ""},
+		{"not of the broker's shape", refusal(http.StatusConflict, "REQUEST_PENDING", "request req-1 is still pending"), ""},
+		{"another code", refusal(http.StatusConflict, "SUCCESSOR_NOT_LATER", heldRefusal), ""},
+		{"another status", refusal(http.StatusBadRequest, "REQUEST_PENDING", heldRefusal), ""},
+		{"no answer", errors.New(heldRefusal), ""},
+	} {
+		got, ok := pendingRequestOf(row.err)
+		if got != row.want || ok != (row.want != "") {
+			t.Errorf("%s: pendingRequestOf = %q, %t; want %q", row.name, got, ok, row.want)
+		}
+	}
+}

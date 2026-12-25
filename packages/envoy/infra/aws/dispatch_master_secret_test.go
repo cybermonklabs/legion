@@ -2,8 +2,10 @@ package aws_test
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +22,7 @@ func masterChildren(t *testing.T, mode string) map[string]pulumitest.Registratio
 	return children
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchMasterSecretHasOneReader(t *testing.T) {
 	children := masterChildren(t, "")
 	key := inputsOf(t, children, "dispatch-database-master-key")
@@ -117,6 +120,7 @@ func TestDispatchMasterSecretHasOneReader(t *testing.T) {
 	require.True(t, denied, "other principals are denied the master secret")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 	args := minimalDispatchArgs()
 	deployer := "arn:aws:iam::000000000000:user/example-deployer"
@@ -128,6 +132,28 @@ func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			policy := inputsOf(t, children, name)["policy"].(string)
 			require.Contains(t, policy, deployer, "the deployer can administer the policy")
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchMasterSecretDefaultsToTheApplyingIdentity(t *testing.T) {
+	m := defaultDispatchMocks(t)
+	call := m.CallResult
+	var lookups atomic.Int32
+	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+		if args.Token == "aws:index/getCallerIdentity:getCallerIdentity" {
+			lookups.Add(1)
+		}
+		return call(args)
+	}
+	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
+	require.Equal(t, int32(1), lookups.Load(), "caller-identity lookups")
+	children := componentChildren(t, m)
+	for _, name := range []string{"dispatch-database-master-key", "dispatch-database-master-secret-policy"} {
+		t.Run(name, func(t *testing.T) {
+			policy := inputsOf(t, children, name)["policy"].(string)
+			require.Contains(t, policy, "arn:aws:iam::000000000000:user/example-deployer", "the applying identity administers the policy")
 		})
 	}
 }

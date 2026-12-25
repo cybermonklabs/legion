@@ -4,7 +4,7 @@
       "type": "string"
     },
     "artifact": {
-      "$ref": "#/components/schemas/ArtifactWithTrees"
+      "$ref": "#/components/schemas/Artifact"
     },
     "depth": {
       "type": "integer"

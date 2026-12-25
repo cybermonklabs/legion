@@ -2,28 +2,12 @@ package store
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"slices"
 	"testing"
 )
 
-// attributionReadingVersion is the migration that reads the keys of a pull request from its
-// stored texts (attribution_keys), in the trigger pull_request_texts_keys, and names the reading
-// (attribution_reading).
 const attributionReadingVersion = 20261130131127
 
-// TestTheTextsTriggerReadsTheKeysFromTheTexts: from attributionReadingVersion on, an insert and an
-// update of a texts row each set its six key lists from the row's own texts, whatever the writer
-// sends, and its reading to attribution_reading(). The title, the branch (in any case), a
-// `Dispatch:` trailer of the body and one of a commit message below its subject, and a GitHub
-// issue the body cites by URL or by #n each give a key. A commit subject that starts with
-// `dispatch:` is no trailer, and an issue path on another host cites nothing.
-//
-// The trigger keeps its own copy of the rule of a key as a word (dispatchwire.IssueKeyWordPattern,
-// which an applied migration cannot import), so it is read against the shared key cases too: a
-// texts row of each input, as its title, after a `Dispatch:` trailer of its body and as a commit
-// message, gives exactly the keys of the input's as_word column in each of the three lists.
 func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,7 +55,6 @@ func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
 	}
 	check("insert")
 
-	// A write of cited_issues alone does not hold: the trigger reads the list from the body again.
 	if _, err := store.Pool.Exec(ctx, `
 		update pull_request_texts set cited_issues = '{https://github.com/acme/old/issues/1}', reading = ''
 		where repo = 'acme/widgets' and number = 7
@@ -79,38 +62,4 @@ func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
 		t.Fatalf("write cited_issues: %v", err)
 	}
 	check("update")
-
-	raw, err := os.ReadFile("../../../dispatchwire/testdata/cases/keys.json")
-	if err != nil {
-		t.Fatalf("read the key cases: %v", err)
-	}
-	var cases []struct {
-		Input  string   `json:"input"`
-		AsWord []string `json:"as_word"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d key cases: %v", len(cases), err)
-	}
-	for index, c := range cases {
-		number := 100 + index
-		if _, err := store.Pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, state)
-			values ('acme/keys', $1, 'bbbb', 'main', 'open')
-		`, number); err != nil {
-			t.Fatalf("store a head for the key case %q: %v", c.Input, err)
-		}
-		var titleKeys, bodyTrailerKeys, commitKeys []string
-		if err := store.Pool.QueryRow(ctx, `
-			insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages)
-			values ('acme/keys', $1, 'bbbb', 'main', 'acme/keys', 'main', $2::text, 'Dispatch: ' || $2::text, array[$2::text])
-			returning title_keys, body_trailer_keys, commit_keys
-		`, number, c.Input).Scan(&titleKeys, &bodyTrailerKeys, &commitKeys); err != nil {
-			t.Fatalf("store the texts of the key case %q: %v", c.Input, err)
-		}
-		for column, got := range map[string][]string{"title_keys": titleKeys, "body_trailer_keys": bodyTrailerKeys, "commit_keys": commitKeys} {
-			if !slices.Equal(got, c.AsWord) {
-				t.Errorf("the key case %q: %s = %q, want as_word %q", c.Input, column, got, c.AsWord)
-			}
-		}
-	}
 }

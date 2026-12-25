@@ -11,36 +11,20 @@ import (
 	"os"
 )
 
-// pi-envoy writes a roleClaimEntry for a successful claim unless the session is stopping or
-// the newest record on the branch already matches the claim of the launch role. The entry data
-// is {role, session_id, client_instance_id} (packages/pi-envoy/extensions/envoy.ts:3674-3692).
-// This reader uses only role.
 const roleClaimEntry = "envoy-role-claim"
 
 const headBytes = 64 << 10
 
 type Description struct {
-	// Title and TitleSource are the title Oh My Pi shows (its title slot's, else the header's),
-	// empty when it has none.
-	Title       string
-	TitleSource string
-	// ID, Timestamp and Cwd come from the session header.
-	ID        string
-	Timestamp string
-	Cwd       string
-	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
-	// subagent transcript (task/executor.ts:4854-4863 and SessionManager.open). It also sets it
-	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
-	// moving to a sibling (session-manager.ts:3155-3168). This field alone does not identify a subagent.
+	Title         string
+	TitleSource   string
+	ID            string
+	Timestamp     string
+	Cwd           string
 	ParentSession string
-	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
-	// has none or that entry handed the role back.
-	RoleClaim string
+	RoleClaim     string
 }
 
-// Describe reads a session's content for its Description: the title slot and header from its first
-// records, and the role claim entries from every record. A line that is not JSON is skipped, as Oh
-// My Pi skips it.
 func Describe(content []byte) Description {
 	var d Description
 	_ = describe(&d, contentLines(content), false)
@@ -153,8 +137,6 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 			d.RoleClaim = *custom.Data.Role
 		}
 	}
-	// The title slot, when the file has one, is the title: an empty one clears the header's
-	// (session-loader.ts applyTitleSlot).
 	if hasSlot {
 		d.Title, d.TitleSource = slotTitle, slotSource
 	} else {
@@ -163,8 +145,6 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 	return nil
 }
 
-// parseTitleSlot reads the fixed-width first line Oh My Pi keeps a session's title in
-// (session-title-slot.ts). It returns false for a line that is not a title slot.
 func parseTitleSlot(line []byte) (title, source string, ok bool) {
 	var slot struct {
 		Type      string  `json:"type"`
@@ -191,20 +171,10 @@ type Titled struct {
 	Description
 }
 
-// Titles lists every session the table holds with its title and header: the title from the row's
-// title column, where Oh My Pi keeps a title it sets under SQL storage, or, when that is NULL (a
-// row Import wrote), from the title slot or header of the content's head; the header from the
-// content's head, read as Read reads a session, the row's content and then its parts in offset
-// order, since Oh My Pi's own full write leaves the row's content empty and keeps the whole
-// session in its parts (Replace). Titles does not read role claims. Describe over the session's
-// whole content reads them. A database without the session tables returns no sessions.
 func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 	var titled []Titled
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
-		titled = nil // A retried try starts over (inTransaction).
-		// start_offset counts bytes, so parts at or past headBytes cannot contribute to the head.
-		// SQL substr counts characters for text. The buffer below keeps only the first headBytes
-		// bytes across the row and its parts.
+		titled = nil
 		rows, err := p.query(ctx,
 			"SELECT path, title, title_source, head FROM ("+
 				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files "+
@@ -259,7 +229,7 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 		}
 		return finishRow()
 	})
-	if isUndefinedTable(err) {
+	if tableMissing(err) {
 		return nil, nil
 	}
 	if err != nil {

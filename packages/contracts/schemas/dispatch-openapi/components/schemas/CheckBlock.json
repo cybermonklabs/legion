@@ -6,6 +6,12 @@
     "block_id": {
       "type": "string"
     },
+    "branches": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "ci": {
       "$ref": "#/components/schemas/CheckCI"
     },
@@ -20,7 +26,8 @@
         "no_pull_request_or_branch",
         "repository_unreadable",
         "read_failed",
-        "not_merged"
+        "not_merged",
+        "no_pull_request_on_branches"
       ],
       "type": "string"
     },
@@ -46,6 +53,9 @@
       "type": "string"
     },
     "ref": {
+      "type": "string"
+    },
+    "repo": {
       "type": "string"
     },
     "results": {

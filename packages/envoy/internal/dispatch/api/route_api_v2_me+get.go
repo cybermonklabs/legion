@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead(asOfCallerRow),
+		Sight: sightOwn,
+		Read:  declaredRead(asOfCallerRow),
 		Description: "Who the server takes the caller for. " +
 			"kind is user for a person at a browser and agent for every " +
 			"other credential, a personal token holding the person scope included, since the kind names the " +
@@ -38,15 +39,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"no other broker-issued token, shared token or service-account token holds it). Read-only credentials " +
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
-			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"]: with " +
-			"DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a " +
-			"Legion issue that PATCH /api/v2/issues/{key} refuses to every other credential, but " +
-			"for the owning architect's status write: a broker-issued token whose session the daemon's own token " +
-			"published as the architect of an issue above writes done, backlog, icebox or triage. sign_in_required " +
+			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +
+			"scope that proves it for its step records, its plans and its role-holder publications. The broker " +
+			"token of the pod the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's " +
+			"controller pod, answers [\"issue-create\"] when the trade proves its registered key and does not ask for read. " +
+			"With DISPATCH_ISSUE_CREATE_SCOPE on, that scope lets it create issues only in the one project it names. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
-			"including a job's token, an exchange entry's token naming its account and every read-only credential.",
+			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
+			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},

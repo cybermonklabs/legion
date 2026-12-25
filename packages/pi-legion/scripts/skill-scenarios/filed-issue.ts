@@ -1,14 +1,5 @@
-/**
- * The issue a filing makes, as the Dispatch replay stand-in (replay-writes.ts `#fileIssue`)
- * answers `POST /api/v1/issues` with it and its later reads give it (model.Issue, IssueDetails;
- * api/issue_create.go), and the components an issue's own write chose (`chosenComponents`), which
- * a filing and an update (`#updateIssue`) both set.
- */
 import { isJson, type Json, text } from "./replay-values";
 
-/** The issue a filing of `input`, the body of `POST /api/v1/issues`, makes, as a read of it gives
- *  it: `key`, the next key of `project` the case names; its `title`; its `parent` and `above`, the
- *  issue that parent names as the run holds it; filed by `actor` at `created`. */
 export function filedIssue(
   input: Json,
   {
@@ -32,13 +23,12 @@ export function filedIssue(
   const priority = typeof input.priority === "number" ? input.priority : null;
   const repo = text(input.repo) ?? null;
   const given = isJson(input.components) ? input.components : undefined;
-  // componentsScan.resolve (issue_components.go): the nearest issue up the chain that chose a
-  // mode, else inherit with none.
   const aboveComponents = isJson(above?.components) ? above.components : undefined;
   const chosenAbove =
     aboveComponents !== undefined && aboveComponents.mode !== "inherit"
       ? aboveComponents
       : undefined;
+  const dependencies = chosenDependencies(input) ?? [];
   return {
     advances: (Array.isArray(input.advances) ? input.advances : []).map((advance) => ({
       id: advance,
@@ -48,7 +38,7 @@ export function filedIssue(
     artifacts: [],
     assignee:
       text(input.assignee) ?? (above?.project === project ? (text(above?.assignee) ?? null) : null),
-    blocked_by: Array.isArray(input.blocked_by) ? input.blocked_by : [],
+    blocked_by: dependencies,
     children: [],
     claim: null,
     closed_at: null,
@@ -70,6 +60,7 @@ export function filedIssue(
     labels: Array.isArray(input.labels) ? input.labels : [],
     last_seen: null,
     last_seq: 1,
+    needs: dependencies,
     number: Number(key.split("-").at(-1)),
     open_asks: [],
     parent,
@@ -85,6 +76,7 @@ export function filedIssue(
     progress: { children: null, tasks: null },
     project,
     rank: `0|${key}`,
+    rank_revision: 0,
     referenced_by_count: 0,
     repo,
     resolved_priority:
@@ -102,7 +94,6 @@ export function filedIssue(
   };
 }
 
-/** The components an issue's own write chose (IssueComponentsInput), as an issue read gives them. */
 export function chosenComponents(input: Json): Json {
   return {
     ids: Array.isArray(input.ids) ? input.ids : [],
@@ -111,4 +102,9 @@ export function chosenComponents(input: Json): Json {
     reason: text(input.reason) ?? null,
     unknown: [],
   };
+}
+
+export function chosenDependencies(input: Json): unknown[] | undefined {
+  const list = Array.isArray(input.needs) ? input.needs : input.blocked_by;
+  return Array.isArray(list) ? list : undefined;
 }

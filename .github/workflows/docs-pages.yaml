@@ -1,20 +1,19 @@
 name: Docs (main)
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
-# repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
-# which holds those steps once. Pull requests and merge groups call the same workflow from
-# ci.yaml's docs job; this workflow is main's half.
+# repository this runs in. docs-site.yaml builds the site from its Bazel test outputs.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
 # a dispatch of a branch proves that step before the merge. The deploy job runs on main alone (the
 # `ref` job's exact test of the ref), so a dispatch of a branch deploys nothing to the live site.
 #
-# A workflow of its own, so a push to main builds and deploys the site at all: ci.yaml has no
-# `push:` trigger, and its docs job runs on pull requests and merge groups alone. Of the pushes
-# waiting in the group below only the newest builds, and the site loses nothing by that: each
-# build covers the whole tree, so the site still ends at the newest commit.
+# A push to main needs this workflow to publish the site. The CI test job publishes no Pages site.
+# Of the pushes waiting in the group below, only the newest builds and publishes.
 #
 # The push carries no paths: list: Bazel's graph is the one record of what the site reads, so
 # the site builds on each push to main.
@@ -22,6 +21,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # One run at a time per ref, and only the newest waiting push builds: the default queue (no
 # `queue:` key) keeps one run waiting in the group and replaces it with the next arrival
@@ -42,10 +47,7 @@ permissions:
   contents: read
 
 jobs:
-  # The shared build, plus the three steps only main needs. `upload-pages-artifact` adds two: the
-  # docs-site-dist artifact, which the site_names job below downloads and scans with the
-  # deployment's term list, and the Pages artifact the deploy job below publishes. `save-cache`
-  # adds the save of the go-docs cache entry.
+  # Upload the site for the private-name scan and for deployment.
   #
   # No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
   # docs-site.yaml's own job carries the limit.
@@ -54,20 +56,16 @@ jobs:
     # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
     # "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
     # needs are declared here. `contents: read` is its `actions/checkout` step's, and that step
-    # is the whole of what this call asks the token for: every other step reads the checkout,
-    # the Actions cache or the artifact service, and the ci-ok report step skips because this
-    # call passes no `ci-ok-changes`.
+    # is the whole of what this call asks the token for.
     permissions:
       contents: read
     uses: ./.github/workflows/docs-site.yaml
     with:
       upload-pages-artifact: true
-      save-cache: true
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.
-  # .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says more. It holds
-  # no permission and checks nothing out.
+  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
@@ -80,12 +78,8 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The built site, checked for the deployment's own term list before it deploys. docs-site.yaml's
-  # build job checks the site public-only for pull requests too, whose own workflow files can
-  # change it, so it holds no secret and checks the rules the script spells alone. This job runs on
-  # main alone, from main's workflow file, reads the list from the private-names Environment, which
-  # admits main alone, and runs main's script over the site the build job uploaded, with no
-  # dependency code.
+  # The build checks public rules without secrets. On main, this separate job checks the
+  # deployment's term list without running the site's dependencies.
   site_names:
     needs: [build, ref]
     if: needs.ref.outputs.main == 'true'

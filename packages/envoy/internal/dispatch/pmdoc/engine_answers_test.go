@@ -1,15 +1,5 @@
 package pmdoc
 
-// testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
-// markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
-// text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
-// by that name), decodes, one edit, the entity names, the markdown the live Proof
-// editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
-// one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
-// (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
-// Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
-// regeneration.
-
 import (
 	"encoding/base64"
 	"encoding/json"
@@ -74,7 +64,6 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 	}
 	path := os.Getenv("PMDOC_ENGINE_QUESTIONS")
 	if path != "" {
-		// Record the whole batch before a missing answer can skip the test.
 		recordEngineQuestions(t, path, kind, inputs)
 	}
 	answers, err := engineAnswers()
@@ -95,17 +84,11 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 	return batch
 }
 
-// engineReadings reads the browser editor's answer for each markdown, with short table body
-// rows padded as Parse pads them.
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
 	return engineTreeReadings(t, "markdown", markdowns)
 }
 
-// engineNamedReadings reads the browser editor's answer for each markdown as engineReadings does,
-// asking it as a `named-markdown` question under the name of the same index: the JSON text of
-// {"name": …, "markdown": …}, `<`, `>` and `&` written as themselves as JSON.stringify writes them,
-// so that a test of packages/proof-editor finds the markdown by that name.
 func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	t.Helper()
 	const kind = "named-markdown"
@@ -126,8 +109,6 @@ func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 	return engineTreeReadings(t, kind, inputs)
 }
 
-// engineTreeReadings decodes the engine's answer of kind for each input as the document it read,
-// with short table body rows padded as Parse pads them, or nil where the engine refused it.
 func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
 	t.Helper()
 	answers := answerEngineQuestions(t, kind, inputs...)
@@ -142,8 +123,6 @@ func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
 	return readings
 }
 
-// engineWritings returns the engine's answer of kind for each document's JSON, which is the
-// markdown a writer writes for it.
 func engineWritings(t *testing.T, kind string, docs []string) []string {
 	t.Helper()
 	answers := answerEngineQuestions(t, kind, docs...)
@@ -156,22 +135,16 @@ func engineWritings(t *testing.T, kind string, docs []string) []string {
 	return written
 }
 
-// liveProofWritings returns the markdown the live Proof editor writes for each document's JSON:
-// the engine's `serialize` answer.
 func liveProofWritings(t *testing.T, docs []string) []string {
 	t.Helper()
 	return engineWritings(t, "serialize", docs)
 }
 
-// headlessProofWritings returns the markdown the Proof editor's headless engine
-// (`createHeadlessProof`, the writer of the fixtures' rendered_by_milkdown) writes for each
-// document's JSON: the engine's `serialize-headless` answer.
 func headlessProofWritings(t *testing.T, docs []string) []string {
 	t.Helper()
 	return engineWritings(t, "serialize-headless", docs)
 }
 
-// decodeWithYProsemirror returns the editor's reading of a Yjs update.
 func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
 	t.Helper()
 	const kind = "decode"
@@ -184,19 +157,17 @@ func decodeWithYProsemirror(t *testing.T, update []byte) *Node {
 	return decoded
 }
 
-// editWithYProsemirror returns the Yjs update after the editor changes the table, code and image.
 func editWithYProsemirror(t *testing.T, update []byte) []byte {
 	t.Helper()
 	const kind = "edit"
 	input := base64.StdEncoding.EncodeToString(update)
-	var edited []byte // encoding/json reads a base64 string as []byte.
+	var edited []byte
 	if err := json.Unmarshal(answerEngineQuestions(t, kind, input)[0], &edited); err != nil {
 		t.Fatalf("engine %s answer: %v", kind, err)
 	}
 	return edited
 }
 
-// engineEntityNames returns the character reference names the editor decodes.
 func engineEntityNames(t *testing.T) []string {
 	t.Helper()
 	const kind = "entity-names"

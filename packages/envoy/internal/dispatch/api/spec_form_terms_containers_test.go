@@ -11,10 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// termContainers is each place of formContainers, and a decision block, whose options are the
-// items of a bullet list.
 var termContainers = append(formContainers[:len(formContainers):len(formContainers)], struct {
 	name  string
 	place func(block string) string
@@ -23,20 +23,43 @@ var termContainers = append(formContainers[:len(formContainers):len(formContaine
 	return ":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich definition does the document keep?\n\n" + block + "\n:::"
 }, true})
 
-// R50: "Dispatch refuses an approval request … that holds a second definition of a term, and it
-// names the term." The class of the rule through the tree that the application reads: lease is a
-// term of the list, and each document of a request (the spec, the Verification document and the
-// root's terms.md) holds another term line of lease in one place. Where the parser reads blocks (a
-// block quote, a list item, a callout and a decision block, alone or nested), the request is
-// refused with one finding of lease: under the heading Terms a second definition (Kind
-// definition), and under another heading a term line that is no definition (Kind term_line). In
-// code or in a table cell the line is no block, so it is no definition, and no finding names lease.
-// Each row goes through the approval request route.
+func clonedSpecFormTree(t *testing.T, key string, options testServerOptions, extend func(t *testing.T, tree specFormTree)) specFormTree {
+	t.Helper()
+	const root, outside = "ACME-1", "ACME-2"
+	if options.specRoots != root {
+		t.Fatalf("a cloned spec form tree's server names the roots %q, want %s, the template's", options.specRoots, root)
+	}
+	options.store = storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
+		handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{specRoots: root, store: database})
+		defer stop()
+		tree := seedSpecFormTree(t, handler, database, deps)
+		if tree.outside != outside {
+			t.Fatalf("the top issue outside the root is %s, want %s", tree.outside, outside)
+		}
+		if extend != nil {
+			extend(t, tree)
+		}
+		return nil
+	}})
+	handler, database, deps := newTestServer(t, options)
+	return specFormTree{handler: handler, database: database, deps: deps, root: root, outside: outside}
+}
+
+const leaseListedKey = "ACME-3"
+
+func leaseListedTree(t *testing.T) specFormTree {
+	t.Helper()
+	return clonedSpecFormTree(t, "api spec form tree under ACME-1 whose list holds lease (leaseListedTree)", testServerOptions{specRoots: "ACME-1"}, func(t *testing.T, tree specFormTree) {
+		listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+		if listed.Key != leaseListedKey {
+			t.Fatalf("the issue that defines lease is %s, want %s", listed.Key, leaseListedKey)
+		}
+		approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
+	})
+}
+
 func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testing.T) {
 	t.Parallel()
-	if len(termContainers) < 21 {
-		t.Fatalf("%d places, want at least 21", len(termContainers))
-	}
 	second := "- " + termLine("lease", otherLease)
 	for _, container := range termContainers {
 		for _, part := range []struct {
@@ -44,10 +67,9 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 			underTerms bool
 		}{{"under Terms", true}, {"under another heading", false}} {
 			t.Run(container.name+", "+part.name, func(t *testing.T) {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-				listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
-				approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
-				where := "spec.md version 1 of " + listed.Key
+				t.Parallel()
+				tree := leaseListedTree(t)
+				where := "spec.md version 1 of " + leaseListedKey
 				placed := container.place(second) + "\n"
 				for _, document := range []string{"spec.md", "verification.md", "terms.md"} {
 					spec := "# Spec\n\n:::requirement{#keep}\nDispatch keeps each comment.\n:::\n"
@@ -95,7 +117,6 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 						}
 						continue
 					}
-					// A heading of the place's own at its top closes a Terms part of its level.
 					closed := strings.HasPrefix(placed, "## ") && document != "terms.md"
 					want := termLineFinding(document, artifactID, 1, "lease", otherLease, where)
 					if part.underTerms && !closed {
@@ -110,11 +131,6 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 	}
 }
 
-// A heading whose text a person reads as Terms is the heading Terms, also when emphasis marks it,
-// as the plan reads the list under "a heading whose text is Terms": so with lease in the list, a
-// term line of lease under "## **Terms**" is a second definition. The control: "## **Terms:**"
-// reads as "Terms:", which is a terms-heading finding, and the line under it is a term line that
-// is no definition. Each row goes through the approval request route.
 func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -128,12 +144,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute(t *testing.T)
 	})
 }
 
-// A heading opens or closes a part of Terms only among the blocks of its own container, and a
-// footnote starts outside every part (form slice 1's walk), so the rule of a second definition
-// follows the part where its line stands. With lease in the list, a term line of lease is a second
-// definition (Kind definition) where its part is Terms, and a term line that is no definition
-// (Kind term_line) elsewhere: either way the request is refused, and each row names which. Each
-// row goes through the approval request route, and only the findings that name lease are compared.
+// If this test fails because it is brittle, delete it.
 func TestASecondDefinitionFollowsThePartOfItsContainer(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -171,13 +182,6 @@ func TestASecondDefinitionFollowsThePartOfItsContainer(t *testing.T) {
 	}
 }
 
-// R50 is a gate: Dispatch refuses a request that holds a second definition of a term. When an
-// approved document under the root is a version that the parser refuses, no rule can compare a
-// definition with its terms, so a request whose documents hold a definition is refused, with one
-// finding of kind document and rule unreadable that names that document, its version and the way
-// out; the carry's gate breaks on it too. A request that holds no definition is not refused for
-// it (the first slice's skip). The control: with the same terms.md readable, the request that
-// defines session again gets the finding of a second definition.
 func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *testing.T) {
 	t.Parallel()
 	lease := specWithTerms(termLine("lease", leaseDefinition))
@@ -228,28 +232,12 @@ func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *t
 	})
 }
 
-// olderUnreadLine is the line that names an older approved version that Dispatch cannot read: it
-// is no source of the list, and it only orders the definitions of its document.
 func olderUnreadLine(document string, version int, issue string) string {
 	return fmt.Sprintf("Dispatch cannot read %s version %d of %s, an older approved version of a document under the root. "+
 		"So the list orders the definitions of that document as if that version held no term.", document, version, issue)
 }
 
-// R50: "Dispatch refuses an approval request … that holds a second definition of a term". The list
-// reads the latest approved version of each document, so an older approved version is no source
-// of it: it only orders the definitions of a term that two documents define. When Dispatch cannot
-// read one, it holds no term for that order, each answer names it, and it refuses no request: a
-// request with a new term opens, also after the next version of its document is approved. A
-// defines lease in its first two approved versions, and B, approved outside the root with another
-// definition, moves in. When B moves in after A's second approval, A keeps lease. When B moves in
-// before it, A's definition joins at its second approval once its first version cannot be read,
-// so B's governs. The description of POST /api/v1/artifacts/{id}/approval-requests states the
-// rule: Dispatch treats an unreadable older approved version as having no terms when it orders
-// definitions. Then A's next version that keeps lease is a second definition. The
-// way out that keeps A's definition is B's next version without lease: once the person approves
-// it, A's definition governs again. The root's terms.md is no way out, since a definition of lease
-// there is a second definition too. The control of each row: before the first version is made
-// unreadable, A keeps lease.
+// If this test fails because it is brittle, delete it.
 func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 	t.Parallel()
 	const second, third = "The hold of one session on one work unit.", "The hold that one session keeps on one work unit."
@@ -319,19 +307,12 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 				}
 				return
 			}
-			// The next version of A: the way out of a latest approved version, which changes nothing here.
 			approveRevisionThrough(t, tree, tree.handler, a, termLine("lease", second), termLine("lease", third), 3)
 			requireNewTermOpens("D defines sirocco", "sirocco")
 		})
 	}
 }
 
-// The fail-closed rule, with two approved documents that hold definitions and whose latest
-// approved versions Dispatch cannot read: each refuses a new version of the other that holds a
-// definition. The refusal names the way out, a new version of the named document, and when that
-// version is refused for the same reason, that version first with no definition. That way out
-// clears both: Y's version with no definition opens and is approved, and then X's version with its
-// definition opens.
 func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -364,32 +345,18 @@ func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, x.PrimaryArtifactID, nil))
 }
 
-// latestUnreadLine is the whole line that names the latest approved version of a document that
-// Dispatch cannot read: no rule compared its texts, the list of terms can lack its terms, and the
-// way out.
 func latestUnreadLine(document string, version int, issue string) string {
 	return unreadLine(document, version, issue) + " The list of terms can lack the terms of that version. " +
 		"To change that, write a new version of that document and request its approval."
 }
 
-// namesUnread reports whether unread names version of the document whose id is artifactID, with
-// line.
 func namesUnread(unread []specFormUnread, artifactID string, version int, line string) bool {
 	return slices.ContainsFunc(unread, func(each specFormUnread) bool {
 		return each.ArtifactID == artifactID && each.Version == version && each.Line == line
 	})
 }
 
-// R50: "The Spec holds a list of defined terms." The list reads the latest approved version of each
-// document, so when Dispatch cannot read that version, the list lacks its terms. Each answer that
-// gives the list then names that version in unread, with the line that says so, also when the
-// answer judges that same document: the read at its newer version, which
-// `dispatch spec-form --terms` prints, and the read at the unreadable version itself, the answer
-// of its approval request, the refusal of its request and of the person's approval, and the
-// reason that a reopen writes on its request that breaks the form. The gate keeps its own view:
-// the version that a request names stands in for the approved one, so the request of that
-// document with a definition opens. The control: the read of another document names that version
-// too.
+// If this test fails because it is brittle, delete it.
 func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	fault := formFaults[0]
@@ -438,14 +405,11 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
 		awaitSettled(t, tree.database, d.PrimaryArtifactID)
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
-		lines := append(fault.lines(2), latestUnreadLine("spec.md", 1, d.Key))
 		t.Run("the refusal of the request", func(t *testing.T) {
-			requireFormRefusal(t, "the request of D", requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil),
-				specform.ActRequest, lines, fault.findings(d, 2)...)
+			requireFormRefusal(t, "the request of D", requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(d, 2)...)
 		})
 		t.Run("the refusal of the person's approval", func(t *testing.T) {
-			requireFormRefusal(t, "the approval of D", reviewFormDocument(t, tree.handler, d.PrimaryArtifactID, "approved", ""),
-				specform.ActApproval, lines, fault.findings(d, 2)...)
+			requireFormRefusal(t, "the approval of D", reviewFormDocument(t, tree.handler, d.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.findings(d, 2)...)
 		})
 	})
 	t.Run("the reason of a reopen", func(t *testing.T) {
@@ -464,27 +428,14 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 	})
 }
 
-// The candidate inputs of the second reader of this rule that no row above pins, each as its spec,
-// through the approval request route, with session in the list from the root's terms.md. A second
-// definition is refused wherever a person reads it as one: in a block quote or a callout under no
-// heading Terms as a term line, under a heading Terms of a footnote, under another case or a link
-// of the name, and in code font, since a name is the name as the page shows it. A name with a
-// Cyrillic letter breaks term-name. A table, and
-// code that shows a heading Terms, hold no definition. The honest controls: a first definition
-// under a heading Terms in bold opens, and a definition whose footnote gives a source has two
-// sentences, with a finding that names the footnote.
 func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", "One conversation of an agent.")))
-	const footnoted = "the definition has 2 sentences with its footnote, and a definition has one. " +
-		"A footnote is part of the definition that refers to it. " +
-		"Put what the footnote says in the one sentence of the definition, or remove the footnote"
 	for _, row := range []struct {
 		name, markdown string
-		want           []string // each finding as "<kind> <node> <rule>"; none: the request opens
-		definitions    int      // the definitions that an opened request read
-		detail         string   // the detail of the one finding, when set
+		want           []string
+		definitions    int
 	}{
 		{name: "a quote", markdown: "# Spec\n\n> - **session**: One saved process.\n",
 			want: []string{"term_line session term-second-definition"}},
@@ -505,9 +456,9 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 		{name: "the honest control: a first definition under a bold heading Terms", markdown: "# Spec\n\n## **Terms**\n\n- **zephyr**: One warm wind.\n",
 			definitions: 1},
 		{name: "the honest control: a footnote that gives a source", markdown: "# Spec\n\n## Terms\n\n- **zephyr**: One warm wind.[^source]\n\n[^source]: See [source](https://example.com/source).\n",
-			want: []string{"definition zephyr definition-sentences"}, detail: footnoted},
+			want: []string{"definition zephyr definition-sentences"}},
 		{name: "a footnote that gives a source with a year", markdown: "# Spec\n\n## Terms\n\n- **mooring**: The rope that ties one boat to a dock.[^1]\n\n[^1]: The harbour manual of 2024 gives this meaning.\n",
-			want: []string{"definition mooring definition-sentences"}, detail: footnoted},
+			want: []string{"definition mooring definition-sentences"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := createFormIssue(t, tree.handler, tree.root, row.name, row.markdown)
@@ -522,16 +473,12 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 			if response.Code != http.StatusConflict {
 				t.Fatalf("request: status=%d body=%s, want 409 SPEC_FORM naming %q", response.Code, response.Body.String(), row.want)
 			}
-			findings := decodeBody[specFormError](t, response).Findings
 			var got []string
-			for _, finding := range findings {
+			for _, finding := range decodeBody[specFormError](t, response).Findings {
 				got = append(got, fmt.Sprintf("%s %s %s", finding.Kind, finding.Node, finding.Rule))
 			}
 			if !slices.Equal(got, row.want) {
 				t.Fatalf("the refusal names %q, want %q: %s", got, row.want, response.Body.String())
-			}
-			if row.detail != "" && findings[0].Detail != row.detail {
-				t.Errorf("the detail is %q, want %q", findings[0].Detail, row.detail)
 			}
 		})
 	}

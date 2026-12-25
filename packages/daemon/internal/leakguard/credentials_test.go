@@ -15,25 +15,17 @@ import (
 	"github.com/zricethezav/gitleaks/v8/detect"
 )
 
-// plantedGitHubToken is a GitHub token of the shape gitleaks' rule github-pat matches, `ghp_` and 36
-// letters and digits. Its 36 characters are hex of a hash, so it clears the rule's entropy bound,
-// and it is written out by this program rather than in its source, as the module's other tests
-// write a planted token.
 var plantedGitHubToken = func() string {
 	sum := sha256.Sum256([]byte("a token the credential rules' test plants"))
 	return "ghp_" + hex.EncodeToString(sum[:18])
 }()
 
-// plantedKey is a private key of the shape gitleaks' rule private-key matches: its armour lines
-// around a body of 64 characters or more. The body is no key: it is base64 of a hash, repeated.
 var plantedKey = func() string {
 	sum := sha256.Sum256([]byte("a key the credential rules' test plants"))
 	body := strings.Repeat(base64.StdEncoding.EncodeToString(sum[:]), 3)
 	return "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END " + "PRIVATE KEY-----"
 }()
 
-// credentialRules is CredentialRules compiled: gitleaks' default rule set and the rule of
-// Dispatch's agent token, with the allowlists of credentialAllowlists.
 func credentialRules(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := CredentialRules()
@@ -43,16 +35,10 @@ func credentialRules(t *testing.T) *RuleSet {
 	return rules
 }
 
-// gitleaks' default rule set refuses a credential and a private key, naming each one's rule and
-// the line its match starts on, and passes what the deployment's private-name rules and the shared
-// public check refuse beside a credential: a customer's name in prose and a machine of the
-// invented tailnet, which the fixture's private-name rules refuse (TestTheFixtureRulesMatchWhatTheyAreWrittenFor).
-// The control row runs the same token through a rule set without gitleaks' default rules, the
-// private-name fixture's: it passes there, so the refusal is the default set's own.
 func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// rules is the set the row scans with, and nil is gitleaks' default rule set.
+		name  string
 		rules func(t *testing.T) *RuleSet
 		text  string
 		want  []CredentialFinding
@@ -102,11 +88,8 @@ func TestCredentialRulesRefuseACredentialAndPassANameInProse(t *testing.T) {
 	}
 }
 
-// CheckCredentials refuses a text that holds a credential with a report of the line and the rule
-// alone: the whole of what the refusal says is the write, the check that refused it and one line
-// for each finding, and nothing of the token or of the line it stands on. A text that holds none is
-// cleared, and a context that ended before the scan is a setup failure rather than a clear.
 func TestCheckCredentialsReportsTheRuleAndTheLineAlone(t *testing.T) {
+	t.Parallel()
 	const what = "the rebuilt case"
 	text := "a first line of no interest\nthe token is " + plantedGitHubToken + " for now\n"
 	err := CheckCredentials(bound(t), what, text)
@@ -126,18 +109,13 @@ func TestCheckCredentialsReportsTheRuleAndTheLineAlone(t *testing.T) {
 	}
 }
 
-// plantedAgentToken is a Dispatch agent token of the shape newAgentToken writes: `dsp_` and 32
-// bytes in URL-safe base64 with no padding, 43 characters. Its bytes are a hash's, so it is no
-// token Dispatch issued.
 var plantedAgentToken = func() string {
 	sum := sha256.Sum256([]byte("an agent token the credential rules' test plants"))
 	return "dsp_" + base64.RawURLEncoding.EncodeToString(sum[:])
 }()
 
-// A bare Dispatch agent token in prose, which gitleaks' default rules pass, is refused by the rule
-// dispatch-agent-token at the line it stands on: in a sentence, and at the start of the line after
-// another token's.
 func TestTheCredentialRulesRefuseABareDispatchAgentToken(t *testing.T) {
+	t.Parallel()
 	text := "a first line of no interest\nthe agent token " + plantedAgentToken + "\n" + plantedAgentToken + " again\n"
 	found, err := credentialRules(t).Credentials(bound(t), text)
 	if err != nil {
@@ -149,9 +127,8 @@ func TestTheCredentialRulesRefuseABareDispatchAgentToken(t *testing.T) {
 	}
 }
 
-// The rule dispatch-agent-token matches the token's one shape: 42 or 44 of its characters, or the
-// characters after another prefix, are not refused by it.
 func TestTheDispatchAgentTokenRuleMatchesNoOtherShape(t *testing.T) {
+	t.Parallel()
 	rules := credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"42 characters", plantedAgentToken[:len(plantedAgentToken)-1]},
@@ -171,10 +148,8 @@ func TestTheDispatchAgentTokenRuleMatchesNoOtherShape(t *testing.T) {
 	}
 }
 
-// A refusal names the id of every rule that matched on its last line, however many findings it
-// shows: 41 lines of a GitHub token fill the report's 40 lines and a count, and the agent token
-// past them is named on the rules line all the same, while no line holds the text of either.
 func TestCheckCredentialsNamesEveryRuleThatMatched(t *testing.T) {
+	t.Parallel()
 	var text strings.Builder
 	for line := range 41 {
 		fmt.Fprintf(&text, "line %d holds %s\n", line, plantedGitHubToken)
@@ -194,8 +169,6 @@ func TestCheckCredentialsNamesEveryRuleThatMatched(t *testing.T) {
 	}
 }
 
-// prose is n bytes or more of lines of words, each line its number and the same sentence, which no
-// credential rule matches.
 func prose(n int) string {
 	var text strings.Builder
 	for line := 0; text.Len() < n; line++ {
@@ -204,8 +177,6 @@ func prose(n int) string {
 	return text.String()
 }
 
-// pemKey is a private key of the shape gitleaks' rule private-key matches, its body lines lines of
-// 64 characters, as PEM writes them. The body is no key: it is base64 of hashes.
 func pemKey(lines int) string {
 	var key strings.Builder
 	key.WriteString("-----BEGIN " + "PRIVATE KEY-----\n")
@@ -217,10 +188,8 @@ func pemKey(lines int) string {
 	return key.String()
 }
 
-// A private key that starts in one fragment of the scan and ends in the next is found once, at its
-// first line in the whole text: the next fragment starts in the overlap, before the key's first
-// line, and the first fragment holds no whole key.
 func TestCredentialsFindAKeyAcrossTwoFragmentsOnce(t *testing.T) {
+	t.Parallel()
 	head := prose(credentialFragmentBytes - 1024)
 	key := pemKey(40)
 	text := head + key + prose(4096)
@@ -238,9 +207,6 @@ func TestCredentialsFindAKeyAcrossTwoFragmentsOnce(t *testing.T) {
 	}
 }
 
-// plantedText is n bytes or more of prose with a credential of each kind planted every so often:
-// a GitHub token, an agent token, a private key, and a Dispatch document token after the word
-// token, which the credential rules match and allow, as a captured case holds many.
 func plantedText(n int) string {
 	var text strings.Builder
 	for text.Len() < n {
@@ -256,10 +222,8 @@ func plantedText(n int) string {
 	return text.String()
 }
 
-// The findings of a text scanned in fragments are those of the text scanned whole, each at its
-// line in the whole text and each once: a text of a mebibyte and more with credentials of each kind
-// all through it, the agent token's line among them.
 func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
+	t.Parallel()
 	text := plantedText(1 << 20)
 	if fragments := credentialFragments(newRecordText(text), credentialFragmentBytes, credentialOverlapBytes); len(fragments) < 4 {
 		t.Fatalf("the text is %d fragments, want 4 or more", len(fragments))
@@ -278,13 +242,8 @@ func TestCredentialsInFragmentsFindWhatTheWholeTextHolds(t *testing.T) {
 	}
 }
 
-// A line too long to fit in a fragment that starts in the overlap of the fragment before it starts
-// no run of fragments that each hold one line less of that fragment and end where it ends: each
-// fragment ends past the one before it, and each line before the long one is in at most two
-// fragments. A private key whose first line ends the first fragment and whose body and last
-// armour line are that long line is still found once, at its first line, as the text scanned
-// whole finds it. The bounds are a few kilobytes, so the text is too.
 func TestCredentialFragmentsScanTheLinesBeforeALongLineTwiceAtMost(t *testing.T) {
+	t.Parallel()
 	const fragmentBytes, overlapBytes = 4 << 10, 1 << 10
 	head := prose(3000)
 	var body strings.Builder
@@ -334,7 +293,6 @@ func TestCredentialFragmentsScanTheLinesBeforeALongLineTwiceAtMost(t *testing.T)
 	}
 }
 
-// firstDifference is the first place two lists of findings differ, and what each holds there.
 func firstDifference(a, b []CredentialFinding) string {
 	at := func(list []CredentialFinding, i int) string {
 		if i < len(list) {
@@ -350,8 +308,6 @@ func firstDifference(a, b []CredentialFinding) string {
 	return "no place"
 }
 
-// sparseText is n bytes or more of prose with a few credentials planted in it, one of each kind:
-// a GitHub token, an agent token, a private key and a Dispatch document token.
 func sparseText(n int) string {
 	part := prose(n / 5)
 	return part + "the token is " + plantedGitHubToken + " for now\n" +
@@ -360,10 +316,6 @@ func sparseText(n int) string {
 		part + "the spec's token sha256:" + plantedDocumentDigits + " as read\n" + part
 }
 
-// The time of a scan of a text of 8 MiB, whole as one fragment and in fragments (Credentials):
-// prose with a few credentials in it (sparse), and prose with credentials of each kind every 24 KiB
-// or so (dense, plantedText). `go test -run '^$' -bench CredentialScan -benchtime 1x
-// ./internal/leakguard/`.
 func BenchmarkCredentialScan(b *testing.B) {
 	rules, err := CredentialRules()
 	if err != nil {
@@ -390,15 +342,11 @@ func BenchmarkCredentialScan(b *testing.B) {
 	}
 }
 
-// plantedDocumentDigits are the 64 lowercase hexadecimal digits of a Dispatch document token: the
-// sha256 of a text, as Dispatch writes one, so they clear generic-api-key's entropy bound.
 var plantedDocumentDigits = func() string {
 	sum := sha256.Sum256([]byte("a document the credential rules' test plants"))
 	return hex.EncodeToString(sum[:])
 }()
 
-// defaultRulesAlone is gitleaks' default rule set with no allowlist of this package's: what the
-// release's own rules match, which CredentialRules runs with the document token allowed.
 func defaultRulesAlone(t *testing.T) *RuleSet {
 	t.Helper()
 	rules, err := LoadRules([]byte(config.DefaultConfig))
@@ -408,13 +356,8 @@ func defaultRulesAlone(t *testing.T) *RuleSet {
 	return rules
 }
 
-// A Dispatch document token, `token sha256:` and 64 lowercase hexadecimal digits, as a rebuilt
-// case's captured text writes it, is cleared by the credentials form. gitleaks' rule
-// generic-api-key matches it on its own, with the 64 digits alone as the secret it found and not
-// the `sha256:` before them: the row logs the rule and the secret's length and first characters,
-// and the allowlist is shaped by that (credentialAllowlists). The same line written as JSON is
-// matched by no rule.
 func TestTheCredentialRulesAllowADispatchDocumentToken(t *testing.T) {
+	t.Parallel()
 	line := "the spec's token sha256:" + plantedDocumentDigits + " as the owner read it\n"
 	matched := defaultRulesAlone(t).detector.DetectContext(bound(t), detect.Fragment{Raw: line})
 	if len(matched) != 1 {
@@ -442,9 +385,8 @@ func TestTheCredentialRulesAllowADispatchDocumentToken(t *testing.T) {
 	}
 }
 
-// A credential on the same line as an allowed document token is refused all the same: the
-// allowlist reads each finding's own match, never the line the token stands on.
 func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
+	t.Parallel()
 	text := "token sha256:" + plantedDocumentDigits + " beside " + plantedGitHubToken + " for now\n"
 	found, err := credentialRules(t).Credentials(bound(t), text)
 	if err != nil {
@@ -455,11 +397,8 @@ func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
 	}
 }
 
-// A document token that ends a sentence, as a person or a session writes one in a comment ("The
-// token of v4 is sha256:<64 digits>."), is cleared too: gitleaks' rule generic-api-key reads the
-// period into the secret it found, so the allowlist lets the match end with one period
-// (credentialAllowlists).
 func TestTheCredentialRulesAllowADocumentTokenThatEndsASentence(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line string }{
 		{"at the line's end", "The token of v4 is sha256:" + plantedDocumentDigits + ".\n"},
@@ -484,12 +423,8 @@ func TestTheCredentialRulesAllowADocumentTokenThatEndsASentence(t *testing.T) {
 	}
 }
 
-// The allowlist allows the document token's one shape and no other: each row is a value after the
-// word token that gitleaks' default rules refuse on their own (generic-api-key), and the
-// credentials form still refuses it, with the same findings: 63 digits, 63 digits that end a
-// sentence, uppercase digits, another hash's prefix, the digits with no prefix after the colon, and
-// the digits followed by two periods.
 func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"63 digits", " sha256:" + plantedDocumentDigits[:63]},
@@ -519,32 +454,22 @@ func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
 	}
 }
 
-// plantedTokenID is the id of a personal token, as a Dispatch act names it: a canonical lowercase
-// UUID, made of a hash.
 var plantedTokenID = func() string {
 	sum := sha256.Sum256([]byte("a token id the test plants"))
 	digits := hex.EncodeToString(sum[:16])
 	return digits[:8] + "-" + digits[8:12] + "-" + digits[12:16] + "-" + digits[16:20] + "-" + digits[20:]
 }()
 
-// plantedFingerprint is an SSH key's fingerprint as ssh-keygen writes it: `SHA256:` and the 43
-// characters of a hash in base64 with no padding. The hash is of no key.
 var plantedFingerprint = func() string {
 	sum := sha256.Sum256([]byte("a public key the test plants"))
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }()
 
-// plainFingerprint is a fingerprint of the same shape whose 43 characters hold no `+` and no `/`,
-// which gitleaks' rule generic-api-key reads, with a period after them, as one secret of 44
-// characters: the hash is of no key, and its seed was chosen for that.
 var plainFingerprint = func() string {
 	sum := sha256.Sum256([]byte("a public key the test plants, 9"))
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }()
 
-// allowedShapes are lines that each hold one of the shapes the credentials form allows beside the
-// document token: a personal token's id in a Dispatch act, and an SSH key's fingerprint after the
-// word key (credentialAllowlists).
 var allowedShapes = []struct{ name, line string }{
 	{"a token id in a Dispatch act", `{"act":{"token_id":"` + plantedTokenID + `","token_name":"ci"}}`},
 	{"a token id with white space", `"token_id": "` + plantedTokenID + `"`},
@@ -553,9 +478,8 @@ var allowedShapes = []struct{ name, line string }{
 	{"a key fingerprint that ends a sentence", "the deploy key " + plainFingerprint + "."},
 }
 
-// Each shape the credentials form allows beside the document token is one gitleaks' default rules
-// refuse on their own, by generic-api-key, and the form clears it.
 func TestTheCredentialRulesAllowATokenIdAndAKeyFingerprint(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range allowedShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -577,9 +501,8 @@ func TestTheCredentialRulesAllowATokenIdAndAKeyFingerprint(t *testing.T) {
 	}
 }
 
-// A credential on the same line as an allowed shape is refused all the same: each allowlist reads
-// a finding's own match, never the line it stands on.
 func TestTheCredentialRulesRefuseACredentialBesideAnAllowedShape(t *testing.T) {
+	t.Parallel()
 	rules := credentialRules(t)
 	for _, tc := range allowedShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -594,11 +517,8 @@ func TestTheCredentialRulesRefuseACredentialBesideAnAllowedShape(t *testing.T) {
 	}
 }
 
-// The two allowlists allow their one shape and no other: each row is a value gitleaks' default
-// rules refuse on their own (generic-api-key), and the credentials form refuses it with the same
-// findings: the UUID as the value of another name, a share link's query among them, or in upper
-// case, and the fingerprint after another word, of 42 characters, or followed by two periods.
 func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line string }{
 		{"a share link's token", "https://example.test/share?token=" + plantedTokenID},
@@ -628,28 +548,17 @@ func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
 	}
 }
 
-// plantedSecret is a secret of the shape gitleaks' rule generic-api-key takes after a key's name:
-// 40 hexadecimal digits of a hash, which clear the rule's entropy bound. It is the key of nothing.
 var plantedSecret = func() string {
 	sum := sha256.Sum256([]byte("a secret the credential rules' test plants beside a token id"))
 	return hex.EncodeToString(sum[:20])
 }()
 
-// The rebuild stage's scan feeds the credentials form each quoted part of a captured text on a
-// line of its own (credential-scans.ts scanString), so a Dispatch act's `"token_id":"<uuid>"`
-// reaches it as the member's name, a line of its colon and a line of the UUID. gitleaks' default
-// rules alone refuse those lines by generic-api-key, as one key and its secret, and the
-// credentials form clears them (credentialAllowlists). Its controls, in the same split form, are
-// refused all the same: a real-looking secret in a member beside the token id, the UUID under
-// another name, an upper-case UUID, a secret in place of the UUID, and the UUID followed by more
-// text.
 func TestTheCredentialRulesAllowATokenIdInTheScansSplitLines(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct {
-		name  string
-		lines []string
-		// alone is the lines gitleaks' default rules alone refuse by generic-api-key, and want
-		// those the credentials form refuses by it.
+		name        string
+		lines       []string
 		alone, want []int
 	}{
 		{name: "the member", lines: []string{"token_id", ":", plantedTokenID}, alone: []int{1}},

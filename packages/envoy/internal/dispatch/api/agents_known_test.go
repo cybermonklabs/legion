@@ -10,32 +10,29 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The sessions knownSessionsFixture writes a record of, one kind of record each, and the two the
-// stored registry copy lists. None of the ended sessions is in that copy: each is a session the
-// live registry no longer lists, whose conversation Dispatch still holds.
 const (
-	knownTitled       = "s-known-titled"
-	knownUntitled     = "s-known-untitled"
-	knownActivity     = "s-ended-activity"
-	knownConversation = "s-ended-conversation"
-	knownDelivery     = "s-ended-delivery"
-	knownMention      = "s-ended-mention"
-	knownFile         = "s-ended-file"
-	knownFollower     = "s-ended-follower"
-	// knownPersonOnly is a person's login spelled like a session id: an event that person wrote
-	// is no record of a session.
-	knownPersonOnly = "s-person-only"
-	knownNever      = "s-never-held"
+	knownTitled         = "s-known-titled"
+	knownUntitled       = "s-known-untitled"
+	knownActivity       = "s-ended-activity"
+	knownConversation   = "s-ended-conversation"
+	knownDelivery       = "s-ended-delivery"
+	knownMention        = "s-ended-mention"
+	knownFile           = "s-ended-file"
+	knownFollower       = "s-ended-follower"
+	knownPendingMention = "s-pending-mention"
+	knownGivenUp        = "s-given-up-mention"
+	knownPersonOnly     = "s-person-only"
+	knownNever          = "s-never-held"
 )
 
-// knownSessionsFixture writes one record of every kind GET /api/v1/agents/known counts, each
-// naming a session of its own, and a registry copy listing two sessions, one titled and one not.
 func knownSessionsFixture(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -87,6 +84,16 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 			)
 			insert into ask_followers (ask_id, session_id) select id, $1 from ask`,
 			[]any{knownFollower}},
+		{"a pending mention of a session and one given up with no answer", `with comment as (
+				insert into comments (issue_key, author, body)
+				values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'Over to the two sessions.')
+				returning id
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			select id, 'session:' || $1::text, 1, 'aside', null, 'pending' from comment
+			union all
+			select id, 'session:' || $2::text, 1, 'aside', null, 'failed' from comment`,
+			[]any{knownPendingMention, knownGivenUp}},
 	} {
 		if _, err := database.Pool.Exec(ctx, write.statement, write.args...); err != nil {
 			t.Fatalf("write %s: %v", write.what, err)
@@ -94,13 +101,10 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 	}
 }
 
-// knownSessionsPath is the route's path asking about ids, one id parameter each.
 func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-// askKnownSessions asks the route about ids as alice in her browser and answers what it said,
-// failing on anything but 200.
 func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []knownSession {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
@@ -151,6 +155,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 		"a message targeted at the session":    knownConversation,
 		"a message delivery to the session":    knownDelivery,
 		"a comment delivery to the session":    knownMention,
+		"a pending mention of the session":     knownPendingMention,
 		"a file of the session's conversation": knownFile,
 		"an ask the session follows":           knownFollower,
 	} {
@@ -167,6 +172,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	for what, id := range map[string]string{
 		"an id no agent ever held":                 knownNever,
 		"a person's login that reads as a session": knownPersonOnly,
+		"a mention given up with no answer":        knownGivenUp,
 	} {
 		t.Run(what, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(id), nil, "alice")
@@ -178,7 +184,9 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 }
 
 // The whole batch is one statement, however many ids it names: the identity is read on the
-// untraced pool, so what is counted is the route's own work.
+// untraced pool, and the sight gate's resolve of the caller's viewer is left out
+// (withoutViewerResolve), so what is counted is the route's own work.
+// If this test fails because it is brittle, delete it.
 func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -198,7 +206,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	counted := counter.take()
+	counted := withoutViewerResolve(t, counter.take())
 	if response.Code != http.StatusOK {
 		t.Fatalf("ask about %d sessions: status=%d body=%s", len(ids), response.Code, response.Body.String())
 	}
@@ -272,17 +280,75 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	}
 }
 
-// The route answers only what its caller could already learn, so it answers exactly the callers
-// GET /api/v1/agents/{session_id}/messages answers, each the same way
-// (expectSameCallersAsConversationRead).
-func TestKnownSessionsAdmitsExactlyTheCallersTheConversationReadAdmits(t *testing.T) {
+// A session's record belongs to no project, so every credential answers the known-sessions read on
+// both versions as the person's browser does: the deployment's shared token, a person's token with
+// and without the person scope, and the broker's tokens for a person, for one project and for a
+// service with no person. A `session` parameter is read by nothing, so the person's broker token
+// naming another session answers the same. A request with no credential is 401, and so is the
+// broker's token for a machine login, which names no session and so authenticates no caller
+// (BROKER_TOKEN_NOT_A_SESSION).
+func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	knownSessionsFixture(t, rig.database)
-	expectSameCallersAsConversationRead(t, rig, "the known-sessions read", knownActivity, knownSessionsPath(knownActivity))
+	caller := newBrokerCaller(t)
+	broker := func(name string, says ciphertoken.Introspection) string {
+		token := "a-broker-token-" + name
+		rig.broker.Says(token, says)
+		return token
+	}
+	personScoped := liveNamedToken(caller.jkt)
+	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	brokerTokens := map[string]string{
+		"a broker token for a person":    broker("person", personScoped),
+		"a broker token for one project": broker("project", liveNamedToken(caller.jkt)),
+		"a broker token for a service":   broker("service", serviceOnlyToken(caller.jkt)),
+	}
+	machineLogin := broker("machine", machineLoginToken(caller.jkt))
+	bearers := map[string]string{
+		"the deployment's shared token":             "agent-token",
+		"a person's token holding the person scope": personalTokenHolding(t, rig.database, model.ScopePerson),
+		"a person's token holding no scope":         personalTokenHolding(t, rig.database),
+	}
+
+	for _, route := range []string{
+		knownSessionsPath(knownActivity),
+		"/api/v2/known-sessions?" + url.Values{"id": {knownActivity}}.Encode(),
+	} {
+		read := func(path string, set func(*http.Request)) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			set(request)
+			return rig.serve(request)
+		}
+		if anonymous := read(route, func(*http.Request) {}); anonymous.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s with no credential: status=%d body=%s, want 401", route, anonymous.Code, anonymous.Body.String())
+		}
+		if machine := rig.serve(caller.presenting(t, http.MethodGet, route, machineLogin, nil)); machine.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s under a broker token for a machine login: status=%d body=%s, want 401", route, machine.Code, machine.Body.String())
+		}
+		browser := read(route, func(request *http.Request) { request.Header.Set("X-Dispatch-User", "alice") })
+		if browser.Code != http.StatusOK || !strings.Contains(browser.Body.String(), knownActivity) {
+			t.Fatalf("GET %s in the person's browser: status=%d body=%s, want 200 naming %s",
+				route, browser.Code, browser.Body.String(), knownActivity)
+		}
+		answers := map[string]*httptest.ResponseRecorder{}
+		for name, token := range bearers {
+			answers[name] = read(route, func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) })
+		}
+		for name, token := range brokerTokens {
+			answers[name] = rig.serve(caller.presenting(t, http.MethodGet, route, token, nil))
+		}
+		answers["a broker token for a person, naming another session"] = rig.serve(caller.presenting(t, http.MethodGet,
+			route+"&session=s-another", brokerTokens["a broker token for a person"], nil))
+		for name, answer := range answers {
+			if answer.Code != http.StatusOK || answer.Body.String() != browser.Body.String() {
+				t.Errorf("GET %s under %s: status=%d body=%s, want 200 with the browser's answer %s",
+					route, name, answer.Code, answer.Body.String(), browser.Body.String())
+			}
+		}
+	}
 }
 
-// knownSessionsText renders an answer for a failure message, a null title as -.
 func knownSessionsText(sessions []knownSession) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {

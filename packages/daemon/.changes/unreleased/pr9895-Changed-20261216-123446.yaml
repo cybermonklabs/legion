@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The worker image builds GNU tar from a digest-pinned Alpine base in its own `tar` stage.
+  It no longer depends on a separately published CI toolchain image.
+time: 2026-12-16T12:34:46Z
+custom:
+    Issue: pr9895

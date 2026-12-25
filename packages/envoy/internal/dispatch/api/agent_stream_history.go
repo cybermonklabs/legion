@@ -12,18 +12,16 @@ import (
 )
 
 type agentStreamHistoryQuery struct {
-	// Before is a required, opaque cursor of at most 256 UTF-8 bytes. Use probe to check support.
 	Before string `query:"before" required:"true"`
 }
 
-// agentStreamHistoryResponse declares the HTTP response shape. The handler writes the original
-// reply bytes. Individual frames are opaque to the relay, just as on the live socket.
 type agentStreamHistoryResponse struct {
 	Version   int    `json:"v"`
 	Kind      string `json:"kind" enum:"history"`
 	SessionID string `json:"session_id"`
 	Frames    []any  `json:"frames" nullable:"false"`
 	Earlier   string `json:"earlier,omitempty"`
+	Supported *bool  `json:"supported,omitempty"`
 }
 
 func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +40,8 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	ctx, cancel := s.clock().WithTimeout(r.Context(), agentStreamReplayTimeout)
+	readerCtx := withSocketRequestReader(r.Context(), s.requestReader(r))
+	ctx, cancel := s.clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
 	defer cancel()
 	frame, err := source.History(ctx, sessionID, before)
 	switch {
@@ -58,9 +57,23 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(frame)
 		return
 	}
+	if before == contracts.AgentStreamHistoryProbe && optsInToUnsupportedProbe(r) {
+		supported := false
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
+			Version: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID,
+			Frames: []any{}, Supported: &supported,
+		})
+		return
+	}
 	writeError(w, r, apicode.AgentHistoryNoAnswer, "the session did not answer with a valid history page")
 }
 
 func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", contracts.AgentStreamHistoryCursorBytes))
+}
+
+func optsInToUnsupportedProbe(r *http.Request) bool {
+	values := r.Header.Values(contracts.DispatchAgentHistoryProbeHeader)
+	return len(values) == 1 && values[0] == "true"
 }

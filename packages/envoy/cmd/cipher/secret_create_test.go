@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_create_test.go
-//
-// The deadline on each store call `secret create` makes from CreateSecret until the value is stored
-// or the discard is done (secretstore.WriterOptions.CallDeadline), on every store: a call the store
-// never answers ends at the deadline, and the create then fails as it fails on any store error, never waiting on it.
 package main
 
 import (
@@ -35,9 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// hungCreate is a Secrets Manager whose CreateSecret answers nothing until release is closed, and
-// then creates as local does, or until its context ends, when it answers the context's error, as
-// the AWS SDK does for a request whose context ended.
 type hungCreate struct {
 	*awstest.Local
 	release chan struct{}
@@ -52,6 +44,7 @@ func (h hungCreate) CreateSecret(ctx context.Context, in *secretsmanager.CreateS
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline: a store call of the create that the
 // store never answers - GCP's AddSecretVersion, AWS's one CreateSecret, the memory store's one
 // create (memory.Writer.HangNext) - ends at the deadline on each such call, and the create fails as
@@ -61,8 +54,9 @@ func (h hungCreate) CreateSecret(ctx context.Context, in *secretsmanager.CreateS
 // reread the name; on AWS and the memory store, whose create makes the secret with its value in one
 // call, it says that the store may hold the secret or not and names the command that says which.
 // Each exits 1 well before the store would answer. It runs on every store the registry holds.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_create_test.go:125).
 func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_create_test.go:125).
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -127,8 +121,6 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 				done <- result{stderr, code}
 			}()
-			// The store never answers until the test ends (releaseOnce, a cleanup), so the create
-			// ends by its deadline or not at all; endsByItsDeadline fails a deadline that came late.
 			got := endsByItsDeadline(t, meter, "the create whose store call the store never answers", start, 300*time.Millisecond, done)
 			if got.code != 1 {
 				t.Fatalf("exit %d after %s, stderr %q; want 1", got.code, time.Since(start), got.stderr)
@@ -172,8 +164,9 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 // ResourceExistsException - the secret it made a moment ago - leaves the create unable to say
 // nothing was stored, so it says the store may hold the secret, with its value, and names `secret
 // show`. A store that refuses the one attempt it sees says nothing was stored. Each exits 1.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestAWSSecretCreateReadsEveryAttemptTheSDKMade(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	for _, row := range []struct {
 		name      string
 		dropFirst bool
@@ -193,7 +186,6 @@ func TestAWSSecretCreateReadsEveryAttemptTheSDKMade(t *testing.T) {
 				}
 				_, _ = io.ReadAll(r.Body)
 				if attempts.Add(1) == 1 && row.dropFirst {
-					// The store carries the create out, and its answer is lost on the way.
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err == nil {
 						_ = conn.Close()
@@ -228,9 +220,6 @@ func TestAWSSecretCreateReadsEveryAttemptTheSDKMade(t *testing.T) {
 	}
 }
 
-// failedCreate is a Secrets Manager whose CreateSecret answers err, after it has created the
-// secret as local does where stored is set, as a call the store carried out and whose answer was
-// lost or broken reaches the caller.
 type failedCreate struct {
 	*awstest.Local
 	stored bool
@@ -252,17 +241,16 @@ func (f failedCreate) CreateSecret(ctx context.Context, in *secretsmanager.Creat
 // was stored. Any other error, which can follow a create the store carried out, says the store may
 // hold the secret with its value, or nothing, and names `secret show NAME`, which tells them apart.
 // Each exits 1.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestAWSSecretCreateSaysWhetherAFailedCreateMayHaveStoredTheValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
-	// The two facts the refusal tells apart: a definite refusal says nothing was stored; any other
-	// says the store may hold the secret and names the command that tells.
 	const nothing = "nothing was stored"
 	const mayHold = "may hold NEW_TEST"
 	for _, row := range []struct {
 		name   string
-		held   bool // the store holds NEW_TEST before the create
+		held   bool
 		fail   error
-		stored bool // the failing create stores the secret first
+		stored bool
 		want   string
 	}{
 		{"a name already taken", true, nil, false, nothing},
@@ -306,8 +294,9 @@ func TestAWSSecretCreateSaysWhetherAFailedCreateMayHaveStoredTheValue(t *testing
 // what the store may hold is said though the form, ending by the signal, never prints it: once,
 // naming the command that tells which. The cleanup is run here as the signal would run it, right
 // after the store's answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read ((*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read ((*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
 	stores := newTestStores(t)
@@ -331,9 +320,6 @@ func TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold(t *testing.T) {
 	}
 }
 
-// TestAWSSecretCreateRecoveryCommandSignsInAsTheCreateDid: the command a create prints for telling
-// whether a failed CreateSecret made the secret carries the AWS_PROFILE prefix the create ran
-// under, so it reads the store as the identity that wrote to it.
 func TestAWSSecretCreateRecoveryCommandSignsInAsTheCreateDid(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv of AWS_PROFILE); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	local := awstest.NewLocal()
@@ -353,8 +339,9 @@ func TestAWSSecretCreateRecoveryCommandSignsInAsTheCreateDid(t *testing.T) {
 // no window. With GCP's window shortened to a nanosecond, which is over before any value is read -
 // a create given that deadline refuses the value, whenever it comes - a value piped in at once is
 // still stored on AWS.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (valueReadWindow, which it shortens; main.useStdin, secretStdin).
 func TestAWSSecretCreateValueReadHasNoWindow(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (valueReadWindow, which it shortens; main.useStdin, secretStdin).
 	restore := valueReadWindow
 	valueReadWindow = time.Nanosecond
 	t.Cleanup(func() { valueReadWindow = restore })

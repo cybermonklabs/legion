@@ -128,9 +128,9 @@ deploying with a 18-character key
 
 The grant outlives the command: it lasts 15 minutes for a human-tier secret such as this one and
 12 hours otherwise (or until the session ends for a secret tagged `default-grant=session`), unless
-the agent asked for another lifetime with `--ttl`. Meanwhile the same session asking for exactly the same secrets gets it again without
-asking anyone; `agent-secrets self` lists the session's live grants, and the broker and kind of
-store they are at:
+the agent asked for another lifetime with `--ttl`. A repeat from the same session can reuse the
+grant. `agent-secrets self` lists the enrollment's pending requests and live grants, with the
+session and reason for each, and names the broker and store:
 
 ```console
 $ agent-secrets self
@@ -141,7 +141,11 @@ projects: -
 lease_expires_at: 2026-10-03T03:36:40Z
 source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 grant: f5167d29-1789-4719-8e8c-9aec6f1229e7 (request ce11549a-ab03-4a13-95cf-896961c36fc0, expires 2026-10-11T03:56:07Z)
+  session: -
+  reason: Deploy the example service
 grant: be34ed2a-78e2-4457-9a75-71283a87c16b (request 7db349e6-ad3c-4f40-86d7-c6a38e899306, expires 2026-10-11T03:56:07Z)
+  session: -
+  reason: -
 ```
 
 ## When the answer is no

@@ -1,16 +1,5 @@
 //go:build e2e
 
-// The share volumes live proof's driver (scripts/e2e/share-volumes-kind.sh, which builds it with
-// `-tags e2e`, owns the throwaway kind cluster and the NFS server it runs on, and reads, writes and
-// probes the shares with kubectl and `legion probe-boot`). Each case's legion.yaml is read by the
-// daemon's own loader, and the `shares` case's Agent Sandbox runtime, built by the daemon's own
-// sandboxOptions, launches one issue's root on the cluster through Agent Sandbox's controller and
-// the gvisor runtime class (share_volumes_kind_test.go and burstable_kind_test.go build both). What
-// the proof stands in for lies outside the volume path, as the Burstable proof's does: the agent is
-// a sleep stub, the store answers as the daemon's does for an issue's first launch, the repository
-// is a public one, the roles' gh files hold a placeholder token, every case's providers Secret
-// holds placeholders (putLiveProvidersSecret; the script's probe pods mount it too), and the shared
-// public leak check is read from a stand-in GitHub in this process (serveLiveLeakCheck).
 package daemon
 
 import (
@@ -30,14 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// TestShareVolumesMountInAnIssuePodLive writes every case's legion.yaml, holds each to the pod
-// block the loader must read from it, launches the `shares` case's issue pod, and holds that pod,
-// as the API server recorded it, to the block: the claim and the export as volumes, each mounted in
-// the roles container, the claim read-only and the export writable, under gVisor. It writes
-// `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT (`-` for a case it does
-// not launch) for the script.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_RESULT", "LEGION_E2E_SHARE_SERVER"} {
@@ -72,8 +55,6 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 		}
 		fmt.Printf("== %s: %s loads %d volumes, %d mounts\n", tc.name, path, len(cfg.Runtime.Kubernetes.Pod.Volumes), len(cfg.Runtime.Kubernetes.Pod.VolumeMounts))
 		if tc.name != "shares" {
-			// The script's `legion probe-boot` runs on this file, and its probe pod mounts the
-			// project's providers Secret as every pod does.
 			putLiveProvidersSecret(ctx, t, cfg, log)
 			results = append(results, fmt.Sprintf("%s - %s", tc.name, path))
 			continue
@@ -119,7 +100,6 @@ func TestShareVolumesMountInAnIssuePodLive(t *testing.T) {
 				}
 			}
 		}
-		// The one launched case: every earlier case only loads, and stops the run where it fails.
 		if !t.Failed() {
 			fmt.Printf("ok %s launched in %s\n", tc.name, time.Since(started).Round(time.Second))
 		}

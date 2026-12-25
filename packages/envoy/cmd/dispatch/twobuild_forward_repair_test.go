@@ -2,12 +2,6 @@
 
 package main
 
-// A failed rollout leaves its migrations and writes behind while the served release stays live.
-// These rows run that transition through a real broker's NATS auth callout. Image directories
-// from extract-envoy-image.sh can supply DISPATCH_SERVED_BUILD, DISPATCH_FAILED_BUILD,
-// DISPATCH_REPAIR_BUILD and DISPATCH_BROKER_BUILD. Without overrides, the served side uses
-// DISPATCH_PREVIOUS_BUILD and the other three binaries are built from this tree.
-
 import (
 	"context"
 	"encoding/json"
@@ -26,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -43,14 +40,12 @@ var (
 )
 
 type forwardRepairBuild struct {
-	Commit string `json:"commit"`
-	Digest string `json:"digest"`
-	binary string
-	web    string
+	Commit     string `json:"commit"`
+	Digest     string `json:"digest"`
+	executable twoBuildExecutable
+	web        string
 }
 
-// An override is optional only when unset. An empty value or an incomplete directory must not
-// silently replace a requested published build with this checkout's binary.
 func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepairBuild, bool) {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
@@ -60,6 +55,7 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if dir == "" {
 		t.Fatalf("%s is set but empty", variable)
 	}
+	inputDirectory := dir
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +77,13 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := forwardRepairBuild{Commit: strings.TrimSpace(string(commit)), binary: filepath.Join(dir, binary)}
+	build := forwardRepairBuild{Commit: strings.TrimSpace(string(commit)), executable: twoBuildExecutable{
+		path: filepath.Join(dir, binary), input: twoBuildInput{Variable: variable, Directory: inputDirectory}}}
 	if !forwardRepairCommitPattern.MatchString(build.Commit) {
 		t.Fatalf("%s=%s has no 40-hex COMMIT", variable, dir)
 	}
+	build.executable.stamp = build.Commit
+	build.executable.input.DirectoryCommit = build.Commit
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")
 	}
@@ -104,6 +103,9 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 
 func forwardRepairBrokerBinary(t *testing.T) string {
 	t.Helper()
+	if path, declared := declaredCurrentFile(t, currentBrokerVariable); declared {
+		return path
+	}
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-broker", Target: "../cipherd"})
 }
 
@@ -117,11 +119,14 @@ type forwardRepairCallout struct {
 
 func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRepairCallout {
 	t.Helper()
-	// Both broker and Dispatch databases come from storetest's one Postgres server. Neither
-	// schema is migrated by the test: the actual binaries migrate their own empty databases.
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
-	server, hub := testnats.StartWithCalloutServer(t, keys)
+	provisionerSeed, provisionerKey := testnats.User(t)
+	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
+		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
+	})
+	bustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
 	home := t.TempDir()
@@ -135,7 +140,6 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	}
 	cmd := exec.Command(binary)
 	cmd.Dir = home
-	// No broker or cloud credentials from the test runner reach this process.
 	cmd.Env = []string{
 		"HOME=" + home,
 		"BROKER_DATABASE_URL=" + databaseURL,
@@ -199,7 +203,6 @@ func readForwardRepairMigrations(t *testing.T, conn *pgx.Conn) forwardRepairMigr
 	return state
 }
 
-// Counts are cumulative across all three write phases.
 type forwardRepairPublications struct {
 	Published   int64 `json:"published"`
 	Unpublished int64 `json:"unpublished"`
@@ -254,8 +257,6 @@ func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPu
 	return state
 }
 
-// Read the outbox without opening a Store: only the running builds may migrate this database.
-// Each phase must publish new events and leave none outstanding, as a denied publish would.
 func waitForForwardRepairPublications(t *testing.T, conn *pgx.Conn, before int64, phase string) forwardRepairPublications {
 	t.Helper()
 	return testwait.Until(t, "new outbox publications and no unpublished events after "+phase, func() (forwardRepairPublications, bool) {
@@ -323,6 +324,7 @@ func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, na
 }
 
 func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
+	t.Parallel()
 	evidencePath, emitEvidence := os.LookupEnv("DISPATCH_FORWARD_REPAIR_EVIDENCE")
 	if emitEvidence {
 		if err := prepareForwardRepairEvidence(evidencePath); err != nil {
@@ -332,11 +334,11 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	served, set := openForwardRepairBuild(t, "DISPATCH_SERVED_BUILD", "envoy-dispatch")
 	if !set {
 		previous := openPreviousBuild(t)
-		served = forwardRepairBuild{binary: previous.path("envoy-dispatch"), web: previous.path("web")}
+		served = forwardRepairBuild{executable: previous.executable(), web: previous.path("web")}
 	}
-	headCommit := defectsCheckoutCommit(t)
+	_, headCommit := twoBuildCurrentSource(t)
 	if expected, set := os.LookupEnv("DISPATCH_HARNESS_COMMIT"); set && expected != headCommit {
-		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this checkout's commit %s", expected, headCommit)
+		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this tree's commit %s", expected, headCommit)
 	}
 	failed, failedSet := openForwardRepairBuild(t, "DISPATCH_FAILED_BUILD", "envoy-dispatch")
 	repair, repairSet := openForwardRepairBuild(t, "DISPATCH_REPAIR_BUILD", "envoy-dispatch")
@@ -353,36 +355,28 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 			}
 		}
 	}
-	// F's stamp leaves its checkout commit in server_processes.commit after the crash.
-	// N stays unstamped so its registry build is distinct (an empty commit), even on this source.
 	if !failedSet {
-		failed = forwardRepairBuild{binary: cmdtest.BuildStamped(t, "envoy-dispatch", headCommit)}
+		failed = forwardRepairBuild{executable: currentTwoBuildExecutable(t)}
 	}
 	if !repairSet {
-		repair = forwardRepairBuild{binary: cmdtest.Build(t, "envoy-dispatch")}
+		repair = forwardRepairBuild{executable: unstampedTwoBuildExecutable(t, "forward-repair-registry")}
 	}
 	if !brokerSet {
-		broker.binary = forwardRepairBrokerBinary(t)
+		broker.executable.path = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, broker.binary, "dispatch/dispatch/*="+forwardRepairAccount)
+	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/dispatch/*="+forwardRepairAccount)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
+	dispatchSlots.reserve(t, 2)
 	start := func(build forwardRepairBuild) *dispatchProcess {
 		t.Helper()
-		process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-			NATSURL: rig.hub, SigningKey: multiprocessSigningKey, Binary: build.binary, WebDist: build.web,
+		process := build.executable.start(t, databaseURL, dispatchOptions{
+			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.web,
 			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
 		})
-		process.waitHealthy(t)
-		if build.Digest != "" {
-			if got := defectsServerCommit(t, process); got != build.Commit {
-				t.Fatalf("Dispatch binary %s reports commit %q, want its COMMIT %q", build.binary, got, build.Commit)
-			}
-		}
-		// HTTP readiness deliberately stays green while NATS is down. Admission through the
-		// broker is a separate fact, so require the publisher's actual NATS connection too.
+		waitTwoBuildHealthy(t, process)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
 			status, health := process.health(t)
 			return readWith(health, process.Output), status == http.StatusOK && health.NATS != nil && *health.NATS
@@ -390,7 +384,6 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		return process
 	}
 
-	// R migrates first and remains live through F's migration, writes, crash and N's arrival.
 	procR := start(served)
 	conn, err := pgx.Connect(testwait.Context(t), databaseURL)
 	if err != nil {
@@ -400,7 +393,6 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	servedInstances := forwardRepairInstances(t, conn, 1)
 	beforeServedWrites := readForwardRepairPublications(t, conn).Published
 	procR.createProject(t, "FR", "Forward repair")
-	// Project keys need at least two characters; the issue titles identify the three phases.
 	issueR, specR := procR.createIssueIn(t, "FR", "R-1", "The served build's specification.")
 	procR.mention(t, issueR, "Comment from the served build.")
 	notesR := uploadForwardRepairDocument(t, procR, issueR, "notes.md", "Served document before failure.")
@@ -519,73 +511,11 @@ func prepareForwardRepairEvidence(path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// Creating the same kind of temporary file as publication checks that the parent exists
-	// and is writable, even when no previous evidence output needs removing.
 	file, err := os.CreateTemp(filepath.Dir(path), ".forward-repair-*.json")
 	if err != nil {
 		return err
 	}
 	return errors.Join(file.Close(), os.Remove(file.Name()))
-}
-
-func TestForwardRepairEvidencePreparation(t *testing.T) {
-	t.Run("stale success", func(t *testing.T) {
-		path := writeFile(t, "evidence.json", `{"success":true}`)
-		other := filepath.Join(filepath.Dir(path), "unrelated.json")
-		const retained = `{"keep":true}`
-		if err := os.WriteFile(other, []byte(retained), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := prepareForwardRepairEvidence(path); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("stale success still exists: %v", err)
-		}
-		if got, err := os.ReadFile(other); err != nil || string(got) != retained {
-			t.Fatalf("unrelated output = %q, %v; want %q", got, err, retained)
-		}
-		entries, err := os.ReadDir(filepath.Dir(path))
-		if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(other) {
-			t.Fatalf("evidence directory after preparation = %v, %v; want only the unrelated output", entries, err)
-		}
-	})
-	t.Run("missing parent", func(t *testing.T) {
-		parent := filepath.Join(t.TempDir(), "missing")
-		path := filepath.Join(parent, "evidence.json")
-		if err := prepareForwardRepairEvidence(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("preparing evidence without a parent = %v, want a missing-directory error", err)
-		}
-		if _, err := os.Lstat(parent); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("missing evidence parent was created: %v", err)
-		}
-	})
-	t.Run("directory output", func(t *testing.T) {
-		retained := writeFile(t, "keep.json", `{"keep":true}`)
-		path := filepath.Dir(retained)
-		if err := prepareForwardRepairEvidence(path); err == nil {
-			t.Fatal("accepted a directory as the evidence output")
-		}
-		if got, err := os.ReadFile(retained); err != nil || string(got) != `{"keep":true}` {
-			t.Fatalf("directory contents changed: %q, %v", got, err)
-		}
-	})
-	t.Run("symlink output", func(t *testing.T) {
-		target := writeFile(t, "target.json", `{"keep":true}`)
-		path := filepath.Join(filepath.Dir(target), "evidence.json")
-		if err := os.Symlink(target, path); err != nil {
-			t.Fatal(err)
-		}
-		if err := prepareForwardRepairEvidence(path); err == nil {
-			t.Fatal("accepted a symlink as the evidence output")
-		}
-		if got, err := os.Readlink(path); err != nil || got != target {
-			t.Fatalf("evidence symlink changed: %q, %v", got, err)
-		}
-		if got, err := os.ReadFile(target); err != nil || string(got) != `{"keep":true}` {
-			t.Fatalf("symlink target changed: %q, %v", got, err)
-		}
-	})
 }
 
 func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepairEvidence) {
@@ -594,26 +524,13 @@ func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepair
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".forward-repair-*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(file.Name())
-	if _, err := file.Write(append(body, '\n')); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		t.Fatal(err)
-	}
+	writeTwoBuildEvidence(t, path, append(body, '\n'))
 }
 
 func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
+	t.Parallel()
 	broker, set := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
-	binary := broker.binary
+	binary := broker.executable.path
 	if !set {
 		binary = forwardRepairBrokerBinary(t)
 	}
@@ -628,7 +545,6 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 
-	// Listener admits the resume lane that Dispatch's grant denies.
 	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}

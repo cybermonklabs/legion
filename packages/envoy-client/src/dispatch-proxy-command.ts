@@ -1,37 +1,16 @@
 import { resolve } from "node:path";
 
-/**
- * The surface of `dispatch proxy --socket <path> -- <command>`, a command of the `dispatch`
- * command line that no Dispatch tool spec defines: its name, the sentence `dispatch --help` lists,
- * its help, its exit line and the parse of its own arguments. The proxy itself is
- * `dispatch-proxy.ts`.
- *
- * This module imports nothing that imports `@legion/cipher-client`: the docs generator's program
- * is `dispatch-command.ts`'s, which imports this module and holds no cipher-client source
- * (the docs generator compiles it with envoy-client's sources).
- */
-
-/** The proxy's command word. */
 export const PROXY_COMMAND = "proxy";
 
-/** What `dispatch --help` lists for the proxy. */
 export const PROXY_SENTENCE =
   "Runs a command with a proxy on a unix socket that sends the command's Dispatch reads, and its comment POSTs that carry an Idempotency-Key, with this session's broker token.";
 
-/** The longest path a unix socket address holds (`sun_path` less its terminating NUL). */
 export const SOCKET_PATH_MAX_BYTES = 107;
 
-/**
- * The line the proxy ends every run with on standard error, a start failure included, in its fixed
- * form: `requests` sent to Dispatch, the one resend after `BROKER_TOKEN_NOT_ACTIVE` counted;
- * `trades` that gave a token, the first one included; and `renewed`, those of them that followed
- * a `BROKER_TOKEN_NOT_ACTIVE` answer. The plural is fixed, so a reader matches one form.
- */
 export function proxyExitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
 }
 
-/** What `dispatch proxy --help` prints. */
 export function proxyHelp(): string {
   return [
     "Usage: dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]",
@@ -51,13 +30,9 @@ export function proxyHelp(): string {
     "  GET /metrics                         Dispatch's metrics, with or without a query",
     "  POST /api/v1/issues/<key>/comments   a comment that carries an Idempotency-Key header",
     "It sends no other write. A tool reads much and writes little. Where a dispatch command sends a",
-    "write, the write goes through that command, so AskGate reviews it wherever AskGate gates that",
-    "command. The proxy's refusal of the write names that command. Where no other dispatch command",
-    "sends a write under /api/v1, the refusal names dispatch api --method, which sends it outside a",
-    "session whose AskGate reviews Dispatch writes. The comment needs a key so that a resend posts",
-    "it once. The comment POST passes no AskGate review. The proxy is not one of the writes that",
-    "AskGate gates, and the Dispatch server checks no marker. A session that holds a Dispatch token",
-    "can post the same comment with that token already.",
+    "write, the proxy's refusal of the write names that command. Where no other dispatch command",
+    "sends a write under /api/v1, the refusal names dispatch api --method, which sends it. The",
+    "comment needs a key so that a resend posts it once.",
     "",
     "It listens on a unix socket only, made with mode 0600, and opens no TCP port. The roles of a",
     "pod share the pod's network, so a port would let another role act as this one. A socket path",
@@ -121,26 +96,16 @@ export function proxyHelp(): string {
   ].join("\n");
 }
 
-/** `dispatch proxy`'s arguments, as `parseProxyArgv` reads them. */
 export type ParsedProxyArgv =
   | { readonly kind: "help" }
   | { readonly kind: "refused"; readonly problem: string }
   | {
       readonly kind: "run";
-      /** The socket's path, made absolute against the working directory, so the command finds
-       *  it in `DISPATCH_PROXY_SOCKET` wherever it changes directory to. */
       readonly socket: string;
       readonly dryRun: boolean;
-      /** The command and its arguments: every word after `--`. */
       readonly command: readonly string[];
     };
 
-/**
- * Parses the words after `proxy`: `--socket <path>` or `--socket=<path>` once, `--dry-run`,
- * `--help`, then `--` and at least one word, which is the command. Any other word before `--`, a
- * second `--socket`, a path over {@link SOCKET_PATH_MAX_BYTES} bytes once resolved against `cwd`,
- * and no command are refused. `--help` before `--` prints the help whatever else is given.
- */
 export function parseProxyArgv(rest: readonly string[], cwd: string): ParsedProxyArgv {
   const separator = rest.indexOf("--");
   const own = separator === -1 ? rest : rest.slice(0, separator);

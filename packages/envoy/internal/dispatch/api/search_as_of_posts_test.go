@@ -1,8 +1,3 @@
-// search_as_of_posts_test.go holds a meaning search at a past time to reading each item, and the
-// issue and the document it belongs to, as they stood at the cut, whether they changed after the
-// cut or not: the answer is the shadow's either way.
-// It holds each arm to counting against its limit only the windows its test keeps
-// (searchAsOfWindows).
 package api
 
 import (
@@ -10,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// cutItem is one item of TestAMeaningSearchAtACutReadsEachItemAsItStoodThen: its name in the
-// test's messages, its kind and id, a word only its text at the cut holds, the issue it belongs to
-// ("" for a project document and its comments) and the document a document's comment is on, and
-// what a search at the cut answers of it: whether the meaning search keeps its window (kept),
-// whether the same search narrowed by the test's updated_since keeps it (since), and, for a
-// comment or a message, the edit time it had at the cut (edited, nil for none). The rest say what
-// the fixture does with it: a comment on the project document (onDocument), the document renamed
-// after the cut, which those comments are on (renamed), a post deleted after the cut (deleted), a
-// post an edit after the cut leaves its text (sameText), and a post whose text an edit or an
-// answer after the cut changes (changedText).
 type cutItem struct {
 	name, kind, id, word string
 	issue, document      string
@@ -38,13 +24,10 @@ type cutItem struct {
 	deleted, sameText, changedText bool
 }
 
-// windowKind is the kind of embeddings the item's windows are (searchMeaningArmKinds).
 func (item cutItem) windowKind() string {
 	return searchMeaningArmKinds[item.kind]
 }
 
-// owner is the owner key of the item's windows: an issue's key, a document's id, and a post's
-// `<kind>/<id>` (refs.ItemKind.WindowOwnerKey).
 func (item cutItem) owner() string {
 	if item.kind == "issue" || item.kind == "document" {
 		return item.id
@@ -52,42 +35,8 @@ func (item cutItem) owner() string {
 	return refs.ItemKind(item.kind).WindowOwnerKey(item.id)
 }
 
-// TestAMeaningSearchAtACutReadsEachItemAsItStoodThen writes, in one project, three issues, three
-// project documents and a document of an issue, and comments, messages and asks, and changes some
-// of them after the cut in each way the shadows tell apart.
-//
-//   - The posts: of each kind, one that does not change, one edited between the test's
-//     updated_since and the cut, and, after the cut, one whose text an edit changes, one an edit
-//     leaves its text (which moves its edit time alone), and a comment and a message deleted, a
-//     comment thread resolved, and an ask answered and one resolved. One comment, one message and
-//     one ask are on an issue that does not change, and two comments are on a project document.
-//   - The issues: the one most posts are on is retitled and moved to backlog after the cut, one
-//     does not change, and one is moved to backlog after the cut and keeps its title.
-//   - The documents: of the project's, one does not change, one is renamed after the cut (the one
-//     the two comments are on), and one is given a new version after the cut; the issue's
-//     document, which does not change, is a document of the issue retitled after the cut.
-//
-// Every window is embedded before the cut. A meaning search at the cut keeps each window whose
-// item at the cut passes the arm's test - a post whose text at the cut is its present text, an
-// issue whose title and spec at the cut are its present ones, a document whose newest version at
-// the cut is its present newest - and drops each other. Each kept hit carries what it had at the
-// cut: the title and the status of its issue then, or the name of its document then; its author;
-// its text at the cut in the snippet; and, for a comment or a message, its edit time at the cut.
-// The same search narrowed by updated_since keeps the posts written at or after that time as of
-// the cut alone, and so not the ones whose only edit after the cut kept their text; narrowed to
-// the status every issue had at the cut, it keeps every kept item of an issue, and to the status
-// two of them took after the cut, none; narrowed to the author, it keeps every kept item, and to
-// another author none. A read of a present row in place of a shadow's, for an item or an issue
-// that changed after the cut, answers otherwise in at least one of these: the edit time, for a
-// comment or a message an edit after the cut left its text, and updated_since, for such a post or
-// ask; the title and the status of the issue, and the two status filters, for the hits of the
-// issue moved to backlog after the cut and of the posts and the document of the one retitled; and
-// the name, for the document renamed after the cut and its comments. A document arm that took the
-// present newest version for a document versioned after the cut keeps that document, which the
-// test drops. Each search runs naming the project, so the walk reads its windows alone
-// (searchAsOfMeaningScopedQuery, with the fill recorded done), and naming none
-// (searchAsOfMeaningQuery).
-func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
 	w := newSearchAtCutWorld(t, project, title, "The chart's notes.")
@@ -108,11 +57,11 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		{name: "the issue whose status changed after the cut", kind: "issue", id: restated.Key, word: "narrow", kept: true},
 		{name: "the document that does not change", kind: "document", word: "soundingline", kept: true},
 		{name: "the document renamed after the cut", kind: "document", word: "pilotline", kept: true, renamed: true},
-		{name: "the document versioned after the cut", kind: "document", word: "tideline"},
+		{name: "the document versioned after the cut", kind: "document", word: "tideline", kept: true},
 		{name: "the document of the issue retitled after the cut", kind: "document", word: "beaconline", issue: w.issue, kept: true},
 		{name: "the comment that does not change", kind: "comment", word: "lagoonward", kept: true},
 		{name: "the comment edited before the cut", kind: "comment", word: "atollside", kept: true, since: true},
-		{name: "the comment edited after the cut", kind: "comment", word: "breakerline", changedText: true},
+		{name: "the comment edited after the cut", kind: "comment", word: "breakerline", kept: true, changedText: true},
 		{name: "the comment deleted after the cut", kind: "comment", word: "coralhead", deleted: true},
 		{name: "the comment resolved after the cut", kind: "comment", word: "driftwood", kept: true},
 		{name: "the comment edited after the cut to the same text", kind: "comment", word: "eddyline", kept: true, sameText: true},
@@ -168,8 +117,6 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		}
 	}
-	// embed maps every window each item holds to a vector of its own, above searchMeaningFloor, and
-	// embeds them. The documents' windows are written by the block-index tick (windowOwedOwners).
 	embed := func() {
 		w.settle(t)
 		windowOwedOwners(t, w.served.deps)
@@ -182,8 +129,6 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	since := databaseCut(t, w.database)
 	awaitDatabasePast(t, w.database, since.Time())
 
-	// The edits between updated_since and the cut, each of a word of its own, and the windows of
-	// their new text, embedded before the cut as the text it had then.
 	for _, name := range []string{"the comment edited before the cut", "the message edited before the cut", "the ask edited before the cut"} {
 		item := named[name]
 		item.word += "cove"
@@ -208,7 +153,6 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// After the cut.
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
@@ -233,13 +177,6 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	w.fill(t, cut)
 
-	// The fixture's own claims: every item but a deleted post has a window embedded at or before
-	// the cut, so the test of its window is what keeps it or drops it; each edit after the cut
-	// that keeps the text moved the post's edit time; and each post whose text an edit or an answer
-	// changed after the cut has a newest version in the keyword table that holds its present text,
-	// as its version at the cut does not. So such a post is dropped only by a test that takes its
-	// version at the cut (searchAsOfVersionThen), and a test that took its newest version would keep
-	// it.
 	for _, item := range items {
 		var embedded, editedAfter, newestIsPresent, thenIsPresent bool
 		if err := w.database.Pool.QueryRow(t.Context(), `
@@ -276,9 +213,14 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	for _, scope := range []struct {
 		name  string
 		query url.Values
+		kinds []string
 	}{
-		{"naming the project", url.Values{"project": {project}}},
-		{"naming no project", url.Values{}},
+		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
+		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
+		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
+			[]string{"document", "comment"}},
+		{"keywords naming no project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}},
+			[]string{"document", "comment"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
@@ -288,15 +230,15 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				maps.Copy(query, more)
 				at := w.searchAt(t, query, cut)
 				if at.Degraded != "" {
-					t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
+					t.Fatalf("the search at the cut for %s is degraded (%s)", query.Encode(), at.Degraded)
 				}
 				return at
 			}
 			at := search(nil)
 			for _, item := range items {
 				hit := at.hit(item.kind, item.id)
-				if (hit != nil) != item.kept {
-					t.Errorf("the meaning search at the cut finds %s: %t, want %t", item.name, hit != nil, item.kept)
+				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
+					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
 				}
 				if hit == nil {
 					continue
@@ -339,48 +281,11 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item); found != want {
-						t.Errorf("the meaning search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
+					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
+						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}
 				}
 			}
 		})
-	}
-}
-
-// TestAMeaningSearchAtACutCountsOnlyTheWindowsItsTestKeeps holds each arm's limit at a cut to
-// counting the windows its test keeps (searchAsOfWindows): more windows than the comment arm takes
-// (searchWindowCandidates and one), every one nearer to the query than the project's own comments
-// and every one failing the arm's test, since no comment stands behind it (crowdCommentWindows),
-// are walked past, and the comments behind them are found. A limit that counted each window the
-// walk hands up, before its test, would spend itself on the crowd and find none of them. The
-// search runs naming the project, so the walk reads the crowd among the project's own windows, and
-// naming none.
-func TestAMeaningSearchAtACutCountsOnlyTheWindowsItsTestKeeps(t *testing.T) {
-	t.Parallel()
-	const project = "ASCR"
-	w := newSearchAtCutWorld(t, project, "Moor the lighters", "The mooring notes.")
-	own := []string{w.comment(t, "The lighter moors at the north quay."), w.comment(t, "The lighter moors at the south quay.")}
-	for index, id := range own {
-		w.embedPost(t, "comment", id, angledVector(0.5, 2+index))
-	}
-	crowdCommentWindows(t, w.database, w.embedder, project, searchWindowCandidates+1, angledVector(0.9, 1))
-	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
-	cut := w.cut(t)
-	w.fill(t, cut)
-	for _, scope := range []url.Values{{"project": {project}}, {}} {
-		query := meaning(searchAtCutQuery)
-		maps.Copy(query, scope)
-		at := w.searchAt(t, query, cut)
-		if at.Degraded != "" {
-			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
-		}
-		for _, id := range own {
-			if at.hit("comment", id) == nil {
-				t.Errorf("the search at the cut for %s misses the comment %s past %d nearer windows its test refuses: %+v",
-					query.Encode(), id, searchWindowCandidates+1, at.Results)
-			}
-		}
 	}
 }

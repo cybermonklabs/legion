@@ -11,19 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid: VerifyServiceToken passes a
-// verifier's oidc.ErrIssuerUnavailable through as it came, with the wait of the key set whose read
-// failed (oidc.RetryAfter), never as ErrTokenInvalid: the check reached no verdict on the token.
-// The verifier's other answers keep their refusals: oidc.ErrSignature is ErrTokenInvalid and
-// oidc.ErrExpired is ErrTokenExpired. The unreadable row's error is the one a Verifier answers
-// (classify wraps the key source's error), from a real key set that fails, its FailureSpacing set
-// to 2.5 s so the wait it carries is that set's own.
 func TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.FailKeys(http.StatusServiceUnavailable)
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}

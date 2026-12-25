@@ -1,4 +1,9 @@
 [
+  {"name": "a fence after a byte order mark", "text": "\ufeff```\nx\n```\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a fence after a byte order mark", "text": "\ufeff```\nx\n```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence after a byte order mark", "text": "\ufeff```\nx\n```\n", "line": 2, "reads": "closes", "fenced": true},
+  {"name": "a fence after a byte order mark", "text": "\ufeff```\nx\n```\nafter\n", "line": 3, "reads": "prose"},
+
   {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 0, "reads": "opens", "fenced": true},
   {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 1, "reads": "code", "fenced": true},
   {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 2, "reads": "closes", "fenced": true},

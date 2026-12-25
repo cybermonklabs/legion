@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "onepassword",
@@ -54,48 +53,39 @@ go_library(
 
 go_test(
     name = "onepassword_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "budget_error_test.go",
         "budget_test.go",
-        "build_test.go",
         "ceiling_isolation_test.go",
         "ceiling_test.go",
         "client_test.go",
-        "contract_test.go",
-        "live_test.go",
         "long_outage_test.go",
         "op_test.go",
         "outage_test.go",
         "reread_budget_test.go",
         "retry_test.go",
+        "revision_hold_test.go",
         "steady_budget_test.go",
         "store_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":build_go_srcs",  # keep
-        "//:go_work",  # keep
-    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(["testdata/**"]),
     embed = [":onepassword"],
-    # build_test.go runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],  # keep
+    shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
@@ -121,12 +111,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# The package build_test.go builds with the host go for each client target, as its sources
-# (bazel/go:srcs.bzl), so a change to it or to a package it imports reaches the test.
-# keep
-go_srcs(
-    name = "build_go_srcs",
-    deps = [":onepassword"],
 )

@@ -1,0 +1,15 @@
+# proxy-graphql-query-row-refuses-the-query: a request allow rows of the operation query alone
+# admit is refused whatever its body holds, so the read-only token's profile refuses gh's GraphQL
+# reads (repo view, pr list, pr view, issue view) as its GET and HEAD allow did before.
+# must fail: TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -571,5 +571,5 @@
+ 		}
+-		if why := graphQLOperationRefusal(graphql, operation); why != "" {
++		if why := graphQLOperationRefusal(graphql, operation); why != "" || operation != "" {
+ 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+ 			return true
+ 		}

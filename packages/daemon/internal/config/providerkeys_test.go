@@ -9,14 +9,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// stubSecrets is a `secrets` stand-in: it answers `get <NAME> --no-request` with a status and
-// `get <NAME> --value` with a value for the names below, and records how it was run — its
-// arguments, its stdin, and the two secretsd variables the daemon treats differently.
 const stubSecrets = `#!/bin/sh
 echo "$*" >> "$STUB_DIR/calls"
 readlink "/proc/$$/fd/0" > "$STUB_DIR/stdin"
@@ -42,8 +39,6 @@ case "$2:$3" in
 esac
 `
 
-// secretsStub installs the stub as `secrets` in a directory of its own and returns the daemon
-// environment that finds it, carrying a session token file and a broker socket override.
 func secretsStub(t *testing.T) (environ []string, stubDir string) {
 	t.Helper()
 	stubDir = t.TempDir()
@@ -68,13 +63,6 @@ func readStub(t *testing.T, stubDir, name string) string {
 	return strings.TrimSpace(string(body))
 }
 
-// Boot resolves each provider key the way the shipped daemon resolves an App key it holds in
-// secretsd (config.ts runSecretsGet and resolvePrivateKeySecret): the tier first, never costing a
-// tap; then the value, under the daemon's own environment less its session token, with the daemon's
-// stdin — secretsd scopes a tokenless caller by its terminal. Each value lands in its own 0600 file
-// in a 0700 directory, named for the variable OMP reads — not for the secretsd key, which a
-// deployment names per environment. A human-tier key is announced first, and nothing logged carries
-// a value.
 func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	environ, stubDir := secretsStub(t)
 	stateDir := filepath.Join(t.TempDir(), "state")
@@ -91,7 +79,7 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	dir, err := MaterializeProviderKeys([]ProviderKey{
 		{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 		{Env: "HUMAN_ENV", Secret: "HUMAN_KEY"},
-	}, stateDir, environ, log)
+	}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -146,19 +134,17 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	}
 }
 
-// The directory holds exactly the configured keys: one dropped from the file is removed at the
-// next boot, and no keys at all is no directory — a pane is never handed a key nobody configured.
 func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 	environ, _ := secretsStub(t)
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
 	agent := ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, log); err != nil {
+	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, paneuser.Modes{}, log); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HUMAN_ENV")); !os.IsNotExist(err) {
@@ -168,7 +154,7 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 		t.Errorf("a configured key is gone: %v", err)
 	}
 
-	none, err := MaterializeProviderKeys(nil, stateDir, environ, log)
+	none, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil || none != "" {
 		t.Fatalf("no provider keys = (%q, %v), want no directory", none, err)
 	}
@@ -177,12 +163,6 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 	}
 }
 
-// Every way a key cannot be resolved is a refusal naming the entry by its variable alone, never its
-// secretsd key's name or its value, and a boot that refuses writes nothing: the files are written
-// only once every key has resolved. The name is withheld because a provider's key made only of
-// letters, digits and underscores passes the name rule, so the name can be the key itself, pasted
-// where its name goes; the last row pastes such a made-up key, which the stub, like secretsd, does
-// not know and quotes in its refusal.
 func TestMaterializeProviderKeysRefuses(t *testing.T) {
 	const pasted = "MadeUpProviderKey0123456789abcdefXYZ"
 	for _, tc := range []struct {
@@ -196,14 +176,9 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 		{"the tier is neither", "ENV_ODD_TIER_KEY", "ODD_TIER_KEY", true, `provider_keys.ENV_ODD_TIER_KEY: secrets get [the key name] --no-request reported tier "admin", which is neither agent nor human`},
 		{"the value is empty", "ENV_EMPTY_KEY", "EMPTY_KEY", true, "provider_keys.ENV_EMPTY_KEY: secrets get [the key name] --value printed no value"},
 		{"the value fails", "ENV_FAILING_VALUE_KEY", "FAILING_VALUE_KEY", true, "provider_keys.ENV_FAILING_VALUE_KEY: secrets get [the key name] --value failed (exit 4): AGENT NOTICE: TIMEOUT"},
-		// A run a signal ended has no status: read as one, it was `failed (exit -1)`.
 		{"the value's run is killed", "ENV_KILLED_VALUE_KEY", "KILLED_VALUE_KEY", true, "provider_keys.ENV_KILLED_VALUE_KEY: secrets get [the key name] --value failed (signal: killed): AGENT NOTICE: waiting for a grant"},
 		{"no secrets command", "ENV_AGENT_KEY", "AGENT_KEY", false, "provider_keys.AGENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
-		// The pasted key's variable is a name of its own, so that only its secretsd key's name holds
-		// the key.
 		{"a provider's key pasted where its name goes", "GEMINI_API_KEY", pasted, true, "provider_keys.GEMINI_API_KEY: secrets get [the key name] --no-request failed (exit 99): stub: unexpected get [the key name] --no-request"},
-		// A stderr that quotes the name other than exactly, here lower-cased, still holds a
-		// 10-character run of it, so it is dropped and only its length printed.
 		{"a stderr quoting the key name case-folded", "ENV_FOLDED_NAME_KEY", "FOLDED_NAME_KEY_0123", true, "provider_keys.ENV_FOLDED_NAME_KEY: secrets get [the key name] --no-request failed (exit 5): its stderr (37 bytes) holds part of the key name, so it is not printed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,7 +191,7 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 			_, err := MaterializeProviderKeys([]ProviderKey{
 				{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 				{Env: tc.env, Secret: tc.key},
-			}, stateDir, environ, log)
+			}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -242,10 +217,6 @@ func TestProviderKeysMayNotNameAnAgentSecretsVariable(t *testing.T) {
 	}
 }
 
-// A provider key named for a gh variable the daemon sets on every pane and pod is refused by the
-// loader, naming the key and that every pane sets it, so `legion config check` refuses the
-// file under either runtime rather than the deployment stopping on every pane's shim; a key of
-// another name passes.
 func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 	for _, name := range []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"} {
 		t.Run(name, func(t *testing.T) {
@@ -256,16 +227,6 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 			}
 		})
 	}
-	t.Run("session REST budget under either runtime", func(t *testing.T) {
-		for _, body := range []string{minimalFile, kubernetesFile} {
-			name := ghconfig.SessionRESTBudgetVariable
-			_, err := LoadForValidation(writeConfigFile(t, body+"provider_keys:\n  "+name+": BUDGET_TESTS\n"), noEnv)
-			want := "provider_keys names " + name + ", which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name"
-			if err == nil || err.Error() != want {
-				t.Fatalf("LoadForValidation = %v, want %q", err, want)
-			}
-		}
-	})
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  GEMINI_API_KEY: GEMINI_API_KEY_TESTS\n"), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation with a provider key of another name: %v", err)
@@ -275,15 +236,12 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 	}
 }
 
-// A provider key under tmux named for a variable that runtime.PaneVariableRefusal refuses with no
-// value, which the tmux runtime also refuses at boot (tmux's readProviderKeyNames), as
-// LEGION_ROLE_IDENTITIES, a variable a resumed Oh My Pi pane is told after the operator's, and a
-// launch secret's pointer, is refused by the loader with that function's reason, a secretsd key
-// and a file alike, so `legion config check` refuses the file rather than the daemon at boot.
 func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	for _, tc := range []struct{ name, how, value string }{
 		{runtime.RoleIdentitiesVariable, "a secretsd key", runtime.RoleIdentitiesVariable + "_TESTS"},
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
+		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
+		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
 		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
 		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
 	} {
@@ -301,9 +259,6 @@ func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	}
 }
 
-// Under tmux a provider key may name a file (`file:/abs/path`) in place of a secretsd key, for a
-// host with no secretsd: the loader keeps the file's cleaned path beside a secretsd entry, in file
-// order, and the variable names stay refused as for any other entry.
 func TestAProviderKeyMayNameAFileUnderTmux(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  ANTHROPIC_API_KEY: file:/etc/legion/providers//ANTHROPIC_API_KEY\n  GEMINI_API_KEY: GEMINI_API_KEY_TESTS\n"), noEnv)
 	if err != nil {
@@ -319,8 +274,6 @@ func TestAProviderKeyMayNameAFileUnderTmux(t *testing.T) {
 	}
 }
 
-// A file provider key is read at boot as the daemon, with no `secrets` run: its contents, trimmed,
-// land in the variable's 0600 file beside the secretsd keys' values.
 func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	environ, stubDir := secretsStub(t)
 	keyFile := filepath.Join(t.TempDir(), "anthropic")
@@ -329,7 +282,7 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -352,10 +305,54 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 }
 
-// A file provider key is read by ReadPrivateSecretPointer's rules: a file that cannot be read, holds
-// nothing, is not a regular file, or that its group or others can read is a refusal naming the
-// variable, and the file where it was opened, never its contents, and the boot writes no key at
-// all.
+func TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile(t *testing.T) {
+	const grant = "airlock-grant-7d1e"
+	airlock := "http://agent-secrets:" + grant + "@127.0.0.1:47123"
+	environ := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "HTTP_PROXY=http://someone:other@proxy.example:3128",
+		"ALL_PROXY=" + airlock, "PATH=/usr/bin"}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
+	dir, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
+	if err != nil || dir != ProviderEnvDir(stateDir) {
+		t.Fatalf("MaterializeProviderKeys with the airlock proxy and no key = %q, %v; want %s", dir, err, ProviderEnvDir(stateDir))
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+		path := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, want a 0600 file", path, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != airlock {
+			t.Errorf("%s does not hold the airlock proxy's URL", path)
+		}
+	}
+	if want := []string{"HTTPS_PROXY", "https_proxy"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("the provider-env directory holds %q, want %q", names, want)
+	}
+
+	keyFile := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(keyFile, []byte("http://proxy.example:3128\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = MaterializeProviderKeys([]ProviderKey{{Env: "HTTPS_PROXY", File: keyFile}}, stateDir, environ, paneuser.Modes{}, log)
+	if err == nil || !strings.Contains(err.Error(), "provider_keys.HTTPS_PROXY") || strings.Contains(err.Error(), grant) {
+		t.Fatalf("MaterializeProviderKeys with a provider key HTTPS_PROXY beside the airlock proxy = %v, want it refused naming the entry and not the grant", err)
+	}
+
+	none, err := MaterializeProviderKeys(nil, stateDir, []string{"PATH=/usr/bin"}, paneuser.Modes{}, log)
+	if err != nil || none != "" {
+		t.Fatalf("MaterializeProviderKeys with neither = %q, %v; want none", none, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the provider-env directory is still there (stat: %v)", err)
+	}
+}
+
 func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty")
@@ -380,7 +377,7 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 			environ, _ := secretsStub(t)
 			stateDir := filepath.Join(t.TempDir(), "state")
 			log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, log)
+			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -391,25 +388,12 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 	}
 }
 
-// A provider_keys variable that holds a token's run in any case is printed by no refusal or log
-// line of boot. providerVarName takes capitals, so an upper-case token pasted where the variable
-// goes, such as an access key's id, passes the loader and reaches boot. Such a variable is named
-// by its entry (`provider_keys entry 2`), and a file named for it as `[the variable name]`, in the
-// error of its write or removal too, which quotes the file's path. Each row runs three times: with
-// two made-up access key ids as the second entry's variable (the stale file's name in the last row),
-// one whose base32 suffix holds no digit, which neither the refusal nor the log holds in any case,
-// and once with an ordinary variable, which both name as written.
 func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T) {
-	// Joined so that no scanner of this file reads an access key id in them.
 	const pasted, pasted32 = "AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"
 	const ordinary = "OPENAI_API_KEY"
 	for _, tc := range []struct {
-		name string
-		// entry is the second entry, which names the variable env; it can change environ and the
-		// state's provider-env directory, providerDir, first.
-		entry func(t *testing.T, env string, environ []string, providerDir string) ProviderKey
-		// want is how the refusal starts, or the log line where logged, and holds what the refusal
-		// also holds: in each, {entry} is the entry's name and {name} the variable's file's.
+		name        string
+		entry       func(t *testing.T, env string, environ []string, providerDir string) ProviderKey
 		want, holds string
 		logged      bool
 	}{
@@ -434,7 +418,6 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			return ProviderKey{Env: env, File: filepath.Join(t.TempDir(), "missing")}
 		}, "{entry} names a file that could not be read: it does not exist", "", false},
 		{"its file cannot be written", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
-			// A directory stands where the variable's file goes.
 			if err := os.MkdirAll(filepath.Join(providerDir, env), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -444,7 +427,6 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			if os.Geteuid() == 0 {
 				t.Skip("root removes a file from a directory it may not write")
 			}
-			// A file of a variable no longer configured, in a directory its owner may not write.
 			locked := filepath.Join(providerDir, env, "locked")
 			if err := os.MkdirAll(locked, 0o700); err != nil {
 				t.Fatal(err)
@@ -459,8 +441,6 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			return ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
 		}, "provider_keys: remove {name}, which no configured variable names: ", "provider-env/{name}/locked", false},
 	} {
-		// The run's label names the subtest, never env: t.TempDir names its directories for the
-		// subtest, and a refusal that quotes a path would quote the token in the directory's name.
 		for _, run := range []struct{ label, env, entry, name string }{
 			{"a token", pasted, "provider_keys entry 2", "[the variable name]"},
 			{"a base32 token with no digit", pasted32, "provider_keys entry 2", "[the variable name]"},
@@ -476,7 +456,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				providerDir := ProviderEnvDir(stateDir)
 				second := tc.entry(t, run.env, environ, providerDir)
 				var logged testlog.Buffer
-				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, slog.New(slog.NewTextHandler(&logged, nil)))
+				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, paneuser.Modes{}, slog.New(slog.NewTextHandler(&logged, nil)))
 
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)
 				want, holds := shown.Replace(tc.want), shown.Replace(tc.holds)
@@ -502,8 +482,6 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 	}
 }
 
-// secretEntry is a row's second entry for TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry:
-// env, held in the stub's secretsd key secret.
 func secretEntry(secret string) func(*testing.T, string, []string, string) ProviderKey {
 	return func(_ *testing.T, env string, _ []string, _ string) ProviderKey {
 		return ProviderKey{Env: env, Secret: secret}

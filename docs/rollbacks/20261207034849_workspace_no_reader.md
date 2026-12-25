@@ -12,4 +12,4 @@ PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 \
 
 Keep the two files with the record of the rollback.
 
-After the roll forward, follow [A pod no reader can read](../kubernetes.md#a-pod-no-reader-can-read) for notices and confirmations.
+After the roll forward, follow [A pod no reader can read](../kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read) for notices and confirmations.

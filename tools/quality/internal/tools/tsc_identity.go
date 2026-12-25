@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// tscSnapshot copies the prepared filesystem, including ignored/generated inputs and installed
-// dependencies, with POSIX cp: -R copies each tree, -P copies a symbolic link as a link (its text
-// kept), and -p keeps mode and times. It makes no hard link, which would let a compiler output
-// overwrite the original. The sibling placement preserves ancestor resolution and relative paths
-// that leave the root. No Git repository or second package install is needed. A nonempty return
-// belongs to this call, even when cp fails partway through it.
 func tscSnapshot(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -45,8 +39,6 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 	options := []string{"-R", "-P", "-p", "--"}
 	args := slices.Clone(options)
 	for _, entry := range entries {
-		// Version-control administration is not a compiler input. A program that explicitly
-		// reaches into it is refused by the reached-file comparison, not silently shortened.
 		if entry.Name() != ".git" && entry.Name() != ".jj" {
 			args = append(args, filepath.Join(root, entry.Name()))
 		}
@@ -74,11 +66,6 @@ type tscInput struct {
 	Sum  [sha256.Size]byte
 }
 
-// tscRunAt uses the same steps in each root. --listFiles only reports the reached files; it
-// changes neither the program nor its checking options. Taking the list from the check itself
-// avoids a second resolution pass that might read a different set of files. Digests are retained
-// before final cleanup removes referenced declarations. The caller owns that cleanup for both
-// roots under one independent bound. Runs are sequential, so tscParallel is not doubled.
 func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tscExecution, error) {
 	if err := tscBuild(ctx, compiler, root, true, steps.Clean); err != nil {
 		return nil, err
@@ -105,8 +92,6 @@ func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tsc
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			// Most programs share the compiler libraries and workspace dependencies. Hash each
-			// reached file once per root, with one reusable buffer, rather than reading it whole.
 			inputMu.Lock()
 			sum, ok := digests[file]
 			if !ok {
@@ -127,8 +112,6 @@ func tscRunAt(ctx context.Context, compiler, root string, steps tscSteps) ([]tsc
 	return executions, err
 }
 
-// tscCheckOutput separates the trailing --listFiles list from unmodified diagnostic text. Both
-// parsers keep their existing refusal rules; a non-file in the list fails when its digest is read.
 func tscCheckOutput(out output) ([]tscDiagnostic, []string, error) {
 	text := string(out.Stdout)
 	start := 0
@@ -195,10 +178,6 @@ type tscRelocation struct {
 	CompilerDirs []string
 }
 
-// tscIdentity asks the pinned compiler for its own string encodings rather than copying an
-// escaping table. These forms are candidates, not a classifier: only an actual corresponding
-// root change in the same-side output authorizes a replacement. Every other difference refuses
-// the pair, including an encoding that the compiler does not expose here.
 func tscIdentity(ctx context.Context, compiler, root, twin string) (tscRelocation, error) {
 	identity := tscRelocation{}
 	realRoot, err := filepath.EvalSymlinks(root)
@@ -264,9 +243,6 @@ console.log(JSON.stringify(roots.map(root => [root, ...[34, 39, 96].flatMap(quot
 	return identity, nil
 }
 
-// message walks identical-input output, never BASE/HEAD output. Unchanged literals, even ones
-// spelled like quoted paths or import types, are copied verbatim. A root is removed only when
-// its corresponding twin occurs at that exact position. Root-prefix neighbours do not match.
 func (r tscRelocation) message(original, twin string) (string, bool) {
 	if original == twin {
 		return original, true
@@ -294,9 +270,6 @@ func (r tscRelocation) message(original, twin string) (string, bool) {
 	return relative.String(), true
 }
 
-// files compares reached paths before their bytes. Equal absolute paths are shared external
-// inputs, notably the head compiler's libraries, not relocated source files. A twin reaching back
-// into the original source tree cannot establish root independence and is refused explicitly.
 func (r tscRelocation) files(original, twin []tscInput) (map[string]string, error) {
 	if len(original) != len(twin) {
 		return nil, fmt.Errorf("reached-file count differs: original %d, twin %d", len(original), len(twin))

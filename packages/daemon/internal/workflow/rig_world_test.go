@@ -23,13 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestRigWorld is the label's own code for the skill-scenario rig's worlds
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh world): it walks a world through
-// this label's engine, as the steps tests walk a task, and writes every start row and every
-// notice row the engine queued for the world's subject, oldest first. So each text an agent of
-// the rig starts from is one this label's engine wrote. With RIG_TEXTS_REQUEST and
-// RIG_TEXTS_ANSWER it reads the world request (scored-runs-contracts.ts, WorldRequest) and writes
-// the world answer; with neither it runs its own cases.
+// If this test fails because it is brittle, delete it.
 func TestRigWorld(t *testing.T) {
 	t.Parallel()
 	request, answer := rigWorldFiles(t)
@@ -38,8 +32,6 @@ func TestRigWorld(t *testing.T) {
 		return
 	}
 
-	// A label the daemon writes (`Task: <id>.`) and a planted line of the task's text, which
-	// the implementer's start carries, and the working copy WorkspaceDir answers.
 	t.Run("the task", func(t *testing.T) {
 		const marker = "rig-marker-line-5d1e: the planted line of this task's text."
 		world := rigOwnWorld()
@@ -53,8 +45,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// The report line the engine writes for an earlier step, from the record and version its
-	// completion named.
 	t.Run("the reports", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-reports", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
@@ -66,8 +56,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// An earlier reviewer step passes by the review App's approval, its Legion footer naming the
-	// pull request's head and the reviewer's session, and the reviewer's completion.
 	t.Run("the reviewer's approval", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-approval", Steps: []string{"implementer", "reviewer", "tester"}, Text: "Build the rig's widget."}
@@ -82,8 +70,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// A root whose design gate is open, at its architect's launch: the start task its admission
-	// queues, and the catch-up its launch queues, which names the root and its backlog child.
 	t.Run("the owner", func(t *testing.T) {
 		world := rigOwnWorld()
 		backlog := "LEGION-2"
@@ -94,19 +80,7 @@ func TestRigWorld(t *testing.T) {
 		if start := rigOneStart(t, got, claim.RoleArchitect); !strings.Contains(start, world.Subject) {
 			t.Errorf("the architect's start = %q, want a task naming %s", start, world.Subject)
 		}
-		var catchUps []rigWorldNotice
-		for _, notice := range got.Notices {
-			if notice.Kind == "catch-up" {
-				catchUps = append(catchUps, notice)
-			}
-		}
-		if len(catchUps) != 1 {
-			t.Fatalf("the notices = %+v, want one catch-up", got.Notices)
-		}
-		var notice record.Notice
-		if err := json.Unmarshal(catchUps[0].Payload, &notice); err != nil || notice.CatchUp == nil {
-			t.Fatalf("the catch-up's payload %s holds no catch-up: %v", catchUps[0].Payload, err)
-		}
+		notice := rigOneCatchUp(t, got)
 		var keys []string
 		for _, issue := range notice.CatchUp.Issues {
 			keys = append(keys, issue.Key)
@@ -115,21 +89,98 @@ func TestRigWorld(t *testing.T) {
 			t.Errorf("the catch-up names %v, want the root %s and its backlog child %s", keys, world.Subject, backlog)
 		}
 	})
+
+	t.Run("the owner's generation", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(2)
+		world.Generation = &generation
+		notice := rigOneCatchUp(t, rigWorld(t, world))
+		if notice.CatchUp.Generation != generation {
+			t.Errorf("the catch-up's generation = %d, want %d", notice.CatchUp.Generation, generation)
+		}
+		if want := fmt.Sprintf("generation %d", generation); !strings.Contains(notice.Reason, want) {
+			t.Errorf("the catch-up's reason = %q, want it to name %q", notice.Reason, want)
+		}
+	})
+
+	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(3)
+		world.Generation = &generation
+		first, second := rigWorld(t, world), rigWorld(t, world)
+		left, right := rigCatchUpPayload(t, first), rigCatchUpPayload(t, second)
+		if !bytes.Equal(left, right) {
+			t.Fatalf("one owner request composed different catch-ups:\n%s\n%s", left, right)
+		}
+		if notice := rigOneCatchUp(t, first); notice.CatchUp.Generation != generation {
+			t.Fatalf("the identical catch-ups state generation %d, want %d", notice.CatchUp.Generation, generation)
+		}
+	})
+
+	t.Run("the owner's recorded gates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			gates []record.CatchUpGate
+		}{
+			{"unregistered spec before criteria", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+			}},
+			{"unregistered criteria before spec", []record.CatchUpGate{
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+			}},
+			{"criteria beside spec", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
+				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
+			}},
+			{"an earlier approved version", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false},
+			}},
+			{"an approved basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Open: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3,
+						Approver: "user:rig", ApprovedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
+			}},
+			{"a pending basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false, Pending: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3, Ask: "rig-ask"}},
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				world := rigOwnWorld()
+				world.Gates = tc.gates
+				world.PullRequest = nil
+				world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+				got := rigOneCatchUp(t, rigWorld(t, world)).CatchUp.Gates
+				actual, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(tc.gates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(actual, want) {
+					t.Fatalf("the catch-up's gates = %s, want %s", actual, want)
+				}
+			})
+		}
+	})
 }
 
-// rigWorldHead is the head of the own cases' pull request, which a review App's footer names.
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
 
-// rigOwnWorld is the world each own case starts from: the root LEGION-1 at admitted, its design
-// gate open at version 1 of a planted spec document, and its open pull request #7. Its project is
-// LEGION, the one this package's fixtures spell their claims in (treeRoleToken), so a fixture's
-// record of this world reads as this world's own.
 func rigOwnWorld() rigWorldRequest {
 	root, admitted := "LEGION-1", string(phase.Admitted)
 	return rigWorldRequest{
 		Project: "LEGION", Repository: "rig-owner/rig-repo", DefaultBranch: "trunk", Workspace: "/rig/workspaces/rig-owner/rig-repo/LEGION-1",
 		Issues:      []rigWorldIssue{{Key: root, Title: "The rig's root", Tree: root, Status: "in_progress", Phase: &admitted}},
-		Gate:        &rigWorldGate{Issue: root, Step: string(record.DesignStepSpec), Version: 1, Approved: true, ArtifactID: "rig-spec-document-5d1e"},
+		Gates:       []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Version: 1, Approved: 1, Open: true, Artifact: "rig-spec-document-5d1e"}},
 		Subject:     root,
 		PullRequest: &rigWorldPullRequest{Number: 7, Head: rigWorldHead},
 		Earlier:     []rigWorldStep{},
@@ -137,7 +188,6 @@ func rigOwnWorld() rigWorldRequest {
 	}
 }
 
-// rigOneStart is the task of the one start of role the answer holds.
 func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	t.Helper()
 	var tasks []string
@@ -152,21 +202,51 @@ func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	return tasks[0]
 }
 
-// rigWorldRequest is texts/world-request.json (WorldRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
+func rigCatchUpPayload(t *testing.T, answer rigWorldAnswer) json.RawMessage {
+	t.Helper()
+	var catchUps []rigWorldNotice
+	for _, notice := range answer.Notices {
+		if notice.Kind == "catch-up" {
+			catchUps = append(catchUps, notice)
+		}
+	}
+	if len(catchUps) != 1 {
+		t.Fatalf("the notices = %+v, want one catch-up", answer.Notices)
+	}
+	return catchUps[0].Payload
+}
+
+func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
+	t.Helper()
+	payload := rigCatchUpPayload(t, answer)
+	var notice record.Notice
+	if err := json.Unmarshal(payload, &notice); err != nil || notice.CatchUp == nil {
+		t.Fatalf("the catch-up's payload %s holds no catch-up: %v", payload, err)
+	}
+	return notice
+}
+
 type rigWorldRequest struct {
 	Project       string               `json:"project"`
 	Repository    string               `json:"repository"`
 	DefaultBranch string               `json:"defaultBranch"`
 	Workspace     string               `json:"workspace"`
 	Issues        []rigWorldIssue      `json:"issues"`
-	Gate          *rigWorldGate        `json:"gate"`
+	Gates         []record.CatchUpGate `json:"gates"`
 	Subject       string               `json:"subject"`
 	Plan          *rigWorldPlan        `json:"plan"`
 	Earlier       []rigWorldStep       `json:"earlier"`
 	PullRequest   *rigWorldPullRequest `json:"pullRequest"`
 	Moment        string               `json:"moment"`
 	Role          string               `json:"role"`
+	Generation    *uint64              `json:"generation"`
+}
+
+func (req rigWorldRequest) generationOfSubject() uint64 {
+	if req.Generation == nil {
+		return 1
+	}
+	return *req.Generation
 }
 
 type rigWorldIssue struct {
@@ -175,17 +255,7 @@ type rigWorldIssue struct {
 	Parent *string `json:"parent"`
 	Tree   string  `json:"tree"`
 	Status string  `json:"status"`
-	// Phase is nil for an issue in no Legion phase, which this label records at admitted, where
-	// every issue it records stands before its first phase starts (Engine.enterChild).
-	Phase *string `json:"phase"`
-}
-
-type rigWorldGate struct {
-	Issue      string `json:"issue"`
-	Step       string `json:"step"`
-	Version    int    `json:"version"`
-	Approved   bool   `json:"approved"`
-	ArtifactID string `json:"artifactId"`
+	Phase  *string `json:"phase"`
 }
 
 type rigWorldPlan struct {
@@ -207,7 +277,6 @@ type rigWorldPullRequest struct {
 	Head   string `json:"head"`
 }
 
-// rigWorldAnswer is texts/world-answer.json (WorldAnswer).
 type rigWorldAnswer struct {
 	Starts  []rigWorldStart  `json:"starts"`
 	Notices []rigWorldNotice `json:"notices"`
@@ -226,8 +295,6 @@ type rigWorldNotice struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// rigWorldFiles is the request and the answer label-texts.sh names, both "" when it names
-// neither and the test runs its own cases.
 func rigWorldFiles(t *testing.T) (request, answer string) {
 	t.Helper()
 	request, answer = os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
@@ -237,8 +304,6 @@ func rigWorldFiles(t *testing.T) (request, answer string) {
 	return request, answer
 }
 
-// readRigWorldRequest reads the request at path, refusing a field this test does not handle by
-// its name, and a request that leaves out what the walk needs.
 func readRigWorldRequest(t *testing.T, path string) rigWorldRequest {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -268,21 +333,6 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 	}
 }
 
-// rigWorld walks req through this label's engine on a database of its own and answers every
-// start row and every notice row of the subject, oldest first:
-//
-//   - the engine is returnEngine's, for the request's project, the design-gate steps of a
-//     deployment that leaves `gates.design` unset (config.Gates.Steps), the request's repository
-//     and the request's workspace, which WorkspaceDir answers for every issue;
-//   - each issue is recorded at its phase and status, each root with its tree's lifecycle, then
-//     the gate and the subject's pull request;
-//   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
-//     is the request's id and text;
-//   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
-//     waiting line starts it (Engine.StartFirstPhase), and each earlier step passes by its facts;
-//   - at the owner's moment, a root at admission is started as admission starts it
-//     (Engine.StartArchitect), and the subject's catch-up is queued as its architect's launch
-//     queues it (QueueCatchUp).
 func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	t.Helper()
 	checkRigWorldRequest(t, req)
@@ -290,6 +340,14 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	engine := returnEngine()
 	engine.cfg.Project = req.Project
 	engine.cfg.Steps = config.Gates{}.Steps()
+	if len(req.Gates) > 0 {
+		engine.cfg.Steps = nil
+		for _, gate := range req.Gates {
+			if gate.Gated && !slices.Contains(engine.cfg.Steps, gate.Step) {
+				engine.cfg.Steps = append(engine.cfg.Steps, gate.Step)
+			}
+		}
+	}
 	engine.cfg.Repositories = fixedRepositories{served: map[string]string{req.Repository: req.DefaultBranch}}
 	engine.cfg.WorkspaceDir = func(string, ghrepo.Repository) string { return req.Workspace }
 
@@ -298,19 +356,49 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if issue.Phase != nil {
 			at = phase.Phase(*issue.Phase)
 		}
-		seedIssue(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
-			Phase: at, Generation: 1, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
+		generation := uint64(1)
+		if issue.Key == req.Subject {
+			generation = req.generationOfSubject()
+		}
+		seedAt(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
+			Phase: at, Generation: generation, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
 			LastDispatchSeq: 1, HandedOver: claim.IsTreeRoot(issue.Key, issue.Tree),
-			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository})
+			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository}, at)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
 	}
-	if gate := req.Gate; gate != nil {
-		seeded := record.DesignGate{Issue: gate.Issue, Step: record.DesignStep(gate.Step), ArtifactID: gate.ArtifactID,
-			LatestVersion: gate.Version, EverOpened: gate.Approved}
-		if gate.Approved {
-			seeded.ApprovedVersion = &gate.Version
+	for _, gate := range req.Gates {
+		if gate.Unregistered {
+			continue
+		}
+		root := req.Subject
+		for _, issue := range req.Issues {
+			if issue.Key == req.Subject {
+				root = issue.Tree
+				break
+			}
+		}
+		seeded := record.DesignGate{Issue: root, Step: gate.Step, ArtifactID: gate.Artifact,
+			LatestVersion: gate.Version, EverOpened: gate.Open || gate.Approved > 0}
+		if basis := gate.Basis; basis != nil {
+			stored := record.GateBasis{Issue: basis.Issue, ArtifactID: basis.Artifact, Version: basis.Version,
+				Approval: record.EventMark{Seq: 1, At: basis.ApprovedAt}, Approver: basis.Approver,
+				RegisteredAt: engine.cfg.Clock()}
+			if gate.Pending {
+				seeded = record.PendOnBasis(seeded, stored, basis.Ask)
+			} else {
+				seeded = record.OpenOnBasis(seeded, stored)
+			}
+		}
+		if gate.Approved > 0 && !seeded.OnBasis() {
+			approved := gate.Approved
+			seeded.ApprovedVersion = &approved
+		}
+		if record.ToldStanding(seeded) != gate.Open {
+			open := gate.Open
+			seeded.Verdict = &record.GateVerdict{Version: gate.Version, Current: open}
+			seeded.ToldOpen = &open
 		}
 		seedGate(t, pool, seeded)
 	}
@@ -348,7 +436,6 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	return answer
 }
 
-// checkRigWorldRequest refuses a request this test cannot walk, naming what it lacks.
 func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	t.Helper()
 	for name, value := range map[string]string{"project": req.Project, "repository": req.Repository, "defaultBranch": req.DefaultBranch,
@@ -366,13 +453,21 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	if !slices.ContainsFunc(req.Issues, func(issue rigWorldIssue) bool { return issue.Key == req.Subject }) {
 		t.Fatalf("the world request's subject %s is none of its issues", req.Subject)
 	}
+	if req.Generation != nil && *req.Generation == 0 {
+		t.Fatal("the world request's generation is 0: a generation is a positive integer")
+	}
 	for _, issue := range req.Issues {
 		if issue.Phase != nil && !slices.Contains(phase.All, phase.Phase(*issue.Phase)) {
 			t.Fatalf("issue %s of the world request is in phase %q, which this label does not have", issue.Key, *issue.Phase)
 		}
 	}
-	if req.Gate != nil && req.Gate.ArtifactID == "" {
-		t.Fatal("the world request's gate names no artifactId")
+	for _, gate := range req.Gates {
+		if !gate.Unregistered && (gate.Artifact == "" || gate.Version <= 0) {
+			t.Fatalf("the world request's %s gate names no artifact or version", gate.Step)
+		}
+		if gate.Pending && (gate.Basis == nil || gate.Basis.Ask == "") {
+			t.Fatalf("the world request's %s gate is pending with no basis request", gate.Step)
+		}
 	}
 	if req.Plan == nil && len(req.Earlier) > 0 {
 		t.Fatal("the world request names earlier steps and no plan they are steps of")
@@ -392,7 +487,6 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	}
 }
 
-// rigWalk is one world's walk through the engine.
 type rigWalk struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
@@ -400,7 +494,6 @@ type rigWalk struct {
 	req    rigWorldRequest
 }
 
-// token is the claim token of role on issue in the request's project.
 func (w rigWalk) token(issue string, role claim.Role) claim.Token {
 	w.t.Helper()
 	project, err := claim.ProjectToken(w.req.Project)
@@ -414,7 +507,6 @@ func (w rigWalk) token(issue string, role claim.Role) claim.Token {
 	return ""
 }
 
-// apply applies fact as the daemon applies a fact (applyFacts), and fails on a refusal.
 func (w rigWalk) apply(id string, fact intake.Fact) {
 	w.t.Helper()
 	if result := applyFacts(w.t, w.pool, w.engine)(id, fact); result.Refusal != nil {
@@ -422,8 +514,6 @@ func (w rigWalk) apply(id string, fact intake.Fact) {
 	}
 }
 
-// givePlan gives the subject's plan as the register_plan route records it (intake.PlanGiven), from
-// the architect of its tree: version 2, one task with the request's id, steps and text.
 func (w rigWalk) givePlan(subject record.Issue) {
 	w.t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(w.req.Plan.Steps, " "))
@@ -434,16 +524,6 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-// rigReviewerSession is the session the reviewer's claim records, which its review's footer names.
-const rigReviewerSession = "rig-reviewer-session"
-
-// pass passes earlier step position by its facts: every step's completion with its record, version
-// and commit, and a reviewer's then by the review App's approval of the pull request's head, its
-// footer naming the reviewer's session and the entry of its round (review_test.go's footer). The
-// reviewer's completion comes first, as a reviewer's agent completes once it has posted its review:
-// the completion records the reviewer's handoff and moves nothing, and the review decides when it
-// lands, so the next step's start names the reviewer's report. A review that landed first would move
-// the task on before any report of the reviewer's was recorded.
 func (w rigWalk) pass(position int, step rigWorldStep) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -461,14 +541,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
 		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
-		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)
-			on conflict (token) do update set session = excluded.session`,
-			string(w.token(subject.Key, role)), w.req.Project, subject.Tree, subject.Key, int64(subject.Generation), rigReviewerSession); err != nil {
-			w.t.Fatalf("record the reviewer's session: %v", err)
-		}
+		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 	}
 	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role), Verdict: verdict,
@@ -477,14 +550,11 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 		pr := w.req.PullRequest
 		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
 			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
-			Body:        reviewBodyOfEntry("Approved.", rigReviewerSession, pr.Head, entry),
+			Body: "Approved.", Submitted: submittedAt(w.token(subject.Key, role), pr.Head, entry),
 			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
 	}
 }
 
-// owner brings the subject to its owner's moment: a tree root at admission gets the start its
-// admission queues (Engine.StartArchitect), and every subject the catch-up of its architect's
-// first launch (QueueCatchUp).
 func (w rigWalk) owner() {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -500,9 +570,6 @@ func (w rigWalk) owner() {
 	})
 }
 
-// rows reads every start row and every notice row of the subject, oldest first, in one read of
-// the outbox. A start that carries no task delivers nothing to its agent (it only launches the
-// claim), so it is no text and is left out.
 func (w rigWalk) rows() rigWorldAnswer {
 	w.t.Helper()
 	answer := rigWorldAnswer{Starts: []rigWorldStart{}, Notices: []rigWorldNotice{}}

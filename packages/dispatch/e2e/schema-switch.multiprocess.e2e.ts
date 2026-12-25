@@ -49,13 +49,11 @@ import {
   pinnedTo,
   processPinCookie,
 } from "./harness-processes";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 test.beforeEach(async () => {
   await resetDatabase();
-  // Both ends of the restore: a row that failed before its own must not leave the next one, or
-  // the lane's other specs, on another schema.
   await restoreStoreSchema();
 });
 
@@ -66,7 +64,6 @@ test.afterEach(async () => {
   }
 });
 
-/** A browser context whose every request - websocket upgrades included - reaches one process. */
 async function contextOn(browser: Browser, target: DispatchProcess): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
@@ -74,11 +71,6 @@ async function contextOn(browser: Browser, target: DispatchProcess): Promise<Bro
   return context;
 }
 
-/** Uploads `markdown` as a new version of the issue's document `name`, whose id is `artifact`,
- *  through one process, as the person alice, whose sign-in, when it is not cached yet, goes to that
- *  process too. The upload names the token of the version it replaces, read through that process,
- *  as Dispatch requires of every replacement. It answers the status and the body, so a refusal is
- *  read rather than thrown. */
 async function uploadThrough(
   target: DispatchProcess,
   issueKey: string,
@@ -99,9 +91,6 @@ async function uploadThrough(
   return { body: await response.text(), status: response.status };
 }
 
-/** Types in one tab's editor and waits until `target`, the process the tab is pinned to, holds the
- *  text. The read is pinned to `target` as well: an unpinned one goes to either process in turn.
- *  `why` opens each failure's message, so it can name the process and what it held. */
 async function typeAndStore(
   page: Page,
   target: DispatchProcess,
@@ -119,8 +108,6 @@ async function typeAndStore(
     .toContain(text);
 }
 
-/** The document's stored versions as one process reads them, and the markdown of the newest: what
- *  a write was stored as, which the live text a room holds is not. */
 async function storedVersions(
   artifact: string,
   target: DispatchProcess
@@ -148,15 +135,12 @@ test("two processes agree on the installed schema", async ({ browser }) => {
   if (artifact === undefined || artifact === null) {
     throw new Error(`the issue ${issue.key} has no spec document`);
   }
-  // The document the refused write is a version of: ordinary markdown, which both schemas hold.
   const notes = await createIssueArtifact(
     issue.key,
     { content: "# Notes\n\nNothing typed yet.\n", name: "notes.md" },
     { login: "alice", process: "a" }
   );
   const notesID = notes.artifact.id;
-  // The document as it is stored before the switch: one version, holding the text it was
-  // written with and no block of the type the migration adds.
   const before = await storedVersions(notesID, "a");
   expect(before.numbers, "notes.md is stored as one version before the switch").toHaveLength(1);
   expect(before.newest, "notes.md's one version holds the text it was written with").toContain(
@@ -166,8 +150,6 @@ test("two processes agree on the installed schema", async ({ browser }) => {
     `:::${ADDED_TYPE}`
   );
 
-  // The store before the change is the one it ships with: both processes serve this build's
-  // version, and neither the type the migration adds.
   for (const target of dispatchProcesses) {
     await expect.poll(() => installedVersion(target), { timeout: 30_000 }).toBe(builtSchemaVersion);
     expect(await servesAddedType(target), `process ${target} before the change`).toBe(false);
@@ -175,11 +157,6 @@ test("two processes agree on the installed schema", async ({ browser }) => {
   const startedBefore = await processStartTimes();
   expect(startedBefore.split("\n")).toHaveLength(2);
 
-  // An editor socket on each process, open and connected before the change. Each tab's document
-  // sockets are counted from before it opens, and the count it reached before the change is kept,
-  // so the last step can read a socket the tab opened after the switch. Each tab also holds a
-  // marker that a page load would drop, so that step can tell a tab that connected again from one
-  // that was reloaded.
   const contexts: Record<string, BrowserContext> = {};
   const pages: Record<string, Page> = {};
   const sockets: Record<string, () => number> = {};
@@ -198,23 +175,10 @@ test("two processes agree on the installed schema", async ({ browser }) => {
   }
 
   try {
-    // The migration, applied by psql while the first process runs, with the other process's
-    // listener terminated in the same psql session right before the commit: that process hears
-    // no notification and holds the schema it has until its hub redials. No Dispatch process
-    // performs the migration.
     const names = await listeners();
     expect(names, "both processes name a listener connection").toHaveLength(2);
     await applySupertagMigration({ stopListenerOf: names[1] });
 
-    // Which process is behind, read rather than assumed. The process that is listening installs
-    // the new schema within milliseconds of the commit - at its own version, with the added type
-    // - and the one whose listener was stopped holds the schema it had until its hub redials,
-    // which `pglisten` does not do for a second or more: the two are read until they differ, well
-    // inside that second, rather than once, which would race the install of the process that did
-    // hear the notification. That read is a poll - both every 25 ms until they differ - so
-    // nothing here spends a guessed number of milliseconds, and `held` carries what the reads
-    // settled on - whether each process serves the added type, and the version it serves - into
-    // the assertion below, which is what names the two when they never differ.
     let held: Record<DispatchProcess, { serves: boolean; version: number }> = {
       a: { serves: false, version: 0 },
       b: { serves: false, version: 0 },
@@ -259,8 +223,6 @@ test("two processes agree on the installed schema", async ({ browser }) => {
       return `${schema} at version ${held[target].version}`;
     };
 
-    // The transition: the second process still holds the old schema, so a document holding a
-    // block of the new type written through it is refused rather than stored under that schema.
     const lost = "A claim the second process has not learned.";
     const refused = await uploadThrough(
       second,
@@ -269,15 +231,9 @@ test("two processes agree on the installed schema", async ({ browser }) => {
       "notes.md",
       documentWithAddedType(lost)
     );
-    // Every assertion from here names a process, the schema and the version it held at the
-    // transition, and the write sent through the second process with its answer, so a failure
-    // says which process held what and how that write was answered.
     const took = (target: DispatchProcess, write: { body: string; status: number }) =>
       `process ${target}, holding ${describe(target)}; the write through process ${second} ` +
       `answered ${write.status} ${write.body}`;
-    // The stored versions are read before the answer is judged: a stale process that took the
-    // write and dropped the block it cannot hold has stored a version without it, and the
-    // failure then quotes the block that version lost rather than the status alone.
     const transition = await storedVersions(notesID, second);
     if (refused.status !== 400) {
       expect(
@@ -294,18 +250,12 @@ test("two processes agree on the installed schema", async ({ browser }) => {
     expect(refused.body, took(second, refused)).toContain(
       `unknown typed block \\"${ADDED_TYPE}\\"`
     );
-    // The stored version is the one before, with no block dropped from it: the refused write
-    // stored nothing.
     expect(transition.numbers, `${took(second, refused)}; notes.md's stored versions`).toEqual(
       before.numbers
     );
     expect(transition.newest, took(second, refused)).toContain("Nothing typed yet.");
     expect(transition.newest, took(second, refused)).not.toContain(`:::${ADDED_TYPE}`);
 
-    // The second process handles its notification once its listener is back: `pglisten.Hub`
-    // redials, every wake is signalled after that LISTEN, and the installer reads the store. Both
-    // then serve the added type, at one installed version, this build's own: the store is at the
-    // version past it, whose own type neither installs.
     for (const target of dispatchProcesses) {
       await expect
         .poll(() => servesAddedType(target), {
@@ -314,9 +264,6 @@ test("two processes agree on the installed schema", async ({ browser }) => {
         })
         .toBe(true);
     }
-    // The two processes are read at one instant, which is the agreement this check exists for:
-    // each at this build's own version, and the two serving one schema, every node, mark and type
-    // alike, which equal versions alone do not show.
     const [schemaA, schemaB] = await Promise.all([installedSchema("a"), installedSchema("b")]);
     expect(
       { a: schemaA.version, b: schemaB.version },
@@ -334,8 +281,6 @@ test("two processes agree on the installed schema", async ({ browser }) => {
       ).toBe(false);
     }
 
-    // The same document written again through the second process stores the new block, in a
-    // version of its own.
     const kept = "A claim the second process now holds.";
     const taken = await uploadThrough(
       second,
@@ -355,14 +300,8 @@ test("two processes agree on the installed schema", async ({ browser }) => {
     );
     expect(after.newest, `${took(second, taken)}; the newest stored version`).toContain(kept);
 
-    // Neither process restarted.
     expect(await processStartTimes(), took(second, taken)).toBe(startedBefore);
 
-    // The tab whose editor socket was open on the second process before the change writes again,
-    // with no reload: the switch closed that socket and the tab opened a new one, presenting the
-    // schema its build compiled, which the second process's admission takes as writable. The
-    // marker the tab was given as it opened is still there, so the new socket is the same page's
-    // and not a reloaded page's.
     const page = pages[second] as Page;
     const openedBefore = socketsBefore[second];
     await expect

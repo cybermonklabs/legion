@@ -1,0 +1,5 @@
+#!/bin/bash
+# shellcheck disable=SC1091
+. /opt/legion/lib/kubectl-incluster/fallback.sh
+legion_kubectl_incluster /var/run/secrets/kubernetes.io/serviceaccount /opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig "$@" || :
+exec /usr/local/bin/kubectl "$@"

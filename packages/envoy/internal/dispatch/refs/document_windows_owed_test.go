@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// documentsOwedWindowsFromState is the shape DocumentsOwedWindows had before it read a marker
-// of its own, kept here as the oracle the marker read is held equal to
-// (TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered) and as the negative
-// control of the plan test (TestDocumentsOwedWindowsReadsThePartialIndex). It decides owedness
-// from state - whether a stamp stands at the version the blocks are indexed at, and whether a
-// window row exists at all - so it reads every row of document_block_versions with two index
-// probes each: 112-122 ms a pass and 67,496 buffer hits over the load-test deployment's 9,881
-// documents, for an answer of no rows.
 const documentsOwedWindowsFromState = `
 	select v.artifact_id::text from document_block_versions v
 	where v.artifact_id > $1::uuid
@@ -38,20 +31,6 @@ const documentsOwedWindowsFromState = `
 	  ))
 	order by v.artifact_id limit $2`
 
-// documentWindowState is one state a document's windows can be in, as the fixture writes it:
-// whether the index holds a block of it, the version its blocks are indexed at (nil: none, the
-// row a version write has not reached), what the stamp of the state its windows were written
-// from says (nil: no row at all), whether it holds a window row, whether its row carries the
-// window arm's marker, and whether it is retired (artifact_retirements).
-//
-// The marker is what the read asks now, and the stamp and the window row are what the shape
-// before it asked, so each state carries the marker the document would really hold in it - set
-// by the version write that moved its blocks, cleared only by the write of its windows - and
-// the equivalence test reads both questions over the same rows.
-//
-// markerOnly is a state the shape before the marker gives the wrong answer for, which is the
-// defect the marker read fixes rather than a drift from it: the equivalence test writes no
-// such state, and the listing and plan tests write them all.
 type documentWindowState struct {
 	name       string
 	block      bool
@@ -64,7 +43,6 @@ type documentWindowState struct {
 	markerOnly bool
 }
 
-// documentWindowStates is every state the window arm has to tell apart.
 var documentWindowStates = []documentWindowState{{
 	name:    "windowed, and the marker cleared",
 	block:   true,
@@ -106,10 +84,6 @@ var documentWindowStates = []documentWindowState{{
 	stamp:   new(""),
 	window:  true,
 }, {
-	// A document indexed at a version that holds no block: an issue created with no spec carries a
-	// spec.md whose markdown is empty. It has no row in document_blocks, so a listing that
-	// semi-joins document_blocks drops it, and since the write of a document's windows is the only
-	// statement that clears the marker, its row would stay marked for ever.
 	name:       "indexed at a version holding no block, and marked",
 	block:      false,
 	version:    new(1),
@@ -117,10 +91,6 @@ var documentWindowStates = []documentWindowState{{
 	owed:       true,
 	markerOnly: true,
 }, {
-	// A retired document that holds no block and no indexed version owes no windows, and no pass
-	// indexes it, so the window arm settles its marker (SettleUnindexedDocumentWindows). A listing
-	// that rejected it before its limit would read it again on every pass; the shape before the
-	// marker reads no retirement and drops it.
 	name:       "retired, holding no block and no indexed version, and marked",
 	block:      false,
 	version:    nil,
@@ -130,8 +100,6 @@ var documentWindowStates = []documentWindowState{{
 	markerOnly: true,
 }}
 
-// documentWindowStatesTheShapeBeforeAnswers is every state of documentWindowStates the shape
-// before the marker (documentsOwedWindowsFromState) answers as the marker read does.
 func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
 	var states []documentWindowState
 	for _, state := range documentWindowStates {
@@ -142,13 +110,8 @@ func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
 	return states
 }
 
-// documentWindowFillers is how many more documents whose windows stand the plan test
-// (TestDocumentsOwedWindowsReadsThePartialIndex) writes beside the states, so it reads a table
-// whose marked rows are the few the arm is for. No other test writes them, since no other test
-// reads a plan: no filler is a cursor, an expected id or listed.
 const documentWindowFillers = 40
 
-// owedDocumentFixture is one database holding one document in each state it was built from.
 type owedDocumentFixture struct {
 	database  *store.Store
 	documents []owedDocumentFixtureRow
@@ -184,9 +147,6 @@ func newOwedDocumentFixture(t *testing.T, states []documentWindowState) owedDocu
 	return fixture
 }
 
-// writeFillers writes documentWindowFillers more documents in state, in a transaction of their
-// own, and keeps none of them in f.documents: they are the plan test's population and no state
-// of the fixture's.
 func (f owedDocumentFixture) writeFillers(t *testing.T, state documentWindowState) {
 	t.Helper()
 	ctx := context.Background()
@@ -205,20 +165,10 @@ func (f owedDocumentFixture) writeFillers(t *testing.T, state documentWindowStat
 	}
 }
 
-// writeWindowDocuments writes one document in state for each of slugs and answers their ids in
-// the order of slugs: the artifact, its block row, the document_block_versions row as the
-// version write and 0122's trigger leave it in that state, the stamp of the state its windows
-// were written from, one window row, and its retirement. Each table is written by one statement
-// however many documents there are: every row trigger fires for each row as it would for a
-// document written alone, and the statement triggers on embeddings, which record search
-// coverage, fire once for the statement, so the coverage delta of the window rows is one row
-// counting them all.
 func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documentWindowState) []string {
 	t.Helper()
 	ctx := context.Background()
 	what := strings.Join(slugs, ", ")
-	// A project's documents rather than an issue's, each written as createReferenceArtifact
-	// writes a project's: an issue holds one primary document, and this fixture writes many.
 	rows, err := tx.Query(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
 		select 'DOCW', slug, slug, 'doc', '{"kind":"user","id":"alice"}' from unnest($1::text[]) slug
@@ -273,8 +223,6 @@ func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documen
 	return ids
 }
 
-// owedIDs is every document the fixture wrote whose windows do not stand for its blocks, in the
-// order DocumentsOwedWindows answers them.
 func (f owedDocumentFixture) owedIDs() []string {
 	var owed []string
 	for _, document := range f.documents {
@@ -286,8 +234,6 @@ func (f owedDocumentFixture) owedIDs() []string {
 	return owed
 }
 
-// describe names each state the listing answered, so a red run reads as states rather than as
-// uuids.
 func (f owedDocumentFixture) describe(listed []string) string {
 	var lines []string
 	for _, document := range f.documents {
@@ -297,8 +243,6 @@ func (f owedDocumentFixture) describe(listed []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Every document whose windows do not stand for its blocks is listed, and every one whose
-// windows do stand is not.
 func TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
@@ -311,15 +255,6 @@ func TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand(t *testing.
 	}
 }
 
-// The marker read answers what the shape before it answered, over every state that shape gives
-// the right answer for, at every cursor and three limits. Reading a marker instead of state is
-// where such a change goes wrong, so the answers are compared against the text of the reading
-// this replaced rather than against what this test thinks the answer is.
-//
-// The states the shape before the marker gives the wrong answer for are left out of this
-// fixture (markerOnly): a document indexed at a version that holds no block is owed its
-// windows and that shape's semi-join drops it, which is the defect the marker read fixes, so
-// holding the two equal over it would hold the fix to the bug. The listing test writes it.
 func TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStatesTheShapeBeforeAnswers())
@@ -350,18 +285,6 @@ func TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered(t *testi
 	}
 }
 
-// The marker is set by the version write, in the transaction that writes the blocks, and
-// cleared by the statement that writes the document's windows and by nothing else. Both halves
-// are read as behaviour - a version written, listed, windowed, a second version written and
-// windowed again - rather than from the text of a statement.
-//
-// The control is the shape where the version write writes the document's windows in its own
-// transaction and that statement clears the marker in the same breath; against it this test fails
-// with:
-//
-//	--- FAIL: TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt (1.49s)
-//	    after the version write, document bb64e60e-d8ba-48f5-90b4-24bbf955dd75 is owed
-//	    windows = false, want true
 func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -371,7 +294,7 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 		{"b1", "heading", "# Marked"},
 		{"b2", "paragraph", "The first paragraph."},
 	})
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1: %v", err)
 	}
 	requireDocumentOwedWindows(t, tx, artifact, true, "the version write")
@@ -391,7 +314,7 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 		{"b1", "heading", "# Marked"},
 		{"b2", "paragraph", "The first paragraph, rewritten."},
 	})
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 2, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2: %v", err)
 	}
 	requireDocumentOwedWindows(t, tx, artifact, true, "the second version write")
@@ -401,23 +324,12 @@ func TestAVersionWriteOwesADocumentItsWindowsAndWritingThemClearsIt(t *testing.T
 	requireDocumentOwedWindows(t, tx, artifact, false, "the window arm's second write")
 }
 
-// A document whose version holds no block keeps no marker. An issue created with no spec carries a
-// spec.md whose markdown is empty, and a version can empty a document that had blocks; either way
-// the index holds no row of document_blocks for it. A listing that semi-joins document_blocks drops
-// such a document while the version write goes on marking it, and WriteDocumentWindows, the only
-// statement that clears the marker, runs only for a document the arm lists: the row would stay
-// marked for ever, an entry in the partial index every later pass pays for and no pass can remove.
-// Both halves are read here as behaviour: the arm lists it, and the write of its windows - of which
-// it has none - deletes the windows left from the version that did hold blocks and clears the
-// marker.
 func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
-	// Project documents rather than an issue's: an issue holds one primary document, and this
-	// test writes two.
 	empty, _ := createReferenceArtifact(t, tx, "", "WIND", "empty-md")
-	if _, _, _, err := IndexBlocks(ctx, tx, empty, 1, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, empty, 1, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 1 of the empty document: %v", err)
 	}
 	requireDocumentOwedWindows(t, tx, empty, true, "the version write of the empty document")
@@ -432,15 +344,13 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("the empty document holds the windows %v, want none", windows)
 	}
 
-	// A document a version empties holds windows of text it no longer has, and the arm's
-	// write over it is what deletes them (writeWindows' `dropped`).
 	emptied, _ := createReferenceArtifact(t, tx, "", "WIND", "emptied-md")
 	markdown, blocks := documentOf([]part{{"b1", "paragraph", "The paragraph version 2 removes."}})
 	indexVersionAndWindow(t, tx, emptied, 1, markdown, blocks, "version 1")
 	if windows := windowRowsOf(t, tx, DocumentWindowKind, emptied); len(windows) == 0 {
 		t.Fatalf("version 1 of the emptied document left it unwindowed")
 	}
-	if _, _, _, err := IndexBlocks(ctx, tx, emptied, 2, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, emptied, 2, time.Now(), "", nil, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index version 2 of the emptied document: %v", err)
 	}
 	requireDocumentOwedWindows(t, tx, emptied, true, "the version write that emptied the document")
@@ -456,8 +366,6 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	}
 }
 
-// requireDocumentListed fails unless DocumentsOwedWindows lists the document exactly when
-// listed says.
 func requireDocumentListed(t *testing.T, tx pgx.Tx, artifactID string, listed bool, after string) {
 	t.Helper()
 	owed, err := DocumentsOwedWindows(context.Background(), tx, "", 100)
@@ -470,7 +378,6 @@ func requireDocumentListed(t *testing.T, tx pgx.Tx, artifactID string, listed bo
 	}
 }
 
-// requireDocumentOwedWindows fails unless the document's marker stands as owed says.
 func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed bool, after string) {
 	t.Helper()
 	var marked bool
@@ -484,20 +391,10 @@ func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed
 	}
 }
 
-// The documents owed their windows, held to the partial index on windows_owed_at, over the
-// states and documentWindowFillers more documents whose windows stand. The listing probes each
-// marked row's retirement as it probes its blocks, at most once for each marked row
-// (requireOwedWindowsReadsThePartialIndex), and through artifact_retirements_pkey's key on
-// artifact_id, as DocumentRetired probes it (requireRetirementsReadThroughKey, over the same
-// plan). Its control is the listing with that probe compared as text, which no index of
-// artifact_retirements keys, and the check must fail it.
 func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
 	fixture.writeFillers(t, documentWindowStates[0])
-	// The plan this fixture is read for is the one the planner makes over row counts it knows,
-	// and a table just written has none: the relations the listing and its control read are
-	// analyzed, the version rows, the blocks and the retirements, the stamps and the window rows.
 	analyzeRelations(t, fixture.database, append([]string{"document_block_versions", "document_blocks", "artifact_retirements"}, windowStateRelations...)...)
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)

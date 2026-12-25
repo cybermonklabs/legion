@@ -10,13 +10,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claimRace has every id in ids claim role through handler at the same moment, and returns each
-// claimant's status and body in the order of ids.
 func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string, soft bool) (codes []int, bodies []string) {
 	t.Helper()
 	requests := make([]string, len(ids))
@@ -26,10 +26,6 @@ func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string
 	return claimRaceBodies(t, handler, requests)
 }
 
-// claimRaceBodies posts every request in requests to handler at the same moment, and returns each
-// answer's status and body in the order of requests. It is claimRace for a race whose claimants
-// differ in more than their session id - the processes of one session id, each stating a client
-// instance of its own.
 func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) (codes []int, bodies []string) {
 	t.Helper()
 	codes = make([]int, len(requests))
@@ -51,7 +47,6 @@ func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) 
 	return codes, bodies
 }
 
-// registerClaimants registers count live sessions with the ids this test's claims are made under.
 func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
@@ -64,18 +59,17 @@ func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count in
 	return ids
 }
 
-// Sessions claiming one role at the same moment make as many honest claims, and POST /v1/roles/set
-// documents exactly two answers for them: the 200 of a claim that landed, and, for a soft claim a
-// live holder holds, the 409 naming that holder. A 500 is not one of them. While the claim's write
-// was conditional on the revision it had just read, most of a burst lost that compare-and-swap and
-// came back JetStream's wrong last sequence (error 10071, which nats.go answers as an
-// *nats.APIError matching nats.ErrKeyExists); storeAnswered counts that as the store's own answer,
-// so writeStoreError wrote it as this route's 500 -- a hard claim refused although last-claim-wins
-// refuses nobody.
-//
-// The hard burst therefore asks for 200 from every claimant, and the soft burst for 200 or a 409
-// naming one of the claimants. Both then ask that the role ended held by a claimant whose interest
-// row names the role topic, since a claim that landed must not have its topic rolled back under it.
+func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *listenerDeps {
+	t.Helper()
+	d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
+		client:   client,
+		registry: registry,
+		sessions: sessions,
+	}))
+	holdDeliveryBounds(d.delivery)
+	return d
+}
+
 func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *testing.T) {
 	t.Parallel()
 	const claimants = 24
@@ -92,11 +86,7 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			ids := registerClaimants(t, sessions, claimants)
 
 			codes, bodies := claimRace(t, roleSetHandler(d, "test-machine", logging.New("test")), ids, tc.role, tc.soft)
@@ -143,27 +133,11 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	}
 }
 
-// roleClaimant is one process making one claim in a race: the session id it claims under and the
-// client instance it states. For the processes of one session id, the instance is all that tells
-// one claimant from another.
 type roleClaimant struct {
 	sessionID string
 	instance  string
 }
 
-// A role is held by one session, through one claim record, so however many soft claims of an
-// unheld role are made at the same moment, exactly one of them may be granted. The route decides
-// a claim on one read of that record and store.Registry.SetRoleWithPrevious writes against a
-// second read of its own, and a soft claim with no precondition left the two unconnected: a burst
-// of claims under one session id was granted to several of them at once, because each one's lost
-// compare-and-swap was read as the concurrent success of its own session (the heldByClaimant arm
-// of SetRoleWithPrevious) while the claim that stands names another process entirely. Two
-// processes then believe they hold one role, and both answer for it.
-//
-// Both bursts here race over the real route and the real buckets, with no stub between them. Each
-// asks for one 200 and no more, for the rest to be the refusal this route words - the 409 naming
-// the session the standing claim gives the role to - and for the bucket to name the claim that
-// was granted, the process it was granted to among it.
 func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *testing.T) {
 	t.Parallel()
 	const racers = 8
@@ -207,11 +181,7 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			claimants := tc.racers(t, sessions)
 			requests := make([]string, len(claimants))
 			for i, claimant := range claimants {

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A bare key and a `#id` carry the mark as an address does, the one reading of the body's code
-// contexts serving every reader of it.
 func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 	resolver := mapResolver{
 		issues:    map[string]bool{"CORE-1": true},
@@ -28,9 +26,9 @@ func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 	}
 }
 
-// An index holds what a text writes as an address wherever it writes it, and drops what it
-// writes bare inside code: the address in the code span keeps its place in the scan, and the
-// key and the `#id` written there are gone.
+// An index holds what a text writes as an address wherever it writes it, and drops what it writes
+// bare inside code: the address in the code span keeps its place in the scan, and the key and the
+// `#id` written there are gone. Adapted from cybermonklabs/legion#6887.
 func TestIndexedKeepsAnAddressInCodeAndDropsABareOne(t *testing.T) {
 	resolver := mapResolver{
 		issues:    map[string]bool{"CORE-1": true},

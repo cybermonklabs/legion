@@ -14,7 +14,7 @@
       "type": "boolean"
     },
     "item": {
-      "$ref": "#/components/schemas/GraphNodeRead"
+      "$ref": "#/components/schemas/GraphNode"
     },
     "revision": {
       "type": "integer"

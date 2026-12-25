@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// mergeWhole merges whole the shared file of each file_split map, in the order of the moves,
-// whose three versions do not share their entry boundaries where both sides change lines: there
-// the merge of the map's entries one by one moves lines between entry files, or between an entry
-// and the skeleton, and adds conflicts that the merge before the move does not have. It prints a
-// NOT MERGED WHOLE line for each map that keeps the merge entry by entry for a reason, and a
-// MERGED WHOLE line for each map merged whole, naming the first run of base lines that decided it.
-// It returns the merge and the ID of each map whose whole files conflicted, in the order of the
-// moves: the merge holds that map's shared file whole, and none of its entry files.
-func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, []string, error) {
-	var unsplit []string
+func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, sides splitSides, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, []vcs.SplitRecovery, error) {
+	var unsplit []vcs.SplitRecovery
 	for i := range moves {
 		m := &moves[i]
 		if m.Kind != manifest.FileSplit {
@@ -43,11 +36,10 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 			outcome := "clean"
 			if w.conflict {
 				outcome = "conflict"
-				unsplit = append(unsplit, m.ID)
+				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: len(m.Patches) > 0, FormatPending: len(m.Patches) > 0 && m.BazelFormat})
 			}
 			at := fmt.Sprintf("base lines %d-%d", w.lo, w.hi)
 			if w.hi < w.lo {
-				// The run holds only lines added before the base's first line.
 				at = fmt.Sprintf("before base line %d", w.lo)
 			}
 			_, _ = fmt.Fprintf(stdout, "legion-carry: MERGED WHOLE [%s]: map %s: %s: %s\n", outcome, m.ID, m.Sources[0], at)
@@ -56,23 +48,17 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 	return merged, unsplit, nil
 }
 
-// wholeMerge is a map merged whole: the merge result with its paths replaced, the first run of
-// base lines that decided it, lo to hi, and whether the merge of its whole files conflicted.
 type wholeMerge struct {
 	result   gitx.MergeResult
 	lo, hi   int
 	conflict bool
 }
 
-// wholeFile is one side's whole shared file of a map: its blob, its mode and where each entry
-// starts in it, and its content.
 type wholeFile struct {
 	transform.Joined
 	content []byte
 }
 
-// mergeMapWhole merges m's shared file whole where mergeWhole says, and returns the merge; or nil
-// and the reason m keeps the merge entry by entry; or nil and "" where its entry boundaries agree.
 func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later []manifest.Loaded, sides splitSides, merged gitx.MergeResult) (*wholeMerge, string, error) {
 	shared := m.Sources[0]
 	if m.Joiner == nil {
@@ -90,8 +76,11 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	if err != nil {
 		return nil, "", err
 	}
-	skeleton, files := transform.MapEntries(upstream, m.Manifest)
-	var paths []string
+	skeleton, files, err := transform.MapEntries(ctx, r, upstream, m.Manifest)
+	if err != nil {
+		return nil, "", err
+	}
+	paths := slices.Concat([]string{shared}, m.Destinations)
 	for _, e := range files {
 		paths = append(paths, e.Path)
 	}
@@ -99,7 +88,11 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 		paths = append(paths, st.Path)
 	}
 	for _, l := range later {
-		if writesInto(l, m, paths) {
+		writes, err := writesInto(ctx, r, l, m.Destinations, paths)
+		if err != nil {
+			return nil, "", err
+		}
+		if writes {
 			return nil, fmt.Sprintf("map %s, which applies after it, writes its shared file or its destinations", l.ID), nil
 		}
 	}
@@ -136,7 +129,6 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 		return nil, "", err
 	}
 	if branchJoined.OID == baseJoined.OID || bytes.Equal(content, blobs[baseJoined.OID]) {
-		// A side that holds T(B)'s whole file changes no lines: no run has both sides change lines.
 		return nil, "", nil
 	}
 	targetOID, err := r.HashBlob(ctx, content)
@@ -154,31 +146,32 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	if reason, err := splitsBack(ctx, r, m, target, upstream[skeleton], files); err != nil || reason != "" {
 		return nil, reason, err
 	}
-	result, conflict, reason, err := mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, merged)
+	result, conflict, reason, err := mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, sides, merged)
 	if err != nil || reason != "" {
 		return nil, reason, err
 	}
 	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
 }
 
-// writesInto reports whether later's writes hold m's shared file, a destination of m or a path
-// under one, or any of paths.
-func writesInto(later manifest.Loaded, m *manifest.Loaded, paths []string) bool {
-	for _, w := range later.Writes {
-		for _, d := range m.Destinations {
-			if manifest.Under(w, d) {
-				return true
-			}
+func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
+	var globs []string
+	for _, d := range destinations {
+		if manifest.IsGlob(d) {
+			globs = append(globs, d)
+			continue
+		}
+		if slices.ContainsFunc(later.Writes, func(w string) bool { return manifest.Under(w, d) }) {
+			return true, nil
 		}
 	}
-	writes := func(p string) bool { return manifest.MatchAny(later.Writes, p) }
-	return writes(m.Sources[0]) || slices.ContainsFunc(m.Destinations, writes) || slices.ContainsFunc(paths, writes)
+	selected, err := manifest.Select(ctx, r, globs, later.Writes)
+	if err != nil || len(selected) > 0 {
+		return len(selected) > 0, err
+	}
+	selected, err = manifest.Select(ctx, r, later.Writes, paths)
+	return len(selected) > 0, err
 }
 
-// boundaryRun is the first run of base lines, lo to hi (1-based, inclusive), between two adjacent
-// anchors, where target or branch has an entry start that is not one of base's or lacks one of
-// base's, and target and branch both change lines. decided is false where there is none. Each side
-// is aligned to base from the hunk headers of git's histogram diff of the two blobs.
 func boundaryRun(ctx context.Context, r *gitx.Repo, base, target, branch wholeFile) (lo, hi int, decided bool, err error) {
 	baseLines := transform.LineCount(base.content)
 	var sides [2]alignedSide
@@ -193,35 +186,26 @@ func boundaryRun(ctx context.Context, r *gitx.Repo, base, target, branch wholeFi
 		if err != nil {
 			return 0, 0, false, fmt.Errorf("git diff %s %s: %w", gitx.Short(base.OID), gitx.Short(s.OID), err)
 		}
-		sides[i] = alignedSide{alignment: a, starts: s.Starts, lines: sideLines}
+		sides[i] = alignedSide{alignment: a, starts: s.Starts}
 	}
 	lo, hi, decided = firstMovedRun(baseLines, base.Starts, sides)
 	return lo, hi, decided, nil
 }
 
-// alignment maps a side's lines to the base's, as git's diff of the two aligns them. sideOf[b] is
-// base line b's line in the side, 0 where the side changed it; baseOf[s] is side line s's line in
-// the base, 0 where the side wrote it, and at[s] is then the base point of the hunk that wrote it;
-// points are the base points of all the side's hunks. A hunk's base point is the first base line
-// it removes, or, for a hunk that only adds lines, the base line they follow (0 at the top).
 type alignment struct {
 	sideOf, baseOf, at, points []int
 }
 
-// alignedSide is a side aligned to the base, with where its entries start and its line count.
 type alignedSide struct {
 	alignment
 	starts []transform.EntryStart
-	lines  int
 }
 
 var hunkHeader = regexp.MustCompile(`(?m)^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
 
-// align reads the hunk headers of git diff -U0 of a base of baseLines lines and a side of
-// sideLines lines.
 func align(diff []byte, baseLines, sideLines int) (alignment, error) {
 	a := alignment{sideOf: make([]int, baseLines+1), baseOf: make([]int, sideLines+1), at: make([]int, sideLines+1)}
-	b, s := 1, 1 // the first base line and side line not aligned yet
+	b, s := 1, 1
 	unchanged := func(to int) {
 		for ; b < to; b, s = b+1, s+1 {
 			a.sideOf[b], a.baseOf[s] = s, b
@@ -254,7 +238,6 @@ func align(diff []byte, baseLines, sideLines int) (alignment, error) {
 	return a, nil
 }
 
-// hunkRange is a hunk header's start and count; a count git leaves out is 1.
 func hunkRange(start, count []byte) (int, int) {
 	first, _ := strconv.Atoi(string(start))
 	if len(count) == 0 {
@@ -264,9 +247,6 @@ func hunkRange(start, count []byte) (int, int) {
 	return first, n
 }
 
-// firstMovedRun is boundaryRun's decision on the target and the branch aligned to a base of
-// baseLines lines whose entries start at base. Two starts at one line with different paths are two
-// starts.
 func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedSide) (lo, hi int, decided bool) {
 	isBase := make(map[transform.EntryStart]bool, len(base))
 	for _, st := range base {
@@ -280,9 +260,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 	}
 	keeps := func(i int, st transform.EntryStart) bool {
-		if st.Line > baseLines {
-			return false
-		}
 		line := sides[i].sideOf[st.Line]
 		return line > 0 && has[i][transform.EntryStart{Path: st.Path, Line: line}]
 	}
@@ -294,7 +271,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 	}
 	slices.Sort(anchors)
 	anchors = slices.Compact(anchors)
-	// run is the index of the run of base point x: the last anchor at or before it.
 	run := func(x int) int {
 		k, _ := slices.BinarySearch(anchors, x+1)
 		return k - 1
@@ -308,8 +284,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 		for _, st := range s.starts {
 			switch {
-			case st.Line > s.lines:
-				moved[run(baseLines)] = true
 			case s.baseOf[st.Line] == 0:
 				moved[run(s.at[st.Line])] = true
 			case !isBase[transform.EntryStart{Path: st.Path, Line: s.baseOf[st.Line]}]:
@@ -318,7 +292,7 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 		}
 		for _, st := range base {
 			if !keeps(i, st) {
-				moved[run(min(st.Line, baseLines))] = true
+				moved[run(st.Line)] = true
 			}
 		}
 	}
@@ -335,11 +309,6 @@ func firstMovedRun(baseLines int, base []transform.EntryStart, sides [2]alignedS
 	return 0, 0, false
 }
 
-// splitsBack says why splitting target, U's whole file, does not give back U's paths under m,
-// skeleton and files, with their bytes and modes, or "" where it does. A map whose target does not
-// split back keeps the merge entry by entry: splitting its merged whole file would undo a layout
-// change main made, such as a renamed entry file or an entry made executable, with no conflict to
-// show it.
 func splitsBack(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, target wholeFile, skeleton gitx.Entry, files []gitx.Entry) (string, error) {
 	shared := m.Sources[0]
 	records, err := transform.SplitRecords(ctx, r, m.Manifest, target.OID)
@@ -391,11 +360,67 @@ func splitsBack(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, target wh
 	return "", nil
 }
 
-// mergeShared merges the whole files of m, sides T(B), U and T(H), as three one-file trees in one
-// git merge-tree run, T(B) the base and U first, so its stages number as the carry's own merge
-// numbers them. It returns merged with that merge in place of m's paths, whether it conflicted, or
-// the reason m keeps the merge entry by entry: a clean merge whose split the splitter refuses.
-func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3]wholeFile, merged gitx.MergeResult) (gitx.MergeResult, bool, string, error) {
+type wholePatch struct {
+	transform.PatchCarry
+	replaced map[string]bool
+}
+
+func restoreWholePatch(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides splitSides, merged gitx.MergeResult) (gitx.MergeResult, *wholePatch, string, error) {
+	if sides.patches == nil {
+		return merged, nil, "", nil
+	}
+	var paths []string
+	for _, c := range sides.patches.Conflicts {
+		if c.MapID == m.ID {
+			paths = append(paths, c.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return merged, nil, "", nil
+	}
+	replaced, err := manifest.Select(ctx, r, m.Destinations, paths)
+	if err != nil {
+		return merged, nil, "", err
+	}
+	shared := m.Sources[0]
+	if slices.Contains(paths, shared) {
+		replaced[shared] = true
+	}
+	if len(replaced) == 0 {
+		return merged, nil, "", nil
+	}
+	var trees [2]string
+	for i, tree := range [2]string{sides.patchBase, sides.patchedBase} {
+		trees[i], err = transform.Rejoin(ctx, r, tree, m.Manifest)
+		var refusal *refuse.Refusal
+		if errors.As(err, &refusal) {
+			return merged, nil, "the patch conflict's ancestor or postimage does not join: " + oneLine(refusal.Reason), nil
+		}
+		if err != nil {
+			return merged, nil, "", err
+		}
+	}
+	replay := &wholePatch{
+		PatchCarry: transform.PatchCarry{Conflicts: []transform.PatchConflict{{MapID: m.ID, Path: shared}}},
+		replaced:   replaced,
+	}
+	restored, err := replay.RestoreConflicts(ctx, r, trees[0], trees[1], merged)
+	if err != nil {
+		return restored, nil, "", err
+	}
+	if len(replay.Unresolved) > 0 {
+		replay.Unresolved = nil
+		for _, c := range sides.patches.Conflicts {
+			if c.MapID == m.ID && replaced[c.Path] {
+				c.Path = shared
+				replay.Unresolved = append(replay.Unresolved, c)
+			}
+		}
+	}
+	return restored, replay, "", nil
+}
+
+func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3]wholeFile, splitState splitSides, merged gitx.MergeResult) (gitx.MergeResult, bool, string, error) {
 	shared := m.Sources[0]
 	empty, err := r.Line(ctx, "mktree")
 	if err != nil {
@@ -411,6 +436,10 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 	if err != nil {
 		return merged, false, "", err
 	}
+	one, patch, reason, err := restoreWholePatch(ctx, r, m, splitState, one)
+	if err != nil || reason != "" {
+		return merged, false, reason, err
+	}
 	oneFile, err := r.LsTree(ctx, one.Tree)
 	if err != nil {
 		return merged, false, "", err
@@ -421,11 +450,22 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 	}
 	result := oneFile[i]
 
-	inMap := func(p string) bool { return p == shared || manifest.MatchAny(m.Destinations, p) }
 	held, err := r.LsTree(ctx, merged.Tree)
 	if err != nil {
 		return merged, false, "", err
 	}
+	paths := make([]string, 0, len(held)+len(merged.Stages))
+	for _, e := range held {
+		paths = append(paths, e.Path)
+	}
+	for _, s := range merged.Stages {
+		paths = append(paths, s.Path)
+	}
+	destinations, err := manifest.Select(ctx, r, m.Destinations, paths)
+	if err != nil {
+		return merged, false, "", err
+	}
+	inMap := func(p string) bool { return p == shared || destinations[p] }
 	var edits []gitx.Edit
 	for _, e := range held {
 		if e.Path != shared && inMap(e.Path) {
@@ -441,11 +481,11 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 		if err != nil {
 			return merged, false, "", err
 		}
-		split, err := transform.SplitEdits(ctx, r, records, result.Mode)
+		splitEdits, err := transform.SplitEdits(ctx, r, records, result.Mode)
 		if err != nil {
 			return merged, false, "", err
 		}
-		edits = append(edits, split...)
+		edits = append(edits, splitEdits...)
 	} else {
 		edits = append(edits, gitx.Edit{Path: shared, Mode: result.Mode, OID: result.OID})
 	}
@@ -467,11 +507,16 @@ func mergeShared(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, sides [3
 		}
 	}
 	out.Clean = len(out.Stages) == 0
+	if patch != nil {
+		replaced := func(c transform.PatchConflict) bool { return c.MapID == m.ID && patch.replaced[c.Path] }
+		splitState.patches.Repaired = slices.DeleteFunc(splitState.patches.Repaired, replaced)
+		splitState.patches.Unresolved = slices.DeleteFunc(splitState.patches.Unresolved, replaced)
+		splitState.patches.Repaired = append(splitState.patches.Repaired, patch.Repaired...)
+		splitState.patches.Unresolved = append(splitState.patches.Unresolved, patch.Unresolved...)
+	}
 	return out, !one.Clean, "", nil
 }
 
-// oneLine is s on one line, for a printed line: its lines trimmed, each joined to the one before
-// by "; ", or by a space after a line that ends with a colon.
 func oneLine(s string) string {
 	var b strings.Builder
 	for line := range strings.Lines(s) {

@@ -91,7 +91,7 @@
 -- stopped, before the earlier image is pinned, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
 -- ways back of the rollback ("The ways back a rollback runs" in
--- docs/kubernetes.md). The release before decodes an outbox row strictly
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md). The release before decodes an outbox row strictly
 -- and knows neither the kinds pull_request_link_read and pull_request_branch_read, nor the notice
 -- kinds pr-closed-others-open, pr-holds-close and pr-link-refused, nor the key repo on the
 -- payloads that name a pull request by its number; and it writes pull_requests with

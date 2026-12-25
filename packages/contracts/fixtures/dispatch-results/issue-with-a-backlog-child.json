@@ -96,6 +96,7 @@
   "children": [
     {
       "active_at": "2026-01-01T00:00:05Z",
+      "blockers": [],
       "external_links": [],
       "key": "ACME-2",
       "status": "backlog",
@@ -128,6 +129,7 @@
   "labels": [],
   "last_seen": null,
   "last_seq": 3,
+  "needs": [],
   "number": 1,
   "open_asks": [],
   "parent": null,
@@ -144,6 +146,7 @@
   },
   "project": "ACME",
   "rank": "U",
+  "rank_revision": 0,
   "referenced_by_count": 3,
   "repo": null,
   "resolved_priority": null,

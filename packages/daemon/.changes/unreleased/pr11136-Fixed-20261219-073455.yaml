@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+    The owner's sign-off of a task that implements nothing moves the task. Its passed head is, in
+    order, the head the accepted step names (its commit, or the reviewer's approved head), else the
+    head of the task's pull request, else the head the task's join recorded: its needs' merged
+    work, or the base head its branch started at where the join merged nothing in. Before, the
+    chain stopped at the pull request, and the sign-off failed with "record the passed head ... no
+    commit" where a planner named no commit and the task had no pull request, as when its needs'
+    pull requests merged to main before its join. A task whose only step is the owner's acceptance
+    is now signed off too, and tells the next step no report; before, its sign-off failed with "has
+    no step before its acceptance". A task that implements keeps the head it passed at its
+    implementation. A sign-off of a task that still waits for the join of its needs is refused
+    `SIGNOFF_JOIN_WAITING`, changing nothing and recording no sign-off; the owner signs it off once
+    the join lands. Taken, it would have moved the task out of its join wait, and its merge and
+    retro would have started on a branch that never took its needs' work (daemon API contract entry
+    `20261219113849`, signoff-joined-head). Each refused sign-off writes one log line naming the
+    issue, the task and the code.
+time: 2026-12-19T07:34:55Z
+custom:
+    Issue: pr11136

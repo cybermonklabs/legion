@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Claude and Codex Envoy tools accept documented short subscription topics and report their
+  registered `notifications.` names. Either spelling can remove a subscription, including one
+  restored from saved session state.
+  Restored inbox and role lanes stay outside user subscriptions.
+time: 2026-12-21T00:20:11Z
+custom:
+    Issue: INFRA-3663

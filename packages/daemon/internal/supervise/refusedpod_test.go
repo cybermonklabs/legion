@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The pods these tests start processes in and refuse launches for: the pod a refusal names, and
-// two others, the one that replaced it and one more.
 const (
 	refusedPod  = "0d4e7a1c-5b38-4f62-9c07-3e1a8b5d2f94"
 	replacedPod = "8f2c6b0e-1d47-4a93-b5e8-7c0a2d9f3e61"
 	anotherPod  = "5a9e3c1d-7f02-4b68-8d4c-2e6f0b1a9c37"
 )
 
-// refusedFor is the runtime's refusal of a launch into pod for want of its update round
-// (runtime.AwaitingPodRound), naming that pod.
 func refusedFor(pod string) func(context.Context) error {
 	return func(context.Context) error {
 		return fmt.Errorf("launch %s: %w", testToken, &runtime.AwaitingPodRound{Pod: podProcess(pod, 1),
@@ -29,10 +25,6 @@ func refusedFor(pod string) func(context.Context) error {
 	}
 }
 
-// wantRegistered holds the set of pods an agent of the claim registered a session in
-// (Claim.RegisteredPods) to want, as Claim, View and the accessor the daemon's sweep reads
-// (Machine.RegisteredPods) each report it, and holds the store to none of it: the set is memory
-// only.
 func (h *harness) wantRegistered(want RegisteredPods, when string) {
 	h.t.Helper()
 	for name, got := range map[string]RegisteredPods{
@@ -47,13 +39,8 @@ func (h *harness) wantRegistered(want RegisteredPods, when string) {
 	}
 }
 
-// A registration adds the pod of the process that registered to the claim's set
-// (Claim.RegisteredPods), and nothing else adds to it: not a refusal for a pod, and not a process
-// started in a pod before its agent registers. Nothing takes a pod out of it either: a relaunch
-// into another pod adds that pod beside the first once its agent registers, and a claim that lost
-// its session and started a fresh agent in a third pod still holds both, since an agent of it
-// registered in each, and what that agent's worker did not push was on that pod's disk.
 func TestARegistrationAddsItsPodToTheSetAndNothingTakesItOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.wantRegistered(RegisteredPods{}, "before any launch,")
 	h.rt.OnSpawn = refusedFor(refusedPod)
@@ -87,20 +74,8 @@ func TestARegistrationAddsItsPodToTheSetAndNothingTakesItOut(t *testing.T) {
 	h.wantRegistered(RegisteredPods{Pods: []string{refusedPod, replacedPod}}, "once the claim lost its session and started fresh in a third pod,")
 }
 
-// A machine built over a stored claim does not know where the claim registered before, so it reads
-// the set off the stored claim (bootRegisteredPods), and the set it reads holds no pod. Where the
-// stored claim shows a session it held, now or abandoned (Claim.Abandoned), the set is Unknown;
-// where it shows none, the set is known and empty. A registered agent, whose process runs in a pod
-// or in no pod (a tmux pane), a session whose agent has not registered since its launch, a session
-// with no process and an abandoned one all read Unknown: a stored claim whose state holds a
-// registered agent always shows the session that agent registered, so the pod its process runs in
-// would decide nothing, and it is not read.
-//
-// The cases after the table drive it on. A registered agent's claim reads Unknown through the
-// restart, and a relaunch's registration in another pod after the restart adds that pod and
-// leaves the set Unknown: where an earlier agent registered stays unknown. And a registration
-// through a process in no pod adds nothing.
 func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
+	t.Parallel()
 	inPod := podProcess(refusedPod, 4)
 	pane := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:1",
 		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
@@ -167,12 +142,8 @@ func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
 	})
 }
 
-// StoredClaim clears every field the machine overlays on the claim it reports (current), each of
-// which only the machine holds, in memory: with each of the machine's memory set, the claim it
-// reports carries each overlay, and that claim in its stored form equals the claim the machine
-// holds in its stored form, which carries none. A field current comes to overlay that StoredClaim
-// leaves set fails here once this test sets its memory.
 func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(refusedPod)
 	awaited := podRoundWait{pod: podProcess(replacedPod, 2), since: h.clock.Now()}

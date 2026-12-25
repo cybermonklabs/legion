@@ -9,14 +9,8 @@ import (
 	"testing"
 )
 
-// TestTheLoadTestReadsTheKeyCases reads the shared key cases
-// (packages/envoy/dispatchwire/testdata/cases/keys.json) through the load test's two readings of a
-// key: the replay's fetch takes an input as a key of the project before its last hyphen, and reads
-// its number, exactly where the input's issue_key column says it is a whole issue key
-// (issueNumber), and loop-seed-write refuses an input as -project exactly where its project_key
-// column says it is no project key, before it reads its plan.
 func TestTheLoadTestReadsTheKeyCases(t *testing.T) {
-	raw, err := os.ReadFile("../dispatchwire/testdata/cases/keys.json")
+	raw, err := os.ReadFile("../internal/dispatch/text/testdata/cases/keys.json")
 	if err != nil {
 		t.Fatalf("read the key cases: %v", err)
 	}

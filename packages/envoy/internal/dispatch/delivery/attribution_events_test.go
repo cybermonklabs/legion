@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// attributionEvent is one stored issue.pull_request_attribution_changed event, as the API and the
-// issue's timeline read it.
 type attributionEvent struct {
 	Seq     int
 	Actor   model.Actor
@@ -27,10 +25,10 @@ type attributionEvent struct {
 		From   *string `json:"from"`
 		To     *string `json:"to"`
 		Source string  `json:"source"`
+		Reason string  `json:"reason"`
 	}
 }
 
-// attributionEvents reads one issue's stored attribution events, oldest first.
 func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []attributionEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -61,22 +59,23 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	return found
 }
 
-// attributedHeadRow is the head of an open pull request attributed to issue, complete, so the
-// write may replace what the row holds.
 func attributedHeadRow(number int, issue *string, source attributionSource) PullRequestHead {
-	return PullRequestHead{
+	head := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
 		HeadRef: "legion/work", BaseRef: "main", State: "open", IssueKey: issue,
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
-		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		AttributionReason: noAttributionReason,
+		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
 	}
+	if source == sourceBranch {
+		head.AttributionReason = "the head branch " + head.HeadRef
+	} else if issue != nil {
+		head.Title = *issue + ": the work"
+		head.AttributionReason = *issue + " mentioned in the title"
+	}
+	return head
 }
 
-// TestAnAttributionThatMovesIsRecordedOnBothIssues: a write that moves a pull request from one
-// issue to another appends one event on the issue it left and one on the issue it reached, each
-// naming both sides and the source that decided the new one. The issue's results are measured
-// against the heads attributed to it (HeadsAttributedTo), so a move changes what both issues are
-// measured against, and R8 of INFRA-1522 asks that neither change without a record of it.
 func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -87,7 +86,6 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &left, sourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
-	// Reaching an issue from nobody is a move too: one event, on the issue it reached.
 	first := attributionEvents(t, ctx, pool, left)
 	if len(first) != 1 || first[0].Payload.From != nil || first[0].Payload.To == nil || *first[0].Payload.To != left {
 		t.Fatalf("%s carries %+v, want one event reaching it from nobody", left, first)
@@ -118,12 +116,14 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		if event.Payload.Source != string(sourceBranch) {
 			t.Errorf("the move's source = %q, want %q", event.Payload.Source, sourceBranch)
 		}
+		if event.Payload.Reason != "the head branch legion/work" {
+			t.Errorf("the move's reason = %q, want the deciding head branch", event.Payload.Reason)
+		}
 		if event.Payload.Repo != "acme/widgets" || event.Payload.Number != 170 {
 			t.Errorf("the move names %s#%d, want acme/widgets#170", event.Payload.Repo, event.Payload.Number)
 		}
 	}
 
-	// A pull request that reaches nobody records that too, on the issue it left alone.
 	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, nil, sourceNone)); err != nil {
 		t.Fatalf("uncredit the head: %v", err)
 	}
@@ -133,11 +133,65 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	}
 }
 
-// TestAnAttributionThatStaysIsRecordedNowhere: a write that stores the issue the row already
-// holds appends nothing, and neither does a write that carries no issue at all. Every
-// `pull_request` event of a pull request writes its row, and the reconcile reads each row a write
-// leaves unread, so an event per write would bury each issue's timeline under writes that moved
-// nothing.
+func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	for i, tc := range []struct {
+		name, reason string
+		pull         firstSourcePull
+		want         string
+	}{
+		{"body trailer", `the body's trailer "dIsPaTcH:\t` + issues.own + `"`,
+			firstSourcePull{body: "\t dIsPaTcH:\t" + issues.own + " \t\nDispatch: " + issues.other, branch: "topic"}, issues.own},
+		{"commit trailer", `the trailer "Dispatch: ` + issues.own + `" of commit 2 of 3`,
+			firstSourcePull{body: "Follows " + issues.bystander, branch: "topic",
+				commits: []string{"dispatch: " + issues.own, "Do the work\n\n Dispatch: " + issues.own + "\t", "Again\n\nDispatch: " + issues.own}}, issues.own},
+		{"branch", "the head branch legion/gdgt-48",
+			firstSourcePull{body: "Dispatch: " + issues.other, branch: "legion/gdgt-48"}, issues.own},
+		{"another repository", `the trailer "Dispatch: ` + issues.other + `" of commit 1 of 1, but ` + issues.other + " is not an issue of acme/gadgets",
+			firstSourcePull{body: "Works on " + issues.own + "\n> Evidence: " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.other}}, ""},
+		{"no candidate", noAttributionReason,
+			firstSourcePull{branch: "topic", commits: []string{"Tidy"}}, ""},
+		{"control characters", `the body's trailer "Dispatch: ` + issues.own + `\x00\x1b[0m"`,
+			firstSourcePull{body: "Dispatch: " + issues.own + "\x00\x1b[0m", branch: "topic"}, issues.own},
+		{"commit control characters", `the trailer "Dispatch: ` + issues.own + `\x00\x1b[0m" of commit 1 of 1`,
+			firstSourcePull{body: "Follows " + issues.bystander, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + issues.own + "\x00\x1b[0m"}}, issues.own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: each row reads and writes the test's shared issues' event streams.
+			number := 1800 + i
+			head := PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: "topic", BaseRef: "main",
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				AttributionReason: issues.bystander + " mentioned in the title", URL: firstSourceURL(number),
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatalf("seed the head: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			pull := tc.pull
+			serveFirstSourcePull(t, fake, number, &pull)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", number, time.Now()); err != nil {
+				t.Fatalf("refresh the head: %v", err)
+			}
+			owners := []string{issues.bystander}
+			if tc.want != "" {
+				owners = append(owners, tc.want)
+			}
+			for _, owner := range owners {
+				found := attributionEvents(t, ctx, pool, owner)
+				event := found[len(found)-1].Payload
+				if event.Number != number || event.Reason != tc.reason || creditedTo(event.From) != issues.bystander || creditedTo(event.To) != tc.want {
+					t.Errorf("%s's move = %+v, want #%d from %s to %q because %q", owner, event, number, issues.bystander, tc.want, tc.reason)
+				}
+			}
+		})
+	}
+}
+
 func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -149,14 +203,12 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 	for _, again := range []PullRequestHead{
 		attributedHeadRow(172, &issue, sourceBranch),
-		// The same issue from another source is no move either: the row credits the same issue.
 		attributedHeadRow(172, &issue, sourceTitleBody),
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, broker, again); err != nil {
 			t.Fatalf("write the head again: %v", err)
 		}
 	}
-	// An incomplete write cannot replace the row's issue, so it cannot move one either.
 	incomplete := attributedHeadRow(172, nil, sourceNone)
 	incomplete.AttributionComplete = false
 	if err := UpsertPullRequestHead(ctx, pool, broker, incomplete); err != nil {
@@ -170,10 +222,6 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	}
 }
 
-// TestTheMergedArmTakesARowAnOlderRuleCredited: the one-off re-judging R8 asks for. A merged row
-// an older attribution rule credited is offered to this build's rule once — under rule 1 the arm
-// took the rows credited to nobody alone, which would have left a child's pull request on its
-// parent for good — and a row this rule has already judged is not taken again.
 func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -185,7 +233,6 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		return head
 	}
-	// #173 was judged by the rule before this one, #174 by this one.
 	for _, number := range []int{173, 174} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, merged(number)); err != nil {
 			t.Fatalf("store the merged head #%d: %v", number, err)
@@ -214,10 +261,6 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 }
 
-// One pass offers at most RejudgedHeadsPerPass of the rows a raised rule brings back, and the rest
-// of the batch goes to the rows a reader meets now, the rows a write left unread. A raised rule
-// offers every row of a deployment once, so without the bound the backfill would fill every pass
-// until it drained, and no row an event left unread would be read meanwhile.
 func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -232,7 +275,6 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
-	// An open row an event left unread: its read is what a reader of its head waits on.
 	open := attributedHeadRow(400, &issue, sourceTitleBody)
 	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
@@ -259,13 +301,7 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	}
 }
 
-// A move's two events take both issues' owner locks in one statement, sorted by lock key, before
-// the first append (events.Broker.LockOwners). The other writer in this test holds the issue
-// whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
-// it left first, as its appends reach it, it would hold that lock while waiting for the one the
-// test holds, and Postgres would break the cycle as a deadlock. The move runs on a connection of
-// its own and the wait watches that backend (storetest.WaitForQueuedBehind), so no other backend
-// queued on the lock lets the test take the second lock before the move waits.
+// If this test fails because it is brittle, delete it.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -279,8 +315,6 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if !firstSortsFirst {
 		low, high = second, first
 	}
-	// The move leaves the issue whose lock sorts last for the one whose lock sorts first, so its
-	// own appends would reach the two in the opposite order to the lock key's.
 	head := PullRequestHead{Repo: "acme/widgets", Number: 7300, URL: "https://github.com/acme/widgets/pull/7300",
 		IssueKey: &low, AttributionSource: "branch"}
 

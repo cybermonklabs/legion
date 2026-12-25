@@ -13,12 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// keptPodStore is a migrated store whose issues table records testTree under the rig's project:
-// the store records a pod of a kept volume only for an issue the asking project records
-// (store.Store.StartKeptPod).
 func keptPodStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := migratedStore(t)
@@ -30,20 +28,16 @@ func keptPodStore(t *testing.T) *store.Store {
 	return st
 }
 
-// keptPodStart is st's record of a role's start in a pod of the rig's project whose Sandbox owns
-// the issue's kept volume, as the daemon wires it into the runtime (internal/daemon's keptPodStart).
 func keptPodStart(st *store.Store) runtime.KeptPodStart {
 	return func(ctx context.Context, issue, podUID string, keptSince time.Time) error {
 		return st.StartKeptPod(ctx, testProject, issue, podUID, keptSince)
 	}
 }
 
-// faultedStore is st's database through a commit-fault proxy, opened as a store of its own: the
-// record runs on it, and st reads what committed.
 func faultedStore(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFault) {
 	t.Helper()
 	dsn, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), dsn)
+	faulted, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
@@ -51,8 +45,6 @@ func faultedStore(t *testing.T, st *store.Store) (*store.Store, *testdb.CommitFa
 	return faulted, fault
 }
 
-// keptPodRows is the store's record of each pod of the rig's issue, as "<pod>/<kept_since>/<mark>"
-// in the order of the pods' uids, kept_since in RFC 3339.
 func keptPodRows(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), `select pod_uid || '/'
@@ -69,12 +61,6 @@ func keptPodRows(t *testing.T, st *store.Store) []string {
 	return got
 }
 
-// A role's start in a pod whose Sandbox owns the issue's kept volume records that pod with its
-// volume (launchers.recordKeptPod, store.StartKeptPod). What the roles of that pod leave unpushed
-// stays on the volume, so the next pod of the same Sandbox holds it, and the store marks that next
-// pod for it, while the first pod of the volume stays unmarked (store.PodHoldsEarlierWork). A
-// launcher that recorded no pod of a kept volume would leave the next pod reading as holding
-// nothing from before it.
 func TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume(t *testing.T) {
 	t.Parallel()
 	st := keptPodStore(t)
@@ -88,8 +74,6 @@ func TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume(t *testing.T) 
 		t.Fatalf("the issue's Sandbox = %+v, want one that owns the kept volume, or this case proves nothing", s)
 	}
 
-	// The release keeps the Sandbox and its volume, and the issue's next launch brings the next pod
-	// of that Sandbox, in which the role starts again.
 	if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
 		t.Fatalf("ReleaseIssue = %v, %v; want the issue's pod released", released, err)
 	}
@@ -114,14 +98,6 @@ func TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume(t *testing.T) 
 	}
 }
 
-// A role's start in a pod of a kept volume does not go on while the store cannot record that pod:
-// a role that ran there unrecorded could leave work on the volume that the round over the next pod
-// of it would name no role for. The store refuses every connection here for the whole of the first
-// launch, so the record fails, whether the store's own retries of it end at once or at the bound of
-// the role's start. The launch then answers the refusal (runtime.KeptPodUnrecorded), whose sentence
-// names the pod and its volume's creation; the launcher was sent no Start, and no Stop either,
-// since nothing was issued; and the store holds no row of the pod. Once the store answers again,
-// the next launch starts the role and the row is written.
 func TestAKeptPodTheStoreCannotRecordStartsNoRoleUntilItCan(t *testing.T) {
 	t.Parallel()
 	st := keptPodStore(t)

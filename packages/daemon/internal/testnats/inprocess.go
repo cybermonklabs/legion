@@ -3,24 +3,63 @@ package testnats
 import (
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 )
 
-// InProcessServer is a nats-server running inside the test process (Envoy's
-// internal/testnats.Server, through packages/envoy/testnatsinprocess): its URL stays the same
-// across a Stop and a Start, and a restart keeps its JetStream store, as a server restarted on its
-// own volume does.
 type InProcessServer = testnatsinprocess.Server
 
-// StartInProcess runs a nats-server with JetStream of t's own inside the test process, shut down
-// and its store removed when t ends, and returns it with its client URL. It is the server a
-// forced-order test of the daemon holds: packages/envoy/scripts/forced-order.sh -C packages/daemon
-// builds the test binary with a nats-server that carries the hold points
-// (testnatsinprocess.Hook), which no container can. It links the nats-server the module requires,
-// v2.15.1, the version the VM hub runs, or, under forced-order.sh -server 2.15.3, the clustered
-// hub's, and is the test's alone, so none of URL's reset, leak check or one-test-at-a-time hold
-// applies to it.
 func StartInProcess(t testing.TB) (*InProcessServer, string) {
 	t.Helper()
 	return testnatsinprocess.Start(t)
 }
+
+func InProcessURL(t testing.TB) string {
+	t.Helper()
+	return reset(t, &inProcessPool).url
+}
+
+func InProcessJetStream(t testing.TB) jetstream.JetStream {
+	t.Helper()
+	conn, js := connect(t, reset(t, &inProcessPool))
+	t.Cleanup(conn.Close)
+	return js
+}
+
+func newInProcessServer(t testing.TB) *server {
+	t.Helper()
+	srv, stop := testnatsinprocess.StartUnbound(t)
+	return &server{inProcess: srv, stop: stop, url: srv.URL(), monitor: srv.MonitorURL()}
+}
+
+func inProcessConnections(srv *InProcessServer) ([]Connection, error) {
+	connz, err := srv.Connz()
+	if err != nil {
+		return nil, err
+	}
+	connections := make([]Connection, 0, len(connz.Conns))
+	for _, c := range connz.Conns {
+		connections = append(connections, Connection{CID: c.Cid, Name: c.Name})
+	}
+	return connections, nil
+}
+
+func StartNkeyAuthorizedInProcess(t testing.TB, user string) string {
+	t.Helper()
+	_, url := StartNkeyAuthorizedUsersInProcess(t, NkeyUser{Public: user})
+	return url
+}
+
+func StartNkeyAuthorizedUsersInProcess(t testing.TB, users ...NkeyUser) (*InProcessServer, string) {
+	t.Helper()
+	srv, url := testnatsinprocess.StartNkeyUsers(t, users...)
+	armServerLeakCheck(t, func() ([]Connection, error) { return inProcessConnections(srv) })
+	return srv, url
+}
+
+func StartAnnouncing(t testing.TB, version string) (*InProcessServer, string) {
+	t.Helper()
+	return testnatsinprocess.StartAnnouncing(t, version)
+}
+
+func ServerVersion() string { return testnatsinprocess.ServerVersion() }

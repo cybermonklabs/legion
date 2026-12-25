@@ -16,12 +16,8 @@ import { createPriority, listPriorities } from "./api";
 import { type Item, listItems } from "./list-items";
 import { expect, type Locator, test } from "./test";
 
-/** A list item as CommonMark reads it in stored Markdown: its own words, its parent item's words,
- *  and the kinds of the blocks it holds after them. */
 type StoredItem = [words: string, parent: string | null, blocks: string[]];
 
-/** The list items CommonMark reads in `markdown`, in document order. An item that opens with a
- *  block holds no paragraph before it, so its words are "". */
 function storedItems(markdown: string): StoredItem[] {
   const items: StoredItem[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
@@ -39,11 +35,6 @@ function storedItems(markdown: string): StoredItem[] {
   return items;
 }
 
-/**
- * Puts the caret in the empty paragraph that opens the list item holding `selector`, and
- * dispatches the selectionchange ProseMirror's DOMObserver reads, as e2e/editor.ts's
- * `setEditorRange` does for a quote of text: an empty paragraph holds no text to quote.
- */
 async function placeCaretInEmptyItem(editor: Locator, selector: string): Promise<void> {
   await editor.focus();
   await editor.evaluate((root, selector) => {
@@ -65,12 +56,10 @@ async function placeCaretInEmptyItem(editor: Locator, selector: string): Promise
   }, selector);
 }
 
-/** The priority description's editor, opened on `markdown`, and how to read the Markdown
- *  Dispatch stores for it: the browser editor's own writing, which the editor saves. */
 async function openPriorityDescription(
   page: Page,
   markdown: string
-): Promise<{ editor: Locator; stored: () => Promise<string> }> {
+): Promise<{ editor: Locator; id: string; stored: () => Promise<string> }> {
   const priority = await createPriority({
     description: markdown,
     owner: "alice",
@@ -79,7 +68,11 @@ async function openPriorityDescription(
   await page.goto(`/priorities/${priority.id}`);
   const stored = async () =>
     (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
-  return { editor: page.getByRole("textbox", { exact: true, name: "Description" }), stored };
+  return {
+    editor: page.getByRole("textbox", { exact: true, name: "Description" }),
+    id: priority.id,
+    stored,
+  };
 }
 
 for (const [label, name, selector, block] of [
@@ -87,14 +80,10 @@ for (const [label, name, selector, block] of [
   ["quote", "list-item-opening-with-a-quote-after-words", "blockquote", "blockquote"],
 ] as const) {
   // SLOW(>=2s): Opens a real editor, presses Tab, waits for the save, then reloads the page.
-  // Tab moves the second item, which opens with the block, into the first item's sublist, so the
-  // sublist's first item holds an empty paragraph and then the block. A bare marker interrupts no
-  // paragraph: written on the line after `Parent`, it would read back as `Parent *` holding the
-  // block, and the sublist would be gone.
   test(`priority description: Tab keeps a ${label} as a sublist's first block under an item's words`, async ({
     page,
   }) => {
-    const { editor, stored } = await openPriorityDescription(page, fixture(name).markdown);
+    const { editor, id, stored } = await openPriorityDescription(page, fixture(name).markdown);
     await expect(editor).toContainText("Parent");
     const flat: Item[] = [
       ["Parent", null],
@@ -102,6 +91,11 @@ for (const [label, name, selector, block] of [
     ];
     expect(await listItems(editor)).toEqual(flat);
     await placeCaretInEmptyItem(editor, selector);
+    const saved = page.waitForResponse(
+      (answer) =>
+        answer.request().method() === "PATCH" &&
+        new URL(answer.url()).pathname === `/api/v1/priorities/${id}`
+    );
     await page.keyboard.press("Tab");
     const nested: Item[] = [
       ["Parent", null],
@@ -110,17 +104,15 @@ for (const [label, name, selector, block] of [
     expect(await listItems(editor)).toEqual(nested);
     await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
     await editor.blur();
-    // The editor saves after an edit, so the stored Markdown may hold an earlier step first;
-    // once it has saved, CommonMark reads the sublist under `Parent`, its item holding the block.
-    const kept: StoredItem[] = [
-      ["Parent", null, ["list"]],
-      ["", "Parent", [block]],
-    ];
-    await expect.poll(async () => storedItems(await stored())).toEqual(kept);
+    expect((await saved).ok()).toBe(true);
     await page.reload();
     await expect(editor).toContainText("Parent");
     expect(await listItems(editor)).toEqual(nested);
     await expect(editor.locator(`li li ${selector}`)).toHaveCount(1);
+    const kept: StoredItem[] = [
+      ["Parent", null, ["list"]],
+      ["", "Parent", [block]],
+    ];
     expect(storedItems(await stored())).toEqual(kept);
   });
 }

@@ -1,15 +1,5 @@
-// packages/envoy-client/src/__tests__/dispatch-client-calls.ts
-//
-// One call of each DispatchClient method, for the tests that drive every method of the class
-// through a fetch of their own: dispatch-client-census.test.ts, which reads the key of each write,
-// dispatch-api-routes.test.ts, which holds each write's route to a row of `WRITE_ROUTES`, and
-// dispatch-proxy.test.ts, which sends each request but a GET through the proxy's socket. A method
-// added to the class and left out of `CALLS` fails the census's check of `clientMethodNames`, and
-// `tsc` reads `CALLS` as a record of every public method.
-
 import { DispatchClient } from "../dispatch-http";
 
-/** The names of DispatchClient's methods: every function member but the injected fetch. */
 export type ClientMethod = Exclude<
   {
     [K in keyof DispatchClient]: DispatchClient[K] extends (...args: never[]) => unknown
@@ -23,12 +13,8 @@ const actor = { kind: "session" as const, id: "session-1" };
 const file = { name: "notes.md", file: new Blob(["# Notes"], { type: "text/markdown" }), actor };
 const inline = { name: "notes.md", content: "# Notes", actor };
 
-/** The cut a read of a route that answers `as_of` sends (`AsOfRead`): each such method is called
- *  with it, so its read at a cut goes through the same request function. */
 const AT = { asOf: "2026-11-10T12:00:00Z" };
 
-/** One call of each method, with arguments of the shapes it takes; what it answers is not read,
- *  except by the census, which reads each write's answer and not a read's. */
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
@@ -52,11 +38,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueArtifact: (client) => client.getIssueArtifact("DSP-1", "notes", AT),
   search: (client) => client.search("notes", {}, AT),
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
+  deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
-    client.changeIssueStatus("DSP-1", { status: "in_progress", include_parent: true, actor }),
+    client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
+  dryRunStatusChange: (client) =>
+    client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
   releaseIssueClaim: (client) => client.releaseIssueClaim("DSP-1", { actor }),
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
@@ -71,22 +60,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
   sendRoute: (client) => client.sendRoute("POST", "/api/v1/issues/DSP-1/comments", "{}"),
-  inbox: (client) => client.inbox("me", AT),
-  myReplies: (client) => client.myReplies(),
+  myInbox: (client) => client.myInbox(AT),
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
   listProjects: (client) => client.listProjects(),
-  turnOnProvenSessions: (client) => client.turnOnProvenSessions("DSP", { actor }),
-  turnOffProvenSessions: (client) => client.turnOffProvenSessions("DSP"),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
   syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
-  putArchitectureSource: (client) =>
-    client.putArchitectureSource("DSP", "acme/infra", "main", actor),
-  deleteArchitectureSource: (client) => client.deleteArchitectureSource("DSP", "acme/infra", actor),
   listSpecSources: (client) => client.listSpecSources("DSP"),
-  putSpecSource: (client) => client.putSpecSource("DSP", "acme/app", "main", actor),
-  deleteSpecSource: (client) => client.deleteSpecSource("DSP", "acme/app"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
@@ -115,6 +96,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   recordDeploy: (client) =>
     client.recordDeploy({ repo: "acme/widgets", program: "worker", commit: "1".repeat(40) }),
   deploys: (client) => client.deploys("acme/widgets"),
+  mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
+  mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
   editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
@@ -141,6 +124,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
+  deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),
+  restoreArtifact: (client) => client.restoreArtifact("artifact-1", actor),
   docRead: (client) => client.docRead("artifact-1", undefined, AT),
   docReadWithBlocks: (client) => client.docReadWithBlocks("artifact-1", AT),
   specForm: (client) => client.specForm("artifact-1", 2),
@@ -152,6 +137,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.docEdit("artifact-1", { ops: [{ op: "delete", find: "old" }], actor } as never),
   nameArtifactVersion: (client) =>
     client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
+  renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
@@ -159,9 +145,13 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowAsk: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   followCommentThread: (client) => client.followCommentThread("comment-1", "session-1", actor),
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
+  listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
   commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
+  reopenComment: (client) => client.reopenComment("comment-1", actor),
+  acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
+  rejectSuggestion: (client) => client.rejectSuggestion("comment-1", actor),
   editComment: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),
@@ -206,6 +196,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       actor,
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
+  listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listProjectPlans: (client) =>
     client.listProjectPlans("DSP", {
       since: "2026-11-01T00:00:00Z",
@@ -213,9 +204,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
 };
 
-/** The name of each method of DispatchClient: each own property of its prototype that is a
- *  function. `token` is an accessor (the secret the client presents, which a broker credential
- *  renews), not a call. */
 export function clientMethodNames(): string[] {
   return Object.getOwnPropertyNames(DispatchClient.prototype).filter((name) => {
     const property = Object.getOwnPropertyDescriptor(DispatchClient.prototype, name);

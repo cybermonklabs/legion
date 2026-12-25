@@ -14,14 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A clear of a generation is handed the forget it runs over the decisions kept on the issues it
-// clears (KeptForget), because it deletes the gates that forget's rule reads: a decision that is no
-// longer the person's word, asked after its gate is gone, would read as their word again. So the
-// forget is required, and a clear handed none is refused before it writes anything, whichever of
-// the two clears it is. It answers no emptied issue, so its caller queues no publication of the
-// empty set of gates, and a caller that commits its transaction after the refusal finds the issue
-// as it was: its handoff, its rounds and its entry's task, and its gate.
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const task = "Continue the change. Issue: LEGION-288. Phase: implementing."
@@ -41,9 +35,10 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			issue := issueFixture("LEGION-288")
 			approved := 2
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				seedAt(t, tx, issue, issue.Phase)
 				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer",
-					HandoffCommit: "head", Rounds: 2, Entry: 3, EntryTask: task}))
+					HandoffCommit: "head", Pass: 2}))
+				seedEntry(t, tx, issue.Key, claim.RoleImplementer, RunEntry{Entry: 3, Task: task}, time.Time{})
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-288", LatestVersion: 2, ApprovedVersion: &approved}))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
@@ -60,9 +55,15 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, issue.Key)
 				must(t, err)
-				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Rounds != 2 || rows[0].EntryTask != task {
-					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two rounds, its entry's task",
+				if len(rows) != 1 || rows[0].HandoffCommit != "head" || rows[0].Pass != 2 {
+					t.Fatalf("phases after %s was refused = %#v, want the implementer's row as it was put: handoff head, two passes",
 						tc.name, rows)
+				}
+				runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+				must(t, err)
+				if run, ran := RoleEntryRun(runs, issue.Key, claim.RoleImplementer); !ran || run.Entry.Entry != 3 || run.Entry.Task != task {
+					t.Fatalf("the implementer's entry after %s was refused = %+v, want entry 3 carrying its task %q as it was raised",
+						tc.name, run.Entry, task)
 				}
 				gates, err := records.GatesOf(ctx, tx, issue.Key)
 				must(t, err)
@@ -74,17 +75,8 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 	}
 }
 
-// A clear runs the forget it is handed once, over the decisions kept on the issues it clears and
-// the changes requests the outbox holds on them, while those issues' gates still stand
-// (Postgres.forgetKept): the clear of one issue hands over that issue's, and the clear of a tree
-// those of every issue of it. Neither hands over a decision kept on, or a request queued on,
-// another tree, nor the tree's kept approval, a row of another table that the clear's read leaves
-// out, owed to the root's next start, nor a queued approval, whose own notice is the person's
-// later word. A request is handed over as the row carries it, a design-changes-requested notice
-// for the architect or its relay to the controller read as the Notice it is, with the version,
-// the mark and the document the forget asks of. The forget asks each of the gates of the issue it
-// was made on, so a set handed over after the gates went would ask a gate that is gone.
 func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -103,8 +95,6 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 		{Issue: child, Ref: "dispatch://LEGION-301/spec", Decision: DecisionDesignChangesRequested, Actor: "user:bob", At: at.Add(time.Minute), Seq: 9},
 		{Issue: other, Ref: "dispatch://LEGION-302/spec", Decision: DecisionDesignChangesRequested, Actor: "user:carol", At: at.Add(2 * time.Minute), Seq: 10},
 	}
-	// changes is the changes request each issue's notice carries, and relay the parked-decision
-	// controller notice that relays it, read as the Notice it is.
 	changes := func(issue Issue) Notice {
 		return Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path",
 			Actor: "user:alice", Ref: "dispatch://" + issue.Key + "/spec",
@@ -146,7 +136,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			approved := 2
 			inTx(t, st, func(tx pgx.Tx) {
 				for i, issue := range issues {
-					must(t, records.PutIssue(ctx, tx, issue))
+					seedAt(t, tx, issue, issue.Phase)
 					must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-" + issue.Key, LatestVersion: 3,
 						ApprovedVersion: &approved}))
 					must(t, records.AddParkedDecision(ctx, tx, kept[i]))
@@ -225,17 +215,8 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 	}
 }
 
-// Which queued rows hold a person's changes request is one rule (ChangesRequest), which the
-// daemon's delivery of a notice and its publish of a relay ask, and the clear's select of the
-// changes requests it hands its forget (queuedChanges) names the same rows by the payload's own
-// fields. Were they to part, a request one of them asks again would be left by the other to be
-// asked of no gate once the clear deleted it. One row of every notice kind, as an architect's
-// notice and as a controller's, one relay of every decision a parked-decision notice may carry,
-// and a row of another outbox kind are queued on one issue; a payload the outbox refuses is not
-// queued, since no row like it can stand there. The select names exactly the rows the rule
-// accepts, and the rule accepts some row of each of the two notice kinds, so the comparison is
-// not of two empty sets.
 func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	st := migratedStore(t)

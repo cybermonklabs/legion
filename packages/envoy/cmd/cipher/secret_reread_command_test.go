@@ -27,8 +27,9 @@ import (
 //     where the CLI read the address from that file;
 //   - exits non-zero naming the status where the broker refuses the reread, so a person does not
 //     read a refusal as the reread done.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestTheRereadAnOpenOutcomeNamesReachesTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	t.Run("the retag prints the command", func(t *testing.T) {
 		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 			putSecret(t, store, policytest.Secret("API_KEY", "ada@example.com", policy.TierHuman, "v1"))
@@ -66,7 +67,6 @@ func TestTheRereadAnOpenOutcomeNamesReachesTheBroker(t *testing.T) {
 				home := t.TempDir()
 				env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
 				if c.noVar {
-					// The CLI read the address from the config file, so the shell holds none.
 					dir := filepath.Join(home, ".config", "agent-secrets")
 					if err := os.MkdirAll(dir, 0o700); err != nil {
 						t.Fatal(err)

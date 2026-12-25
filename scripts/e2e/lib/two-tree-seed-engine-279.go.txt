@@ -1,0 +1,16 @@
+package main
+
+import (
+	"context"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func newEngine(records *record.Postgres, project string) *workflow.Engine {
+	return workflow.New(records, workflow.Config{Project: project}, nil)
+}
+
+func factContext(ctx context.Context) context.Context {
+	return ctx
+}

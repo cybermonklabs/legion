@@ -1,19 +1,11 @@
 #!/usr/bin/env bun
-// The tester-proof pane, as the Legion daemon's tmux runtime launches a phase worker, pointed at
-// rig.sh's daemon stand-in: daemon-pane.ts's `workerPane` over <base env file> (the variables
-// rig.sh gives every agent), read from <checkout>'s own daemon module, whose embedded role prompts it
-// composes. Writes two files into the run directory:
-//   worker.env   the pane's environment, one KEY=value line each
-//   system-args  the pane's one `--append-system-prompt` argument, as shell text
-//
-//   worker-pane.ts <run dir> <base env file> <daemon port> <profile> <project> <issue> <role>
-//                  <checkout>
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isLegionRole } from "@legion/contracts";
 import { workerPane } from "./daemon-pane";
 
-const [runDir, baseEnvFile, port, profile, project, issue, role, checkout] = Bun.argv.slice(2);
+const [runDir, baseEnvFile, port, profile, project, issue, role, checkout, stateDir, ghPath] =
+  Bun.argv.slice(2);
 if (
   runDir === undefined ||
   baseEnvFile === undefined ||
@@ -22,10 +14,12 @@ if (
   project === undefined ||
   issue === undefined ||
   role === undefined ||
-  checkout === undefined
+  checkout === undefined ||
+  stateDir === undefined ||
+  ghPath === undefined
 ) {
   console.error(
-    "usage: worker-pane.ts <run dir> <base env file> <daemon port> <profile> <project> <issue> <role> <checkout>"
+    "usage: worker-pane.ts <run dir> <base env file> <daemon port> <profile> <project> <issue> <role> <checkout> <state dir> <gh host path>"
   );
   process.exit(2);
 }
@@ -44,18 +38,16 @@ for (const line of readFileSync(baseEnvFile, "utf8").split("\n")) {
   base[line.slice(0, equals)] = line.slice(equals + 1);
 }
 const pane = await workerPane(
-  { rig: runDir, port: Number(port), profile },
+  { rig: runDir, stateDir, workspace: path.join(runDir, "cwd"), port: Number(port), profile },
   base,
   { project, issue, role },
-  // The pane's real gh is the recording stand-in rig.sh's standins writes to $R/bin/gh, named as
-  // an operator names one with LEGION_GH_PATH: it is a script, which the daemon's own resolution
-  // on PATH refuses.
   {
     daemonModule: path.join(checkout, "packages", "daemon"),
     systemPrompt: true,
-    ghPath: path.join(runDir, "bin", "gh"),
+    ghPath,
   }
 );
+pane.env.LEGION_GH_PATH = "/opt/legion/bin/gh";
 for (const [key, value] of Object.entries(pane.env)) {
   if (value.includes("\n")) {
     console.error(`worker-pane.ts: ${key} holds a newline, which a KEY=value line cannot carry`);

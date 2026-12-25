@@ -2,6 +2,8 @@
 
 Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/cipher/api` and `packages/envoy/cmd/cipherd` (the `multiprocess` build's included) holds to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other), and its `TestMain` runs 4 at once (`requestsTestParallelism`, `apiTestParallelism`, `cipherdTestParallelism`), the runner's core count.
 Each test already has a database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no other test.
+Bazel also divides `api_test`, `enroll_test` and `requests_test` between two test processes, each with its own PostgreSQL service.
+Cases that must run alone within one process can then overlap cases in the other.
 
 A test in `requests` reads the lines the request machine writes through a logger of its own (the machine's `Log`, and a sweeper's `Log`) and runs beside the others;
 only a test of a line another package writes to the default logger, such as the `policy` package's, captures that logger.
@@ -14,6 +16,7 @@ So its test gives the run a real deadline an hour ahead on the wall clock (`judg
 It makes the pending request (`pendingJudgeable`) before it sets `m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the fake stands nearly an hour ahead of the wall clock.
 `landedWait` takes only its length from the machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait, so moving the fake ends nothing.
 
-`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
-tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
-package variable, or hold a wall-clock bound, stay serial and say which.
+`internal/cipher/natscallout` holds to the same rule with a `TestMain` (`cmdtest.Main`) that sets
+no `-parallel`, so go test runs 4 of its tests at once on CI's runner (its default `-parallel`,
+`GOMAXPROCS`); its tests that write a package variable, or hold a wall-clock bound, stay serial and
+say which.

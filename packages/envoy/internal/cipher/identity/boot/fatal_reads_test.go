@@ -11,18 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// TestGoogleAndGithubKeyReadsStayFatalAtBoot: a key set of Google's issuer or of GitHub's that
-// keysFor cannot read refuses the boot with keysFor's own error, as the broker's boot always did,
-// while the cluster's issuer, whose discovery document fails at boot in every row, refuses
-// nothing: the kubernetes provider reads it in the background, and until then answers its tokens
-// oidc.ErrIssuerUnavailable.
 func TestGoogleAndGithubKeyReadsStayFatalAtBoot(t *testing.T) {
 	i := newIssuers(t)
 	clusterKey := i.cluster.PublishKey(t, "row-key")
 	i.cluster.FailDiscovery(http.StatusServiceUnavailable)
 	for _, row := range []struct {
-		name string
-		// failing is the issuer keysFor cannot read, "" for none.
+		name    string
 		failing string
 	}{
 		{name: "Google's issuer", failing: i.google.URL()},

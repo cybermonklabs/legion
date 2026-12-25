@@ -8,4 +8,4 @@ An earlier loader knows no such key and refuses the file by name (`unknown key p
 The copy the daemon wrote under its state directory, `plan-guidance.md`, is read by no earlier release and costs it nothing where it stays.
 
 What the rollback costs is the guidance: an owner of the earlier release composes its prompt without it, and writes its plans from Legion's own text alone.
-Legion requires none of the guidance and refuses no plan for a step it lacks, so no plan given under this release is refused after the rollback.
+Legion requires none of the guidance, and no refusal of a plan reads it, so no plan given under this release is refused after the rollback for the guidance.

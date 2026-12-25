@@ -1,7 +1,7 @@
 {
   "properties": {
     "artifact": {
-      "$ref": "#/components/schemas/ArtifactWithTrees"
+      "$ref": "#/components/schemas/Artifact"
     },
     "kind": {
       "type": "string"

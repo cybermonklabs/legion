@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "emails": {
+      "description": "Explicit member email addresses, in byte order without duplicates.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "The project's current name.",
+      "type": "string"
+    },
+    "project": {
+      "description": "The exact project key in the request.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "name",
+    "emails"
+  ],
+  "type": "object"
+}

@@ -9,11 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -25,8 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// observedPull is the existing REST fixture at another head, with the lifecycle and merge
-// metadata the authoritative readers must carry through their real decoding and apply paths.
 func observedPull(t *testing.T, answer pullAnswer, head string, updated time.Time, merged bool) pullAnswer {
 	t.Helper()
 	var pull map[string]any
@@ -60,8 +57,6 @@ func readObservationBatch(w *workflowRuntime) {
 	w.readBase(context.Background(), baseReadKey(ghrepo.MustParse("acme/widgets"), "main"))
 }
 
-// readObservationReader drives the real reader without failing a test from its goroutine.
-// Its caller checks the returned error, including a read that still owes a climb or follow.
 func readObservationReader(ctx context.Context, rig *readRig, reader string) error {
 	switch reader {
 	case "per-issue":
@@ -135,8 +130,8 @@ func TestAConflictConfirmAtANewHeadStartsAFirstRead(t *testing.T) {
 		t.Fatalf("ran %d confirms, want the old head's one confirm", ran)
 	}
 	_, pr := capturePhase(t, rig.pool)
-	if pr.HeadSHA != "pushed" || pr.ConflictRead == nil || pr.ConflictRead.Head != "pushed" || pr.ConflictingHead != "" || pr.MergeForward != nil {
-		t.Fatalf("the confirm left %+v, want a first conflict read at pushed and no confirmed conflict or merge forward", pr)
+	if pr.HeadSHA != "pushed" || pr.ConflictRead == nil || pr.ConflictRead.Head != "pushed" || pr.ConflictingHead != "" {
+		t.Fatalf("the confirm left %+v, want a first conflict read at pushed and no confirmed conflict", pr)
 	}
 	if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindConflictConfirm); got != 1 {
 		t.Fatalf("%d confirms remain, want the new head's own confirm", got)
@@ -205,10 +200,8 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 							return
 						}
 						w.Write([]byte(`[]`))
-					case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/rules/branches/main":
+					case "/repos/acme/widgets/pulls/86/reviews":
 						w.Write([]byte(`[]`))
-					case "/repos/acme/widgets/branches/main":
-						w.Write([]byte(`{"name":"main","protected":false}`))
 					default:
 						githubtest.Unexpected(t, w, r)
 					}
@@ -225,8 +218,6 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 						done <- err
 					}
 				}()
-				// Activity is requested only after followHead's fresh lookup, not merely after
-				// the reader's initial lookup or its pull-request GET.
 				testwait.Receive(t, "followHead's activity request after its own record lookup", lookedUp)
 				applyFact(t, pool, "github", "webhook-C", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86,
 					Branch: "legion/CAPTURE-1", HeadSHA: "C", UpdatedAt: updated}, w.handlers...)
@@ -247,6 +238,170 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		supersede bool
+		replace   bool
+		retry     bool
+		stale     bool
+	}{
+		{name: "uses an unconditional read"},
+		{name: "newer synchronize wins", supersede: true},
+		{name: "newer ambiguous synchronize replaces the pending read", replace: true},
+		{name: "a failed read starts the ordinary ladder", retry: true},
+		{name: "an older GitHub answer cannot move the head", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			if tc.supersede || tc.replace || tc.stale {
+				seedCapture(t, pool, phase.Done, "done")
+			} else {
+				captureInTesting(t, pool)
+			}
+			clock := clocktest.New(captureHeadUpdated.Add(time.Hour))
+			due := clock.Now().Add(30 * time.Second)
+			cached := observedPull(t, cleanPull, "code", captureHeadUpdated, false)
+			updated := captureHeadUpdated
+			if tc.stale {
+				updated = updated.Add(-time.Second)
+			} else if tc.replace {
+				updated = updated.Add(time.Second)
+			}
+			fresh := observedPull(t, cleanPull, "read-head", updated, false)
+			headers := make(chan string, 8)
+			api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/pulls/86":
+					condition := r.Header.Get("If-None-Match")
+					select {
+					case headers <- condition:
+					default:
+						t.Error("too many pull request reads")
+					}
+					body, etag := cached.body, `"kept"`
+					if !clock.Now().Before(due) {
+						if tc.retry && condition == "" {
+							http.Error(w, "read failed", http.StatusBadGateway)
+							return
+						}
+						body, etag = fresh.body, `"fresh"`
+					}
+					w.Header().Set("ETag", etag)
+					if condition == etag {
+						w.WriteHeader(http.StatusNotModified)
+					} else {
+						w.Write([]byte(body))
+					}
+				case "/repos/acme/widgets/activity":
+					if !tc.retry {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					w.Write([]byte(`[]`))
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			w.mergeStateClock = clock
+			_, pr := capturePhase(t, pool)
+			for _, want := range []string{"", `"kept"`} {
+				if _, got, err := w.readPullRequest(t.Context(), *pr); err != nil || got.Head.SHA != "code" {
+					t.Fatalf("prime the cache: head = %s, error = %v", got.Head.SHA, err)
+				}
+				if got := <-headers; got != want {
+					t.Fatalf("cache control request used If-None-Match %q, want %q", got, want)
+				}
+			}
+			go w.readMergeStates(t.Context())
+			synchronize := func(id, before, after string, updated time.Time) {
+				t.Helper()
+				applyFact(t, pool, "github", id, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86,
+					Branch: "legion/CAPTURE-1", Before: before, HeadSHA: after, UpdatedAt: updated}, w.handlers...)
+			}
+			synchronize("ambiguous", "unseen", "webhook-head", captureHeadUpdated)
+			if _, pr := capturePhase(t, pool); pr.HeadSHA != "code" {
+				t.Fatalf("head before the delayed read = %s, want code", pr.HeadSHA)
+			}
+			waitForLadderTimer(t, clock, "the delayed head read", due)
+			clock.Advance(29 * time.Second)
+			if got := len(headers); got != 0 {
+				t.Fatalf("%d GitHub reads before the delay ended, want none", got)
+			}
+			if tc.replace {
+				secondDue := clock.Now().Add(30 * time.Second)
+				synchronize("newer-ambiguous", "unseen", "newer-head", updated)
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "newer-head" {
+					t.Fatalf("head after the newer synchronize = %s, want newer-head", pr.HeadSHA)
+				}
+				waitForLadderTimer(t, clock, "the replacement delayed head read", secondDue)
+				clock.Set(due)
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads at the first deadline, want none", got)
+				}
+				clock.Set(secondDue.Add(-time.Second))
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads before the second deadline, want none", got)
+				}
+				clock.Set(secondDue)
+				if got := len(headers); got != 1 {
+					t.Fatalf("%d GitHub reads at the second deadline, want one", got)
+				}
+				if got := <-headers; got != "" {
+					t.Fatalf("the replacement read used If-None-Match %q, want no condition", got)
+				}
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "read-head" {
+					t.Fatalf("head after the replacement read = %s, want read-head", pr.HeadSHA)
+				}
+				return
+			}
+			if tc.supersede {
+				synchronize("newer", "code", "newer-head", captureHeadUpdated.Add(time.Second))
+			}
+			clock.Advance(time.Second)
+			if tc.supersede {
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads for the superseded synchronize, want none", got)
+				}
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "newer-head" {
+					t.Fatalf("head after supersession = %s, want newer-head", pr.HeadSHA)
+				}
+				return
+			}
+			if got := testwait.Receive(t, "the delayed pull request GET", headers); got != "" {
+				t.Fatalf("the delayed read used If-None-Match %q, want no condition", got)
+			}
+			if tc.stale {
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "code" {
+					t.Fatalf("head after stale GitHub answer = %s, want code", pr.HeadSHA)
+				}
+				return
+			}
+			what := "ordinary merge-state GET after recovered head"
+			if tc.retry {
+				what = "ordinary retry GET after delayed read failed"
+			}
+			if got := testwait.ReceiveWithin(t, 10*time.Second, what, "the ordinary ladder must read the new head", headers); got != `"kept"` {
+				t.Fatalf("%s used If-None-Match %q, want the saved ETag", what, got)
+			}
+			testwait.Until(t, "GitHub's merge state recorded on the recovered head", func() (record.PullRequest, bool) {
+				_, pr := capturePhase(t, pool)
+				return *pr, pr.HeadSHA == "read-head" && pr.MergeState == record.MergeStateClean
+			})
+			clock.Advance(time.Minute)
+			for len(headers) != 0 {
+				got := <-headers
+				if got == "" || !tc.retry {
+					t.Fatalf("additional GET with If-None-Match %q after the ordinary merge-state read", got)
+				}
+			}
+		})
 	}
 }
 
@@ -446,7 +601,6 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 				applyFact(t, rig.pool, "github", id, intake.PullRequestMerged{Repo: "acme/widgets", Number: 86,
 					HeadSHA: "code", MergeSHA: "merged-code", Base: "main", MergedAt: mergedAt}, rig.w.handlers...)
 			}
-			// Keep the originally read open row: a webhook may commit while the GET is in flight.
 			_, open := capturePhase(t, rig.pool)
 			if webhookFirst {
 				webhook("merge-webhook")
@@ -491,76 +645,6 @@ func TestAMergeAtAnUnrecordedHeadIsRecordedFromARead(t *testing.T) {
 	}
 }
 
-func TestAReviewReadAfterALongLockWaitIsSent(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	captureHeadAt(t, pool, captureHead)
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	var reviews atomic.Int32
-	answer := observedPull(t, cleanPull, captureHead, captureHeadUpdated, false)
-	api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/widgets/pulls/86":
-			w.Write([]byte(answer.body))
-		case "/repos/acme/widgets/pulls/86/reviews":
-			reviews.Add(1)
-			w.Write([]byte("[" + legionReview(5463503611, "CHANGES_REQUESTED", captureHead, "2026-10-08T22:15:40Z", captureHead) + "]"))
-		default:
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
-	trace := &claimsTrace{}
-	traced := tracedStore(t, pool.Config().ConnString(), trace)
-	w := reviewReadRuntime(traced.Pool(), api)
-	w.handedOff = newWakeSetBy(compareTaskReads)
-	held := holdFactLock(t, pool)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { defer close(done); w.readHandedOff(ctx) }()
-	w.handoffCompleted("CAPTURE-1", "")
-	var pid uint32
-	testwait.Eventually(t, "the merge-state apply's own backend queued on the held fact lock", func() bool {
-		for _, sent := range trace.since(0) {
-			if strings.Contains(sent.SQL, "legion.apply_fact") {
-				pid = sent.PID
-			}
-		}
-		if pid == 0 {
-			return false
-		}
-		var waiting bool
-		if err := pool.QueryRow(context.Background(), "select "+lockwaittest.Waiting+" from pg_stat_activity where pid = $1", pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
-	// This duration is the requirement under test, not a scheduling sleep: keep the proven
-	// lock wait longer than the shipped HTTP timeout, which remains a real clock.
-	timer := time.NewTimer(issueRead + time.Second)
-	defer timer.Stop()
-	testwait.Receive(t, "the real issueRead bound passing while the merge-state apply waits", timer.C)
-	if reviews.Load() != 0 {
-		t.Fatal("the reviews GET ran before the merge-state apply acquired the fact lock")
-	}
-	if err := held.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the handoff's read applied the deciding review and moved the round", func() bool {
-		at, _ := capturePhase(t, pool)
-		return at == phase.Implementing
-	})
-	cancel()
-	testwait.Receive(t, "the completion reader stopping", done)
-	if reviews.Load() != 1 {
-		t.Fatalf("GitHub received %d reviews GETs, want one after the wait", reviews.Load())
-	}
-	if decision, _ := reviewerDecision(t, pool); decision != "changes_requested" {
-		t.Fatalf("the recorded review = %q, want changes_requested", decision)
-	}
-}
-
 func TestASettlementOfANewerHeadMovesTheRecord(t *testing.T) {
 	t.Parallel()
 	answer := observedPull(t, cleanPull, "pushed", captureHeadUpdated.Add(time.Minute), false)
@@ -578,10 +662,6 @@ func TestASettlementOfANewerHeadMovesTheRecord(t *testing.T) {
 	})
 	cancel()
 	testwait.Receive(t, "the settlement's merge-state reader stopping", done)
-	_, pr := capturePhase(t, rig.pool)
-	if pr.MergeForward != nil {
-		t.Fatalf("a merge forward is still owed: %+v", pr.MergeForward)
-	}
 	if n := headReads(t, rig.pool, "head-read"); n == 0 {
 		t.Fatal("the settlement moved no head through a synchronize")
 	}

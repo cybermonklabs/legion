@@ -1,0 +1,64 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+var routeWriterRows = []struct {
+	name    string
+	prepare func(t *testing.T) (*store.Pool, func(context.Context) error)
+}{
+	{name: "API route: POST of a handoff completion", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: implementer.report("implement", 2)}
+		return h.store.Pool(), func(context.Context) error {
+			h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete", request, nil)
+			return nil
+		}
+	}},
+	{name: "API route: POST of the operator's pod release confirmation (ConfirmPodRelease)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
+		h := newPodReleaseHarness(t)
+		h.runtime.ScriptIssuePod("LEGION-208", "pod-a")
+		request := OperatorPodReleaseConfirmationRequest{Issue: "LEGION-208", PodUID: "pod-a", Reason: "The operator lets the workspace go."}
+		return h.store.Pool(), func(context.Context) error {
+			h.requestUnsettled(http.MethodPost, operatorPodReleaseConfirmationRoute, request, operatorAuthorization())
+			return nil
+		}
+	}},
+}
+
+func operatorAuthorization() http.Header {
+	return http.Header{"Authorization": {"Bearer " + testOperatorToken}}
+}
+
+func TestEveryRouteWriterTakesTheSharedBarrier(t *testing.T) {
+	t.Parallel()
+	for _, row := range routeWriterRows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("with the barrier held", func(t *testing.T) {
+				t.Parallel()
+				pool, write := row.prepare(t)
+				if !testpg.WaitsBehindTheBarrier(t, pool, write) {
+					t.Errorf("%s did not wait behind the exclusive barrier", row.name)
+				}
+			})
+			t.Run("control: with no barrier held", func(t *testing.T) {
+				t.Parallel()
+				_, control := row.prepare(t)
+				if !testpg.ReturnsUnheld(t, control) {
+					t.Errorf("%s did not return with no barrier held", row.name)
+				}
+			})
+		})
+	}
+}

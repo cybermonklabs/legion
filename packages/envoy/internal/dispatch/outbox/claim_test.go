@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Reading a batch writes no row: one process publishes at a time (the publisher hold), so nothing
-// is claimed, and a second read finds the same events, each with its retry state untouched.
 func TestReadingABatchWritesNoRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -42,9 +40,6 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	}
 }
 
-// A subscription removal is written pending until the listener removal succeeds, and the outbox
-// must not publish it before then (subscriptionRemovedPayload). No read of a batch reaches it: it
-// is in none of the indexes the read goes through, and holds back none of its issue's events.
 func TestAPendingEventIsNeverRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,9 +68,6 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 	}
 }
 
-// An owner's event that is not due is read beside its owner's due events, and only as a blocker:
-// it is not sent, and the later event is held back from the destinations it has not reached while
-// still sent to the rest. An owner with no due event is not read at all.
 func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -97,10 +89,9 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	waiting := message("T-1", "waiting")
 	otherWaiting := message("T-2", "other waiting")
-	// The first event reached its issue's topic and still owes the reviewer's.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
-		       published_destinations = array['notifications.dispatch.issue.T-1.message.created']
+		       published_destinations = array['notifications.dispatch.issue.T-1.message.created', 'notifications.dispatch.issue.TT.T-1.message.created']
 		where id = $1
 	`, waiting.ID); err != nil {
 		t.Fatalf("back the first event off: %v", err)
@@ -124,8 +115,9 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: database, Publisher: publisher}).scan(ctx, unfenced{})
-	if got := topicsOf(publisher.all()); !slices.Equal(got, []string{"notifications.dispatch.issue.T-1.message.created"}) {
-		t.Fatalf("sent %v, want the fresh event's issue topic alone: its route waits on the earlier event", got)
+	want := []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}
+	if got := topicsOf(publisher.all()); !slices.Equal(got, want) {
+		t.Fatalf("sent %v, want %v: the fresh event's route waits on the earlier event", got, want)
 	}
 	var waitingUntil, freshUntil time.Time
 	var freshAttempts int
@@ -138,14 +130,11 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	if !freshUntil.Equal(waitingUntil) || freshAttempts != 0 {
 		t.Fatalf("the fresh event waits until %v with %d attempts, want the earlier event's %v and none", freshUntil, freshAttempts, waitingUntil)
 	}
-	if destinations, _ := publishedDestinations(t, database, fresh.ID); !slices.Equal(destinations, []string{"notifications.dispatch.issue.T-1.message.created"}) {
-		t.Fatalf("the fresh event recorded %v, want the issue topic it reached", destinations)
+	if destinations, _ := publishedDestinations(t, database, fresh.ID); !slices.Equal(destinations, want) {
+		t.Fatalf("the fresh event recorded %v, want %v", destinations, want)
 	}
 }
 
-// An owner whose first batchSize unpublished events all wait out a back-off cannot send the due
-// event behind them, which the batch never reads: that event waits on the earliest of their
-// back-offs, rather than leave the owner chosen, and read again, at every wake.
 func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,9 +179,6 @@ func pendingIDs(pending []pendingEvent) []int64 {
 	return ids
 }
 
-// seedUnpublishedEvents appends count unpublished message events on T-1, lowest id first. Each
-// has exactly one destination - the issue's own topic, since the issue carries no route and a
-// message with no reply reaches no author - so one envelope is one publication of one event.
 func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.Broker, count int) []int64 {
 	t.Helper()
 	ids := make([]int64, 0, count)

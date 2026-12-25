@@ -14,27 +14,12 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch doc-read` of an uploaded file or picture names the version it read by its hash in the
-// header, on the line under the header's first: the latest version's token in a `Document token:`
-// line, which the next version's upload names as its precondition, and a named version's hash in
-// a `Content: sha256:` line, as document reads print them. The line goes in the header, so the
-// text after it is the stored file unchanged, a leading byte order mark included, but for the line
-// feed the dispatch command adds after a file that ends without one. The header's own wording is
-// dispatch-execute.test.ts's to pin; the rows of uploaded files read only where the hash line
-// sits, what it holds, and the requests made. The command runs whole, through runDispatchCli,
-// against a stub Dispatch that records every path it is asked.
-//
-// The omitted-kind describe replays whole real producer responses. The ordinary upload rows
-// keep their focused stand-ins, including the unsorted list, image, BOM and missing-token controls.
-
 const makeDirectory = temporaryDirectories("doc-read-file-token");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const hexOf = (digit: string) => digit.repeat(64);
 
-/** A version as Dispatch states it: its hash, and its token where `token` is true. */
 const version = (number: number, mime: string, size: number, digit: string, token = true) => ({
   number,
   mime,
@@ -43,14 +28,10 @@ const version = (number: number, mime: string, size: number, digit: string, toke
   ...(token ? { token: `sha256:${hexOf(digit)}` } : {}),
 });
 
-/** The eight bytes every PNG starts with, which is what makes these bytes a picture. */
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/** The stored bytes of sweep.json's two versions: the second ends with a line feed, which the
- *  read must keep as the file's last byte. */
 const SWEEP = ['{"rows":1}', '{"rows": [1, 2]}\n'] as const;
 
-/** A file that begins with a UTF-8 byte order mark, which the read keeps. */
 const WITH_BOM = new Uint8Array([0xef, 0xbb, 0xbf, 0x41, 0x0a]);
 
 const issue = {
@@ -99,7 +80,6 @@ const issue = {
       versions: [version(1, "text/plain", 5, "7")],
     },
     {
-      // What a Dispatch that states no token for a file's version answers.
       id: "file-11",
       slug: "old-txt",
       name: "old.txt",
@@ -129,15 +109,12 @@ let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
   stateDir = makeDirectory();
-  // Each run is its own process in production: nothing the library remembers carries over.
   resetAdviceMemory();
 });
 
-/** A Dispatch that answers DSP-1's ordinary uploads and their versions, and nothing else. */
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
-  // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   requests.push(`${request.method} ${pathname}`);
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
@@ -175,12 +152,9 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** The read's second line, where the header names the version's hash. */
 const secondLine = (stdout: string) => stdout.split("\n")[1];
 
 describe("dispatch doc-read of an uploaded file or picture", () => {
-  // R1: the latest version's token on the header's second line, and after the header's blank
-  // line the stored file whole, ending where it ends.
   test("prints the highest-numbered version's token and bytes when the version list is unsorted", async () => {
     const { code, stdout } = await run([
       "doc-read",
@@ -201,8 +175,6 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     ]);
   });
 
-  // R1: a named version's hash in a Content line, as a named document version's read prints it,
-  // and no token, which names the latest version alone.
   test("prints a named version's hash in a Content line, and no token", async () => {
     const { code, stdout } = await run([
       "doc-read",
@@ -213,7 +185,6 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(code, stdout).toBe(0);
     expect(secondLine(stdout)).toBe(`Content: sha256:${hexOf("1")}`);
     expect(stdout).not.toContain("Document token:");
-    // The file ends without a line feed, and the dispatch command ends every output with one.
     expect(stdout.endsWith(`\n\n${SWEEP[0]}\n`)).toBe(true);
   });
 
@@ -224,7 +195,6 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(secondLine(stdout)).toBe(`Document token: sha256:${hexOf("3")}`);
   });
 
-  // The token comes from the version list, so a picture too large to show is not fetched for it.
   test("prints the token of a picture too large to show without fetching it", async () => {
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "huge-png"]);
 
@@ -240,18 +210,15 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(secondLine(stdout)).toBe(`Document token: sha256:${hexOf("5")}`);
   });
 
-  // R1: the text after the header is the stored file, so a leading byte order mark stays.
   test("keeps a file's leading byte order mark", async () => {
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "bom-txt"]);
 
     expect(code, stdout).toBe(0);
     const printed = new TextEncoder().encode(stdout);
     expect([...printed.subarray(printed.length - WITH_BOM.length)]).toEqual([...WITH_BOM]);
-    // U+FEFF is the byte order mark as text: EF BB BF in UTF-8.
     expect(stdout.endsWith("\n\n\uFEFFA\n")).toBe(true);
   });
 
-  // A version Dispatch states no token for takes none on an upload, so no line is printed.
   test("prints no token line when Dispatch states none", async () => {
     const { code, stdout } = await run(["doc-read", "--issue", "DSP-1", "--artifact", "old-txt"]);
 

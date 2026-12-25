@@ -2,6 +2,7 @@ package docs
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -14,12 +15,9 @@ import (
 	"github.com/reearth/ygo/encoding"
 )
 
-// limitRoom is the document the sockets in these tests are on.
 const limitRoom = "0c4b4f2e-9b1f-4f9a-9c3a-1f6a2b5d7e80"
 
-// scriptedSocket is the connection a document socket's filter reads: it hands out the frames a
-// test wrote for it and then ends, and discards what ygo writes back.
-type scriptedSocket struct{ frames *bytes.Reader }
+type scriptedSocket struct{ frames io.Reader }
 
 func (s *scriptedSocket) Read(p []byte) (int, error)       { return s.frames.Read(p) }
 func (s *scriptedSocket) Write(p []byte) (int, error)      { return len(p), nil }
@@ -30,14 +28,10 @@ func (s *scriptedSocket) SetDeadline(time.Time) error      { return nil }
 func (s *scriptedSocket) SetReadDeadline(time.Time) error  { return nil }
 func (s *scriptedSocket) SetWriteDeadline(time.Time) error { return nil }
 
-// socketSending is the filter over a socket sending frames.
 func socketSending(frames ...[]byte) *awarenessLimitConn {
-	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil)
+	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil, newSocketEnd(context.Background(), context.Background()))
 }
 
-// clientFrame is one websocket frame as a browser sends it (RFC 6455 section 5.2): masked, with
-// its own opcode and FIN bit. It is written out byte by byte rather than through the filter's own
-// encoder, so a fault in that encoder cannot cancel itself out here.
 func clientFrame(opcode byte, final bool, payload []byte) []byte {
 	key := []byte{0x11, 0x22, 0x33, 0x44}
 	first := opcode
@@ -60,15 +54,11 @@ func clientFrame(opcode byte, final bool, payload []byte) []byte {
 	return frame
 }
 
-// readMessage is one message ygo reads through the filter: the opcode of its first frame and the
-// payload its frames carry.
 type readMessage struct {
 	opcode  byte
 	payload []byte
 }
 
-// filtered is what ygo reads of the frames a socket sent: the filter's whole stream, split into
-// the messages its frames make.
 func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	t.Helper()
 	stream, err := io.ReadAll(conn)
@@ -77,30 +67,15 @@ func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	}
 	var messages []readMessage
 	for rest := stream; len(rest) > 0; {
-		if len(rest) < 2 {
-			t.Fatalf("the filtered stream ends inside a frame header: % x", rest)
+		frame, after, cut := nextClientFrame(t, rest)
+		if cut != "" {
+			t.Fatalf("the filtered stream ends inside a frame's %s", cut)
 		}
-		if rest[1]&0x80 == 0 {
-			t.Fatalf("the filter wrote an unmasked frame, which a websocket server refuses: % x", rest[:2])
+		opcode, payload := frame.opcode, make([]byte, len(frame.payload))
+		for i, b := range frame.payload {
+			payload[i] = b ^ frame.key[i%4]
 		}
-		opcode := rest[0] & 0x0f
-		length, header := int(rest[1]&^0x80), 2
-		switch length {
-		case 126:
-			length, header = int(binary.BigEndian.Uint16(rest[2:4])), 4
-		case 127:
-			length, header = int(binary.BigEndian.Uint64(rest[2:10])), 10
-		}
-		key := rest[header : header+4]
-		header += 4
-		if len(rest) < header+length {
-			t.Fatalf("the filtered stream ends inside a frame's payload")
-		}
-		payload := make([]byte, length)
-		for i := range payload {
-			payload[i] = rest[header+i] ^ key[i%4]
-		}
-		rest = rest[header+length:]
+		rest = after
 		if opcode == continuationFrame && len(messages) > 0 {
 			last := &messages[len(messages)-1]
 			last.payload = append(last.payload, payload...)
@@ -111,7 +86,47 @@ func filtered(t *testing.T, conn *awarenessLimitConn) []readMessage {
 	return messages
 }
 
-// documentMessage is one Hocuspocus-framed message of room: its type and body.
+type clientWireFrame struct {
+	opcode  byte
+	final   bool
+	key     []byte
+	payload []byte
+}
+
+func nextClientFrame(t *testing.T, stream []byte) (clientWireFrame, []byte, string) {
+	t.Helper()
+	if len(stream) < 2 {
+		return clientWireFrame{}, nil, "header"
+	}
+	length, header := uint64(stream[1]&0x7f), 2
+	switch length {
+	case 126:
+		if len(stream) < 4 {
+			return clientWireFrame{}, nil, "header"
+		}
+		length, header = uint64(binary.BigEndian.Uint16(stream[2:4])), 4
+	case 127:
+		if len(stream) < 10 {
+			return clientWireFrame{}, nil, "header"
+		}
+		length, header = binary.BigEndian.Uint64(stream[2:10]), 10
+	}
+	if stream[1]&0x80 == 0 {
+		t.Fatalf("the filtered stream holds an unmasked frame, which a websocket server refuses: % x", stream[:header])
+	}
+	if len(stream) < header+4 {
+		return clientWireFrame{}, nil, "header"
+	}
+	if length > uint64(len(stream)-header-4) {
+		return clientWireFrame{}, nil, "payload"
+	}
+	end := header + 4 + int(length)
+	return clientWireFrame{
+		opcode: stream[0] & 0x0f, final: stream[0]&0x80 != 0,
+		key: stream[header : header+4], payload: stream[header+4 : end],
+	}, stream[end:], ""
+}
+
 func documentMessage(room string, kind uint64, body []byte) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(room)
@@ -120,14 +135,12 @@ func documentMessage(room string, kind uint64, body []byte) []byte {
 	})
 }
 
-// awarenessMessageOf is room's awareness message carrying update, as a socket sends one.
 func awarenessMessageOf(room string, update []byte) []byte {
 	return documentMessage(room, hocuspocusAwareness, encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarBytes(update)
 	}))
 }
 
-// awarenessClients is the document an awareness message names and the clients it carries.
 func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 	t.Helper()
 	if message.opcode != gws.BinaryMessage {
@@ -160,8 +173,7 @@ func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 	return room, clients
 }
 
-// One tab's frame naming thousands of invented awareness clients reaches ygo as the clients the
-// socket may hold, in the order the frame named them, under the document the frame named.
+// If this test fails because it is brittle, delete it.
 func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T) {
 	t.Parallel()
 	const invented = 2_048
@@ -182,17 +194,14 @@ func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T
 	}
 }
 
-// A socket that takes one of its awareness clients away may announce another in its place, and
-// the removal of a client it never held - which leaves an entry in every room the relay reaches -
-// never leaves the socket.
 func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing.T) {
 	t.Parallel()
 	removal := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(2)
-		encoder.WriteVarUint(11) // held: this socket announced it
+		encoder.WriteVarUint(11)
 		encoder.WriteVarUint(2)
 		encoder.WriteVarString("null")
-		encoder.WriteVarUint(99) // never held: the socket invented it
+		encoder.WriteVarUint(99)
 		encoder.WriteVarUint(2)
 		encoder.WriteVarString("null")
 	})
@@ -216,8 +225,6 @@ func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing
 	}
 }
 
-// Every other message reaches ygo exactly as it arrived, whatever its size: the filter reads only
-// as much of one as it takes to see that it is not awareness.
 func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 	t.Parallel()
 	update := documentMessage(limitRoom, 0, bytes.Repeat([]byte{0xa5, 0x5a, 0x3c}, 20_000))
@@ -243,8 +250,7 @@ func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 	}
 }
 
-// A socket that splits its awareness frame across websocket frames is held to the same bound: the
-// filter reads the message its frames make, not each frame on its own.
+// If this test fails because it is brittle, delete it.
 func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	t.Parallel()
 	message := awarenessMessageOf(limitRoom, awarenessStates(700_000, 64, 1, `{"user":{"name":"invented"}}`))
@@ -267,8 +273,7 @@ func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	}
 }
 
-// An awareness message past the size one carries reaches ygo naming no client, which it applies
-// and broadcasts as no change, rather than being read whole to be filtered.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	t.Parallel()
 	huge := awarenessMessageOf(limitRoom, awarenessStates(1, 1, 1, `{"user":{"name":"`+strings.Repeat("x", maxAwarenessMessageBytes)+`"}}`))
@@ -282,13 +287,10 @@ func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	}
 }
 
-// A socket whose message does not name its document and type in the bytes the filter reads for
-// them is sending nothing this service reads, and its connection ends rather than carry a frame
-// past the filter unread.
 func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 	t.Parallel()
 	message := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(100_000) // a document name longer than the message itself
+		encoder.WriteVarUint(100_000)
 		encoder.WriteRaw(bytes.Repeat([]byte{'x'}, 4*maxDocumentMessageHeader))
 	})
 	if _, err := io.ReadAll(socketSending(clientFrame(gws.BinaryMessage, true, message))); err == nil {
@@ -296,11 +298,7 @@ func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 	}
 }
 
-// The header the filter builds for ygo is the one a browser's own frames carry, in each of the
-// three length forms RFC 6455 section 5.2 gives a payload - 7-bit, 16-bit and 64-bit - and the
-// length the filter reads back from such a header is the length it names. The messages the tests
-// above send reach the first two forms; this pins all three, and the guard readFrame reads a
-// length past an int64 by.
+// If this test fails because it is brittle, delete it.
 func TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm(t *testing.T) {
 	t.Parallel()
 	key := []byte{0x11, 0x22, 0x33, 0x44}

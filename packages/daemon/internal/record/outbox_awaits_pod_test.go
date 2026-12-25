@@ -12,16 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// podWaitIssue is the issue these tests queue their starts on, and podWaitText the last error the
-// outbox writes for its checker's start that waits for the issue's pod (the outbox's
-// roleWaitsForItsPod): the text people read, which no reader decides on.
 const (
 	podWaitIssue = "LEGION-208"
-	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the deployment defined checker"
+	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named checker"
 )
 
-// podWaitStart is a phase start of role on podWaitIssue carrying task, due at nextAt, as
-// workflow.StartOrOwe writes one.
 func podWaitStart(t *testing.T, role claim.Role, task string, nextAt time.Time) OutboxRow {
 	t.Helper()
 	row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: role, Phase: phase.Implementing,
@@ -32,9 +27,6 @@ func podWaitStart(t *testing.T, role claim.Role, task string, nextAt time.Time) 
 	return row
 }
 
-// triedOnce leases row id at at and returns it to the outbox through RetryOutbox, due again at at,
-// with lastErr as its last error and awaitsPodAt as the moment of a wait for the pod (nil for a
-// try that ended another way), as the outbox's retry does.
 func triedOnce(t *testing.T, records *Postgres, tx pgx.Tx, id int64, at time.Time, lastErr string, awaitsPodAt *time.Time) {
 	t.Helper()
 	leased, ok, err := records.ClaimRow(context.Background(), tx, id, at, time.Minute)
@@ -45,7 +37,6 @@ func triedOnce(t *testing.T, records *Postgres, tx pgx.Tx, id int64, at time.Tim
 	must(t, records.RetryOutbox(context.Background(), tx, id, leased.LeaseToken, at, lastErr, awaitsPodAt))
 }
 
-// awaitsPodSince is row id's awaits_pod_since, nil where it is null.
 func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 	t.Helper()
 	var since *time.Time
@@ -55,12 +46,10 @@ func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 	return since
 }
 
-// queueWaitingChecker queues the checker's start on podWaitIssue and tries it once, the try
-// ending in a wait for the pod at at, and returns its row.
 func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
-	must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+	seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 	id, err := records.EnqueueID(ctx, tx, podWaitStart(t, "checker", "Check the change.", at))
 	must(t, err)
 	triedOnce(t, records, tx, id, at, podWaitText, &at)
@@ -70,13 +59,8 @@ func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Tim
 	return id
 }
 
-// The column's write. A try that ends in a wait for the issue's pod records the moment of its
-// first such end in the row's awaits_pod_since, in the statement that writes its last error; a
-// later wait of the same row keeps that first moment, so the wait is dated from when it began; a
-// try that ends with any other error clears it; and the write that frees a row an enqueue queued
-// again while a run held it, which resets its attempts and its last error, clears it too. The
-// control is RetryOutbox leaving the column as it stands on a try that ended another way.
 func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -124,24 +108,15 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 	})
 }
 
-// The read of the starts that wait for their pod, and of when each wait began, lists each role
-// whose start waits once, in the order its row was queued, and dates it by its row's
-// awaits_pod_since, the moment its first try that waits ended, and by nothing else. The critic's
-// row is queued first and began to wait at second. The checker's, queued after it at the store's
-// now(), began to wait at first, and its second try, which waits too, keeps that moment. The
-// tester's, whose last error reads as the same wait but whose try did not end in one, is listed
-// nowhere. So the critic comes before the checker, which
-// is the order of their rows alone: by name and by date the checker is first. The controls are the
-// read dating each wait by its row's created_at in place of its awaits_pod_since, and the read
-// listing the roles from the newest row to the oldest.
 func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 		ids := map[claim.Role]int64{}
 		for _, role := range []claim.Role{"critic", "checker", claim.RoleTester} {
 			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, role, "Do the step.", first))
@@ -169,18 +144,8 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	})
 }
 
-// StartsWaitingForPodSince names each waiting start by the claim its row acts on (record.SuperviseRequest.ClaimOf),
-// not by the worker of the role's step, and merges the starts that resolve to one (role, claim): an
-// unnamed implementer start, a start naming the implementer's own token, and a start naming a second
-// agent (`implementer-2`) are two waiting starts — the implementer's own claim, from the unnamed and
-// the own-named rows merged at the oldest row's place (the unnamed row, enqueued first) with the
-// earliest wait, and the second agent's — even where a phases row names another agent on the step. The
-// unnamed row's wait is the later of the two, so the merge takes the earlier date from the newer
-// own-named row. The controls are the merge, without which the own-named row is a third entry; the
-// earlier-date update, without which the merged start keeps the unnamed row's later wait; and the
-// resolution rule: WorkerClaimOf, which the completion handler can write from `implementer-2`, would
-// name the unnamed start by that agent's claim.
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -195,10 +160,17 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
-		// A phases row that names the second agent on the implementer's step, the row WorkerClaimOf
-		// reads: the served read must not take the unnamed start's claim from it.
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: podWaitIssue, Role: claim.RoleImplementer, Claim: second, StepTask: "the step"}))
+		seeded := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
+		must(t, err)
+		current, found := runOfRole(open, seeded.Key, claim.RoleImplementer)
+		if !found {
+			t.Fatal("the seed holds no open implementer run")
+		}
+		end(t, tx, current.Ref)
+		_, err = records.StartRun(ctx, tx, current.Ref.Task(),
+			current.Ref.Place().TaskPlace(), runStart(current.Ref.Place(), second, at))
+		must(t, err)
 		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
 		must(t, err)
 		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,

@@ -33,7 +33,7 @@ import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
 
-test("the reading pane shows an anchored question and a question in no document as cards @pr", async ({
+test("the reading pane shows an anchored question and a question in no document as cards", async ({
   page,
   scene,
 }) => {
@@ -47,39 +47,30 @@ test("the reading pane shows an anchored question and a question in no document 
   await expect(anchoredCard).toContainText(ANCHOR_QUOTE);
   await expect(anchoredCard.locator("[data-ask-answer]")).toBeVisible();
 
-  // In-app again: the row proves the two shapes of card, not a load of either address.
   await navigateInApp(page, inboxAt(scene.plainAskId));
   const plainCard = pane.getByTestId(`ask-${scene.plainAskId}`);
   await expect(plainCard).toContainText(PLAIN_QUESTION);
   await expect(plainCard.locator("[data-ask-answer]")).toBeVisible();
 });
 
-test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async ({
-  page,
-  scene,
-}) => {
+test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ page, scene }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
-  // A bare address selects the first row and writes it into the address.
   await page.goto(INBOX);
   await expect(page).toHaveURL(inboxAt(scene.decisionAskId));
 
-  // `j` and `k` move the selection whether or not the list holds the focus.
   await page.keyboard.press("j");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.approvalAskId);
   await page.keyboard.press("k");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 
-  // `?item=` carries the selection, and a reload keeps it.
   await page.goto(inboxAt(scene.plainAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
   await page.reload();
   await expect(page).toHaveURL(inboxAt(scene.plainAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
 
-  // Enter puts the focus in the column's answer box; Escape hands it back to the row, where
-  // the arrows move the selection.
   await page.keyboard.press("Enter");
   await expect(pane.locator("[data-ask-answer]")).toBeFocused();
   await page.keyboard.press("Escape");
@@ -89,18 +80,15 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await page.keyboard.press("ArrowDown");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.plainAskId);
 
-  // An `?item=` this list cannot answer leaves the first row selected and rewrites the address.
   await page.goto("/?assignee=everyone&item=00000000-0000-7000-8000-000000000000");
   await expect(page).toHaveURL(inboxAt(scene.decisionAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone", async ({
   page,
   scene,
 }) => {
-  // One pixel below the column's width the Inbox lists the short rows it lists beside the
-  // column, with no card in them and no pane beside them.
   await page.setViewportSize({ height: 900, width: 1279 });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
@@ -108,8 +96,6 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   await expect(page.getByTestId(`ask-${scene.plainAskId}`)).toHaveCount(0);
   await expect(page).toHaveURL(INBOX);
 
-  // The row the reader opens is read in place of the list, its card under the view's own Inbox
-  // control, which takes the reader back to the list at that row.
   const row = page.locator(`[data-inbox-row="${scene.plainAskId}"]`);
   await row.locator("time").first().click();
   const view = page.getByTestId("inbox-reading-view");
@@ -124,7 +110,6 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   await expect(row).toBeFocused();
   await expect(page).toHaveURL(INBOX);
 
-  // And so it is on a phone, where the browser's Back leaves the view as the control does.
   await page.setViewportSize({ height: 844, width: 390 });
   await page.goto(INBOX);
   await row.locator("time").first().click();
@@ -140,9 +125,6 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   await expect(view).toHaveCount(0);
   await expect(row).toBeFocused();
 
-  // The drawer is a peek over the page it covers, so it keeps the card at every width - on a
-  // phone it opens from the compact top bar's Peek - and the approval card's own diff is the
-  // change view, with the same marks the column draws.
   await page.goto(`/issues/${scene.decisionIssueKey}`);
   await peekTrigger(page).click();
   const drawer = page.getByRole("dialog", { name: "Inbox" });
@@ -165,7 +147,6 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   await expect(words.locator("ins")).toHaveText([ADDED_WORD]);
   const unchanged = diff.locator('[data-change="unchanged"]', { hasText: SCOPE_ANCHOR });
   await expect(unchanged.locator("ins, del")).toHaveCount(0);
-  // The removed block is struck through where it stood: between the same two blocks.
   const blocks = await diff.locator("[data-change]").allTextContents();
   const at = blocks.indexOf(RETIRED_BLOCK);
   expect(at).toBeGreaterThan(0);
@@ -174,18 +155,10 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   await expect(diff.locator('[data-change="removed"] del')).toHaveText([RETIRED_BLOCK]);
 });
 
-/**
- * How far a press on the short row's checkbox reaches: from the box's centre, the pixels along
- * each axis where `elementFromPoint` finds the box's own label, and whether every point of a
- * grid over the rectangle they span finds it too. A finger lands where the browser hit-tests, so
- * this reads the press square the row draws rather than any box's size.
- */
 async function markSquare(page: Page, askId: string) {
   return page
     .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
     .evaluate((box: HTMLInputElement) => {
-      // `elementFromPoint` answers only inside the window, and on a phone the row can start
-      // below it.
       box.scrollIntoView({ block: "center" });
       const label = box.closest("label");
       const rect = box.getBoundingClientRect();
@@ -217,12 +190,10 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone", async ({
   page,
   scene,
 }) => {
-  // The row opens on a press anywhere but its controls, so a finger aiming at the 16 px box has
-  // the 44 px every control gives it, at the column's width and on a phone alike.
   for (const size of [
     { height: 900, width: 1440 },
     { height: 844, width: 390 },

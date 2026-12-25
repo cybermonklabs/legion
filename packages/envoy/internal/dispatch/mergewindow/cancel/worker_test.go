@@ -1,7 +1,5 @@
 package cancel_test
 
-//ci:reads .github/merge-group-cancels.cases.json TestMergeGroupCancelCases drives the cancel worker with every shared case of merge-group-cancels.sh and the shared decision (readSharedCases)
-
 import (
 	"slices"
 	"testing"
@@ -12,20 +10,16 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
 )
 
-// traceCase is one row of TestMergeGroupCancelCases: its name and its run on a rig of its own.
 type traceCase struct {
 	name string
 	run  func(t *testing.T, r *rig)
 }
 
-// traceRows are every row of TestMergeGroupCancelCases: startedRows are the rows of a
-// checks_requested event, removalRows of a destroyed one, and lifeRows of the worker's claims,
-// calls and reads.
 var traceRows = [][]traceCase{startedRows, removalRows, lifeRows}
 
 func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
 	t.Helper()
-	cases := mergegroupcanceltest.ReadCases(t, "../../../../../../.github/merge-group-cancels.cases.json")
+	cases := mergegroupcanceltest.ReadCases(t, "../../../../../../packages/envoy/mergegroupcancel/merge-group-cancels.cases.json")
 	modes := map[string]int{}
 	for _, tc := range cases {
 		modes[tc.Mode]++
@@ -36,13 +30,6 @@ func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
 	return cases
 }
 
-// runSharedCase drives the worker with tc's inputs: its runs on the fake, and the event of its
-// mode. A started case is the asking group's checks_requested, received at t0. A removal case is
-// the destroyed event of its ref and head (its removed head, or where it names none, as CI's act
-// does not, the head of the earliest run on the ref), received a minute before the first read, so
-// a read that names that head is the 60 s bound's; its two reads are the two snapshots, ten
-// seconds apart, and its merged heads are the ones the compare finds in the base. The worker's
-// force-cancels are the case's cancels, in order.
 func runSharedCase(t *testing.T, r *rig, tc mergegroupcanceltest.Case) {
 	for _, run := range tc.Runs {
 		r.gh.add(&fakeRun{
@@ -112,10 +99,6 @@ func runSharedCase(t *testing.T, r *rig, tc mergegroupcanceltest.Case) {
 	r.outcome("guid-shared")
 }
 
-// TestMergeGroupCancelCases holds the claiming cancel worker to the trace's rows (traceRows) and to
-// every case of the shared table, each on a database of its own, a fake GitHub that records every
-// request with its identity, and the fake clock. Each row reads the actual requests and the
-// worker's decision, outcome and request lines.
 func TestMergeGroupCancelCases(t *testing.T) {
 	t.Parallel()
 	for _, rows := range traceRows {

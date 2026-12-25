@@ -1,0 +1,5 @@
+kind: Added
+body: The Envoy image includes an event job that measures which lines from merged pull requests survive for 30 days.
+time: 2026-12-21T20:50:05Z
+custom:
+  Issue: code-survival

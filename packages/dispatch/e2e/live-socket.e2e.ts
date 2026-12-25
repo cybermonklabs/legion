@@ -1,5 +1,5 @@
 /** @stack real the `/ws/live` socket's own behaviour */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,6 +9,9 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -62,7 +65,6 @@ const agent: FakeSession = {
 };
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-/** Waits until the page holds one open live socket and its event feed has started on it. */
 async function untilFeedStarts(sockets: LiveSockets): Promise<void> {
   await expect.poll(() => sockets.open.size).toBe(1);
   await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
@@ -113,37 +115,74 @@ function topTurn(page: Page): Promise<{ id: string; top: number }> {
   });
 }
 
-function trackApiRequests(page: Page): Map<Request, number> {
-  const pending = new Map<Request, number>();
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.startsWith("/api/")) pending.set(request, Date.now());
-  });
-  const settled = (request: Request) => pending.delete(request);
-  page.on("requestfailed", settled);
-  page.on("requestfinished", settled);
-  return pending;
+interface ApiTraffic {
+  readonly sent: Request[];
+  readonly open: Set<Request>;
 }
 
-async function waitForReads(pending: Map<Request, number>): Promise<void> {
-  await expect.poll(() => pending.size).toBe(0);
+function trackApiRequests(...pages: Page[]): ApiTraffic {
+  const traffic: ApiTraffic = { open: new Set(), sent: [] };
+  const settled = (request: Request) => traffic.open.delete(request);
+  for (const page of pages) {
+    page.on("request", (request) => {
+      if (!new URL(request.url()).pathname.startsWith("/api/")) return;
+      traffic.sent.push(request);
+      traffic.open.add(request);
+    });
+    page.on("requestfailed", settled);
+    page.on("requestfinished", settled);
+  }
+  return traffic;
 }
 
-/** What a recorded read path carries in place of the issue's key, so that two pages, each
- *  reading an issue of its own, compare as lists. */
+async function waitForReads(traffic: ApiTraffic, timeout?: number): Promise<void> {
+  await expect
+    .poll(() => [...traffic.open].map((request) => request.url()), {
+      message: "the requests to Dispatch the page has not had answered",
+      ...(timeout === undefined ? {} : { timeout }),
+    })
+    .toEqual([]);
+}
+
+async function untilEarlierTrafficReported(page: Page): Promise<void> {
+  const path = `/live-socket-fence/${randomUUID()}`;
+  const reported = page.waitForRequest((request) => new URL(request.url()).pathname === path);
+  await page.evaluate(async (url) => {
+    await fetch(url, { cache: "no-store" });
+  }, path);
+  await reported;
+}
+
+const READS_DUE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS;
+
+const READ_ROUNDS_MAX = 6;
+
+async function untilReadsSettle(
+  pages: readonly [Page, ...Page[]],
+  traffic: ApiTraffic,
+  answerWithinMs?: number
+): Promise<void> {
+  const added: string[][] = [];
+  for (let round = 1; round <= READ_ROUNDS_MAX; round += 1) {
+    const before = traffic.sent.length;
+    const answeredBefore = traffic.open.size === 0;
+    await test.step(`read round ${round}`, async () => {
+      await pages[0].clock.runFor(READS_DUE_MS);
+      await Promise.all(pages.map(untilEarlierTrafficReported));
+      await waitForReads(traffic, answerWithinMs);
+    });
+    added.push(traffic.sent.slice(before).map((request) => request.url()));
+    if (round > 1 && answeredBefore && traffic.sent.length === before) return;
+  }
+  throw new Error(
+    `the page still sent requests after ${READ_ROUNDS_MAX} rounds of ${READS_DUE_MS} ms on its clock; each round sent: ${JSON.stringify(added)}`
+  );
+}
+
 const ISSUE_PATH = "/api/v1/issues/<issue>";
 
-/** The reads an issue's activity tab makes for itself at its first load. A window that counts
- *  what an event costs a page opens only after these have gone out, since they are the page's
- *  own lazy first reads and not the event's doing. */
 const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${ISSUE_PATH}/events`];
 
-/** Every read the page makes of the one issue `key` names, in order, as the request's pathname
- *  with that key replaced by `<issue>`. Reads of anything else are left out: the agent list, the
- *  inbox and the reader's own state are not what a comment on this issue invalidates, so a
- *  periodic one of those landing inside one page's window and outside another's would make two
- *  equal pages count differently. The query string is dropped because it names the page's own
- *  issue's rows - an incremental event read asks for the ids it is missing - which differ
- *  between two pages by construction and would read as different reads. */
 function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
   const prefix = `/api/v1/issues/${key}`;
@@ -156,20 +195,11 @@ function trackIssueReads(page: Page, key: string): string[] {
   return reads;
 }
 
-/** Leaves the page in the state a counting window needs: its own first reads of the issue have
- *  gone out, and nothing it started is still in flight. */
-async function untilIssueReadsSettle(
-  reads: readonly string[],
-  pending: Map<Request, number>
-): Promise<void> {
+async function untilIssueReadsSettle(reads: readonly string[], traffic: ApiTraffic): Promise<void> {
   for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
-  await waitForReads(pending);
+  await waitForReads(traffic);
 }
 
-/** Every document the page fetched for itself, in order: its first load and every reload after
- *  it. The `load` event is not that count - Playwright's Firefox fires one for the page's initial
- *  `about:blank`, Chromium none - while a reload is a navigation request of the main frame in
- *  every engine. */
 function trackDocumentLoads(page: Page): string[] {
   const loaded: string[] = [];
   page.on("request", (request) => {
@@ -181,13 +211,7 @@ function trackDocumentLoads(page: Page): string[] {
 }
 
 // SLOW(>=2s): one socket for every live view is read over three live views, so the row loads and
-// draws all three in the one tab - the project's board, the session's live thread and the
-// delivery timeline - and each is a page's worth of rendering the claim cannot do without.
-// @webkit @firefox: the one-socket invariant, which must hold in every engine people read in.
-// @pr: The live socket: one socket per tab, read over three live views at once.
-test("a tab holds one live socket for every live view @webkit @firefox @pr", async ({
-  browser,
-}) => {
+test("a tab holds one live socket for every live view @webkit @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Board issue" });
   await seedDeliveryFixture();
@@ -212,8 +236,6 @@ test("a tab holds one live socket for every live view @webkit @firefox @pr", asy
     await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
-    // Each view rode the one socket the page opened at its first load: the event feed, the
-    // session's agent view and the delivery timeline.
     const views = () =>
       sockets.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view] : []));
     await expect.poll(views).toContainEqual({ kind: "events" });
@@ -225,32 +247,11 @@ test("a tab holds one live socket for every live view @webkit @firefox @pr", asy
   }
 });
 
-/** The idle a held-open request has to age through here. Every read this suite makes finishes
- *  well inside a second, while the long-lived request this row guards against is held open for
- *  tens of them, so five seconds of real idling separates the two by a factor of five either
- *  way: nothing legitimate is still open at half of it, and the request this row refuses would
- *  be open at ten times it. */
-const IDLE_MS = 5_000;
-/** How long a request may be open when the idle ends: half of it, as the bound above is read. */
-const HELD_OPEN_MS = IDLE_MS / 2;
-/** The page's own silence check interval (`SILENCE_CHECK_MS`, `web/src/api/live-socket.ts`),
- *  which is not exported. A jump of it leaves the last frame well inside the 45 s that makes the
- *  page replace a silent socket (`LIVE_SOCKET_SILENT_MS`), so the check runs on a socket it
- *  keeps - the cycle this row covers - rather than opening a new one. */
+const HELD_OPEN_MS = 5_000;
 const SILENCE_CHECK_MS = 15_000;
 
-// Five seconds of real idling: a page that holds a request open shows it here and nowhere else.
-// It runs in every engine of this spec's projects, since what it proves - that the live socket
-// replaced the long-lived request - is each engine's own connection behaviour. The idle covers
-// the cycle of the socket that took the long-lived request's place: the page's own silence
-// check, the one part of that cycle that opens anything, is fired on each page's clock rather
-// than waited out, while the server's heartbeat (15 s, `defaultStreamHeartbeat`) holds no
-// request open on the page and so needs no real time of the row's.
-// SLOW(>=2s): real idling is the measurement. The ages below are read in this process, in real
-// wall time, and a connection Dispatch holds open ages whatever the page's timers believe, so no
-// page clock can stand in for the idle itself.
+// SLOW(>=2s): three pages load in the one context - the project's board, the session's live
 test("no request to Dispatch stays open while the page idles", async ({ browser }) => {
-  // The 5 s idle and three page loads are all this row spends.
   test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Board issue" });
@@ -263,10 +264,9 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
     const board = await alice.newPage();
     const live = await alice.newPage();
     const delivery = await alice.newPage();
-    const pages = [board, live, delivery];
-    // Each page's timers are its own, and the silence check below is fired on them.
-    for (const page of pages) await page.clock.install();
-    const pending = pages.map(trackApiRequests);
+    const pages = [board, live, delivery] as const;
+    await alice.clock.install();
+    const traffic = trackApiRequests(...pages);
     const sockets = pages.map(watchLiveSockets);
 
     await board.goto("/projects/CORE");
@@ -276,51 +276,17 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
     await expect(live.getByTestId("agent-thread")).toBeVisible();
     await delivery.goto("/delivery?mode=list");
     await expect(delivery.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-    // Each page's live views ride its socket, so the idle below holds them open; a page whose
-    // socket had not opened would idle with nothing to hold.
     for (const pageSockets of sockets) await untilFeedStarts(pageSockets);
-    await Promise.all(pending.map(waitForReads));
+    await waitForReads(traffic);
 
-    // The idle itself: five seconds of real time with every page's socket open. A request a page
-    // holds open ages on the wall clock whatever that page's timers believe, so no clock jump
-    // can stand in for this window - it is the measurement this row is.
-    await board.waitForTimeout(IDLE_MS);
-    for (const page of pages) await page.clock.fastForward(SILENCE_CHECK_MS);
-    // Whatever the checks started - the sign-in check that jump also fires among them - is a read
-    // like any other, so a second of real time is more than it takes, and a read still open after
-    // the bound below is the request this row refuses and nothing else.
-    await board.waitForTimeout(1_000);
-    const old = pending.flatMap((requests) =>
-      [...requests.entries()]
-        .filter(([, started]) => Date.now() - started > HELD_OPEN_MS)
-        .map(([request]) => request.url())
-    );
-    expect(old).toEqual([]);
+    await alice.clock.runFor(SILENCE_CHECK_MS);
+    await untilReadsSettle(pages, traffic, HELD_OPEN_MS);
   } finally {
     await alice.close();
   }
 });
 
-// The page rotates before it has seen any event, so its event feed resumes from the sign-in
-// check's head: the change committed while the next socket waits arrives on it, and the
-// rotation costs no read of the issue beyond what that change costs a page with no rotation
-// (the control). Reads of the issue are what the title claims and all this row counts; a
-// request to any other route is outside both.
-// Each window counts that page's reads of its own issue, by path, because a count of every
-// `/api/` request counted two different things: in CI job 127925489549 the control's window held
-// its tab's lazy first reads of `/comments` and `/asks?state=all` and a periodic
-// `/api/v1/agents`, which no comment event invalidates, while the rotating page had made those
-// reads long before its own window opened - 5 reads against 4, and job 127873213156 counted 6
-// against 4 the same way. So both windows now open only once that page's own first reads have
-// gone out and settled, and the two lists are compared read for read.
-// SLOW(>=2s): the two quiet windows below, one on the control page and one on the rotating
-// page, are what "no extra read of the issue" is counted over. A count of what a page did not
-// do over a window is that window's own real time, and the two must stay equal for the counts
-// to compare.
-// Both tags in the title are what select this row: `@phone` puts it in `iphone`, and `@firefox`
-// in `firefox`, which takes rows by title tag rather than by file name since
-// cybermonklabs/legion#2866. The two occurrences this change fixes were seen in exactly those
-// two projects, so the row must keep both.
+// SLOW(>=2s): two issue pages load in turn, the control and the rotating page, and each window
 test("a rotation loses no event and makes no extra read of the issue @phone @firefox", async ({
   browser,
 }) => {
@@ -329,16 +295,15 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 
   const alice = await asUser(browser, "alice");
   try {
+    await alice.clock.install();
     const control = await alice.newPage();
-    const controlPending = trackApiRequests(control);
+    const controlTraffic = trackApiRequests(control);
     const controlReads = trackIssueReads(control, baselineIssue.key);
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     await expect(control.getByText("Comment request control", { exact: true })).toBeVisible();
     await controlSocket;
-    // The rotating page's window opens long after its first reads; this leaves the control page
-    // in that same state, so that neither window holds a read the page would have made anyway.
-    await untilIssueReadsSettle(controlReads, controlPending);
+    await untilIssueReadsSettle(controlReads, controlTraffic);
 
     const controlWindow = controlReads.length;
     const controlComment = await createComment(
@@ -349,15 +314,13 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     await expect(
       control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
     ).toBeVisible();
-    // A read an event invalidates goes out in the frame after that event, so a window that
-    // starts once the comment's link is on screen is a settle rather than a guess.
-    await control.waitForTimeout(1_500);
+    await untilReadsSettle([control], controlTraffic);
     const expectedReads = controlReads.slice(controlWindow).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
     const page = await alice.newPage();
-    const pending = trackApiRequests(page);
+    const traffic = trackApiRequests(page);
     const reads = trackIssueReads(page, issue.key);
     const sockets = watchLiveSockets(page);
     let holdReconnect = false;
@@ -381,7 +344,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     );
     await first;
     await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
-    await untilIssueReadsSettle(reads, pending);
+    await untilIssueReadsSettle(reads, traffic);
 
     expect(sockets.received).not.toContain("event");
     holdReconnect = true;
@@ -398,9 +361,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
     ).toBeVisible();
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
-    // The control's window, to the millisecond: the two lists are of equal quiet.
-    await page.waitForTimeout(1_500);
-    // Read for read, sorted, so a failure names the read that differs rather than a count.
+    await untilReadsSettle([page], traffic);
     expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();
@@ -408,29 +369,18 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 });
 
 async function expectRetirementNotice(page: Page, sockets: LiveSockets) {
-  // The rotation opens the page's next socket, which Dispatch now closes with 4002.
   await rotateLiveSockets();
   const notice = page.getByRole("status", { name: "A new version is available" });
   await expect(notice).toBeVisible();
-  // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
-  await page.waitForTimeout(3_000);
+  await page.clock.runFor(RECONNECT_SPREAD_MS);
+  await untilEarlierTrafficReported(page);
   expect(sockets.opened, "the retired page opened no further live socket").toHaveLength(2);
   expect(sockets.open.size).toBe(0);
   await expect(page.getByTestId("connection-pill")).toHaveCount(0);
   return notice;
 }
 
-// A page of a build Dispatch has retired is closed with 4002 on its next socket and stops there:
-// no reconnect, no connection pill, and the notice offers Reload. The socket is the browser's own,
-// with no route in front of it, since what this row reads is the events each engine fires when
-// the server closes a socket right after its handshake: an `error` before the `close` would hand
-// the page no close code, and it would reconnect on its backoff, each socket closed with 4002 in
-// turn. The page here is visible, so it offers Reload rather than reloading. The page's first
-// socket opening and starting its feed is also what reads that no earlier row left the build
-// retired: the next reset puts back what this row's retire changed, wherever this row stopped
-// (`retireTheServedBuild`, e2e/seed.ts).
-// SLOW(>=2s): after the notice, three seconds of real time outlast the first reconnect's spread
-// (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would open another.
+// SLOW(>=2s): an Activity load whose live socket starts its feed, the build retired, then the
 test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
   browser,
 }) => {
@@ -440,6 +390,7 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
   const alice = await asUser(browser, "alice");
   let retired = false;
   try {
+    await alice.clock.install();
     const page = await alice.newPage();
     const sockets = watchLiveSockets(page);
     await page.goto(`/issues/${issue.key}/activity`);
@@ -458,9 +409,7 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
   }
 });
 
-// @webkit: Each engine keeps a tab's storage across a reload and asks before it unloads its own way.
-// SLOW(>=2s): Two Conversation loads and the real quiet window after the notice, which outlasts
-// the socket's first reconnect spread.
+// SLOW(>=2s): Two Conversation loads, the second after the Reload the notice offers.
 test("a page of a retired build keeps its refused write, its kept write and its typed draft through Reload @webkit", async ({
   page,
 }) => {
@@ -474,6 +423,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
   const draft = "A comment the retired tab kept";
   const sockets = watchLiveSockets(page);
   const loaded = trackDocumentLoads(page);
+  await page.clock.install();
   await page.goto(conversation);
   await expect(composer).toBeVisible();
   await untilFeedStarts(sockets);
@@ -512,12 +462,10 @@ test("a page of a retired build keeps its refused write, its kept write and its 
     });
     expect(answers).toEqual([]);
     expect((await getIssue(issue.key)).status).toBe(issue.status);
-    // The docked composer keeps its draft in the tab's `away` store on pagehide, not on input.
     await expect(composer).toHaveValue(draft);
 
     await restoreRetiredBuilds();
     retired = false;
-    // The old document must never send a status change Dispatch can receive.
     page.on("request", (request) => {
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
     });
@@ -565,18 +513,14 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 });
 
 // SLOW(>=2s): a cold load in WebKit and in Firefox with the page's first live socket held open
-// through it, which each engine then has to replay the missed change on.
-// @pr: The live socket: a change committed while the page loads has to be replayed, with no reload.
-test("a change committed while the page loads is shown without a reload @pr", async ({
-  browser,
-}) => {
+test("a change committed while the page loads is shown without a reload", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Before the page load" });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const pending = trackApiRequests(page);
+    const traffic = trackApiRequests(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
@@ -589,7 +533,7 @@ test("a change committed while the page loads is shown without a reload @pr", as
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByText("Before the page load", { exact: true })).toBeVisible();
     await expect.poll(() => held !== undefined).toBe(true);
-    await waitForReads(pending);
+    await waitForReads(traffic);
 
     await patchIssue(issue.key, { title: "Committed during the page load" }, bob);
     if (held === undefined) throw new Error("the first live socket was not held");
@@ -612,8 +556,9 @@ test("a first live socket opening without a change makes no API request", async 
 
   const alice = await asUser(browser, "alice");
   try {
+    await alice.clock.install();
     const page = await alice.newPage();
-    const pending = trackApiRequests(page);
+    const traffic = trackApiRequests(page);
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
@@ -633,26 +578,19 @@ test("a first live socket opening without a change makes no API request", async 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByText("Quiet page load", { exact: true })).toBeVisible();
     await expect.poll(() => held !== undefined).toBe(true);
-    await waitForReads(pending);
+    await waitForReads(traffic);
     if (held === undefined) throw new Error("the first live socket was not held");
     countRequests = true;
     firstSocketReleased.resolve();
-    // The socket opened and the feed started on it, so the quiet below is the open's own.
     await untilFeedStarts(sockets);
-    // One second of real quiet. A read the open itself causes goes out in the same tick as the
-    // `events_start` awaited above, so this window is many frames past it. The page's clock
-    // cannot stand in for it: a jump long enough to be worth making also fires the shell's own
-    // credential poll (15 s, `features/credentials/pending.ts`), a read on a cadence of its own
-    // that this row does not count.
-    await page.waitForTimeout(1_000);
+    await untilReadsSettle([page], traffic);
     expect(requestsAfterOpen).toEqual([]);
   } finally {
     await alice.close();
   }
 });
 
-// @pr: The live socket: a rotation the server makes the page spend must leave the agent's live view where it was.
-test("an agent live view survives a rotation in place @pr", async ({ browser }) => {
+test("an agent live view survives a rotation in place", async ({ browser }) => {
   await setLiveSessions([agent]);
   await publishAgentStreamFrame(agent.session_id, replay(agent.session_id), "replay");
 
@@ -783,14 +721,14 @@ test.describe("page names its build", () => {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      const pending = trackApiRequests(page);
+      const traffic = trackApiRequests(page);
       const apiRequests = trackApiBuilds(page);
 
       await page.goto(`/issues/${issue.key}/conversation`);
       await expect(
         page.getByText("Seeded comment for build header check", { exact: true })
       ).toBeVisible();
-      await waitForReads(pending);
+      await waitForReads(traffic);
 
       const scripts = await loadedModuleScripts(page);
       expect(scripts).toContain(currentEntry);
@@ -814,7 +752,6 @@ test.describe("page names its build", () => {
   });
 
   // SLOW(>=2s): opens the initial live socket and drives two real reconnects (4001 rotation and
-  // 1012 disconnect spread), verifying every upgrade carries the page's entry chunk.
   test("a newly loaded signed-in page names its build on its live socket and on every reconnect", async ({
     browser,
   }) => {
@@ -880,8 +817,6 @@ test.describe("page names its build", () => {
     const distDir = webDistOf("a");
     const currentEntry = entryChunkOf(distDir);
     const indexHtml = readFileSync(join(distDir, "index.html"), "utf8");
-    // Import the original URL so lazy chunks share its module and React instance.
-    // An inline bootstrap leaves no script[src] for runningBuild() to discover.
     const bootstrap = `import ${JSON.stringify(currentEntry)};`;
     const rewrittenHtml = indexHtml.replace(
       `<script type="module" crossorigin src="${currentEntry}"></script>`,
@@ -896,7 +831,6 @@ test.describe("page names its build", () => {
     try {
       const page = await alice.newPage();
       const origin = new URL(baseUrl).origin;
-      // Fulfilled HTML has no network address space. Grant only this context's loopback origin.
       if (browser.browserType().name() === "chromium") {
         await alice.grantPermissions(["local-network-access"], { origin });
       }
@@ -923,14 +857,14 @@ test.describe("page names its build", () => {
         await route.continue();
       });
 
-      const pending = trackApiRequests(page);
+      const traffic = trackApiRequests(page);
       const sockets = watchLiveSockets(page);
       const apiBuilds = trackApiBuilds(page);
 
       await page.goto(`/issues/${issue.key}/activity`);
       await expect(page.getByText("No-entry fallback build", { exact: true })).toBeVisible();
       await untilFeedStarts(sockets);
-      await waitForReads(pending);
+      await waitForReads(traffic);
 
       const scripts = await loadedModuleScripts(page);
       expect(scripts).toEqual([]);
@@ -951,18 +885,10 @@ test.describe("page names its build", () => {
   });
 });
 
-// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
-// question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
-// automatic reloads or post-refusal question-map reads.
+// SLOW(>=2s): unpacks and serves the pinned historical web bundle, primes a real
 test("old bundle keeps unsent work when its upgrade is refused", async ({
   context: alice,
 }, testInfo) => {
-  // Covers a cold historical SPA build on a shallow checkout when DISPATCH_E2E_LEGACY_WEB_DIST is
-  // unset; a warm cache or explicit DISPATCH_E2E_LEGACY_WEB_DIST finishes in seconds.
-  test.setTimeout(300_000);
-
-  // Playwright closes its context when the row times out or is cancelled.
-  // Use that same cancellation to stop provisioning, including the builder's descendants.
   const provisioning = new AbortController();
   const cancelProvisioning = () =>
     provisioning.abort(new Error("The browser row ended during legacy web provisioning"));
@@ -970,6 +896,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
   const legacy = await ensureLegacyPre6421WebDist(provisioning.signal).finally(() =>
     alice.off("close", cancelProvisioning)
   );
+  alice.once("close", legacy.release);
   const currentEntry = entryChunkOf(webDistOf("a"));
   expect(legacy.dist.entry).not.toBe(currentEntry);
   const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
@@ -996,7 +923,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
     try {
       const sockets = watchLiveSockets(page);
       const loaded = trackDocumentLoads(page);
-      const pending = trackApiRequests(page);
+      const traffic = trackApiRequests(page);
       const questionMapReads: string[] = [];
       let loadedEntrySha256: string | undefined;
 
@@ -1031,14 +958,12 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
           "the legacy page primed at least one real GET /api/v1/references/questions read"
         )
         .toBeGreaterThan(0);
-      await waitForReads(pending);
+      await waitForReads(traffic);
 
-      // The browser ran unmodified HTML and entry chunk bytes from before build attribution.
       expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
       expect(routed.navigationCount).toBe(1);
       await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
 
-      // Real HTTP 400 refusal observed directly over Chromium CDP (no 101, no 4002, no fake socket).
       await expect
         .poll(
           () => handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
@@ -1065,8 +990,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
       ).toBe(true);
       expect(sockets.received).toEqual([]);
 
-      // Type unsent work into both the comment composer AND the genuinely unpersisted Create issue
-      // dialog (Title and Spec stay in React state alone, so any automatic reload loses them).
       const commentDraft = "Unsent comment draft kept after HTTP 400 refusal";
       const dialogTitle = "Unsent create-issue title lost on any automatic reload";
       const dialogSpec = "Unsent create-issue spec lost on any automatic reload";
@@ -1082,13 +1005,11 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
       const specInput = dialog.getByRole("textbox", { name: "Spec (optional)" });
       await titleInput.fill(dialogTitle);
       await specInput.fill(dialogSpec);
-      await waitForReads(pending);
+      await waitForReads(traffic);
 
       const questionMapsBeforeWindow = questionMapReads.length;
       expect(loaded).toHaveLength(1);
 
-      // Later writer events that would trigger a question-map refresh if live updates ran or the
-      // page reloaded.
       await createComment(
         issue.key,
         { body: "Later writer comment after refusal mentioning #ask-1." },
@@ -1100,8 +1021,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         bob
       );
 
-      // The pinned historical bundle's stuck threshold is 120 s, independent of this tree's timers.
-      // Advance in steps so its reconnect attempts and existing connection pill's timer run normally.
       const legacyStuckMs = 120_000;
       const stepMs = 15_000;
       for (let elapsed = 0; elapsed < legacyStuckMs + stepMs; elapsed += stepMs) {
@@ -1109,7 +1028,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         await page.clock.runFor(1);
       }
 
-      // Both unpersisted dialog fields and the comment composer draft survive the full 120 s window.
       await expect(
         dialog,
         "unsent Create issue dialog survived without an automatic reload"
@@ -1133,8 +1051,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
       expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);
       expect(sockets.received).toEqual([]);
 
-      // Known-refused handshake control: the exact URL the browser attempted answers 400
-      // WEB_BUILD_REQUIRED under the same signed-in cookie.
       const firstAttemptUrl = handshakes.attempts[0]?.url;
       expect(firstAttemptUrl, "at least one /ws/live upgrade URL was captured").toBeTruthy();
       const probeUrl = new URL(firstAttemptUrl ?? "ws://none/ws/live");

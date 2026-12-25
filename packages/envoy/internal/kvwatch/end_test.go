@@ -3,7 +3,9 @@ package kvwatch_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// warnings is every WARN or ERROR record, each as its level, message and error.
 func warnings(records []map[string]any) []string {
 	var found []string
 	for _, record := range records {
@@ -31,7 +33,6 @@ func warnings(records []map[string]any) []string {
 	return found
 }
 
-// endedLines counts the INFO records saying name's watcher ended (Watcher.End).
 func endedLines(records []map[string]any, name string) int {
 	count := 0
 	for _, record := range records {
@@ -42,12 +43,6 @@ func endedLines(records []map[string]any, name string) int {
 	return count
 }
 
-// End's wait for a stop's result, or for a watch still starting, takes a result sent by the moment
-// it reads its context as ended: a result that came as the context ended is a stop that returned,
-// and saying it was unanswered would be a false ERROR. ended sends the result at exactly that
-// moment, after the wait has read the context as ended and before its last read. Every way it can
-// meet the two is held: the result before an ended context, the result at the context's end, a
-// context ended with no result, and a closed channel, as End's wait for a watch sees one.
 func TestEndsWaitTakesAResultSentAsItsContextEnded(t *testing.T) {
 	t.Parallel()
 	ended, cancel := context.WithCancel(context.Background())
@@ -80,7 +75,6 @@ func TestEndsWaitTakesAResultSentAsItsContextEnded(t *testing.T) {
 	}
 }
 
-// testConsumers lists the test bucket's consumers and fails if the server cannot list them.
 func testConsumers(t *testing.T, ctx context.Context, kv bus.KeyValue) []string {
 	t.Helper()
 	stream, err := kv.Streams().Stream(ctx, "KV_"+kv.Bucket())
@@ -98,9 +92,6 @@ func testConsumers(t *testing.T, ctx context.Context, kv bus.KeyValue) []string 
 	return names
 }
 
-// A watch still starting when the shutdown stops the watcher arms a watcher after the stop. End
-// waits for that watch and ends its watcher too, deleting its consumer, so nothing is left for the
-// connection's drain to delete.
 func TestEndEndsAWatcherArmedAfterTheStop(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -113,8 +104,6 @@ func TestEndEndsAWatcherArmedAfterTheStop(t *testing.T) {
 	w.Stop()
 	ended := make(chan struct{})
 	go func() {
-		// Under the test's own context, which has no deadline: End's return is the fact the row
-		// waits for, and only the wait below ends that wait.
 		w.End(t.Context())
 		close(ended)
 	}()
@@ -131,9 +120,6 @@ func TestEndEndsAWatcherArmedAfterTheStop(t *testing.T) {
 	}
 }
 
-// A watch still starting when End's deadline passes is an ERROR, since End cannot say its watcher
-// was ended within it. The watch ends its watcher itself once it arms it, so its consumer is still
-// deleted.
 func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -143,7 +129,6 @@ func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
 	w.Start()
 	armedWatch(t, held, "the watch to arm its watcher")
-	// The watch cannot finish until released. Give End an elapsed deadline.
 	ctx, cancel := context.WithDeadline(context.Background(), time.Time{})
 	defer cancel()
 	w.End(ctx)
@@ -156,17 +141,11 @@ func TestAWatchStillStartingAtEndsDeadlineIsAnError(t *testing.T) {
 	if got, want := strings.Join(warnings(records()), ", "), "ERROR test cache watcher end found a watch still starting: context deadline exceeded"; got != want {
 		t.Fatalf("End logged %q, want %q", got, want)
 	}
-	// End gave up on the watch, so it cannot say the watcher ended.
 	if got := endedLines(records(), "test cache"); got != 0 {
 		t.Fatalf("End logged %d lines saying the watcher ended after it gave up on a watch, want none", got)
 	}
 }
 
-// failingStopKV is heldWatchKV whose watcher's Stop stops the real watcher, so the test leaves no
-// consumer behind, and then answers stopErr: nats.go's ErrConnectionDraining, as its Unsubscribe
-// answers once the connection's drain has begun (nats.go v1.55.0, nats.go:5492-5494), or its
-// ErrDisconnected, as a consumer delete answers when a token renewal's ForceReconnect cuts the
-// request (nats.go v1.55.0, nats.go:2667, context.go:68-74).
 type failingStopKV struct {
 	*heldWatchKV
 	stopErr error
@@ -180,7 +159,6 @@ func (k failingStopKV) Watch(ctx context.Context, keys string, opts ...jetstream
 	return failingStop{KeyWatcher: watcher, err: k.stopErr}, nil
 }
 
-// handle is k as the bus.KeyValue a watcher takes.
 func (k failingStopKV) handle() bus.KeyValue { return bus.NewKeyValue(k.legacy, k, k.streams) }
 
 type failingStop struct {
@@ -193,10 +171,6 @@ func (w failingStop) Stop() error {
 	return w.err
 }
 
-// A watch still starting when End gives up on it because the connection was lost arms its watcher
-// after End and stops it itself. That stop runs on a connection the drain has gone on without,
-// which nats.go refuses as "connection draining" once the connection's drain begins: the consumer
-// is left to the server, as End's own are, so the stop is a warning, never an error.
 func TestALateWatchAfterALostConnectionIsAWarning(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -222,9 +196,6 @@ func TestALateWatchAfterALostConnectionIsAWarning(t *testing.T) {
 	}
 }
 
-// A DeleteConsumer answered ErrDisconnected during a drain (a token renewal's ForceReconnect cut
-// the request) is a lost connection, logged at WARN: the server deletes a consumer whose interest
-// is gone on its own. Without ErrDisconnected in lostConnection, it falls to ERROR.
 func TestADeleteConsumerAnsweredErrDisconnectedDuringEndIsAWarning(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -248,7 +219,6 @@ func TestADeleteConsumerAnsweredErrDisconnectedDuringEndIsAWarning(t *testing.T)
 	}
 }
 
-// endsWaiting counts the recorded End callers parked waiting for a watch or for another End.
 func endsWaiting(ids []uint64) int {
 	traces := goroutinetest.Traces()
 	n := 0
@@ -263,9 +233,6 @@ func endsWaiting(ids []uint64) int {
 	return n
 }
 
-// End may be called more than once, and by two callers at once: the first does the work and every
-// caller returns once it has, so a second End beside a first still waiting on a watch never takes
-// the first's wake-up.
 func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -280,8 +247,6 @@ func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	for range 2 {
 		go func() {
 			calling <- goroutinetest.ID()
-			// Under the test's own context, which has no deadline: each End's return is the fact
-			// the row waits for, and only the wait below ends that wait.
 			w.End(t.Context())
 			ended <- struct{}{}
 		}()
@@ -306,8 +271,6 @@ func TestEndCalledTwiceAtOnceReturnsForBoth(t *testing.T) {
 	}
 }
 
-// A delete that fails for any reason but its consumer being gone stays an ERROR: here the bucket's
-// stream was deleted under the watcher, so the server answers "stream not found".
 func TestAFailedConsumerDeleteAtTheEndIsAnError(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -329,8 +292,6 @@ func TestAFailedConsumerDeleteAtTheEndIsAnError(t *testing.T) {
 	}
 }
 
-// End is bounded by its context. Cancel it while the consumer delete is held unanswered.
-// End must report that cause as an ERROR without waiting for the delete to finish.
 func TestEndIsBoundedByItsContext(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -339,7 +300,7 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 	defer close(held.release)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {
@@ -368,8 +329,98 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 	if got, want := strings.Join(warnings(records()), ", "), "ERROR test cache watcher end failed: delete its consumer: "+cause.Error(); got != want {
 		t.Fatalf("End logged %q, want %q", got, want)
 	}
-	// The stop is still waiting on its delete, so End cannot say the watcher ended.
 	if got := endedLines(records(), "test cache"); got != 0 {
 		t.Fatalf("End logged %d lines saying the watcher ended while its stop was unanswered, want none", got)
+	}
+}
+
+func probeHeldInFlight(t *testing.T, uri string) (*kvwatch.Watcher, *kvwatchtest.HeldStreamRead, func() []map[string]any, <-chan struct{}) {
+	t.Helper()
+	_, kv := bucket(t, uri)
+	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
+	logger, records := jsonLogger(t)
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), held), newSeen(),
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()))
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+	held.Hold()
+	probe := timers.last(t, probeEvery)
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		probe.fire()
+	}()
+	wait(t, held.Reached(), "the probe's read of the stream to begin")
+	return w, held, records, probed
+}
+
+func parkedInEnd(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d [", id)
+	for _, trace := range goroutinetest.Traces() {
+		if state, found := strings.CutPrefix(trace, header); found {
+			return strings.HasPrefix(state, "select") && strings.Contains(trace, "kvwatch.(*Watcher).end(")
+		}
+	}
+	return false
+}
+
+func TestEndWaitsForAReadOfTheStreamAlreadySent(t *testing.T) {
+	w, held, records, probed := probeHeldInFlight(t, testnats.URL(t))
+	started := make(chan uint64, 1)
+	ended := make(chan struct{})
+	var readReturnedFirst atomic.Bool
+	go func() {
+		started <- goroutinetest.ID()
+		w.End(t.Context())
+		select {
+		case <-held.Returned():
+			readReturnedFirst.Store(true)
+		default:
+		}
+		close(ended)
+	}()
+	ending := testwait.Receive(t, "End's goroutine to start", started)
+	eventually(t, "End to wait while the probe's read of the stream is held", func() bool {
+		select {
+		case <-ended:
+			t.Fatal("End returned while the probe's read of the bucket's stream was held")
+		default:
+		}
+		return parkedInEnd(ending)
+	})
+	held.Let()
+	wait(t, ended, "End to return once the probe's read of the stream returned")
+	if !readReturnedFirst.Load() {
+		t.Fatal("End returned before the probe's read of the bucket's stream it was to wait for")
+	}
+	wait(t, probed, "the probe to end")
+	if got := warnings(records()); len(got) != 0 {
+		t.Fatalf("End logged %q, want nothing", got)
+	}
+	if got := endedLines(records(), "test cache"); got != 1 {
+		t.Fatalf("End logged %d lines saying the watcher ended, want 1", got)
+	}
+}
+
+func TestAReadOfTheStreamStillInFlightAtEndsDeadlineIsAnError(t *testing.T) {
+	srv, uri := testnats.Start(t)
+	w, _, records, _ := probeHeldInFlight(t, uri)
+
+	thaw := srv.Freeze(t)
+	t.Cleanup(thaw)
+
+	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+	defer cancel()
+	w.End(ctx)
+	want := strings.Join([]string{
+		"ERROR test cache watcher end failed: delete its consumer: context deadline exceeded",
+		"ERROR test cache watcher end found a read of its bucket's stream still in flight: context deadline exceeded",
+	}, ", ")
+	if got := strings.Join(warnings(records()), ", "); got != want {
+		t.Fatalf("End logged %q, want %q", got, want)
+	}
+	if got := endedLines(records(), "test cache"); got != 0 {
+		t.Fatalf("End logged %d lines saying the watcher ended while its consumer's delete and a read of the stream were unanswered, want none", got)
 	}
 }

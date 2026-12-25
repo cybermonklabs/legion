@@ -7,20 +7,8 @@ import (
 	"time"
 )
 
-// releasedForWaitVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const releasedForWaitVersion = 20261111214351
 
-// An issue the daemon has started and that now waits on another issue gives its admission slot
-// back, and released_for_wait_at is the mark of that: the moment the row was taken away. Before
-// this migration the issues table has no such column, which is the negative control read first —
-// the daemon could record the release of a started issue's row nowhere, so the waiting line could
-// not tell that issue from one that never started.
-//
-// After the migration the column is nullable with no backfill: an issue recorded before the
-// deploy reads null, which is the truth about it, since no daemon could give a slot back for a
-// wait yet. A mark written reads back as the moment it was written, and clearing it reads null
-// again, which is what the grant of a slot and the ordinary release of a row both write.
 func TestAnIssueRecordsItsReleaseForAWaitWith20261111214351(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

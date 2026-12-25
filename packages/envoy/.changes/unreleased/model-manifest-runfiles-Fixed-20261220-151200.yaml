@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The sandboxed airlock model target includes the native-delivery code and delivery-promise
+  replay sources needed to validate the complete model manifest before selecting airlock.
+time: 2026-12-20T15:12:00Z
+custom:
+  Issue: INFRA-8631

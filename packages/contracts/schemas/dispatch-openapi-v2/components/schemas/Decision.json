@@ -41,7 +41,7 @@
     },
     "links": {
       "items": {
-        "$ref": "#/components/schemas/DecisionLinkRead"
+        "$ref": "#/components/schemas/DecisionLink"
       },
       "type": [
         "array",

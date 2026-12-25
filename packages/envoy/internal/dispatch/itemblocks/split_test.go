@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// typed is a block's type and text, what most cases compare.
 type typed struct{ Type, Text string }
 
 func typesAndTexts(t *testing.T, body string, blocks []Block) []typed {
@@ -32,12 +31,10 @@ func assertSplit(t *testing.T, body string, want []typed) {
 	}
 }
 
-// The types are the Proof schema's node names, which pmdoc uses.
 func TestSplitReadsTopLevelBlocks(t *testing.T) {
 	assertSplit(t, "# Plan\n\nFirst.\n\n- a\n- b\n\n```\ncode\n```", []typed{
 		{"heading", "# Plan"}, {"paragraph", "First."}, {"bullet_list", "- a\n- b"}, {"code_block", "```\ncode\n```"},
 	})
-	// A block the parser places inside its line, after a tab, starts at its line's start.
 	assertSplit(t, "First.\n\n\tcode\n\nLast.\n", []typed{
 		{"paragraph", "First."}, {"code_block", "\tcode"}, {"paragraph", "Last."},
 	})
@@ -59,8 +56,6 @@ func TestSplitReadsCRLFBodies(t *testing.T) {
 	assertSplit(t, "<div>\r\nx\r\n</div>\r\n\r\nNext.", []typed{{"text", "<div>\r\nx\r\n</div>"}, {"text", "Next."}})
 }
 
-// pmdoc.Parse answers each of these with one empty paragraph, so Split checks for whitespace
-// before it parses.
 func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	for _, body := range []string{"", " \n\n\t", "\r\n\r\n"} {
 		if blocks := Split(body); blocks != nil {
@@ -69,8 +64,49 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	}
 }
 
-// pmdoc.Render pads the short row to two cells and writes the item's `2.` as `2\.`; a block keeps
-// the body's own bytes.
+func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
+	refused := "\ufeff<div>\nx\n</div>\n\nNext."
+	if _, _, err := pmdoc.ParseWithSourceStarts(refused); err == nil {
+		t.Fatalf("pmdoc.ParseWithSourceStarts(%q) accepted the body this test needs refused", refused)
+	}
+	for _, test := range []struct {
+		body string
+		want []Block
+	}{
+		{"\ufeff# Heading\ntext", []Block{{Type: "paragraph", Text: "\ufeff# Heading\ntext", From: 0, To: 17}}},
+		{"\ufeff# Heading\n\nWords.\n", []Block{
+			{Type: "paragraph", Text: "\ufeff# Heading", From: 0, To: 12},
+			{Type: "paragraph", Text: "Words.", From: 14, To: 20},
+		}},
+		{"\ufeff- a\n- b", []Block{
+			{Type: "paragraph", Text: "\ufeff- a", From: 0, To: 6},
+			{Type: "bullet_list", Text: "- b", From: 7, To: 10},
+		}},
+		{"\ufeff---\ntitle: x\n---\nBody.", []Block{
+			{Type: "heading", Text: "\ufeff---\ntitle: x\n---", From: 0, To: 19},
+			{Type: "paragraph", Text: "Body.", From: 20, To: 25},
+		}},
+		{"\ufeff\ufeff# H", []Block{{Type: "paragraph", Text: "\ufeff\ufeff# H", From: 0, To: 9}}},
+		{"\ufeff \n\n", []Block{{Type: "paragraph", Text: "\ufeff", From: 0, To: 3}}},
+		{refused, []Block{
+			{Type: "text", Text: "\ufeff<div>\nx\n</div>", From: 0, To: 17},
+			{Type: "text", Text: "Next.", From: 19, To: 24},
+		}},
+		{"Intro\n\n\ufeff# x\n", []Block{
+			{Type: "paragraph", Text: "Intro", From: 0, To: 5},
+			{Type: "paragraph", Text: "\ufeff# x", From: 7, To: 13},
+		}},
+		{"\n\n\ufeffx", []Block{{Type: "paragraph", Text: "\ufeffx", From: 2, To: 6}}},
+	} {
+		for index := range test.want {
+			test.want[index].Hash = Hash(test.want[index].Text)
+		}
+		if got := Split(test.body); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("Split(%q)\n got: %+v\nwant: %+v", test.body, got, test.want)
+		}
+	}
+}
+
 func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 	table := "| a | b |\n|---|---|\n| 1 |"
 	list := "- x\n  2. y"
@@ -101,8 +137,6 @@ func TestHashReadsCRLFAsLF(t *testing.T) {
 	}
 }
 
-// FuzzSplit runs its seeds, the parser's corpus, as a unit test: Split accepts every body, and its
-// blocks are in order, each the body's own bytes, and none empty.
 func FuzzSplit(f *testing.F) {
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
 	if err != nil {

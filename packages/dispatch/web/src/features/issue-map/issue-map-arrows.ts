@@ -1,25 +1,3 @@
-/**
- * Where the issue map's arrows run. Pure: it takes the boxes the map measured and answers an SVG
- * path for each arrow; it reads and draws nothing.
- *
- * The map stands its cards in lanes and columns with free space between them: a gutter of
- * `gutter` px between two columns, at the left of each lane's head and first column and at the
- * right of its last column, and a channel of `channel` px between two rows and above and below
- * each lane. An arrow leaves the right side of its `from` card at its middle and enters its `to`
- * card from the left at its middle; an arrow between two cards of one loop group, which stand in
- * one column, enters from the right. Between its ends it runs only through the free space, in
- * horizontal and vertical segments, and no segment comes within 4 px of a card
- * other than its own two ends. Among valid routes the shortest wins, and a route pays more for
- * each px it runs along a segment of an arrow routed before it, so two arrows stay apart.
- * It does not pay for running along an arrow that shares its `from` or its `to` card, nor along
- * another arrow's segment out of or into the point it starts or ends at, where two arrows cannot
- * stay apart. Between routes of one cost, the one with fewer corners wins, then the one nearer
- * the middle of its gutters and channels.
- *
- * Every lane has a gutter at its left and at its right and a channel above and below, so a route
- * always exists on that layout: the function has no fallback, and throws where it finds none.
- */
-
 export interface Box {
   readonly left: number;
   readonly top: number;
@@ -30,64 +8,39 @@ export interface Box {
 export interface MapArrow {
   readonly from: string;
   readonly to: string;
-  /** True where the two ends are cards of one loop group, which stand in one lane and one column:
-   *  the arrow then enters its `to` card from the right. Absent is false. */
   readonly loop?: boolean;
 }
 
 export interface RoutedArrow {
   readonly from: string;
   readonly to: string;
-  /** An SVG path of horizontal and vertical segments, joined by corners rounded at 8 px where the
-   *  segments have room, from the arrow's start to the point where it enters its `to` card. */
   readonly d: string;
 }
 
 interface ArrowLayout {
-  /** The box of each card, by key, in the coordinates the paths are drawn in. */
   readonly cards: ReadonlyMap<string, Box>;
   readonly arrows: readonly MapArrow[];
-  /** The free width between two columns, and at the left and the right of each lane. */
   readonly gutter: number;
-  /** The free height between two rows, and above and below each lane. */
   readonly channel: number;
 }
 
-/** No segment comes within this of a card other than its own two ends. */
 const CLEARANCE = 4;
-/** The radius of a corner, where the two segments it joins have room for it. */
 const CORNER = 8;
-/** The lines a route may take in a gutter stand this far apart, and each stands at least twice
- *  the corner's radius from the box beside it, so a segment out of a card or into one has room
- *  for its corner. */
 const GUTTER_STEP = 8;
 const GUTTER_MARGIN = 2 * CORNER;
-/** The lines a route may take in a channel stand this far apart, from the clearance on. */
 const CHANNEL_STEP = 4;
-/** Two lines nearer each other than this are one line. */
 const SAME_LINE = 0.5;
-/** The cost of a px that runs along another arrow's segment, against 1 for a px of length. */
 const ALONG_COST = 10;
-/** The cost of a corner: small enough that it decides only between routes of one cost. */
 const CORNER_COST = 1e-3;
-/** The cost of a px for each rank its line stands from the middle of its gutter or channel:
- *  small enough that it decides only between routes of one cost and one count of corners. */
 const OFF_MIDDLE_COST = 1e-9;
-/** The rank of a card's side. Its middle ranks 0, so a straight route out of or into the card
- *  pays no extra cost for standing on that line. */
 const SIDE_RANK = 3;
 
-/** A line of the grid as it is collected: where it stands, its rank, and whether it must stand
- *  exactly there, as a card's sides and its middle must, since an arrow starts and ends on them.
- *  Rank 0 marks the middle of a gutter or channel, and a card's middle so its straight entry and
- *  exit pay no extra cost for that line. */
 interface LineMark {
   readonly at: number;
   readonly rank: number;
   readonly exact: boolean;
 }
 
-/** The lines of one axis, in order, with the rank of each. */
 interface Lines {
   readonly at: Float64Array;
   readonly rank: Uint8Array;
@@ -95,15 +48,10 @@ interface Lines {
 
 type Point = readonly [number, number];
 
-/** What a routed segment adds to the along cost of each grid edge it runs on or near, as pairs
- *  of an edge and its px. */
 interface Laid {
   readonly edges: readonly number[];
 }
 
-/** The two ends of the arrow being routed: the index of each card among the grid's boxes, the
- *  point the arrow starts at, on its `from` card's right side, and the point it ends at, on its
- *  `to` card's right side where `entersRight` holds, and on its left side otherwise. */
 interface Ends {
   readonly from: number;
   readonly to: number;
@@ -112,18 +60,14 @@ interface Ends {
   readonly entersRight: boolean;
 }
 
-/** How a route arrives at a node: on its first segment (still on the line it left its card by),
- *  horizontally, or vertically. A search state is a node and one of these. */
 const FIRST = 0;
 const HORIZONTAL = 1;
 const VERTICAL = 2;
 const KINDS = 3;
 
-/** The owner of a node that no box's clearance covers, and of one that two boxes' cover. */
 const FREE = -1;
 const SHARED = -2;
 
-/** The moves from a node, as steps along the x and the y lines. */
 const MOVES: readonly Point[] = [
   [1, 0],
   [-1, 0],
@@ -131,9 +75,6 @@ const MOVES: readonly Point[] = [
   [0, -1],
 ];
 
-/** The offsets from a box's side at which a route may run beside it in a free width: the middle
- *  first, rank 0, then outwards `step` by `step` while each keeps `margin` from both sides; the
- *  middle alone where the width is narrower than two margins. */
 function trackOffsets(width: number, margin: number, step: number) {
   const middle = width / 2;
   const offsets = [{ offset: middle, rank: 0 }];
@@ -143,8 +84,6 @@ function trackOffsets(width: number, margin: number, step: number) {
   return offsets;
 }
 
-/** The marks in order, with marks nearer than `SAME_LINE` made one line: an exact mark keeps its
- *  place, two exact marks at two places stay two lines, and a line takes its best mark's rank. */
 function lineSet(marks: LineMark[]): Lines {
   marks.sort((a, b) => a.at - b.at || Number(b.exact) - Number(a.exact) || a.rank - b.rank);
   const at: number[] = [];
@@ -168,7 +107,6 @@ function lineSet(marks: LineMark[]): Lines {
   return { at: Float64Array.from(at), rank: Uint8Array.from(rank) };
 }
 
-/** The first index whose line stands above `value`, or at it where `orAt` is true. */
 function firstLine(lines: Float64Array, value: number, orAt: boolean): number {
   let low = 0;
   let high = lines.length;
@@ -180,15 +118,12 @@ function firstLine(lines: Float64Array, value: number, orAt: boolean): number {
   return low;
 }
 
-/** The index of the line at exactly `value`: a card's side or its middle, which `lineSet` keeps. */
 function lineAt(lines: Float64Array, value: number): number {
   const index = firstLine(lines, value, true);
   if (lines[index] !== value) throw new Error(`issue map: no line at ${value}`);
   return index;
 }
 
-/** The lines nearer than `CLEARANCE` to the span from `low` to `high`, as the range of their
- *  indexes, from the first to past the last. */
 function linesNear(lines: Float64Array, low: number, high: number): Point {
   return [firstLine(lines, low - CLEARANCE, false), firstLine(lines, high + CLEARANCE, true)];
 }
@@ -197,8 +132,6 @@ function middleY(box: Box): number {
   return (box.top + box.bottom) / 2;
 }
 
-/** A point as a key, and as the path writes it: to the hundredth of a px, with no trailing
- *  zeros. */
 function coordinate([x, y]: Point): string {
   return `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}`;
 }
@@ -225,7 +158,6 @@ class StateHeap {
     states[index] = state;
   }
 
-  /** The state of least key, taken off the heap; the heap must not be empty. */
   pop(): number {
     const { keys, states } = this;
     const top = states[0];
@@ -264,28 +196,12 @@ function file(groups: Map<string, Laid[]>, key: string, segment: Laid): void {
   else group.push(segment);
 }
 
-/**
- * The grid the routes run on: a line along each gutter and channel beside each card, and along
- * each card's sides and middle, which the arrows start and end on. A route runs from node to
- * node, where a horizontal and a vertical line cross; an edge joins two neighbouring nodes.
- *
- * Each node records the box whose clearance covers it, if one does. Every box has a line inside
- * its clearance on each axis (its sides, and its middle), so a segment between two neighbouring
- * nodes that no box covers comes within `CLEARANCE` of no box: a box between them would put a line
- * between them.
- *
- * Each edge also holds how far the arrows routed so far run along it, so a move reads its cost at
- * once. The edge from node `n` to its right neighbour is edge `n`, and to the neighbour below it
- * edge `nodes + n`.
- */
 class Grid {
   readonly xs: Lines;
   readonly ys: Lines;
   readonly nodes: number;
   readonly owner: Int32Array;
   readonly along: Float64Array;
-  /** The laid segments, by the `from` card of their arrow, by its `to` card, and by each point
-   *  among its start and its end that they touch. */
   private readonly byFrom = new Map<string, Laid[]>();
   private readonly byTo = new Map<string, Laid[]>();
   private readonly byPort = new Map<string, Laid[]>();
@@ -328,8 +244,6 @@ class Grid {
     this.along = new Float64Array(2 * this.nodes);
   }
 
-  /** Lays a routed arrow's segments: adds each one's px to every edge on or nearer than
-   *  `CLEARANCE` to it, and files it by the arrow's cards and by the ends it touches. */
   lay(points: readonly Point[], arrow: MapArrow): void {
     const ny = this.ys.at.length;
     for (let index = 1; index < points.length; index++) {
@@ -360,8 +274,6 @@ class Grid {
     }
   }
 
-  /** The laid segments an arrow from `start` to `end` does not pay for running along: those of
-   *  arrows that share its `from` or its `to` card, and those out of or into either of its ends. */
   exempt(arrow: MapArrow, start: Point, end: Point): Set<Laid> {
     const exempt = new Set<Laid>();
     gather(exempt, this.byFrom.get(arrow.from));
@@ -371,7 +283,6 @@ class Grid {
     return exempt;
   }
 
-  /** Takes the segments' px off the edges they run along (`sign` -1), or puts it back (+1). */
   shift(segments: Set<Laid>, sign: number): void {
     for (const { edges } of segments) {
       for (let index = 0; index < edges.length; index += 2) {
@@ -381,9 +292,6 @@ class Grid {
   }
 }
 
-/** The search's buffers, one slot per state, reused from arrow to arrow: a slot's cost and parent
- *  hold only where its `seen` holds the arrow's stamp, and its state is settled where its
- *  `settled` does. */
 interface Search {
   readonly cost: Float64Array;
   readonly parent: Int32Array;
@@ -392,10 +300,6 @@ interface Search {
   readonly heap: StateHeap;
 }
 
-/** The shortest valid route of one arrow, as the points where it turns, from its start to its
- *  end: an A* search over the grid's states. Its estimate of the cost left is the distance to the
- *  end, and the corners a route in that state must still turn. `stamp` tells this arrow's slots of
- *  `search` from an earlier arrow's. */
 function routeOne(grid: Grid, search: Search, stamp: number, arrow: MapArrow, ends: Ends): Point[] {
   const { xs, ys, owner, along } = grid;
   const ny = ys.at.length;
@@ -407,9 +311,6 @@ function routeOne(grid: Grid, search: Search, stamp: number, arrow: MapArrow, en
   const endNode = lineAt(xs.at, endX) * ny + endRow;
   const startNode = lineAt(xs.at, startX) * ny + lineAt(ys.at, startY);
 
-  // A move between two nodes holds where each end does. A node a box's clearance covers holds
-  // only where the box is an end of the arrow: its `from` card on the first segment, at or right
-  // of the start, and its `to` card on the segment into it, on the side it enters by.
   const holds = (node: number, kind: number): boolean => {
     const who = owner[node];
     if (who === FREE) return true;
@@ -422,10 +323,6 @@ function routeOne(grid: Grid, search: Search, stamp: number, arrow: MapArrow, en
       (entersRight ? x >= endX : x <= endX)
     );
   };
-  // The route enters its end horizontally, from the side `entersRight` names. A vertical state
-  // turns at least once more, and three times where it stands at or past the end's x; a
-  // horizontal one turns no more only on the end's row and on the side it enters from, else at
-  // least twice.
   const estimate = (node: number, kind: number): number => {
     const x = xs.at[Math.floor(node / ny)];
     const y = ys.at[node % ny];
@@ -451,7 +348,6 @@ function routeOne(grid: Grid, search: Search, stamp: number, arrow: MapArrow, en
     const ix = Math.floor(node / ny);
     const iy = node % ny;
     for (const [dx, dy] of MOVES) {
-      // The first segment leaves the card's right side, so it runs right.
       if (kind === FIRST && dx === -1) continue;
       const nextX = ix + dx;
       const nextY = iy + dy;
@@ -482,7 +378,6 @@ function routeOne(grid: Grid, search: Search, stamp: number, arrow: MapArrow, en
   throw new Error(`issue map: no route for the arrow from ${arrow.from} to ${arrow.to}`);
 }
 
-/** The points where the route that ends at `state` turns, from its start to its end. */
 function walkBack(grid: Grid, parent: Int32Array, state: number): Point[] {
   const ny = grid.ys.at.length;
   const nodes: Point[] = [];
@@ -505,9 +400,6 @@ function walkBack(grid: Grid, parent: Int32Array, state: number): Point[] {
   return turns;
 }
 
-/** The SVG path through the points, with each corner rounded at `CORNER`, or at half the shorter
- *  of the two segments it joins where that is less, so two corners never overlap on a segment.
- *  Where two corners meet, no straight piece stands between them. */
 function pathThrough(points: readonly Point[]): string {
   let at = coordinate(points[0]);
   const parts = [`M${at}`];
@@ -529,8 +421,6 @@ function pathThrough(points: readonly Point[]): string {
   return parts.join(" ");
 }
 
-/** Routes each arrow between the cards under the rule at the top of this file, in the order
- *  given, each keeping apart from those before it, and answers its path. */
 export function routeArrows(layout: ArrowLayout): readonly RoutedArrow[] {
   if (layout.arrows.length === 0) return [];
   const keys = [...layout.cards.keys()];

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The event store now gives what each issue's work was accepted and delivered by, apart from its
+  merges and its move to done, and what blocked it when. Migration
+  `20261222070702_acceptance_edges`, which Dispatch applies at boot with the store's other
+  migrations, adds sixteen columns to `events.issue_facts` (the facts of `result.recorded`,
+  `result.retracted`, `deploy.recorded` and `issue.deployed`) and the views
+  `events.issue_check_results` (each result recorded against a check of the issue's Verification
+  document, from any issue, with its retraction), `events.issue_deploys` (each deploy Dispatch
+  announced on the issue, the newest of each program marked current, and each production run that
+  shipped one of its pull requests) and `events.issue_blocked_by_edges` (each edge of the issue's
+  `blocked_by` set, from the event that added it to the one that removed it, and by whom). Each
+  has a `_public` view that `legion_reader` reads. On a store whose `events.issue_facts` held rows
+  before the migration, an agent runs the refill statements in REFERENCE.md once. Dispatch appends
+  `deploy.recorded` only on open issues that hold a live production or graph result of the
+  deploy's program, so the store holds no event of most deploys; REFERENCE.md says so.
+time: 2026-12-22T07:12:25Z
+custom:
+    Issue: INFRA-979

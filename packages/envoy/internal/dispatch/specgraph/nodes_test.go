@@ -16,8 +16,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// allKinds is the five nodes of testdata/nodes/all-kinds.yaml, in the order of the file, as Go
-// values with no position: a statement, a check, a component, an interface and a term.
 func allKinds() []Node {
 	return []Node{
 		Statement{
@@ -54,15 +52,10 @@ func allKinds() []Node {
 	}
 }
 
-// quotedTerm is the term of testdata/nodes/quoted.yaml: a definition whose lines YAML must quote or
-// escape, each in the style yaml.v3 picks for it.
 var quotedTerm = Term{ID: "quoted", Name: "quoted term", Definition: strings.Join([]string{
 	"a: b", "x #y", "no", "2026-11-16", "it's", `say "x"`, "a\tb", "café", "emoji \U0001F600", " lead",
 }, "\n")}
 
-// printNode writes each node as the document that a person wrote by hand in testdata/nodes: the
-// keys in the order of the schema's table, each list sorted, each text a list of its lines, and a
-// component's kind always written.
 func TestPrintWritesTheFileForm(t *testing.T) {
 	t.Parallel()
 	var printed strings.Builder
@@ -81,8 +74,6 @@ func TestPrintWritesTheFileForm(t *testing.T) {
 	}
 	sameText(t, "quoted.yaml", document, fileText(t, "testdata/nodes/quoted.yaml"))
 
-	// The line ends of YAML 1.1 that YAML 1.2 reads as characters print as escapes in double
-	// quotes, so the yaml library of TypeScript reads the same strings (spec-node-schema.test.ts).
 	document, err = printNode(Term{ID: "separators", Name: "separators term", Definition: "a\u2028b\nc\u2029d\ne\u0085f"})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +87,6 @@ func TestPrintWritesTheFileForm(t *testing.T) {
 	sameText(t, "hard-texts.yaml", document, fileText(t, "testdata/nodes/hard-texts.yaml"))
 }
 
-// sameText fails the test at the first line where got and want differ.
 func sameText(t *testing.T, name, got, want string) {
 	t.Helper()
 	if got == want {
@@ -117,7 +107,6 @@ func sameText(t *testing.T, name, got, want string) {
 	}
 }
 
-// fileText is the content of path.
 func fileText(t *testing.T, path string) string {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -127,10 +116,6 @@ func fileText(t *testing.T, path string) string {
 	return string(content)
 }
 
-// The texts that YAML must quote or escape: a line that starts or holds one of its marks, a word
-// that a YAML 1.1 reader reads as another type, a tab, an emoji and the white space and format
-// characters outside ASCII. Each line is one line of a text, so a text of more lines is a list of
-// more items.
 var hardTexts = []string{
 	`a "quoted" word`, "a & b", "a &amp; b", "a &lt; b", "a } b", "a { b", "a # b", "a `code` b",
 	"a\u202fb", "a \U0001F600 b", "#a}", "line one\nline two",
@@ -140,21 +125,12 @@ var hardTexts = []string{
 	"a\ufeffb", "a\u00a0", "a\x01b", "emoji \U0001F600", "line one\nline two\nline three",
 }
 
-// timedTexts are texts that a YAML 1.1 reader (PyYAML) reads as another type and that hardTexts
-// does not hold: a date with a time in each of its spellings.
 var timedTexts = []string{
 	"2026-11-16T10:00:00", "2026-11-16 10:00:00 Z", "2026-11-16T10:00:00 +01:00", "2026-1-5 10:00:00",
 }
 
-// hardTextsTerm is the term of testdata/nodes/hard-texts.yaml, whose definition holds each line of
-// hardTexts and timedTexts: the printer writes it (TestPrintWritesTheFileForm), and a person wrote
-// the data of hard-texts.decoded.json, which yaml.v3 (TestNodesDecodeToTheirData) and the TypeScript
-// yaml library (spec-node-schema.test.ts) each read the file as, so both read the texts that the
-// printer quotes as the same strings.
 var hardTextsTerm = Term{ID: "hard-texts", Name: "hard texts", Definition: uniqueLines(slices.Concat(hardTexts, timedTexts))}
 
-// uniqueLines is each line of texts once, in the order of its first place, one line of a text each:
-// a list of a node holds no line two times.
 func uniqueLines(texts []string) string {
 	var lines []string
 	for _, text := range texts {
@@ -167,10 +143,6 @@ func uniqueLines(texts []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Each node prints as a document that the reader reads back as the same node, with the same digest
-// and no problem, whatever its texts hold; the lists come back sorted. Each scalar is one line: no
-// document holds U+0085, U+2028 or U+2029 as it is, since YAML 1.1 (yaml.v3) reads each as a line
-// end and YAML 1.2 (the TypeScript yaml library) does not.
 func TestPrintThenReadKeepsEveryText(t *testing.T) {
 	t.Parallel()
 	for _, text := range hardTexts {
@@ -211,10 +183,6 @@ func TestPrintThenReadKeepsEveryText(t *testing.T) {
 	}
 }
 
-// nonStringPlain is the one rule of the printer for a text that another resolver types: it matches
-// each implicit type of YAML 1.1 (yaml.org/type and PyYAML's resolver) and of the core schema of
-// YAML 1.2, and no text that both read as a string. A text it matches prints double-quoted; a
-// text it does not match prints as yaml.v3 picks, plain for each row below.
 func TestNonStringPlainMatchesEachImplicitType(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -255,9 +223,6 @@ func TestNonStringPlainMatchesEachImplicitType(t *testing.T) {
 	}
 }
 
-// FuzzPrintThenRead holds the printer to yaml.v3's quoting: a term whose definition is one line of
-// any text that a line may hold (UTF-8, not empty, no NUL, CR or LF) prints, and reads back as the
-// same term with no problem.
 func FuzzPrintThenRead(f *testing.F) {
 	for _, text := range hardTexts {
 		for line := range strings.SplitSeq(text, "\n") {
@@ -283,8 +248,6 @@ func FuzzPrintThenRead(f *testing.F) {
 	})
 }
 
-// Print refuses a node that no document can hold as the same node, naming the node and the field,
-// rather than write a document that Parse reads as another node or as no node of the files' form.
 func TestPrintRefusesUnprintable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -316,9 +279,6 @@ func TestPrintRefusesUnprintable(t *testing.T) {
 	}
 }
 
-// A digest holds no file and no position: the same documents, each in a file of its own and in
-// the reverse order, keep every digest, and one more word in one statement changes that
-// statement's digest alone.
 func TestDigestIgnoresTheFileAndTheOrder(t *testing.T) {
 	t.Parallel()
 	all := fileText(t, "testdata/nodes/all-kinds.yaml")
@@ -354,7 +314,6 @@ func TestDigestIgnoresTheFileAndTheOrder(t *testing.T) {
 	}
 }
 
-// onlyTreeNode is the one node tree holds, with no position.
 func onlyTreeNode(t *testing.T, tree Tree) Node {
 	t.Helper()
 	nodes := Nodes(tree)
@@ -364,7 +323,6 @@ func onlyTreeNode(t *testing.T, tree Tree) Node {
 	return nodes[0].WithPos(Position{})
 }
 
-// sortedLists is node with each of its lists sorted, as the reader gives a printed node back.
 func sortedLists(node Node) Node {
 	sorted := func(list []string) []string { return slices.Sorted(slices.Values(list)) }
 	switch n := node.(type) {
@@ -378,9 +336,6 @@ func sortedLists(node Node) Node {
 	return node
 }
 
-// typedPlain is each pattern by which a YAML reader reads a plain scalar as another type than a
-// string: PyYAML 6.0.1's implicit resolvers for YAML 1.1 (yaml/resolver.py, written without the
-// verbose mode), and the YAML 1.2 core schema's, which the TypeScript yaml library reads.
 var typedPlain = []struct {
 	reader, tag string
 	re          *regexp.Regexp
@@ -399,11 +354,6 @@ var typedPlain = []struct {
 	{"YAML 1.2 core", "float", regexp.MustCompile(`^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$`)},
 }
 
-// The printer writes a scalar plain only when yaml.v3 reads the plain form back as the same string,
-// and a YAML 1.1 reader resolves more plain scalars to other types: "=" (value) and "<<" (merge)
-// make PyYAML refuse the whole file, and "0x_" or "2026-11-16T10:00:00" read as an error or a
-// datetime. So no text of hardTexts or timedTexts prints as a plain scalar that a pattern of
-// typedPlain matches.
 func TestPrintWritesNoPlainScalarThatAYAML11ReaderTypes(t *testing.T) {
 	t.Parallel()
 	for _, text := range slices.Concat(hardTexts, timedTexts) {
@@ -432,10 +382,6 @@ func TestPrintWritesNoPlainScalarThatAYAML11ReaderTypes(t *testing.T) {
 	}
 }
 
-// Nodes is each node of a tree, its statements, checks, components and terms, each list in its
-// order, as a Node: its id, its position, its kind as a person names it, the same node at another
-// position, and its document, which Parse reads back as the node. So a caller of any package reads
-// a node of any kind with no switch on its type.
 func TestNodesGivesEachNodeOfTheTreeAsANode(t *testing.T) {
 	t.Parallel()
 	at := func(line int) Position { return Position{File: "spec.yaml", Line: line} }

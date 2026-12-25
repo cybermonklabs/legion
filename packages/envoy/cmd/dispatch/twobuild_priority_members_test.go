@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The stored priority membership half of the two-build suite: priority_members, which this tree's
-// migrations add with the triggers on its two sources and the fill's progress row, while the
-// previous build, which holds no code that knows the table, writes those sources beside this build
-// (twobuild_harness_test.go holds the harness every half starts its builds with).
-
 package main
 
 import (
@@ -15,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,80 +23,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The previous build serves on this tree's schema, so its writes of an `advances` relation, of an
-// issue's parent and of an issue's status and claim fire the triggers this tree's migrations put on
-// priority_tuples and issues, in that build's own transactions, and priority_members follows them,
-// the issue fields it stores on each row (20261206010100) included, although that build reads and
-// writes no row of it. Through the previous build's routes the test asserts, retracts and asserts
-// again, makes a child under a parent, moves an issue and its child down into a priority's tree and
-// up out of it, and moves an issue's status, closes and reopens it, and claims and releases it.
-// After each write the census (graphcensus.CensusPriorityMembers) reads zero differences, the
-// fields each row stores included, the table holds the pairs the write leaves, and this build's
-// GET /api/v1/priorities answers byte for byte what its walking text answers over the same
-// database.
-//
-// Three processes of this build serve beside the previous build's. The first read both fills'
-// records done at its first read of the priorities, and so reads the stored membership and its
-// fields for its life (priorityMembersFilled, priorityMembersFieldsFilled). The second starts once
-// the fields' record reads not done again and names as its migration's the id of a transaction the
-// test holds open, which holds the second's boot fill of the fields back before its first batch, so
-// that process reads the fields from issues for as long as the transaction is open. The third
-// starts once the membership's record reads not done too, behind the same transaction, so it walks.
-// A row the test writes into the table and no source holds moves the first two processes' answers
-// and not the third's, and a status the test writes on a row and its issue does not hold moves the
-// first's and not the second's: that is what says the three send the three texts.
-//
-// Last of the writes, the previous build appends to a member issue with nothing else, the case of
-// a roll and of a rollback: an older build's append, then this build's read. The test holds that
-// the appended event is the newest under its priority as the events give it, and that this build's
-// read over the stored membership and its fields and its read that sends main's text both answer
-// its created_at as the priority's newest_event_at, and prints
-// `c-members-rollback: the previous build (<commit>) appended event <seq> to <issue> at <time>, …`.
-//
-// Then the fills: the previous build makes enough issues under the tree that a fill takes several
-// batches, and the test empties the table and sets the three fills' records (priority_members_fill,
-// priority_members_fields_fill, priority_members_order_fill) back to their start, which is what
-// this tree's migrations leave over sources written before the triggers, and ends the transaction
-// while the previous build writes each kind of source change in turn. The boot fills of the second
-// and the third process then run their batches, each of which the triggers of those writes wait for
-// or go before, and once the three records read done with their cursors at or past the greatest key
-// the store held when the fills could begin, so that each recomputed every issue, the census reads
-// zero differences. The test logs how many of those writes were answered between the end of the
-// transaction and the time the last record says its fill finished, and requires no count of them,
-// since a fill can run all its batches between two writes.
-//
-// Its controls are this tree's migrations without the trigger that follows an update of issues'
-// parent_key: the previous build's move of an issue down into the tree leaves the table without the
-// issue and its child, and the census refuses it:
-// `census: priority_members REFUSED (2 difference(s))`; and without the trigger that follows an
-// update of an issue's fields (20261206010101): the previous build's status move of an issue under
-// the first priority leaves its row with the status it had, and the census refuses it:
-// `census: priority_members REFUSED (1 difference(s))`; and without the trigger that writes an
-// append's newest-event pair onto its issue's rows (issues_priority_members_pair, 20261206010101):
-// the previous build's first append to a member issue that no recompute of its transaction
-// rewrites leaves the issue's rows with the pair they held, and the census refuses them, so the
-// case of the append to a member issue is never reached.
+const cursorFillFixtureBatch = 16
+
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 4)
 	previous := builds.startPrevious(t, nil)
 	stored := builds.startCurrent(t, nil)
 	testwait.Until(t, "this build's boot fills of priority_members, of its fields and of its order to record themselves done", func() (bool, bool) {
 		done := priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersOrderFillDone(t, builds)
 		return done, done
 	})
-	// No request reached this process before this one, so this read is its first read of the
-	// fills' records, which read done, and it keeps that answer for its life.
 	getJSON(t, stored, "/api/v1/priorities", nil)
 
 	older, olderID := olderTransaction(t, builds)
-	// The order's record reads not done behind the open transaction too, so the boot fill of it in
-	// each process started below waits for that transaction, and runs once the fills below begin.
 	holdBehind(t, builds, olderID, "priority_members_order_fill")
-	// The fields' record reads not done behind the open transaction and the membership's done, so
-	// the second process reads the stored membership with the fields from issues.
 	fromIssues := startBehind(t, builds, olderID, "priority_members_fields_fill", "/api/v1/priorities", priorityMembersFieldsFillDone)
-	// The membership's record reads not done too, so the third process walks.
 	walking := startBehind(t, builds, olderID, "priority_members_fill", "/api/v1/priorities", priorityMembersFillDone)
 	t.Logf("three processes of the %s serve beside the %s: one reads the stored membership and its fields, one the stored membership with the fields from issues, and one walks, while transaction %s holds their fills back",
 		builds.currentName(), builds.previousName(), olderID)
@@ -144,8 +84,6 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		requireTheStoredReadAnswersAsTheWalk(t, fromIssues, walking, after, targets)
 	}
 
-	// The three processes send the three texts: a pair the table holds and no source does counts q
-	// under the first priority in both stored reads and not in the walk.
 	if _, err := builds.database.Pool.Exec(ctx,
 		`insert into priority_members (priority_id, issue_key, own, inherited) values ($1, $2, true, false)`, first, q); err != nil {
 		t.Fatalf("write a pair no source holds into priority_members: %v", err)
@@ -196,9 +134,6 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		member(second, e, true, false)}
 	check("the previous build asserts "+first+" on "+a+" again", held...)
 
-	// The first and the second process send two texts: a status that b's row stores and b does not
-	// hold moves the read over the stored fields, which counts b in that status, and not the read
-	// over the fields from issues.
 	if _, err := builds.database.Pool.Exec(ctx,
 		`update priority_members set status = 'icebox' where priority_id = $1 and issue_key = $2`, first, b); err != nil {
 		t.Fatalf("write a status b does not hold on its row of priority_members: %v", err)
@@ -214,10 +149,6 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	}
 	check("the test wrote b's own status back on its row", held...)
 
-	// The previous build moves the fields of c, under the first priority, in each way a person or
-	// a session does, and the trigger of 20261206010101 keeps its row in each of its transactions.
-	// Each write appends an event to c, whose newest-event pair the previous build writes on c's
-	// issues row alone, and the pair's trigger writes it on c's row too.
 	for _, w := range []sourceWrite{
 		moveStatus(c, "in_progress"),
 		moveStatus(c, "done"),
@@ -229,32 +160,19 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		check("the previous build's "+w.what, held...)
 	}
 
-	// The case of a roll and of a rollback: the previous build appends to an issue under a
-	// priority, as it does beside this build in a roll and alone after a rollback. It appends to n
-	// with nothing else, a new title, which writes n's last_seq and newest-event pair on its issues
-	// row and nothing of priority_members, and the pair's trigger writes them onto n's row. So this
-	// build's read over the stored membership and its fields answers that event as the newest under
-	// the first priority, byte for byte as main's text, which the second process sends, and the walk
-	// answer (check), and as the events give it (requireTheNewestEventIsTheAppended).
 	appendToN := sourceWrite{what: "append to " + n, method: http.MethodPatch, path: "/api/v1/issues/" + n,
 		body: map[string]string{"title": "A child made under the grandchild, retitled"}, status: http.StatusOK}
 	write(appendToN)
 	check("the previous build's "+appendToN.what, held...)
 	requireTheNewestEventIsTheAppended(t, builds, stored, fromIssues, first, n)
 
-	// Enough issues that the fill takes several batches (store.PriorityMembersBatch), so the
-	// previous build's writes can land between them: the previous build makes them under c, which
-	// advances the first priority through a, and under e, which states the second itself.
-	seeded := 2*store.PriorityMembersBatch + store.PriorityMembersBatch/2
+	seeded := 2*cursorFillFixtureBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, e})
 	madeMany := fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, e)
 	requirePriorityMembersEqualTheWalk(t, builds, madeMany)
 	requireTheStoredReadAnswersAsTheWalk(t, stored, walking, madeMany, targets)
 	requireTheStoredReadAnswersAsTheWalk(t, fromIssues, walking, madeMany, targets)
 
-	// The fills, over sources the table holds nothing of, while the previous build writes: the three
-	// records are set back to their start, behind the open transaction, as this tree's migrations
-	// leave them over sources and rows written before the triggers.
 	fills := []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill"}
 	emptyForTheFill(t, builds, "priority_members", fills, graphcensus.CensusPriorityMembers)
 	fillWhilePreviousWrites(t, builds, previous, []sourceWrite{
@@ -268,11 +186,12 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	}, older, olderID, fills, func(t *testing.T, builds *twoBuilds) bool {
 		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersOrderFillDone(t, builds)
 	})
+	for _, fill := range []string{"priority_members", "priority_members fields", "priority_members order"} {
+		requireCursorFillFixtureBatch(t, fill, fromIssues, walking)
+	}
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 }
 
-// sourceWrite is one write through a build's routes: what it is, the request, and the status it is
-// answered with.
 type sourceWrite struct {
 	what         string
 	method, path string
@@ -280,8 +199,6 @@ type sourceWrite struct {
 	status       int
 }
 
-// send sends the write to p as the test's login and answers the body p answers it with, or why it
-// was not answered with its status. It does not fail the test, so a goroutine may call it.
 func (w sourceWrite) send(p *dispatchProcess) ([]byte, error) {
 	body, err := json.Marshal(w.body)
 	if err != nil {
@@ -297,8 +214,6 @@ func (w sourceWrite) send(p *dispatchProcess) ([]byte, error) {
 	return answer.body, nil
 }
 
-// newIssue makes an issue of project titled title, under parent where parent is not empty
-// (POST /api/v1/issues).
 func newIssue(project, title, parent string) sourceWrite {
 	body := map[string]any{"project": project, "title": title, "force": true}
 	if parent != "" {
@@ -307,15 +222,11 @@ func newIssue(project, title, parent string) sourceWrite {
 	return sourceWrite{what: "make " + title, method: http.MethodPost, path: "/api/v1/issues", body: body, status: http.StatusCreated}
 }
 
-// stateAdvances writes the issue's own `advances` relations as priorities (PATCH
-// /api/v1/issues/{key}). It carries no revision, so it asserts or retracts one relation.
 func stateAdvances(issue string, priorities ...string) sourceWrite {
 	return sourceWrite{what: fmt.Sprintf("state %s's own advances as %q", issue, priorities), method: http.MethodPatch,
 		path: "/api/v1/issues/" + issue, body: map[string][]string{"advances": append([]string{}, priorities...)}, status: http.StatusOK}
 }
 
-// moveUnder moves the issue under parent, or to the root where parent is empty (PATCH
-// /api/v1/issues/{key}).
 func moveUnder(issue, parent string) sourceWrite {
 	var to any
 	if parent != "" {
@@ -325,7 +236,6 @@ func moveUnder(issue, parent string) sourceWrite {
 		path: "/api/v1/issues/" + issue, body: map[string]any{"parent": to}, status: http.StatusOK}
 }
 
-// issueKeyOf is the key of the issue a create answered.
 func issueKeyOf(t *testing.T, created []byte) string {
 	t.Helper()
 	var issue struct {
@@ -337,12 +247,10 @@ func issueKeyOf(t *testing.T, created []byte) string {
 	return issue.Key
 }
 
-// member is a row of priority_members as requirePriorityMemberRows prints it.
 func member(priority, issue string, own, inherited bool) string {
 	return fmt.Sprintf("%s %s own=%t inherited=%t", priority, issue, own, inherited)
 }
 
-// priorityMembersFillDone is whether the fill's record reads done (store.PriorityMembersFillDone).
 func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	done, err := builds.database.PriorityMembersFillDone(context.Background())
@@ -352,8 +260,6 @@ func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 	return done
 }
 
-// priorityMembersFieldsFillDone is whether the record of the fill of the values priority_members
-// stores reads done (store.PriorityMembersFieldsFillDone).
 func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	done, err := builds.database.PriorityMembersFieldsFillDone(context.Background())
@@ -363,8 +269,6 @@ func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 	return done
 }
 
-// priorityMembersOrderFillDone is whether the record of the fill of the rank and the creation time
-// priority_members stores reads done (store.PriorityMembersOrderFillDone).
 func priorityMembersOrderFillDone(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	done, err := builds.database.PriorityMembersOrderFillDone(context.Background())
@@ -374,18 +278,11 @@ func priorityMembersOrderFillDone(t *testing.T, builds *twoBuilds) bool {
 	return done
 }
 
-// moveStatus moves the issue to status (PATCH /api/v1/issues/{key}).
 func moveStatus(issue, status string) sourceWrite {
 	return sourceWrite{what: fmt.Sprintf("move %s to %s", issue, status), method: http.MethodPatch,
 		path: "/api/v1/issues/" + issue, body: map[string]string{"status": status}, status: http.StatusOK}
 }
 
-// olderTransaction opens a transaction on a connection of its own and takes a transaction id in
-// it, and answers the transaction and that id. The fills of priority_members, of the fields it
-// stores, of the order it stores and of issue_resolved each wait, before their first batch, for
-// every transaction at or below the id their record names as the migration's (store.CursorFill.Run),
-// so with this id in a record that fill waits until this transaction ends. The test's end closes
-// the connection, which ends the transaction.
 func olderTransaction(t *testing.T, builds *twoBuilds) (pgx.Tx, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -405,15 +302,11 @@ func olderTransaction(t *testing.T, builds *twoBuilds) (pgx.Tx, string) {
 	return tx, id
 }
 
-// censusReport is a census of a stored projection against the walk over its sources, as
-// graphcensus answers it (graphcensus.PriorityMembersReport, graphcensus.IssueResolvedReport).
 type censusReport interface {
 	Equal() bool
 	Write(io.Writer)
 }
 
-// takeCensus takes census over builds' database and answers whether the table equals its walk,
-// and the census's lines. what names the table, for a failure to take it.
 func takeCensus[P censusReport](t *testing.T, builds *twoBuilds, what string, census func(context.Context, *store.Store) (P, error)) (bool, string) {
 	t.Helper()
 	report, err := census(context.Background(), builds.database)
@@ -425,9 +318,6 @@ func takeCensus[P censusReport](t *testing.T, builds *twoBuilds, what string, ce
 	return report.Equal(), lines.String()
 }
 
-// requireCensusEqualTheWalk answers a helper that takes census, the census of table against the
-// walk over its sources, and fails the test with the census's lines unless it reads zero
-// differences.
 func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
@@ -439,39 +329,24 @@ func requireCensusEqualTheWalk[P censusReport](table string, census func(context
 	}
 }
 
-// requirePriorityMembersEqualTheWalk holds priority_members to its walk
-// (graphcensus.CensusPriorityMembers), and requireIssueResolvedEqualTheWalk issue_resolved to its
-// walks (graphcensus.CensusIssueResolved).
 var (
 	requirePriorityMembersEqualTheWalk = requireCensusEqualTheWalk("priority_members", graphcensus.CensusPriorityMembers)
 	requireIssueResolvedEqualTheWalk   = requireCensusEqualTheWalk("issue_resolved", graphcensus.CensusIssueResolved)
 )
 
-// startWalkingBeside sets the record of a projection's fill (table) back to not done, behind a
-// transaction the test holds open (olderTransaction), and starts a second process of this build,
-// which then walks for as long as that transaction is open (startBehind). It answers the process,
-// the transaction and its id. done reads whether the record reads done.
 func startWalkingBeside(t *testing.T, builds *twoBuilds, table, path string, done func(*testing.T, *twoBuilds) bool) (*dispatchProcess, pgx.Tx, string) {
 	t.Helper()
 	older, olderID := olderTransaction(t, builds)
 	return startBehind(t, builds, olderID, table, path, done), older, olderID
 }
 
-// startBehind sets the record of a fill (table) back to not done, behind the transaction whose id
-// is olderID (olderTransaction, holdBehind), and starts another process of this build, whose boot
-// fill of that record then waits for the transaction, so the process reads as it does before that
-// fill for as long as the transaction is open. It answers the process once its first read of path
-// has read the record. done reads whether the record reads done.
 func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, done func(*testing.T, *twoBuilds) bool) *dispatchProcess {
 	t.Helper()
 	holdBehind(t, builds, olderID, table)
-	options := builds.options(nil)
-	options.Binary = builds.binary
-	process := startDispatchProcessWith(t, builds.databaseURL(t), options)
-	process.waitHealthy(t)
-	// The fill's record reads not done behind the open transaction. No request reached the process
-	// before the read below, so that read is its first read of the record; the record still reads
-	// not done after it, so it answered not done.
+	process := builds.executable.start(t, builds.databaseURL(t), builds.options(map[string]string{
+		cursorFillBatchSetting: strconv.Itoa(cursorFillFixtureBatch),
+	}))
+	waitTwoBuildHealthy(t, process)
 	getJSON(t, process, path, nil)
 	if done(t, builds) {
 		t.Fatalf("the %s record reads done after the new process's first read of %s, while transaction %s holds the fill back, so that process may read what that fill writes", table, path, olderID)
@@ -479,9 +354,20 @@ func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, d
 	return process
 }
 
-// holdBehind sets the record of a fill (table) back to not done, behind the transaction whose id is
-// olderID (olderTransaction): the boot fill of that record in every process started after it waits
-// for the transaction.
+func requireCursorFillFixtureBatch(t *testing.T, fill string, readers ...*dispatchProcess) {
+	t.Helper()
+	start := "dispatch: the " + fill + " fill began"
+	want := "batch=" + strconv.Itoa(cursorFillFixtureBatch)
+	testwait.Eventually(t, start+" with "+want, func() bool {
+		for _, reader := range readers {
+			if slices.Contains(strings.Fields(reader.Output.Lines(start)), want) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func holdBehind(t *testing.T, builds *twoBuilds, olderID, table string) {
 	t.Helper()
 	if _, err := builds.database.Pool.Exec(context.Background(),
@@ -490,9 +376,6 @@ func holdBehind(t *testing.T, builds *twoBuilds, olderID, table string) {
 	}
 }
 
-// makeIssuesForTheFill makes seeded issues of project through the previous build, eight at a time,
-// the even ones under parents[0] and the odd ones under parents[1], so that the fill takes several
-// batches and the previous build's writes can land between them.
 func makeIssuesForTheFill(t *testing.T, builds *twoBuilds, previous *dispatchProcess, project string, seeded int, parents [2]string) {
 	t.Helper()
 	const makers = 8
@@ -515,10 +398,6 @@ func makeIssuesForTheFill(t *testing.T, builds *twoBuilds, previous *dispatchPro
 	}
 }
 
-// emptyForTheFill empties table, sets the records of its fills (fillTables) back to their start,
-// which is what this tree's migrations leave over sources written before the triggers, and fails
-// the test unless the emptied table then differs from its walk (census), so that the fills have
-// rows to write.
 func emptyForTheFill[P censusReport](t *testing.T, builds *twoBuilds, table string, fillTables []string, census func(context.Context, *store.Store) (P, error)) {
 	t.Helper()
 	ctx := context.Background()
@@ -537,23 +416,11 @@ func emptyForTheFill[P censusReport](t *testing.T, builds *twoBuilds, table stri
 	t.Logf("before the fill:\n%s", emptied)
 }
 
-// fillWhilePreviousWrites runs the fills whose records are fillTables while the previous build
-// writes each of cycle in turn, round and round. The boot fills of the processes started behind
-// older (startBehind) wait for it, so the test ends older once two writes are answered; each fill
-// then runs its batches, each of which the triggers of those writes wait for or go before, and
-// records itself done (done reads whether every record does). The writes go on for two more
-// answers and stop, and the test fails unless each record's cursor is at or past the greatest key
-// the store held when the fills could begin, so that each recomputed every issue. It logs how many
-// of the writes were answered before the fills could begin, while they ran and after the last
-// finished, and requires no count of them, since a fill can run all its batches between two
-// writes.
 func fillWhilePreviousWrites(t *testing.T, builds *twoBuilds, previous *dispatchProcess, cycle []sourceWrite, older pgx.Tx, olderID string, fillTables []string, done func(*testing.T, *twoBuilds) bool) {
 	t.Helper()
 	ctx := context.Background()
 	var (
-		written atomic.Int64
-		// writtenAt is when each write was answered. Only the writer appends to it, and the test
-		// reads it once the writer has ended.
+		written   atomic.Int64
 		writtenAt []time.Time
 	)
 	stopWriting := make(chan struct{})
@@ -586,8 +453,6 @@ func fillWhilePreviousWrites(t *testing.T, builds *twoBuilds, previous *dispatch
 		})
 	}
 	writing("two writes of the previous build before the fill begins", func() bool { return written.Load() >= 2 })
-	// The issues the store holds before the fill can begin: a pass that recomputes each of them ends
-	// with its cursor at or past the greatest of their keys, in the order the fill reads them.
 	var lastBefore string
 	if err := builds.database.Pool.QueryRow(ctx, `select max(key) from issues`).Scan(&lastBefore); err != nil {
 		t.Fatalf("read the greatest issue key before the fill: %v", err)
@@ -636,8 +501,6 @@ func fillWhilePreviousWrites(t *testing.T, builds *twoBuilds, previous *dispatch
 		builds.previousName(), before, during, after)
 }
 
-// requirePriorityMemberRows fails the test unless priority_members holds exactly want of the
-// priorities (member), in any order.
 func requirePriorityMemberRows(t *testing.T, builds *twoBuilds, after string, priorities []string, want ...string) {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(context.Background(),
@@ -662,14 +525,8 @@ func requirePriorityMemberRows(t *testing.T, builds *twoBuilds, after string, pr
 	}
 }
 
-// storedAndWalked is one path read from each of this build's two processes.
 type storedAndWalked struct{ stored, walked string }
 
-// readStoredAndWalked reads path from walking, then from stored, then from walking again, until
-// the two reads of walking answer the same, and answers the read of each process between them. A
-// process's work in the background can append an event between two reads, which moves the newest
-// event under a priority, and two equal walks around the stored read say that nothing the read
-// answers moved while it was taken.
 func readStoredAndWalked(t *testing.T, stored, walking *dispatchProcess, path, after string) storedAndWalked {
 	t.Helper()
 	return testwait.Until(t, "two equal reads of "+path+" by the walking process around one by the storing process, after "+after,
@@ -680,8 +537,6 @@ func readStoredAndWalked(t *testing.T, stored, walking *dispatchProcess, path, a
 		})
 }
 
-// requireTheStoredReadAnswersAsTheWalk fails the test unless stored's GET /api/v1/priorities
-// answers each of targets byte for byte as walking's does (readStoredAndWalked).
 func requireTheStoredReadAnswersAsTheWalk(t *testing.T, stored, walking *dispatchProcess, after string, targets []string) {
 	t.Helper()
 	for _, target := range targets {
@@ -693,9 +548,6 @@ func requireTheStoredReadAnswersAsTheWalk(t *testing.T, stored, walking *dispatc
 	}
 }
 
-// newestMemberEvent is the newest event under a priority as the events give it: of the event of
-// last_seq of each issue priority_members holds a row of under the priority, the one with the
-// greatest created_at, which is main's rule for a priority's newest_event_at.
 type newestMemberEvent struct {
 	issue string
 	seq   int64
@@ -706,15 +558,6 @@ func (e newestMemberEvent) same(other newestMemberEvent) bool {
 	return e.issue == other.issue && e.seq == other.seq && e.at.Equal(other.at)
 }
 
-// requireTheNewestEventIsTheAppended fails the test unless appended's event of last_seq, which the
-// previous build appended last, is the newest event under priority as the events give it
-// (newestMemberEvent), and unless this build's read over the stored membership and its fields
-// (stored) and its read over the fields from issues, which sends main's text (fromIssues), each
-// answer that event's created_at as the priority's newest_event_at. The census before it held the
-// rows of priority_members equal to the walk, so the members read from that table are the walk's.
-// It reads the events before and after the two reads and keeps a reading where both agree, since a
-// process's work in the background can append an event between them. It prints the line
-// c-members-rollback's run reads.
 func requireTheNewestEventIsTheAppended(t *testing.T, builds *twoBuilds, stored, fromIssues *dispatchProcess, priority, appended string) {
 	t.Helper()
 	ctx := context.Background()

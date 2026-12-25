@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease), and is
-// run as
-//
-//	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestAnAnswerThePreviousBuildWroteReachesTheNode$' -count=1 -v
-
 package main
 
 import (
@@ -28,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-// baseRelease is the envoy-dispatch binary of the base release at $TMPDIR/base-dispatch, which
-// the Verification document's preamble builds once for each head from BASELINE_SHA, stamped with
-// that commit, and which CI's dispatch-two-builds job builds, stamped the same way, from the commit
-// it pins for TestNoReadReachesTheDecisionsDocument (.github/workflows/ci-job-dispatch-two-builds.yaml).
-// It builds nothing: a test of this tag compares this head with that one build, and a binary this
-// helper built would be another. It fails the test where the binary is not there, never skips it,
-// since a skipped comparison with the previous release reads as one that held.
 func baseRelease(t *testing.T) string {
 	t.Helper()
 	binary, err := releaseBinary("base release", "base-dispatch", testbaseline.Variable)
@@ -44,13 +31,6 @@ func baseRelease(t *testing.T) string {
 	return binary
 }
 
-// releaseBinary is the envoy-dispatch binary at $TMPDIR/file, which what calls, or why it cannot
-// be run: TMPDIR is unset, the file cannot be read, or it is no executable file. The Verification
-// document's preamble builds it from the commit the environment variable variable names, and CI's
-// dispatch-two-builds job builds the base release for the one test of this tag it runs
-// (baseRelease). It builds nothing, for the reason baseRelease gives. baseRelease fails the test
-// with that reason, and the named builds (named_builds_test.go) fail it as a run that could not
-// run.
 func releaseBinary(what, file, variable string) (string, error) {
 	dir := os.Getenv("TMPDIR")
 	if dir == "" {
@@ -67,29 +47,16 @@ func releaseBinary(what, file, variable string) (string, error) {
 	return binary, nil
 }
 
-// previousBuildSigningKey is the one DISPATCH_SIGNING_KEY both builds carry: a process whose key
-// a live peer does not share refuses to start (processes.Register).
 const previousBuildSigningKey = "previous-build-answer-signing-key"
 
-// headBuildStamp is the commit this head is stamped with for the test, which no base release
-// carries, so the two processes serve two builds as a roll has them (processes.Process.Commit).
 const headBuildStamp = "1150115011501150115011501150115011501150"
 
-// An answer a process of the release before writes reaches the ask node (the decisions step's
-// catch-up). The base release serves a database of the run's own alone, as the
-// fleet stands before a roll, until it has announced its build; this head, stamped with a commit
-// of its own, then boots beside it and creates an ask, which its writer marks and states on the
-// ask's node. The base release answers that ask through its own answer route, which writes the
-// asks row and an ask.answered event and states nothing on the node. While both builds serve, the
-// head's decisions step catches up every event of the window no tuple states on each tick, so
-// within a tick or two the ask's node holds that answer - its answer_state, its words, its
-// selection, its time and its person - each under the base release's ask.answered, and the row
-// reads the same answer.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey})
 	previous.waitHealthy(t)
@@ -159,9 +126,6 @@ func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 		t.Fatalf("decode the answer the base release wrote: %v", err)
 	}
 
-	// The head's catch-up runs on each tick while the base release lives, every
-	// docs.BlockIndexReconcileInterval (30 s); three of them is room for the one that follows the
-	// answer.
 	held := map[string]graphstore.Tuple{}
 	deadline = time.Now().Add(100 * time.Second)
 	for time.Now().Before(deadline) {

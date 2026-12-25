@@ -5,19 +5,6 @@ import { roleStateWord } from "../dashboard/role-words";
 import { buildIssuePath } from "../refs/page-routes";
 import { CONTROL_LABELS, PHASE_WORDS } from "./page-words";
 
-/**
- * The Legion block of Details (dispatch://INFRA-4870/spec#b-r-block), in the words of the
- * parent's "Words for the state" (dispatch://INFRA-1336/spec): the word of a phase, the ending of
- * a place in the line, and what the block draws of the issue's Legion read (`legionBlockOf`). The
- * phase words and the claim-state words are `page-words-dashboard.ts`'s, which this module
- * declares none of, and a claim state's word is Dashboard's (`roleStateWord`). Pure: no React and
- * no DOM.
- */
-
-/** The word of each phase the daemon names (`LEGION_PHASES`) and of `awaiting_merge`, the old
- *  value daemons before contract 86 send, which reads "Merging"; `null` for `done` and
- *  `unrecorded`, which draw no block. A phase the daemon adds fails the type check here until
- *  it has its word. */
 const PHASE_WORD: Readonly<Record<LegionPhase | "awaiting_merge", string | null>> = {
   admitted: PHASE_WORDS.steps.admitted,
   awaiting_person: PHASE_WORDS.awaiting_person,
@@ -38,7 +25,7 @@ const PHASE_WORD: Readonly<Record<LegionPhase | "awaiting_merge", string | null>
   awaiting_merge: PHASE_WORDS.steps.merging,
 };
 
-export function phaseWord(phase: string): string | undefined {
+function phaseWord(phase: string): string | undefined {
   if (!Object.hasOwn(PHASE_WORD, phase)) return PHASE_WORDS.another;
   return PHASE_WORD[phase as keyof typeof PHASE_WORD] ?? undefined;
 }
@@ -59,12 +46,8 @@ export function ordinalEnding(place: number): string {
   }
 }
 
-/** The issue's documents, as `GET /api/v1/issues/{key}/artifacts` lists them, where a gate's
- *  document is found by its id; undefined while they are not read. */
 export type LegionDocuments = readonly { readonly id: string; readonly slug: string }[] | undefined;
 
-/** One part of the block's place and wait, in the order the block draws them: "At work", "3rd of
- *  5 in line", "Waits on a person", "Past review", "Not started", then "Waits for" and its keys. */
 export type LegionPlacePart =
   | { readonly kind: "at_work" }
   | {
@@ -76,8 +59,6 @@ export type LegionPlacePart =
   | {
       readonly kind: "waits_on_person";
       readonly href: string | null;
-      /** The wait's `kind`, `ask`, `artifact_id` and `gate_version` that the read holds, in that
-       *  order, as text: the daemon chose each, so each is drawn as the daemon wrote it. */
       readonly members: readonly string[];
     }
   | { readonly kind: "past_review" }
@@ -85,8 +66,6 @@ export type LegionPlacePart =
   | { readonly kind: "waits_for"; readonly keys: readonly string[] };
 
 export interface LegionRoleLine {
-  /** The page's word for the role (`collaborator_roles`), or the role's own text where it has
-   *  none: `own` says which, since the role's own text is the daemon's. */
   readonly name: string;
   readonly own: boolean;
   readonly state: string;
@@ -94,18 +73,14 @@ export interface LegionRoleLine {
 
 export interface LegionBlock {
   readonly phase: string;
-  /** When Dispatch stored the phase, and whether Dispatch did not see it start ("since before"). */
   readonly since: { readonly at: string; readonly before: boolean };
   readonly roles: readonly LegionRoleLine[];
   readonly place: readonly LegionPlacePart[];
   readonly read: { readonly at: string; readonly failed: boolean } | null;
 }
 
-/** An id the block links to: a UUID in its canonical form, of either case. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-/** The phases past review, which hold no slot: `awaiting_merge` is `merging` to an older daemon,
- *  and `verifying` is a merged issue whose close waits for its checks. */
 const PAST_REVIEW: Readonly<Record<string, true>> = {
   accepting: true,
   awaiting_merge: true,
@@ -114,12 +89,8 @@ const PAST_REVIEW: Readonly<Record<string, true>> = {
   verifying: true,
 };
 
-/** The page's word for each Legion role it names. */
 const ROLE_WORDS: Readonly<Record<string, string>> = CONTROL_LABELS.collaborator_roles;
 
-/** The wait of an issue in `awaiting_person` that no person answered yet, which the block draws
- *  as "Waits on a person"; undefined where the issue is in another phase or the wait is answered,
- *  and null where it waits on nothing the read names. */
 function openWait(answer: LegionIssueResponse): LegionIssueWaitingOn | null | undefined {
   const state = answer.state;
   if (state?.phase !== "awaiting_person") return undefined;
@@ -141,10 +112,6 @@ export function waitReadsDocuments(answer: LegionIssueResponse | undefined): boo
   return answer !== undefined && checkedGate(openWait(answer)) !== undefined;
 }
 
-/** The link of "Waits on a person", from the members of `wait` that pass their checks alone: an
- *  ask's `ask` that is a UUID, at the page's own issue `issueKey`, since the daemon's ask is on
- *  the root itself; a gate's document, found among `documents` by its id, at its version. No
- *  other member is ever a target, so a URL the daemon wrote never becomes one. */
 function waitLink(
   wait: LegionIssueWaitingOn | null,
   issueKey: string,

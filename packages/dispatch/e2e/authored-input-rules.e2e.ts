@@ -1,19 +1,9 @@
 /** @stack real a block's Markdown marker typed in the live spec editor, the document the server
  *  stores, and the page loaded again from it */
 import { createIssue, createProject, getArtifactText } from "./api";
-import { connectedDot, documentEditor, openSpec, placeCaret } from "./editor";
-import { expect, type Locator, test } from "./test";
+import { authorship, connectedDot, documentEditor, openSpec, placeCaret } from "./editor";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-
-// A person types a block's Markdown marker on an empty line and the editor's input rule takes it:
-// the marker goes and the line becomes the block. Then they type into the block. The authorship
-// marks of the paragraph after it - none for a paragraph the spec was written with, Bob's for one
-// he typed - stay exactly as they were, and the text typed into the block is Alice's. Authorship
-// is kept in the document's shared data, never in its canonical Markdown (`renderedMarkTypes`,
-// packages/envoy/internal/dispatch/pmdoc/marks.go). So the marks are read from the page loaded
-// again, whose editor builds its document from the shared data the server sends and draws each
-// authorship mark as `<span data-proof="authored" data-by="…">`; the canonical Markdown the server
-// answers gives each block's text and how it is written, the next paragraphs' among them.
 
 const PLAIN_ANCHOR = "Plain anchor.";
 const PLAIN_WORDS = "Plain words after.";
@@ -24,8 +14,6 @@ const SPEC = `${[PLAIN_ANCHOR, PLAIN_WORDS, SECOND_ANCHOR, CLOSING].join("\n\n")
 const FIRST_WORDS = "First new block";
 const SECOND_WORDS = "Second new block";
 
-/** Each marker, the element the editor draws its block as, and the Markdown the server stores
- *  for that block holding `words`. */
 const MARKERS = [
   { name: "a heading's", marker: "## ", tag: "h2", stored: (words: string) => `## ${words}` },
   {
@@ -36,28 +24,8 @@ const MARKERS = [
   },
 ];
 
-/** The block's text a caret can enter, in runs, each with the person its authorship mark names
- *  (`data-by`), or null where no authorship mark covers it. */
-function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
-    const runs: [string, string | null][] = [];
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node.textContent ?? "";
-      if (node.parentElement?.isContentEditable !== true || text === "") continue;
-      const by =
-        node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
-      const last = runs.at(-1);
-      if (last !== undefined && last[1] === by) last[0] += text;
-      else runs.push([text, by]);
-    }
-    return runs;
-  });
-}
-
 for (const { name, marker, tag, stored } of MARKERS) {
   // SLOW(>=2s): Bob types a paragraph in an editor of his own, Alice types two blocks in hers,
-  // each waits for the server to hold what was typed, and Alice's page loads again.
   test(`${name} marker typed on an empty line stores no authorship outside the typed text, and the block's text as the typist's`, async ({
     browser,
     page,
@@ -66,7 +34,6 @@ for (const { name, marker, tag, stored } of MARKERS) {
     const issue = await createIssue({ project: "CORE", spec: SPEC, title: "Markers and authors" });
     const markdown = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
 
-    // Bob writes the paragraph the second marker goes before, so its text holds his authorship.
     const bob = await asUser(browser, "bob");
     try {
       const bobPage = await bob.newPage();
@@ -89,7 +56,6 @@ for (const { name, marker, tag, stored } of MARKERS) {
       plain: await authorship(plainNext),
       bobs: await authorship(bobsNext),
     });
-    // The seed: the spec's paragraph holds no authorship, and the one Bob typed holds his.
     const before = { plain: [[PLAIN_WORDS, null]], bobs: [[BOBS_WORDS, "human:bob"]] };
     expect(await nextParagraphs()).toEqual(before);
 

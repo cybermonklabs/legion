@@ -9,19 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// What a clear deletes does not come back at a later read either, the boot's among them
-// (dispatch://INFRA-5910 D3, v17; decision dispatch://INFRA-5910/comment/512298e9-4147-4624-81b8-6838d96cd4c7).
-// LEGION-209 starts its run with its own #43 open on legion/LEGION-209 and links it. A person sets
-// LEGION-209 done while #43 is open, which opens no check, and GitHub then merges #43. A person
-// sets LEGION-209 back to todo: its next run clears the merged row, and the read of the link that
-// the clear queues records nothing of it and marks the link read. The daemon then restarts, and
-// the boot reads the link again and finds #43 merged, as GitHub shows it. A person sets LEGION-209
-// done with no merge in the new run: no check opens, at the boot or at the done.
-//
-// The fault it catches: a boot read that records the merged #43 again over a link a clear's read
-// marked (record.PullRequestLink.ClearedRead), which a leave that counts the issue's own merge
-// whenever GitHub made it (mergesOfRun) takes as the run's, under which the done opens the
-// check of a merge made before the run began.
 func TestABootReadBringsBackNoClearedMerge(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -44,13 +31,11 @@ func TestABootReadBringsBackNoClearedMerge(t *testing.T) {
 	merge := retroOpened.Add(2 * time.Hour)
 	r.at(2 * time.Hour)
 	mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
-		MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: merge}))
+		MergeSHA: "merge-43", HeadSHA: "head-" + child, Base: "main", MergedAt: merge}))
 
 	r.at(3 * time.Hour)
 	r.person(t, child, "todo")
-	if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Admitted || issue.Generation != 4 {
-		t.Fatalf("premise: %s set back to todo = %+v, want its next run (generation 4) at admitted", child, issue)
-	}
+	nextChangeOf43(t, r.pool)
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
 	read.HeadSHA, read.MergeSHA, read.MergedAt, read.UpdatedAt = "head-"+child, "merge-43", merge, merge.Add(time.Minute)

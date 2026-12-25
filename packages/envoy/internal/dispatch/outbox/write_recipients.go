@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// SelectWriteDestinations reads stored events against current routing. It shares selection with
-// the publisher but does not settle mention attempts, keep fallback copies, or publish anything.
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
@@ -49,7 +47,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		}
 		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
-			item.item, err = envelope(item.event, item.slug)
+			item.item, err = envelope(item.event, item.slug, nil)
 			if err != nil {
 				break
 			}
@@ -93,7 +91,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if dest.subject == item.item.Topic {
+			if destinationKey(dest.subject) == ownerTopicKey {
 				answer.Subjects = append(answer.Subjects, dest.subject)
 				continue
 			}

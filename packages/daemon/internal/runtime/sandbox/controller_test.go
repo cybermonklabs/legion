@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -28,16 +28,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var controllerToken = claim.ControllerToken(testProject)
 
-// controllerSession is a session the controller saved, as the supervisor records it: the path Oh
-// My Pi wrote it at in the pod it ran in.
 const controllerSession = ompSessionsDir + "/--legion--/2026-10-06T12-00-00-000Z_0001.jsonl"
 
-// controllerSpec is the project controller's launch under `controller: daemon`: its role, its
-// token, and no issue, tree, repository or git identity.
 func controllerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, controllerToken, claim.RoleController, "")
@@ -45,14 +42,6 @@ func controllerSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// The controller's pod is the runtime's other kind of pod: the controller's launcher alone, on a
-// volume of its own the Sandbox owns, so a relaunch finds its workspace where it left it. It
-// provisions no workspace but holds the review App's GitHub credential like any workflow role's:
-// it runs no init container, since nothing on its volume needs preparing before the launcher
-// starts, and its labels name the controller and no tree or issue, so no tree's cleanup takes it
-// for one of the tree's issue pods. Where the runtime enrolls pods with the secrets broker it is
-// enrolled as every workflow role's launcher is, so its agent can be granted the secrets the
-// Legion daemon's service owns.
 func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -107,7 +96,7 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	for _, m := range launcher.VolumeMounts {
 		mounted[m.Name] = m.MountPath
 	}
-	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(agentSecretsKeyVolume, claim.RoleController)] != AgentSecretsKeyDir {
+	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)] != AgentSecretsKeyDir {
 		t.Errorf("the controller's launcher mounts %v, want the broker's token at %s and its own key directory at %s", mounted, AgentSecretsTokenDir, AgentSecretsKeyDir)
 	}
 
@@ -124,10 +113,10 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 		token.Sources[0].ServiceAccountToken.Audience != opts.AgentSecrets.Audience {
 		t.Errorf("the controller's pod projects %+v for the broker, want one token for %s", token, opts.AgentSecrets.Audience)
 	}
-	if key := volumes[roleVolume(agentSecretsKeyVolume, claim.RoleController)].EmptyDir; key == nil || key.Medium != corev1.StorageMediumMemory {
+	if key := volumes[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)].EmptyDir; key == nil || key.Medium != corev1.StorageMediumMemory {
 		t.Errorf("the controller's key directory is %+v, want a memory volume of its own", key)
 	}
-	gh := volumes[roleVolume(ghVolume, claim.RoleController)].Secret
+	gh := volumes[roleVolume(claim.SlotVolumeGH, claim.RoleController)].Secret
 	want := []corev1.KeyToPath{
 		{Key: GitHubHostsKey("acme"), Path: "acme/" + ghconfig.HostsFile}, {Key: GitHubConfigKey("acme"), Path: "acme/" + ghconfig.ConfigFile},
 		{Key: GitHubHostsKey("sjawhar"), Path: "sjawhar/" + ghconfig.HostsFile}, {Key: GitHubConfigKey("sjawhar"), Path: "sjawhar/" + ghconfig.ConfigFile},
@@ -137,17 +126,17 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's gh volume projects %+v, want %s's two gh files of each owner as <owner>/hosts.yml and <owner>/config.yml, the bundle's pairs file and the trusted list in the root, read-only",
 			gh, roleSecretName(s.Name, claim.RoleController))
 	}
-	if mount := mountHolding(launcher, GHConfigDir); mount == nil || mount.Name != roleVolume(ghVolume, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
+	if mount := mountHolding(launcher, GHConfigDir); mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
 		t.Errorf("the controller's container mounts %+v at %s, want its gh volume read-only", mount, GHConfigDir)
 	}
 	for _, role := range claim.Roles {
-		for _, prefix := range []string{"launcher", "private", stateVolume} {
+		for _, prefix := range []string{claim.SlotVolumeLauncher, claim.SlotVolumePrivate, claim.SlotVolumeState} {
 			if _, ok := volumes[roleVolume(prefix, role)]; ok {
 				t.Errorf("the controller's pod has %s's %s volume", role, prefix)
 			}
 		}
 	}
-	for _, prefix := range []string{"launcher", "private", stateVolume} {
+	for _, prefix := range []string{claim.SlotVolumeLauncher, claim.SlotVolumePrivate, claim.SlotVolumeState} {
 		if _, ok := volumes[roleVolume(prefix, claim.RoleController)]; !ok {
 			t.Errorf("the controller's pod lacks its launcher's %s volume", prefix)
 		}
@@ -155,24 +144,16 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	if v := volumes[issueVolume]; v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != IssueClaimName(controllerToken) {
 		t.Errorf("its volume %+v, want the claim of its own Sandbox, %s", v.VolumeSource, IssueClaimName(controllerToken))
 	}
-	if secret := volumes[roleVolume("launcher", claim.RoleController)].Secret; secret == nil || secret.SecretName != roleSecretName(s.Name, claim.RoleController) {
+	if secret := volumes[roleVolume(claim.SlotVolumeLauncher, claim.RoleController)].Secret; secret == nil || secret.SecretName != roleSecretName(s.Name, claim.RoleController) {
 		t.Errorf("its launcher's token volume %+v, want the role Secret %s", secret, roleSecretName(s.Name, claim.RoleController))
 	}
 }
 
-// The controller's agent runs the way every role's does — its launcher starts the shim on the pod
-// baseline, and the shim Oh My Pi in RPC mode with its prompt — and is told it is the controller,
-// where its gh reads its own credential, how it reaches the secrets broker, like a workflow role's,
-// and the project's Slack channels, and nothing of a tree, an issue or a workspace: of the variables
-// the runtime owns (runtimeOwned), it is told exactly those every agent is told, its own marker, its
-// gh files, the broker's and its channels, and, since it resumes its recorded session, what holds
-// it to that session (OMP_SESSION_EXCLUSIVE), so a variable the runtime comes to tell any agent
-// fails here until it is decided for the controller.
 func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	opts.ControllerSlackChannels = []string{"C00000000", "G00000001"}
 	r, err := configure(opts)
 	if err != nil {
@@ -191,7 +172,6 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		"LEGION_GH_OWNERS_DIR": GHConfigDir, "LEGION_GH_PATH": opts.Tools.GH,
 		"AGENT_SECRETS_URL": opts.AgentSecrets.URL, "AGENT_SECRETS_KEY_DIR": AgentSecretsKeyDir,
 		"LEGION_SLACK_CHANNELS": "C00000000,G00000001", "OMP_SESSION_EXCLUSIVE": "1",
-		ghconfig.SessionRESTBudgetVariable: strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
@@ -205,14 +185,14 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	}
 	slices.Sort(told)
 	if want := []string{
-		"AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_URL", "BUN_INSTALL_CACHE_DIR", "DISPATCH_TOKEN_FILE", "DISPATCH_URL",
+		"AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_URL", "BUN_INSTALL_CACHE_DIR", "DISPATCH_URL",
 		"ENVOY_NATS_URL", "ENVOY_URL", "GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN",
 		"GITHUB_TOKEN", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_KEY_2", "GIT_CONFIG_KEY_3", "GIT_CONFIG_KEY_4",
 		"GIT_CONFIG_KEY_5", "GIT_CONFIG_KEY_6", "GIT_CONFIG_KEY_7", "GIT_CONFIG_KEY_8",
 		"GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_VALUE_2", "GIT_CONFIG_VALUE_3", "GIT_CONFIG_VALUE_4",
 		"GIT_CONFIG_VALUE_5", "GIT_CONFIG_VALUE_6", "GIT_CONFIG_VALUE_7", "GIT_CONFIG_VALUE_8", "GIT_TERMINAL_PROMPT", "GOCACHE", "GOMODCACHE",
 		"LEGION_BOOT_TOKEN_FILE", "LEGION_CONTROLLER", "LEGION_DAEMON_URL",
-		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", ghconfig.SessionRESTBudgetVariable, "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_SLACK_CHANNELS", "LEGION_STATE_DIR",
+		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_SLACK_CHANNELS", "LEGION_STATE_DIR",
 		"OMP_SESSION_EXCLUSIVE", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "PATH", "PI_SHELL_PREFIX", "POD_UID", "PUBLIC_LEAK_CHECK", "TMPDIR",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 	}; !slices.Equal(told, want) {
@@ -240,11 +220,6 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	}
 }
 
-// A controller launch mints no provisioning token: it has no repository, so a GitHub token source
-// that would refuse every mint leaves it running. It writes no provisioning Secret, only its one
-// launcher's role Secret, which holds the review App's gh bundle (each owner's two files and the
-// default owner) beside the launcher token but no provisioning token, and its boot token reaches
-// its launcher in the start command, as every role's does.
 func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.Tokens = refusingTokens{} }))
@@ -273,10 +248,6 @@ func TestAControllerLaunchMintsNoProvisioningToken(t *testing.T) {
 	}
 }
 
-// A controller launch mints the review App's GitHub credential as a workflow role's does
-// (writeLauncherSecrets), from the controller's own function (Options.ControllerCredential): a
-// credential source that refuses every mint fails the launch naming the controller role, exactly
-// as a refusing bundle source (Options.GitHubBundles) would an issue pod's role.
 func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 	t.Parallel()
 	credential := func(context.Context, string) (ghconfig.Bundle, error) {
@@ -289,14 +260,6 @@ func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 	}
 }
 
-// A project whose repositories have no GitHub owner to mint for (runtime.ErrNoGitHubOwner: its
-// App installed on no account) still runs its controller, with gh acting as nobody, as `legion
-// controller start` does there: the launch succeeds, its role Secret holds the launcher token and
-// an empty default owner and no gh files, its gh volume is an empty directory rather than a
-// projection of the Secret (a projection with no items would project every key, the launcher
-// token among them), its agent's GH_CONFIG_DIR and LEGION_GH_OWNERS_DIR both name that empty
-// directory, a kept pod with that Secret is bound rather than replaced, and the refresher has
-// nothing to refresh and logs nothing.
 func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -320,7 +283,7 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	for _, v := range pod.Spec.Volumes {
 		volumes[v.Name] = v
 	}
-	if gh := volumes[roleVolume(ghVolume, claim.RoleController)]; gh.Secret != nil || gh.EmptyDir == nil {
+	if gh := volumes[roleVolume(claim.SlotVolumeGH, claim.RoleController)]; gh.Secret != nil || gh.EmptyDir == nil {
 		t.Errorf("the controller's gh volume is %+v, want an empty directory and no projection of its Secret", gh.VolumeSource)
 	}
 	l := launch{spec: spec, roles: []claim.Role{claim.RoleController}, kind: controllerPod{}, gh: g.r.tools.GH}
@@ -351,11 +314,6 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	}
 }
 
-// A launch with no owner directory, the controller's of a project with no GitHub owner to mint
-// for, projects no trusted list, whatever the deployment trusts: its gh volume is an empty
-// directory, since a Secret projection with no items would project every key of the Secret, the
-// launcher token among them, and no volume of its pod projects the list's key. So nothing is at
-// the fixed path the push step reads, and the controller trusts no repository.
 func TestAnOwnerlessLaunchProjectsNoPrepushList(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -366,7 +324,7 @@ func TestAnOwnerlessLaunchProjectsNoPrepushList(t *testing.T) {
 	pod := g.r.storedPod(SandboxName(controllerToken))
 	found := false
 	for _, volume := range pod.Spec.Volumes {
-		if volume.Name == roleVolume(ghVolume, claim.RoleController) {
+		if volume.Name == roleVolume(claim.SlotVolumeGH, claim.RoleController) {
 			found = true
 			if volume.Secret != nil || volume.EmptyDir == nil {
 				t.Errorf("the controller's gh volume is %+v, want an empty directory", volume.VolumeSource)
@@ -377,13 +335,10 @@ func TestAnOwnerlessLaunchProjectsNoPrepushList(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("the controller's pod has no %s volume, want an empty one", roleVolume(ghVolume, claim.RoleController))
+		t.Errorf("the controller's pod has no %s volume, want an empty one", roleVolume(claim.SlotVolumeGH, claim.RoleController))
 	}
 }
 
-// The controller's pod is sized by its own entry under runtime.kubernetes.resources, as a workflow
-// role's pod is by that role's: its one container, the launcher, carries it, so a controller the
-// operator sized larger than the default runs at that size.
 func TestTheControllersPodTakesItsOwnResources(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -407,11 +362,6 @@ func TestTheControllersPodTakesItsOwnResources(t *testing.T) {
 	}
 }
 
-// A controller pod is enrolled with the secrets broker as every workflow role is, so it carries the
-// broker's AGENT_SECRETS_URL, which is exactly what a controller launched now is handed: the same
-// address is no address that moved. It probes Alive while the daemon's addresses stay put, and a
-// daemon restarted at the same addresses re-adopts it as it is, rather than replacing it at every
-// observation.
 func TestAControllerPodIsNotStaleWhileTheBrokersAddressHolds(t *testing.T) {
 	t.Parallel()
 	broker := func(o *Options) {
@@ -433,11 +383,6 @@ func TestAControllerPodIsNotStaleWhileTheBrokersAddressHolds(t *testing.T) {
 	}
 }
 
-// The project's Slack channels are one of the controller's handed addresses: a daemon restarted with
-// another list re-adopts the controller as StaleAddress, naming LEGION_SLACK_CHANNELS with the list
-// it was launched with and the one it would be handed now, so the supervisor relaunches it, resuming
-// its session, as it does a role whose envoy_url moved. The list is the controller's alone: an issue
-// pod's role under the same two daemons moved nothing, and is re-adopted as it is.
 func TestAChangedSlackChannelListMakesOnlyTheControllerStale(t *testing.T) {
 	t.Parallel()
 	channels := func(list ...string) func(*Options) {
@@ -466,10 +411,6 @@ func TestAChangedSlackChannelListMakesOnlyTheControllerStale(t *testing.T) {
 	}
 }
 
-// A controller's address record that holds a `watched_workflows` entry beside its addresses, as
-// an earlier daemon recorded the project's list, moves nothing: this runtime hands the controller
-// no such entry, so a restarted daemon compares the record's other addresses alone and re-adopts
-// the controller as it is, rather than relaunching it for a list no controller is told.
 func TestARecordedWatchedWorkflowsEntryMovesNoController(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -490,8 +431,6 @@ func TestARecordedWatchedWorkflowsEntryMovesNoController(t *testing.T) {
 	}
 }
 
-// recordOf is loc's address record as its Sandbox holds it in the cluster now, decoded, and the
-// raw annotation beside it.
 func recordOf(t *testing.T, g *rig, loc runtime.Locator) (addressRecord, string) {
 	t.Helper()
 	slot, _ := loc.Claim.Slot()
@@ -507,7 +446,6 @@ func recordOf(t *testing.T, g *rig, loc runtime.Locator) (addressRecord, string)
 	return record, raw
 }
 
-// profileEntry is the LEGION_ROLE_PROFILE entry of record, false where it holds none.
 func profileEntry(record addressRecord) (recordedAddress, bool) {
 	i := slices.IndexFunc(record.Addresses, func(a recordedAddress) bool { return a.Variable == runtime.RoleProfileVariable })
 	if i < 0 {
@@ -516,7 +454,6 @@ func profileEntry(record addressRecord) (recordedAddress, bool) {
 	return record.Addresses[i], true
 }
 
-// withProfile overrides a test launch's recorded catalog to exercise historical rows.
 func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
 	if profile != "" {
 		spec.Env = map[string]string{runtime.RoleProfileVariable: profile}
@@ -524,10 +461,6 @@ func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
 	return spec
 }
 
-// The controller's address record holds the role profile its own launch carried, as the entry
-// `{"variable": "LEGION_ROLE_PROFILE", "name": <profile>, "sha256": <sha256 of the word>}`, and no
-// confirmation. New launches record rebuilt; fixtures can still describe historical legacy
-// launches. An issue pod's role records no profile.
 func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -558,15 +491,10 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 	}
 }
 
-// A controller whose address record names legacy is re-adopted as stale until it runs rebuilt.
-// The relaunch waits for its turn unless another moved address requires an immediate restart.
-// Re-adoption never rewrites the old generation's record.
 func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		row string
-		// launched is the profile the controller was launched on, and beforeTheProfile whether
-		// its record is then written as a daemon before the profile wrote it, with no entry.
+		row              string
 		launched         string
 		beforeTheProfile bool
 		daemonMoved      bool
@@ -633,16 +561,6 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 	}
 }
 
-// After the daemon accepts a generation's ready, ConfirmLaunch adds `"confirmed": {"generation":
-// <g>}` to that generation's record and keeps every other field of it, and a confirmation of the
-// same generation again changes nothing. A confirmation of an earlier generation, a late ready,
-// writes nothing and answers ErrLaunchRecordMovedOn. The write is a merge patch that carries the
-// read's resourceVersion, which the rig's API server checks as a real one does
-// (fenceSandboxMergePatches): the patch of a Sandbox nothing wrote since the read is applied, and
-// where a later generation's launch writes its record between the read and the patch, the API
-// server refuses the patch (409), the confirmation reads again, finds the later generation and
-// confirms nothing, so the newer record stays unconfirmed. A confirmation over a Sandbox that is
-// gone writes nothing either.
 func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T) {
 	t.Parallel()
 	laterOf := func(loc runtime.Locator) runtime.Locator {
@@ -655,12 +573,9 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		t.Parallel()
 		g := newRig(t, nil)
 		earlier := g.spawn(withProfile(controllerSpec(t), "rebuilt"))
-		// The next generation's launch wrote its record over the earlier one's.
 		loc := laterOf(earlier)
 		rewriteRecord(t, g, earlier, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation })
 		before, _ := recordOf(t, g, loc)
-		// The fake's tracker keeps whatever version an object carries: the Sandbox is given one, so
-		// the fence compares the version the confirmation's read returns with the stored one.
 		setResourceVersion(g, loc.Sandbox.Name, "rv-read")
 		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
 
@@ -694,9 +609,6 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		name := loc.Sandbox.Name
 		setResourceVersion(g, name, "rv-read")
 		g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
-		// The later launch's write lands after the confirmation's read and before the API server
-		// takes its patch, and leaves the Sandbox a new resourceVersion, as an API server's write
-		// does.
 		var sent atomic.Int32
 		g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			patch := a.(k8stesting.PatchAction)
@@ -731,9 +643,6 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 	})
 }
 
-// The controller's Sandbox is its claim's alone, so its Release deletes it, with its Secrets and
-// volume through their owner references. Releasing a workflow claim still leaves its issue pod to
-// the tree's cleanup (TestReleaseNeverDeletesTheIssueSandbox).
 func TestReleasingTheControllerDeletesItsSandbox(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -753,8 +662,6 @@ func TestReleasingTheControllerDeletesItsSandbox(t *testing.T) {
 	}
 }
 
-// A launcher on the controller's pod is accepted only as the controller, with its pod's current
-// token: a workflow role is no role of that pod, and the controller is no role of an issue pod.
 func TestTheLauncherResolverAcceptsTheControllersLauncherOnItsOwnPodOnly(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -785,9 +692,6 @@ func TestTheLauncherResolverAcceptsTheControllersLauncherOnItsOwnPodOnly(t *test
 	}
 }
 
-// The controller's pod takes no cache trimmer, however the deployment configured one: its
-// launcher's single-role form returns before the background block that would run one, and the
-// volume it works on is its own Sandbox's, no issue's cache (Options.VolumeTrim).
 func TestTheControllersAcceptedLauncherIsHandedNoTrimmerSettings(t *testing.T) {
 	t.Parallel()
 	for label, configured := range map[string]*shimwire.LauncherVolumeTrim{
@@ -813,11 +717,6 @@ func TestTheControllersAcceptedLauncherIsHandedNoTrimmerSettings(t *testing.T) {
 	}
 }
 
-// The daemon tells the orphan sweep of every claim it has not retired (internal/daemon's
-// knownClaims), a suspended one with no locator. The controller's Sandbox holds its saved session,
-// so a known controller claim keeps it, running or suspended; once the claim is retired, and so
-// unknown, the sweep deletes it. A known claim of another Sandbox or role keeps nothing of the
-// controller's.
 func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -850,12 +749,84 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 	}
 }
 
-// The daemon reads its claims before it sweeps, and a boot reconciliation it retries sweeps at a
-// grace of 0 while its keeper launches the controller, so a controller launched after that read is
-// missing from known, every write of its launch to the Sandbox done and the pod's launch turn given
-// back. The store holds the claim unretired from before that launch began (the supervisor writes it
-// launching first), and the sweep reads it again under the turn: the Sandbox, its volume and saved
-// session with it, stays. Once the claim is retired, the next sweep deletes it.
+func TestReconcileOrphansRetiresProjectRulesFromTheHeldControllerTemplate(t *testing.T) {
+	t.Parallel()
+	const configMap = "example-config"
+
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.sandboxManifest(launchOf(t, r, controllerSpec(t)))
+	s.UID = "uid-sandbox-held-controller"
+	s.ResourceVersion = "1"
+	s.Generation = 2
+	s.CreationTimestamp = metav1.NewTime(rigNow)
+	s.Spec.OperatingMode = modeRunning
+	encode := func(s sandbox) *unstructured.Unstructured {
+		t.Helper()
+		u, err := encodeSandbox(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedField(u.Object, "Retain", "spec", "shutdownPolicy"); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	want := encode(s)
+	spec := &s.Spec.PodTemplate.Spec
+	spec.Volumes = slices.Insert(spec.Volumes, 0, corev1.Volume{
+		Name: "project-rules",
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: configMap},
+			Items:                []corev1.KeyToPath{{Key: "rules.md", Path: "rules.md"}},
+			DefaultMode:          new(int32(0o644)),
+		}},
+	})
+	launcher := &spec.Containers[0]
+	launcher.VolumeMounts = slices.Insert(launcher.VolumeMounts, 0, corev1.VolumeMount{
+		Name: "project-rules", MountPath: "/home/legion/.omp/profiles/legion/agent/RULES.md",
+		SubPath: "rules.md", ReadOnly: true,
+	})
+	held := encode(s)
+	pod := podObject(s.Name, "uid-pod-held-controller", string(s.UID), s.Labels, runningStatusOf(*spec))
+	pod.Spec = *spec.DeepCopy()
+	g := newRig(t, []k8sruntime.Object{held, pod}, withoutController(), withOptions(func(o *Options) {
+		o.RetireProjectRulesConfigMap = configMap
+		o.RetireProjectRulesApply = true
+	}))
+	if stored, err := g.r.storedObject(s.Name); err != nil || stored == nil || !reflect.DeepEqual(stored.Object, held.Object) {
+		t.Fatalf("the informer did not see the held controller template: %v", err)
+	}
+
+	g.clearActions()
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: controllerToken}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range g.writes() {
+		if w.verb != "patch" || w.resource != "sandboxes" || w.name != s.Name || w.subresource != "" {
+			t.Errorf("reconciliation sent %v; only the held Sandbox's template may be patched", w)
+		}
+	}
+	if got := g.pod(s.Name); !reflect.DeepEqual(got, pod) {
+		t.Error("reconciliation changed the existing Pod")
+	}
+	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, s.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := object.(*unstructured.Unstructured).DeepCopy()
+	if reflect.DeepEqual(got.Object, held.Object) {
+		t.Fatal("the stored controller template still has the project-rules volume and RULES.md mount")
+	}
+	got.SetGeneration(want.GetGeneration())
+	got.SetResourceVersion(want.GetResourceVersion())
+	if !reflect.DeepEqual(got.Object, want.Object) {
+		t.Errorf("the stored Sandbox differs from the template with only the retired projection removed:\n got %v\nwant %v", got.Object, want.Object)
+	}
+}
+
 func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -885,10 +856,6 @@ func TestTheOrphanSweepKeepsTheSandboxOfAControllerLaunchedSinceItsClaimsWereRea
 	g.eventually("the retired controller's Sandbox to be deleted", func() bool { return g.sandbox(name) == nil })
 }
 
-// The sweep's read of the controller's claim before the pod's launch turn is only its fast path, as
-// the issue path's first TreeLive is: a claim stored unretired while the sweep waits for the turn —
-// the keeper's retry of a retired controller, written launching before its launch begins — is read
-// again under the turn, and the Sandbox stays though nothing has written it since the listing.
 func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *testing.T) {
 	t.Parallel()
 	store := &answeringStore{fakeStore: newFakeStore(), answered: make(chan struct{})}
@@ -915,7 +882,7 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 	store.admit(controllerToken)
 	held()
-	if err := <-swept; err != nil {
+	if err := testwait.Receive(t, "the orphan sweep", swept); err != nil {
 		t.Fatal(err)
 	}
 	if s := g.sandbox(name); s == nil || s.UID != launched.UID {
@@ -923,8 +890,6 @@ func TestTheOrphanSweepReadsTheControllersClaimAgainUnderThePodsLaunchTurn(t *te
 	}
 }
 
-// answeringStore is the rig's store whose first ClaimUnretired closes answered once that read has
-// its answer.
 type answeringStore struct {
 	*fakeStore
 	answered chan struct{}
@@ -937,9 +902,6 @@ func (s *answeringStore) ClaimUnretired(ctx context.Context, token claim.Token) 
 	return unretired, err
 }
 
-// Releasing the controller deletes its Sandbox under the pod's launch turn, as every relaunch, issue
-// suspension and orphan delete of a pod runs under it: while a relaunch holds the turn, the release
-// waits, and the Sandbox is deleted once the turn is given back.
 func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -960,7 +922,7 @@ func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
 		t.Fatal("the controller's Sandbox was deleted while its pod's launch turn was held")
 	}
 	held()
-	if err := <-released; err != nil {
+	if err := testwait.Receive(t, "Release once the turn was given back", released); err != nil {
 		t.Fatalf("Release once the turn was given back: %v", err)
 	}
 	if s := g.sandbox(name); s != nil {
@@ -968,12 +930,6 @@ func TestReleasingTheControllerWaitsForItsPodsLaunchTurn(t *testing.T) {
 	}
 }
 
-// The controller's Sandbox is deleted only as the decision to delete it read it: the orphan sweep
-// decides on the claims it was told before it began, and a release on the store's copy. A
-// controller relaunched into the Sandbox since writes it (every start records its addresses), so a
-// delete fenced to the read conflicts and the Sandbox, volume and session included, stays for the
-// next decision, which deletes it once nothing has written it since. The Sandbox kept is logged,
-// named, so an operator who released the controller can see why its Sandbox is still there.
 func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 	t.Parallel()
 	for name, deleteIt := range map[string]func(g *rig) error{
@@ -1026,11 +982,8 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 	}
 }
 
-// lockedLog is a log the runtime's goroutines write to while a test reads it.
 type lockedLog = testlog.Buffer
 
-// setResourceVersion stamps the Sandbox name in the tracker with version, as a write to it would:
-// the fake tracker keeps whatever version an object carries.
 func setResourceVersion(g *rig, name, version string) {
 	g.t.Helper()
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
@@ -1044,7 +997,6 @@ func setResourceVersion(g *rig, name, version string) {
 	}
 }
 
-// storedVersion is the resourceVersion of the Sandbox name in the runtime's store, "" when absent.
 func storedVersion(g *rig, name string) string {
 	s, err := g.r.storedSandbox(name)
 	if err != nil || s == nil {
@@ -1053,8 +1005,6 @@ func storedVersion(g *rig, name string) string {
 	return s.ResourceVersion
 }
 
-// fenceSandboxDeletes refuses a Sandbox delete whose preconditions the tracker's object does not
-// meet, as the API server does: the fake applies none.
 func fenceSandboxDeletes(g *rig) k8stesting.ReactionFunc {
 	return func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		deleting := action.(k8stesting.DeleteAction)
@@ -1071,14 +1021,6 @@ func fenceSandboxDeletes(g *rig) k8stesting.ReactionFunc {
 	}
 }
 
-// fenceSandboxMergePatches refuses a Sandbox JSON merge patch that carries a
-// metadata.resourceVersion other than the tracker's object's, 409 Conflict, as the API server
-// does: it reads a resourceVersion in a patch as a precondition, where the fake applies the patch,
-// stale version and all. A patch that carries no version, and one of a Sandbox the tracker does
-// not hold, go on to the reactions after it. The uid such a patch carries is not compared: a
-// Sandbox recreated under the name holds another resourceVersion too, which refuses the patch
-// first. The fake gives a write no new version, so a test stamps the version a write leaves
-// (setResourceVersion).
 func fenceSandboxMergePatches(g *rig) k8stesting.ReactionFunc {
 	return func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patching := action.(k8stesting.PatchAction)
@@ -1101,7 +1043,6 @@ func fenceSandboxMergePatches(g *rig) k8stesting.ReactionFunc {
 	}
 }
 
-// refusingTokens refuses every installation token, as a GitHub outage would.
 type refusingTokens struct{}
 
 func (refusingTokens) Token(context.Context, ghrepo.Repository) (string, error) {

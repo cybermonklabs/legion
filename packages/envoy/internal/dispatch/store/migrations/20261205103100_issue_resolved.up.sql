@@ -1,3 +1,4 @@
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:cddee5ef51515bb7532bb7fa976fb293825c84d90392faa22d560ac62dabaf36
 -- 20261205103100_issue_resolved.up.sql — the stored projection of what each issue resolves by
 -- its parent chain (its repository, whether that walk ran out of depth, its priority and the
 -- priority's source, and the owner of its component attachment), the function that writes it, and
@@ -40,14 +41,16 @@
 -- route's write: no statement runs `delete from issues`; no update of `issues` sets `key`,
 -- `project_key` or `number` (api/issue_patch.go's sets name none of them, nor does any other
 -- update of the table); and every row lock it takes on `issues` is `for no key update`
--- (store/ownerlock.go's ownerLockExclusive and ownerLockTry, events/broker.go's lockEventOwner,
--- 20261125144002's backfill) or `for share` (ownerlock.go's ownerLockShared, api/issue_create.go's
--- createIssueFrom on the new issue's parent). Its Go code takes them only at the sites
--- api/lock_level_test.go's ownerRowLockSites names, and TestNoForUpdateOnOwnerTables refuses any
--- other row lock on `issues` and every `for update` of it. A recompute that waited on such a write
--- would hold `priority_members_lock` while that write's own recompute waited for it at its commit.
--- `priority_members` declares no key and keeps a deleted issue's rows, which its readers skip by
--- joining each row to its issue.
+-- (events/broker.go's lockEventOwner, 20261125144002's backfill and 20261209083726's
+-- embeddings_enqueue_issue_spec) or `for share` (api/issue_create.go's createIssueFrom on the new
+-- issue's parent). The owner lock (store.LockOwner) is an advisory lock and locks no row. Its Go
+-- code outside its tests takes a row lock on `issues` only at the sites
+-- ownerlocks.OwnerRowLockSites names, and the code-rule analyzer ownerlocks
+-- (internal/lint/ownerlocks) refuses any other row lock on `issues` and every `for update` of it.
+-- A recompute that waited on such a write would hold `priority_members_lock` while that write's
+-- own recompute waited for it at its commit.
+-- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
+-- which its readers skipped by joining each row to its issue.
 --
 -- `issue_resolved_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillIssueResolved); no Go code writes a row and no script reconciles it. A row depends on
@@ -77,9 +80,8 @@
 -- `issue_resolved_recompute` refuses to run outside READ COMMITTED because under REPEATABLE READ or
 -- SERIALIZABLE its reads would not see a commit made while it waited for the lock.
 --
--- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create function`
--- or `create trigger`, so the pre-deploy census exempts this migration from
--- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- Locks: every statement here is a `set`, `create table`, `create function` or `create trigger`;
+-- no existing row is read or rewritten.
 -- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
 -- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
 -- locks no other existing table: the trigger on `issue_components` is a migration of its own, so no
@@ -89,6 +91,41 @@
 -- The fill's progress table and row live in migration 20261205103102, after both triggers, both so
 -- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
 -- after the transactions that committed the triggers.
+--
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:c9c322178fc99764936da9f413ae72400a056b0bf0e631b5e792fa43c4f84139
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:fa87d0966a5cfac4b78d8698d577eec84be93fd6e72b3ba789fcf1224e29c7b1
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:cfa6eec443bec29711a1f133448de4224d03d95675f77d40315c9c4c06f4bc06
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:1587a59782e6eac9d2bbb622eb63f223430c44709e0f6deb1b9ad95d93a2b5a8
+-- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
+-- checks the split locks. The recompute writes only rows it changes.
+-- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.
+--
+-- Once both fills' records read `done`, a listing of the present that names an `advances` key
+-- (`GET /api/v1/issues` and `GET /api/v2/issues`, unpaged or paged, pinned or not) sends the
+-- resolved text, which takes each row's repository, priority and component owner from
+-- `issue_resolved` and climbs no listed row's chain; only the priority filter keeps its own walk
+-- from its candidates (`issuePriorityFilterTerms`), as in every text (`listingResolved` in
+-- `internal/dispatch/api/issue_queries.go`).
+-- Until then it sends what the release before sends: the stored text once `priority_members`' fill
+-- is done, which walks each row's chain for its other values, else the walking text; a listing
+-- that names no `advances` key, and a listing at a cut (`as_of`), keep the walking texts, since
+-- the table holds the present alone.
+-- The texts answer the same bytes (`TestAPriorityListAnswersAsTheMergeBaseAnswers`,
+-- `TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill`,
+-- `TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns`).
+-- A process reads the record at its first such listing, again at most once a second while it reads
+-- not done, and keeps a done answer for its life.
+-- `graphcensus.CensusIssueResolved` compares the table with the listing's walks
+-- (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints
+-- `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`,
+-- up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census:
+-- issue_resolved REFUSED (N difference(s))`.
+-- The tests run it; the `census` subcommand does not.
+-- A rollback to the release before leaves the table, its function, its triggers and the progress
+-- row in place: that release neither reads nor fills the table, its writes still fire the
+-- triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this
+-- release boots again.
+
 set local lock_timeout = '500ms';
 
 create table issue_resolved (

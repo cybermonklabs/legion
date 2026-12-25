@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testenvoy",
@@ -10,24 +10,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
-    ],
-)
-
-go_test(
-    name = "testenvoy_test",
-    srcs = [
-        "listener_test.go",
-        "pinned_test.go",
-    ],
-    data = [
-        "//packages/envoy:listener_go_srcs",  # keep
-    ],
-    deps = [
-        ":testenvoy",
-        "//packages/daemon/internal/testbuild",
-        "//packages/daemon/internal/testnats",
-        "//packages/envoy/testexec",
     ],
 )

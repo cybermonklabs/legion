@@ -6,19 +6,17 @@
 // the source, no edge of one of its blocks and no backlink on its target, whichever source
 // writes it - a document version, a comment, a reply, an issue message, an ask's question or an
 // ask's answer - while a key the same text writes outside code, and every `dispatch://` address
-// it writes, in code as in prose, makes its one edge.
+// it writes, in code as in prose, makes its one edge. The test is adapted from
+// cybermonklabs/legion#6887 (INFRA-7366).
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,8 +50,10 @@ func indexedMentions(t *testing.T, handler http.Handler, from string) []string {
 
 // requireIndexedMentions fails unless the nodes the source's edges name are want: the key it
 // writes in prose and the address it writes inside a fenced block, where the two keys and the
-// `#id` it writes bare in code are no edges of it. A comment, a reply, an issue message and an
-// ask are indexed by the write that stored them, so their edges are read once, here.
+// `#id` it writes bare in code are no edges of it. Each source's edges are read once, once the
+// write that indexes them has committed: a comment, a reply, an issue message and an ask are
+// indexed by the write that stored them, and a document version by the settlement that stored it
+// (awaitVersionHolding).
 func requireIndexedMentions(t *testing.T, handler http.Handler, what, from string, want ...string) {
 	t.Helper()
 	slices.Sort(want)
@@ -63,77 +63,18 @@ func requireIndexedMentions(t *testing.T, handler http.Handler, what, from strin
 	}
 }
 
-// awaitIndexedMentions is requireIndexedMentions for the document version, whose edges the
-// settlement the edit owes writes a moment later: it reads them until they are want and fails
-// at the test binary's deadline naming what it last read.
-func awaitIndexedMentions(t *testing.T, handler http.Handler, what, from string, want ...string) {
+// awaitVersionHolding waits until the document's latest version holds part: the version the
+// settlement an edit owes writes a moment after the edit. That settlement indexes the version's
+// edges in the transaction that stores it (docs.Service.writeVersionTx), so once the version
+// holds part its edges are the ones that version's index wrote, whatever they are, and a read of
+// them then reads them once. Its one bound is the test binary's deadline (testwait.Until), and
+// its failure prints the latest version it read.
+func awaitVersionHolding(t *testing.T, handler http.Handler, artifactID, part string) {
 	t.Helper()
-	slices.Sort(want)
-	testwait.Until(t, "the mentions of the "+what+" ("+from+")", func() (string, bool) {
-		named := indexedMentions(t, handler, from)
-		if slices.Equal(named, want) {
-			return "the mentions are " + strings.Join(named, ", "), true
-		}
-		return "the " + what + " mentions " + strings.Join(named, ", ") + ", want " + strings.Join(want, ", "), false
+	testwait.Until(t, fmt.Sprintf("the settlement to store a version of %s holding %q (its latest version)", artifactID, part), func() (string, bool) {
+		_, version := documentTexts(t, handler, artifactID)
+		return version, strings.Contains(version, part)
 	})
-}
-
-// edgeRowsTo is every stored edge pointing at the issue key, each as "<table> <source> <kind>",
-// so a failure names what still cites it rather than only how many do.
-func edgeRowsTo(t *testing.T, database *store.Store, key string) string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select 'refs ' || from_kind || ' ' || from_id from refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'block_refs ' || artifact_id::text || '#' || block_id || ' ' || kind
-		from block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'comment_block_refs ' || comment_id::text || '#' || block_id || ' ' || kind
-		from comment_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'message_block_refs ' || message_id::text || '#' || block_id || ' ' || kind
-		from message_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'ask_block_refs ' || ask_id::text || '#' || block_id || ' ' || kind
-		from ask_block_refs where to_kind = 'issue' and to_id = $1
-		order by 1
-	`, key)
-	if err != nil {
-		t.Fatalf("read the edges pointing at %s: %v", key, err)
-	}
-	defer rows.Close()
-	listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the edges pointing at %s: %v", key, err)
-	}
-	if len(listed) == 0 {
-		return "no stored edge"
-	}
-	return strings.Join(listed, "; ")
-}
-
-// backlinkBaselines is the referenced_by_count of each key before any text of the test cites it.
-// An issue carries the inbound edges of its own content whatever cites it - its spec document is
-// about it - so a test that counts the mentions of a key counts them above this.
-func backlinkBaselines(t *testing.T, handler http.Handler, keys ...string) map[string]int {
-	t.Helper()
-	base := make(map[string]int, len(keys))
-	for _, key := range keys {
-		base[key] = issueBacklinkCount(t, handler, key)
-	}
-	return base
-}
-
-// issueBacklinkCount is the referenced_by_count the issue read carries.
-func issueBacklinkCount(t *testing.T, handler http.Handler, key string) int {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read issue %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	return decodeBody[struct {
-		ReferencedByCount int `json:"referenced_by_count"`
-	}](t, response).ReferencedByCount
 }
 
 // requireNoBacklink fails unless the key has no backlink at all: no edge points at it, and the
@@ -146,30 +87,6 @@ func requireNoBacklink(t *testing.T, handler http.Handler, database *store.Store
 			key, where, backlinks, edgeRowsTo(t, database, key))
 	}
 	requireBacklinkCount(t, handler, database, base, key, 0)
-}
-
-// requireBacklinkCount fails unless the issue read counts want mentions above the key's own
-// baseline, naming the stored edges when it does.
-func requireBacklinkCount(t *testing.T, handler http.Handler, database *store.Store, base map[string]int, key string, want int) {
-	t.Helper()
-	count := issueBacklinkCount(t, handler, key)
-	if count != base[key]+want {
-		t.Fatalf("issue %q referenced_by_count = %d, want %d (%d before anything cited it, and %d mention); its stored edges are %s",
-			key, count, base[key]+want, base[key], want, edgeRowsTo(t, database, key))
-	}
-}
-
-// mentionTargetIssue is an issue a test's texts name, with a title of its own so the duplicate
-// check lets each of a set through (it compares the words of the titles).
-func mentionTargetIssue(t *testing.T, handler http.Handler, project, title string) model.Issue {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": project, "title": title, "force": true,
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create the target issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-	}
-	return decodeBody[model.Issue](t, response)
 }
 
 // writeIntoSpec appends markdown to the document as an agent's edit, which the settlement after
@@ -251,11 +168,12 @@ func TestAKeyInsideCodeIsIndexedByNoConsumer(t *testing.T) {
 		t.Fatalf("answer the ask: status=%d body=%s", written.Code, written.Body.String())
 	}
 
-	// The document version is indexed by the settlement the edit owes, so its edges are waited
-	// for; each item is indexed by the write that stored it, so its edges are read once.
-	awaitIndexedMentions(t, handler, "document version", "dispatch://"+citing.Key+"/spec",
-		"dispatch://"+bare.Key, address)
+	// The document version is stored by the settlement the edit owes, so that version is waited
+	// for; each item is indexed by the write that stored it. Every source's edges are then read
+	// once.
+	awaitVersionHolding(t, handler, citing.PrimaryArtifactID, "Plain "+bare.Key+" stands alone.")
 	for _, source := range []struct{ what, from string }{
+		{"document version", "dispatch://" + citing.Key + "/spec"},
 		{"comment", "dispatch://" + citing.Key + "/comment/" + comment.ID},
 		{"reply", "dispatch://" + citing.Key + "/comment/" + reply.ID},
 		{"issue message", "dispatch://" + citing.Key + "/message/" + message.ID},

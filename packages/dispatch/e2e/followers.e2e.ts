@@ -15,14 +15,10 @@ import { openAskRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Two sessions write to one ask over the API with the agent bearer token: the asker and a
-// replier. Both follow the ask (its answer and replies reach them directly) until a human
-// removes one from the card.
 const asker = { kind: "session" as const, id: "e2e-follow-asker" };
 const replier = { kind: "session" as const, id: "e2e-follow-replier" };
 
-// @pr: A write the server settles: the ask card lists every session that wrote to the ask, and an unfollow takes one off.
-test("the ask card lists every session that wrote to the ask and a human can unfollow one @pr", async ({
+test("the ask card lists every session that wrote to the ask and a human can unfollow one", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -49,13 +45,9 @@ test("the ask card lists every session that wrote to the ask and a human can unf
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
-    // The re-follow at the end of the row arrives over the event feed, whose refetch the page
-    // holds to one per second (`MIN_REFETCH_INTERVAL_MS`): a page timer its own clock fires.
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    // The routing list is in the popover the chevron beside the asker's name opens, under its
-    // `Reaches N` heading; the card itself carries no line of it.
     await expect(card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
     const followers = await openAskRecipients(card);
     await expect(followers).toContainText("Reaches 2");
@@ -65,7 +57,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await expect(followers.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(followers.locator(`[title='${replier.id}']`)).toHaveCount(1);
 
-    // The human removes the replier; the card, the API, and the event log agree.
     await followers
       .getByRole("listitem")
       .filter({ has: page.locator(`[title='${replier.id}']`) })
@@ -83,8 +74,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await expect
       .poll(
         async () => ((await listAskFollowers(ask.id)).followers ?? []).map((row) => row.session_id),
-        // The server answered the unfollow before the card dropped the chip above, so this is
-        // true within a round trip; the default ladder would not look again until 350 ms.
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toEqual([asker.id]);
@@ -96,7 +85,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
       payload: { ask_id: ask.id, session_id: replier.id },
     });
 
-    // The replier rejoins over the API; the open card picks it up from the live event feed.
     await followAsk(ask.id, replier.id, replier);
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(followers).toContainText("Reaches 2");
@@ -106,9 +94,6 @@ test("the ask card lists every session that wrote to the ask and a human can unf
   }
 });
 
-// A session that never wrote to the ask still hears every event on it when its Envoy
-// interests cover the owning issue's topic family. The card lists it beside the followers,
-// and removing it goes through the issue-subscriber route: the one that stops delivery.
 test("the ask card lists the issue's subscribers and removing one cuts the issue subscription", async ({
   browser,
 }) => {
@@ -166,7 +151,6 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
     await expect
       .poll(async () => (await getUnsubscribeCalls()).some((call) => call.session_id === watcher))
       .toBe(true);
-    // The follower route was never touched: the asker still follows.
     expect(((await listAskFollowers(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual(
       [asker.id]
     );

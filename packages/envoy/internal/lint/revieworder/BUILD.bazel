@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "revieworder",
+    srcs = ["revieworder.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/revieworder",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "revieworder_test",
+    size = "small",
+    srcs = ["revieworder_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":revieworder",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

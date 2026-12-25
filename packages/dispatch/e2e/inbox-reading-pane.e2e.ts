@@ -1,5 +1,6 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
   createIssue,
@@ -69,6 +70,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
+import { spendPageClock } from "./round-trips";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -80,14 +82,6 @@ import { type BrowserContext, expect, type Locator, type Page, test } from "./te
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-/**
- * The Inbox's reading column (INFRA-575), in the rows whose claim reaches the server: an answer
- * and an approval written and read back, the two withdrawals the server makes while the page
- * watches, the refusal that reads the Inbox back after it, and the row that reads a decision
- * block out of the live document editor. What the column draws over one fixed list - its two
- * shapes of card, its keys and its address, and the widths that take it away - is in
- * `inbox-reading-pane.stub.e2e.ts`; the seed both files read is in `inbox-reading-pane.ts`.
- */
 // SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
 test("the Inbox shows a decision block in the reading pane and answers it in two taps", async ({
   browser,
@@ -100,8 +94,6 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
 
-    // The column shows from 1280 px, so both widths draw the same two columns, select the same
-    // first row, and place the same section heading at the top of the right column.
     for (const width of [1440, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(INBOX);
@@ -113,8 +105,6 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
-      // The column places the section's heading at its top, with the question below it. The
-      // editor draws its blocks after the socket syncs, so the placement is polled for.
       await expect
         .poll(async () => {
           const offsets = await paneOffsets(page, DECISION_BLOCK);
@@ -124,11 +114,9 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       const placed = await paneOffsets(page, DECISION_BLOCK);
       expect(placed.heading - placed.columnTop).toBeGreaterThanOrEqual(0);
       expect(placed.block).toBeGreaterThan(placed.heading);
-      // 36 lines stand between the heading and the question, so the answer is off the column.
       expect(placed.block).toBeGreaterThan(placed.columnBottom);
     }
 
-    // "Skip to the answer" brings the decision block into the column it heads.
     await pane.getByRole("button", { name: "Skip to the answer" }).click();
     await expect
       .poll(async () => {
@@ -137,9 +125,6 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       })
       .toBe(true);
 
-    // Two taps answer it: the option, then Answer. The answer box stands in place and keeps
-    // nothing the reader did not type - a reader who picks an option is done - and nothing else
-    // is pressed.
     const card = block.locator("article[data-testid^=ask-]");
     const answerBox = card.locator("[data-ask-answer]");
     await expect(answerBox).toHaveValue("");
@@ -147,7 +132,6 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     await expect(answerBox).toHaveValue("");
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
-    // The answered row leaves the list and the Inbox read behind it, and the next row is shown.
     await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect
@@ -170,23 +154,18 @@ test("the reading pane approves a version and marks what changed since the last 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
 
-    // The column shows the version Approve approves, with Approve at its head. The request is a
-    // fresh one at version 4, so the chip is "Awaiting approval" and its action is plain Approve.
     const approve = pane.locator("header").getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
 
-    // Every block changed since the approved version 3 carries the changed-block class.
     const changed = pane.locator(".dispatch-change-block");
     await expect(changed).toHaveCount(CHANGED_BLOCKS);
 
-    // Inside one changed paragraph the word marks cover the words that changed, and nothing else.
     const words = pane.locator(".dispatch-change-block", { hasText: "The retry budget is" });
     await expect(words).toHaveCount(1);
     await expect(words.locator(".dispatch-change-added")).toHaveText([ADDED_WORD]);
     await expect(words.locator(".dispatch-change-removed-words")).toHaveText([REMOVED_WORD]);
 
-    // The removed block is drawn struck through between the two blocks it sat between.
     const removed = pane.locator(".dispatch-change-removed");
     await expect(removed).toHaveText([RETIRED_BLOCK]);
     const placement = await removed.evaluate((node) => ({
@@ -198,7 +177,6 @@ test("the reading pane approves a version and marks what changed since the last 
     expect(placement.after).toBe(WINDOW_ANCHOR);
     expect(placement.struck).toContain("line-through");
 
-    // A paragraph both versions hold carries no mark at all.
     const unchanged = pane.locator("p", { hasText: SCOPE_ANCHOR });
     await expect(unchanged).toHaveCount(1);
     await expect(unchanged).not.toHaveClass(/dispatch-change-block/);
@@ -206,7 +184,6 @@ test("the reading pane approves a version and marks what changed since the last 
       unchanged.locator(".dispatch-change-added, .dispatch-change-removed-words")
     ).toHaveCount(0);
 
-    // One tap approves the version the column is showing.
     await approve.click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
@@ -215,9 +192,6 @@ test("the reading pane approves a version and marks what changed since the last 
       0
     );
 
-    // A first request has no approval to compare against, so the column marks nothing.
-    // The reader moves to it in the list, as a tap does: this row proves what the column marks,
-    // not what a cold load of its address draws.
     await navigateInApp(page, inboxAt(seed.firstApprovalAskId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstApprovalAskId);
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
@@ -229,11 +203,6 @@ test("the reading pane approves a version and marks what changed since the last 
   }
 });
 
-/**
- * Whether the reading column holds `text` where a reader can read and copy it: as drawn text, or
- * as the value of a box it keeps. The column may keep a reader's unsent answer either way, so the
- * row reads the behaviour rather than one markup.
- */
 function paneHoldsText(page: Page, text: string): Promise<boolean> {
   return page.evaluate((wanted) => {
     const pane = document.querySelector<HTMLElement>('[data-testid="inbox-pane"]');
@@ -275,13 +244,8 @@ test("a question the server withdraws leaves the list at once and the next row i
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
 
-    // The server takes the selected question away. The reader has typed nothing into it: the
-    // Inbox selected its row for them when the page opened.
     await retractQuestion(seed.decisionAskId, "A newer question supersedes this one.");
 
-    // It leaves at once, with no reload and no second look: a withdrawn question with a live
-    // answer form invites an answer the server refuses. The next visible row in list order is
-    // selected, as after an answer in the column, and the address follows it.
     await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
     await expect(page).toHaveURL(inboxAt(seed.approvalAskId));
@@ -294,11 +258,6 @@ test("a question the server withdraws leaves the list at once and the next row i
   }
 });
 
-// The same withdrawal with the reader's focus in the selected question's answer box, nothing typed
-// there, and no press or key of theirs live when it lands. The column drawn next shows another
-// question, so the loss is no act of the reader's: the focus stays on the page's body and nothing
-// scrolls, as `components/focus-place.ts` answers every such loss, and the Inbox's keys answer from
-// there. The row the selection moves to is the list's last, so the key is `k`.
 // SLOW(>=2s): seed the Inbox, receive a withdrawal through its live feed, then step from the body.
 test("a question the server withdraws under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and k then selects the row above", async ({
   browser,
@@ -312,7 +271,6 @@ test("a question the server withdraws under the focus in its answer box with no 
     await page.goto(inboxAt(seed.anchoredAskId));
     const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
     await expect(card).toContainText(ANCHORED_QUESTION);
-    // Focused by the page's own call, not by a press: no press of the reader's is armed.
     const answer = card.locator("[data-ask-answer]");
     await answer.focus();
     await expect(answer).toBeFocused();
@@ -339,10 +297,6 @@ test("a question the server withdraws under the focus in its answer box with no 
   }
 });
 
-// The same withdrawal below 1280 px, where the reading view stands in the list's place: the view
-// gives way to the list, which says the item left, and the focus stays on the page's body with
-// nothing scrolled (`components/focus-place.ts`'s doc has the rule). `@webkit` for the focus
-// fixup that takes the answer box away with no `focusout`, which the `webkit` project lists.
 // SLOW(>=2s): seed the Inbox, open a question in the reading view, then receive its withdrawal.
 test("below 1280 px a question the server withdraws under the focus in its reading view, with no press of the reader's, leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -357,7 +311,6 @@ test("below 1280 px a question the server withdraws under the focus in its readi
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.anchoredAskId);
     const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
     await expect(card).toContainText(ANCHORED_QUESTION);
-    // Focused by the page's own call, not by a press: no press of the reader's is armed.
     const answer = card.locator("[data-ask-answer]");
     await answer.focus();
     await expect(answer).toBeFocused();
@@ -394,19 +347,14 @@ test("a withdrawn question the reader was answering keeps its text in the column
     const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await expect(card).toContainText(ANCHORED_QUESTION);
 
-    // The reader is writing an answer to this question when the server takes it away.
     await card.locator("[data-ask-answer]").fill(typed);
     await retractQuestion(seed.anchoredAskId, "Answered on another issue.");
 
-    // The one exception to the rule above: the column keeps the question, shows its closed state
-    // in place of the answer form, and keeps what the reader typed where they can copy it.
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(card.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
     await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
     await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
 
-    // Until the reader selects another row, which shows that row's question and nothing of this
-    // one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
     await expect(card).toHaveCount(0);
@@ -488,8 +436,6 @@ test("an options-only answer the server refuses keeps its question in the column
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
 
-    // The server refuses this one answer, in the words of its own route, and refuses it for a
-    // reason the same answer may get past: the card offers Retry rather than closing its form.
     await page.route(`**/api/v1/asks/${seed.decisionAskId}/answer`, (route) =>
       route.fulfill({
         body: JSON.stringify({
@@ -501,8 +447,6 @@ test("an options-only answer the server refuses keeps its question in the column
       })
     );
 
-    // The two taps of the row above, and nothing typed: with no draft to keep the question
-    // here, the answer itself is what holds it.
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
     await pane.getByRole("button", { name: "Skip to the answer" }).click();
@@ -510,9 +454,6 @@ test("an options-only answer the server refuses keeps its question in the column
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
-    // The refusal is in the card that wrote it, on the question it was written to, and the
-    // reader can send the same answer again from there. The selection never moved on, and the
-    // row the optimistic removal took is listed again - the server still has the question open.
     await expect(card.getByRole("alert")).toContainText("Could not save your answer.");
     await expect(card.getByRole("alert").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(block).toContainText(DECISION_QUESTION);
@@ -543,14 +484,9 @@ test("Enter puts the focus in the selected decision block's answer field", async
     await expect(answerBox).toBeVisible();
     await expect(answerBox).not.toBeFocused();
 
-    // One Enter, the key the Inbox offers for answering the selected question: the reader is in
-    // the answer field, which stands in place. A field without the focus leaves every later
-    // keystroke to the Inbox's own keys - `j` walks the list while the reader believes they are
-    // writing an answer.
     await page.keyboard.press("Enter");
     await expect(answerBox).toBeFocused();
 
-    // What the reader types then reaches the answer, and the selection stays where it was.
     await page.keyboard.type("Ledger first, for the lease.");
     await expect(card.locator("[data-ask-answer]")).toHaveValue("Ledger first, for the lease.");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
@@ -559,13 +495,6 @@ test("Enter puts the focus in the selected decision block's answer field", async
   }
 });
 
-// The row of dispatch://INFRA-299 on the Inbox: below the reading pane's width the row a reader
-// opens is read in place of the list, its head carrying the question's priority picker, and while
-// a pick there is live - held by Playwright's route control at least `PICK_HOLD_MS`
-// (`holdIssuePatches`) - the head shows it over every answer of the Inbox's read, which a rename
-// of the issue starts (`api/event-refresh.ts`: an Inbox row shows its issue's title). The row
-// records every value its picker shows, at every animation frame (`watchShown`), from the pick
-// until the save ends.
 // SLOW(>=2s): a save held three seconds while the Inbox reads the issue's rows again.
 test("picker keeps a pick on screen: the priority on an Inbox row, over a read that answers while its save is out", async ({
   browser,
@@ -595,11 +524,8 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A rename of the issue, straight to the server: its live event has the Inbox read the
-    // issue's rows again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    // The head of the open row shows the new title; the list under it is hidden.
     await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
     held.release();
     await savesEnded(page, held);
@@ -626,7 +552,6 @@ test("a priority pick from the column head that Dispatch refuses after the reade
   const nextAsk = await createAsk(nextIssue.key, { question: nextQuestion }, session);
   const issue = await createIssue({ project: "CORE", title: "Flag rollout" });
   await patchIssue(issue.key, { priority: 3 });
-  // The newer question comes first, irrespective of the priority the reader picks.
   const ask = await createAsk(issue.key, { question: "Should we roll out the flag?" }, session);
   const reason = "The rollout priority could not be saved.";
   const release = Promise.withResolvers<void>();
@@ -653,9 +578,6 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await page.mouse.move(0, 0);
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
 
-    // The pick leaves the focus on the list's trigger, where a typed `j` searches the list. The
-    // focus goes back to the row still selected, which a click on it would also select again, and
-    // `j` moves the selection.
     await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
@@ -667,7 +589,6 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     release.resolve();
     expect((await refusal).status()).toBe(422);
 
-    // The refusal belongs to the pick that went out, not to the question now in the column.
     await expect(page.getByText(reason)).toBeVisible();
     const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
     await expect(failed).toContainText(`${issue.key} set to P1`);
@@ -680,10 +601,6 @@ test("a priority pick from the column head that Dispatch refuses after the reade
   }
 });
 
-// The same pick, refused while its question is still in the column: the head shows the refusal,
-// and the reader then selects the next row. The control goes with its question, so the refusal
-// must stay where the reader can see it after the control closes, as it does for a refusal that
-// lands after the selection moved.
 // SLOW(>=2s): two questions seeded, a refusal shown in the head, a selection change and a retry read back.
 test("a priority pick from the column head that Dispatch refuses before the reader selects the next row still shows its refusal after the selection moves", async ({
   browser,
@@ -697,7 +614,6 @@ test("a priority pick from the column head that Dispatch refuses before the read
   );
   const issue = await createIssue({ project: "CORE", title: "Flag rollout" });
   await patchIssue(issue.key, { priority: 3 });
-  // The newer question comes first, irrespective of the priority the reader picks.
   const ask = await createAsk(issue.key, { question: "Should we roll out the flag?" }, session);
   const reason = "The rollout priority could not be saved.";
   const alice = await asUser(browser, "alice");
@@ -721,14 +637,12 @@ test("a priority pick from the column head that Dispatch refuses before the read
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(`Could not update the priority of ${issue.key}.`)).toBeVisible();
 
-    // Back on the selected row, as above: the trigger keeps the focus after the pick.
     await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
     await expect(listTrigger(head, `Priority of ${issue.key}`)).toHaveCount(0);
     expect((await getIssue(issue.key)).priority).toBe(3);
 
-    // The refused pick is still on the page once its control has left the head.
     const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
     await expect(failed).toContainText(`${issue.key} set to P1`);
     await failed.getByRole("button", { exact: true, name: "Retry" }).click();
@@ -739,28 +653,13 @@ test("a priority pick from the column head that Dispatch refuses before the read
   }
 });
 
-// The head's Open page opens the document a question is about, at the section the column is
-// opened at: a decision block's document at the heading above the block, or at the block where no
-// heading stands above it; an approval request's document at its top; the quoted document at the
-// quote's block; the issue for a question in no document; a project document's question opens that
-// document at its section.
-// The Reply thread of a decision block opens its document at the section once the column shows
-// that document, and `o` follows it there.
 // SLOW(>=2s): three documents and eight questions seeded, then four pages opened from the column
-// and walked back.
 test("Open page opens the document of the question, at its section, for each kind of question and for the Reply thread of a decision block", async ({
   browser,
 }) => {
-  // The eight `href` reads are soft, so on a tree without this change each one that fails there
-  // waits out the whole expect timeout (15 s, `e2e/expect-timeout.ts`) and the row still reaches
-  // item 8: six of them outlast a row's default limit.
   test.setTimeout(180_000);
   const seed = await seedOpenPage();
 
-  // 1. What decides the row's scope, before the Inbox opens. Question 1 has the shape the server
-  // sends for a decision block in an issue's second document, and its Inbox row names no project
-  // document; items 1 to 7 each wait on alice, question 6 because it was handed to her. The seed
-  // waits until item 8 is her Reply thread.
   const first = (await getAsk(seed.talkDecision)).ask;
   expect(
     {
@@ -852,8 +751,6 @@ test("Open page opens the document of the question, at its section, for each kin
         row: seed.runbookDecision,
         shows: () => expect(pane).toContainText(OPEN_RUNBOOK_HEADING),
       },
-      // No heading stands above this block, so the page opens at the block itself.
-      // `blockFragment` leaves letters, digits and `-` bare, so its id is its own fragment.
       {
         fragment: `#b-${OPEN_BEFORE_HEADING}`,
         path: talk,
@@ -863,9 +760,6 @@ test("Open page opens the document of the question, at its section, for each kin
       { ...thread, shows: showsTalk },
     ];
 
-    // 2. Each item as the column draws it: the row selected, the column showing the question's
-    // document or card, and Open page at that document's section. The read retries until the
-    // editor has drawn the block and the address moves from the block to its heading.
     for (const [index, item] of items.entries()) {
       if (index === 0) {
         await page.goto(inboxAt(item.row));
@@ -879,8 +773,6 @@ test("Open page opens the document of the question, at its section, for each kin
         .toHaveAttribute("href", `${item.path}${item.fragment}`);
     }
 
-    // 3. Four of them opened from the column: the link lands on that address, and the page there
-    // is the question's document.
     for (const [item, holds, lacks] of [
       [talkDecision, OPEN_TALK_HEADING, OPEN_SPEC_HEADING],
       [specDecision, OPEN_SPEC_HEADING, OPEN_TALK_HEADING],
@@ -899,7 +791,6 @@ test("Open page opens the document of the question, at its section, for each kin
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
     }
 
-    // 4. `o` follows a thread row's Open page, so on item 8 it opens the same address.
     await selectRow(page, thread.row);
     await page.mouse.move(0, 0);
     await expect(openPage).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
@@ -911,12 +802,7 @@ test("Open page opens the document of the question, at its section, for each kin
   }
 });
 
-// Below 1280 px the Inbox lists short rows and reads the row a reader opens in place of the list
-// (INFRA-5200), in the column's own pane: what the column offers beside the list, the view offers
-// at a phone's width. This row presses the controls of the old narrow card no other phone row does.
 // SLOW(>=2s): six questions seeded, then a decision block answered, an approval stepped through
-// and approved, another's changes requested and a question handed on, each read back from the
-// server.
 test("on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only", async ({
   browser,
 }) => {
@@ -930,8 +816,6 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(pane).toHaveCount(0);
     await assertPageFits(page);
 
-    // A decision block opens as its document; Skip to the answer, under the view's More, brings
-    // the block into the view, and two taps answer it.
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
@@ -944,8 +828,6 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .poll(async () => (await getInbox()).some((row) => row.id === seed.decisionAskId))
       .toBe(false);
 
-    // The view reads the next row, the request to approve version 4: Next change steps to its
-    // first changed block, and Approve approves the version it shows.
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
@@ -954,13 +836,11 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    // Next change closed More, which lies over the item: Approve is under it again.
     await (await headControls(page)).getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
 
-    // Request changes on the first request asks for a reason, and sends it.
     await selectRow(page, seed.firstApprovalAskId);
     await (await headControls(page))
       .getByRole("button", { exact: true, name: "Request changes" })
@@ -976,8 +856,6 @@ test("on a phone the reading view answers a decision block, steps and approves a
       )
       .toBe("changes_requested");
 
-    // A question's card in the view hands it on, as the card in its row did: Hand this question
-    // to… in its split button's menu, and the person in the picker it opens.
     await selectRow(page, seed.plainAskId);
     await handTo(pane.getByTestId(`ask-${seed.plainAskId}`), "bob");
     await expect
@@ -988,10 +866,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await alice.close();
   }
 });
-// @firefox: the engine makes a box that scrolls a Tab stop of its own,
-// holding controls or not.
 // SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
-// walking every Tab stop on the page.
 test("the Inbox list beside the reading column is a Tab stop with a name @firefox", async ({
   browser,
   browserName,
@@ -1019,8 +894,6 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
     await expectRunsPast(list, "the Inbox list beside the reading column", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 400 });
-    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
-    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
     if (browserName === "firefox") {
       await expectBoxIsNamedStop(stops, list, "the Inbox list");
     }
@@ -1032,8 +905,6 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
   }
 });
 
-// The view's strip slides away from a scroll the reader asked for, Skip to the answer's among
-// them, so it does not cover what that scroll brought into view.
 // SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
 test("on a phone Skip to the answer slides the strip away @phone @phone-only", async ({
   browser,
@@ -1061,24 +932,12 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
   }
 });
 
-// Below 1280 px a key's pick of an option opens the row's reading view and presses the option
-// once the view has drawn it, and a decision block's options are drawn only once its document is
-// read: the view draws a skeleton until then. A focus on the page's body as the block draws says
-// only that a control went, not who took it. Here the document's read is held while the reader
-// moves to Un-snooze in the view's head, and the reader's other session ends the snooze in
-// Dispatch: the page reads the Inbox again through its live feed and Un-snooze goes, so the focus
-// falls to the body, where the block drawing leaves it, with no option pressed and nothing
-// scrolled. A view that took any focus on the body as the block drew for the pick's own loss
-// would press the option. The body and the option are read again two frames later, so a
-// late press fails the row too.
 // SLOW(>=2s): six questions seeded, then a decision block's document held open across a snooze
-// ended in another session, which the page reads through its live feed.
 test("an option key's pick whose decision block draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {
@@ -1086,11 +945,9 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
-    // The block's document is held, as a slow server would hold it, and its text is waited for,
-    // so the view reads nothing more in while the reader moves.
     const documentRead = await holdFirstRequest(
       page,
       new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
@@ -1108,8 +965,6 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
-    // While the document is out the reader moves to Un-snooze, and their other session ends the
-    // snooze in Dispatch.
     const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
@@ -1132,13 +987,10 @@ test("an option key's pick whose decision block draws after a live update took a
   }
 });
 
-/** The opened item's box under the request's question and its replies, which holds the request's
- *  state and the document (`FloorHeld`, `[data-approval-held]`), outside More's controls. */
 function approvalItem(page: Page): Locator {
   return readingView(page).locator("[data-approval-held]");
 }
 
-/** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */
 function readDrawnText(
   element: Element,
   { allowEllipsis, width }: { allowEllipsis: boolean; width: number }
@@ -1175,7 +1027,6 @@ function readDrawnText(
       }
     }
 
-    // A line outside the clipping box draws nothing even if its holder has room horizontally.
     range.selectNodeContents(node);
     const clipsX = holderStyle.overflowX !== "visible";
     const clipsY = holderStyle.overflowY !== "visible";
@@ -1220,7 +1071,6 @@ function readDrawnText(
   return { text: drawn.join(" "), cutText: null, right: edge };
 }
 
-/** Reads whether the strip shows the key's first three characters and an ellipsis if it truncates. */
 function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean } {
   const title = bar.querySelector("[data-inbox-reading-title]");
   if (title === null) throw new Error("the strip lost its title");
@@ -1253,8 +1103,6 @@ function readStripKey(bar: Element): { headCut: boolean; ellipsisFits: boolean }
   };
 }
 
-// The chip sits under the question and opens the document's reviews. At 320 px the strip fits
-// More and keeps the key's first three characters and an ellipsis without cutting a letter.
 // SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
 test("on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only", async ({
   browser,
@@ -1318,11 +1166,6 @@ test("on a phone an approval of one document draws its chip in the item, which o
   }
 });
 
-// Either the spec or its Verification document can take a new version while the request is
-// open. The Inbox draws each document with the version the request names and its own state,
-// and Approve while either waits on the reader. Approve answers the request, as Dashboard's
-// card does, at the revision drawn.
-
 const PAIR_PROJECT = "PAIR";
 const PAIR_SPEC = "# Paired spec\n\nThe spec text.\n";
 const PAIR_VERIFICATION = "# Verification\n\nOne check.\n";
@@ -1333,7 +1176,6 @@ interface PairedRequest {
   readonly verification: string;
 }
 
-/** A new version of `artifactId`, written by the agent that asked: `find` becomes `with`. */
 async function newVersion(artifactId: string, find: string, replacement: string): Promise<void> {
   await editArtifact(
     artifactId,
@@ -1342,11 +1184,6 @@ async function newVersion(artifactId: string, find: string, replacement: string)
   );
 }
 
-/** An issue with a spec and a Verification document, and one request of both, opened by the
- *  agent at version 1 of each. With `changed` "verification", alice approved the spec before the
- *  request, and the Verification document then took version 2; with "spec", nobody approved
- *  anything, and the spec took version 2. The request has moved to the new version once this
- *  returns. */
 async function seedPairedRequest(changed: "spec" | "verification"): Promise<PairedRequest> {
   await createProject({ key: PAIR_PROJECT, name: "Paired approval" });
   const issue = await createIssue({
@@ -1380,7 +1217,6 @@ async function seedPairedRequest(changed: "spec" | "verification"): Promise<Pair
   return { askId: opened.ask.id, spec, verification };
 }
 
-/** The head of the request's row: the column's at 1440 px, the reading view's More on a phone. */
 async function pairedHead(page: Page, askId: string): Promise<Locator> {
   if (!isPhone(page)) {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -1392,20 +1228,15 @@ async function pairedHead(page: Page, askId: string): Promise<Locator> {
   return askControls(page, askId);
 }
 
-/** The documents the head lists for the request, each as its line reads. */
 function requestDocuments(head: Locator): Locator {
   return head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
 }
 
-// The phone item names the waiting Verification under the question, while the strip fits More.
-// The request can still be approved when its spec is already approved.
 // SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
 test("an approval whose Verification changed since its request is approved from the Inbox @phone", async ({
   browser,
 }) => {
   const seed = await seedPairedRequest("verification");
-  // The state the fault needs, read from the server before the page: the request open, its spec
-  // approved, and its Verification document alone waiting, at its new version.
   const before = (await getAsk(seed.askId, { login: "alice" })).ask;
   expect(before.state).toBe("open");
   expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
@@ -1421,7 +1252,6 @@ test("an approval whose Verification changed since its request is approved from 
     const page = await alice.newPage();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const head = await pairedHead(page, seed.askId);
-    // Approve is available even though the spec is already approved.
     const approve = head.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
     await expect(requestDocuments(head)).toHaveText([
@@ -1479,8 +1309,6 @@ test("an approval whose Verification changed since its request is approved from 
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");
-    // One answer, at the revision the head drew, and a review of each document at the version
-    // the head showed.
     expect(sent.map(({ input }) => input)).toEqual([
       { expected_edited_at: before.edited_at, selected: ["Approve"] },
     ]);
@@ -1500,16 +1328,12 @@ test("an approval whose Verification changed since its request is approved from 
 });
 
 const LONG_KEY_PROJECT = "INFRAXYZ";
-// COMMS has the widest three-character prefix with an ellipsis among the project keys.
-// "COM…" is 50.1 px wide in 600-weight 14 px Inter.
 const WIDEST_REAL_KEY_PROJECT = "COMMS";
 const WIDE_KEY_PROJECT = "WWWWWWWW";
 
 const LONG_KEY_TITLE = "A key as long as the owner's";
-// The second request's issue: another title, since Dispatch refuses a near-duplicate issue (409).
 const SECOND_LONG_KEY_TITLE = "Ledger rotation under a second key";
 
-/** Seeds a request whose spec is approved and whose Verification advances to the given version. */
 async function seedLongKeyRequest(project: string, finalVersion: number, title: string) {
   const issue = await createIssue({
     project,
@@ -1539,8 +1363,6 @@ async function seedLongKeyRequest(project: string, finalVersion: number, title: 
   return { askId, key: issue.key, title, version: finalVersion };
 }
 
-// The item draws the waiting document's full name and version. The strip carries no approval
-// state and keeps its controls on screen and its key readable and accessible, even at 320 px.
 // SLOW(>=2s): four requests across three projects are seeded and each is read at three widths.
 test("on a phone the item names a two-digit version whole and the strip keeps a key's first three characters @phone @phone-only", async ({
   browser,
@@ -1556,7 +1378,6 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
   expect(real.key, "the widest real project key is not COMMS-1").toBe("COMMS-1");
 
   await createProject({ key: WIDE_KEY_PROJECT, name: "Wide keys" });
-  // Distinct titles let both plain issues be created before the request on the third issue.
   await createIssue({ project: WIDE_KEY_PROJECT, title: "Replace the build runner" });
   await createIssue({ project: WIDE_KEY_PROJECT, title: "Audit invoice totals" });
   const wide = await seedLongKeyRequest(WIDE_KEY_PROJECT, 12, "Check the retention policy");
@@ -1716,13 +1537,13 @@ test("an approval whose spec changed since its request is approved from the Inbo
   }
 });
 
-// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
 test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
@@ -1730,9 +1551,13 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     const head = await pairedHead(page, seed.askId);
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
-    // The refusal stays the one write: nothing tries the answer again on its own.
-    await page.waitForTimeout(1000);
-    expect(sent).toHaveLength(1);
+    await spendPageClock(
+      page,
+      MAX_BACKOFF_MS + 1,
+      () => sent.length,
+      1,
+      "the answer was sent again"
+    );
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
       state: "awaiting",
@@ -1743,7 +1568,6 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
 });
 
 // SLOW(>=2s): a request seeded through five writes, a sixth while the page holds its refresh,
-// and the refresh released.
 test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
   browser,
 }) => {
@@ -1758,8 +1582,6 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    // From here every read of the Inbox waits, so the head keeps the revision it drew while the
-    // Verification document takes version 3 and the request moves to it.
     let held = 0;
     await page.route("**/api/v1/inbox", async (route) => {
       held += 1;
@@ -1794,7 +1616,6 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "awaiting"
     );
 
-    // The Inbox read again holds the request at version 3, which the head offers anew.
     release.resolve();
     const again = isPhone(page) ? await headControls(page) : head;
     await expect(requestDocuments(again)).toHaveText([

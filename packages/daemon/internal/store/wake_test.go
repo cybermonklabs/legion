@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,17 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releasedToken is the implementer claim of the released pod these tests read.
 const releasedToken = claim.Token("legion-legion-legion-208-implementer")
 
-// rootToken is the claim token the released pod's role holds, for the store tests whose pod is
-// rootIssue's: `legion-<project>-<issue, lowercased>-<role>`, as claim.NewToken builds it.
 func rootToken(role claim.Role) claim.Token {
 	return claim.Token("legion-legion-legion-208-" + string(role))
 }
 
-// seedReleasedPod is one issue pod as a release leaves it: the running tree, and the
-// implementer's claim suspended with the source `released`, its session kept.
 func seedReleasedPod(t *testing.T, store *Store, session string) {
 	t.Helper()
 	openRunningTree(t, store)
@@ -34,7 +32,6 @@ func seedReleasedPod(t *testing.T, store *Store, session string) {
 	}
 }
 
-// inTx runs read in a transaction of the store's pool, as a fact's handler does.
 func inTx(t *testing.T, store *Store, read func(pgx.Tx) error) {
 	t.Helper()
 	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -44,7 +41,53 @@ func inTx(t *testing.T, store *Store, read func(pgx.Tx) error) {
 	}
 }
 
-// podRecords is project legion's pod tables as a caller outside the store reads and writes them.
+func TestWokenClaimIsAResumeNoCloseEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	resume := func(claim claim.Token, firstTurn, closed *time.Time) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at, closed_at)
+			values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', $2, $3, $4)`, string(claim), at, firstTurn, closed); err != nil {
+			t.Fatalf("record a resume of %s: %v", claim, err)
+		}
+	}
+	turned, ended := at.Add(time.Minute), at.Add(2*time.Minute)
+	resume("legion-legion-legion-208-implementer", &turned, nil)
+	resume("legion-legion-legion-208-tester", nil, nil)
+	resume("legion-legion-legion-208-reviewer", nil, &ended)
+	for token, want := range map[claim.Token]bool{
+		"legion-legion-legion-208-implementer": true,
+		"legion-legion-legion-208-tester":      true,
+		"legion-legion-legion-208-reviewer":    false,
+		"legion-legion-legion-208-architect":   false,
+	} {
+		if got, err := store.WokenClaim(ctx, "legion", "LEGION-208", token); err != nil || got != want {
+			t.Errorf("WokenClaim(%s) = %t, %v; want %t", token, got, err, want)
+		}
+	}
+}
+
+func TestWokenClaimReadsTheClaimsResumesByItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	if _, err := store.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
+		select 0, 'legion', 'LEGION-' || (n % 400), 'implementer', 'legion-legion-legion-' || (n % 400) || '-implementer', 'checks',
+			timestamptz '2026-12-01' + n * interval '1 minute', timestamptz '2026-12-01' + n * interval '1 minute' + interval '30 seconds'
+		from generate_series(1, 20000) n`); err != nil {
+		t.Fatalf("record the project's resumes: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `analyze pod_resumes`); err != nil {
+		t.Fatal(err)
+	}
+	plan := explainPlan(t, store, wokenClaimQuery, "legion", "LEGION-7", "legion-legion-legion-7-implementer")
+	if !strings.Contains(plan, "pod_resumes_woken_claim") {
+		t.Fatalf("WokenClaim's plan reads no pod_resumes_woken_claim:\n%s", plan)
+	}
+}
+
 func podRecords(t *testing.T, store *Store) *PodRecords {
 	t.Helper()
 	records, err := store.PodRecordsOf("legion")
@@ -54,8 +97,6 @@ func podRecords(t *testing.T, store *Store) *PodRecords {
 	return records
 }
 
-// reopenStore is a daemon restart: a fresh pool and a fresh store over the same database, with
-// nothing of the first one carried in memory. Only what was written survives it.
 func reopenStore(t *testing.T, store *Store) *Store {
 	t.Helper()
 	reopened, err := Open(context.Background(), store.Pool().Config().ConnString())
@@ -66,10 +107,6 @@ func reopenStore(t *testing.T, store *Store) *Store {
 	return reopened
 }
 
-// A listener's report reads the claim it names by its role token and by the session it kept,
-// whatever the claim's state, since the report marks it in any of them. What the read says of the
-// claim is what decides the wake: it is released until another path takes it over, and a
-// suspension of any other source is somebody else's to resume.
 func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -114,10 +151,6 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	}
 }
 
-// One open resume per role is the whole of the dedupe: the second wake of a role whose pod is
-// already coming back writes nothing and answers false, and the wake of another role of the same
-// pod is taken, since a wake resumes one claim. A role whose resume has its first turn stamped
-// is free to be woken again, which is a pod that came back, ran and was released afresh.
 func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -125,15 +158,15 @@ func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	records := podRecords(t, store)
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	inTx(t, store, func(tx pgx.Tx) error {
-		first, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, at, 0)
+		first, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at, 0)
 		if err != nil || !first {
 			t.Fatalf("the implementer's first wake = %t, %v; want it taken", first, err)
 		}
-		again, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeRoleMessage, at, 0)
+		again, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeRoleMessage, at, 0)
 		if err != nil || again {
 			t.Fatalf("a second wake of the implementer = %t, %v; want it refused: its pod is coming back", again, err)
 		}
-		other, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleArchitect, "legion-legion-legion-208-architect", pods.WakeRoleMessage, at, 0)
+		other, err := records.TakePodWake(ctx, tx, rootIssue, "legion-legion-legion-208-architect", claim.RoleArchitect, pods.WakeRoleMessage, at, 0)
 		if err != nil || !other {
 			t.Fatalf("the architect's wake = %t, %v; want it taken: a wake resumes one claim", other, err)
 		}
@@ -144,7 +177,7 @@ func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 		t.Fatalf("stamp the implementer's first turn: %v", err)
 	}
 	inTx(t, store, func(tx pgx.Tx) error {
-		next, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, at, 0)
+		next, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at, 0)
 		if err != nil || !next {
 			t.Fatalf("a wake after the first turn = %t, %v; want it taken: that resume is closed", next, err)
 		}
@@ -152,10 +185,6 @@ func TestARoleTakesOneWakeWhileItsPodIsComingBack(t *testing.T) {
 	})
 }
 
-// Two wakes of one role in transactions of their own — the workflow's, under the apply-fact
-// lock, and the outbox's delivery wake, which runs in one of its own — take once. The index
-// decides it inside each transaction, where a read could be overtaken between its answer and the
-// insert, so the record holds one resume and the caller writes one start row.
 func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -184,10 +213,6 @@ func TestTwoWakesOfOneRoleInSeparateTransactionsTakeOnce(t *testing.T) {
 	}
 }
 
-// R5: the backstop is a stored row with a due time, so it survives the daemon that armed it. A
-// store opened again over the same database reads the same row due, with the moment it was armed
-// (dispatch://INFRA-2746 R9, which measures a waiting issue's backstop from it), and the
-// conditional fire is what makes a backstop two passes read wake its pod once.
 func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -195,19 +220,19 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	armed := time.Now().UTC().Truncate(time.Millisecond)
 	due := armed.Add(time.Hour)
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, ArmedAt: armed, DueAt: due}); err != nil {
+		Claim: releasedToken,
+		Role:  claim.RoleImplementer, ArmedAt: armed, DueAt: due}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
-	// A release retried after a failure arms the one backstop, not two.
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, ArmedAt: armed.Add(time.Minute), DueAt: due.Add(time.Minute)}); err != nil {
+		Claim: releasedToken,
+		Role:  claim.RoleImplementer, ArmedAt: armed.Add(time.Minute), DueAt: due.Add(time.Minute)}); err != nil {
 		t.Fatalf("arm the backstop again: %v", err)
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(-time.Minute)); err != nil || len(open) != 0 {
 		t.Fatalf("backstops due before their time = %+v, %v; want none", open, err)
 	}
 
-	// The daemon stops and starts again: a new store over the same database, as a restart makes.
 	restarted := reopenStore(t, store)
 	due2, err := restarted.DuePodBackstops(ctx, "legion", due.Add(time.Minute))
 	if err != nil {
@@ -240,16 +265,14 @@ func TestABackstopSurvivesTheDaemonAndFiresOnce(t *testing.T) {
 	}
 }
 
-// An arming that names no arm time is refused and writes no row, as one that names no due time
-// is: the zero time would be the year 1, which reads as armed a day and more ago, and would wake
-// the pod of an issue waiting on another issue at its first due tick (dispatch://INFRA-2746 R9).
 func TestAnArmedBackstopWithNoArmTimeIsRefused(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	due := time.Now().UTC().Add(-time.Minute)
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, DueAt: due}); err == nil {
+		Claim: releasedToken,
+		Role:  claim.RoleImplementer, DueAt: due}); err == nil {
 		t.Fatalf("arming a backstop with no arm time answered no error, want it refused")
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", due.Add(time.Hour)); err != nil || len(open) != 0 {
@@ -257,15 +280,14 @@ func TestAnArmedBackstopWithNoArmTimeIsRefused(t *testing.T) {
 	}
 }
 
-// A path that takes a released claim over forgets the pod's wake marks and its open backstops,
-// so no later backstop acts on it.
 func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	ctx := context.Background()
 	at := time.Now().UTC()
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
+		Claim: releasedToken,
+		Role:  claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	if err := store.CancelPodBackstopsOf(ctx, "legion", rootIssue, ""); err != nil {
@@ -276,9 +298,6 @@ func TestTakingAReleasedPodOverCancelsItsBackstops(t *testing.T) {
 	}
 }
 
-// R7: the daemon releases nothing unless it has read a `listener_ready` report within the window.
-// A daemon that has read none, and one whose newest report is older than the window, both answer
-// no; one inside the window answers yes.
 func TestTheListenerIsLiveOnlyWithAReportInsideTheWindow(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -308,8 +327,6 @@ func TestTheListenerIsLiveOnlyWithAReportInsideTheWindow(t *testing.T) {
 	if err != nil || !live {
 		t.Fatalf("with a five-minute-old report: live = %t, %v; want live", live, err)
 	}
-	// A report that arrives out of order never moves the stamp backwards: the reports are the
-	// listener's own clock, and one delivered late must not make a live listener look dead.
 	inTx(t, store, func(tx pgx.Tx) error {
 		return records.RecordListenerReady(ctx, tx, now.Add(-20*time.Minute))
 	})
@@ -319,8 +336,6 @@ func TestTheListenerIsLiveOnlyWithAReportInsideTheWindow(t *testing.T) {
 	}
 }
 
-// TakePodWake is the outbox's wake: it records the resume against the pod's newest release and
-// cancels the open backstops, once, and the resume is what makes it once.
 func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -332,7 +347,8 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 		t.Fatalf("record the release: %v", err)
 	}
 	if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-		Role: claim.RoleImplementer, ArmedAt: at.Add(-time.Hour), DueAt: at}); err != nil {
+		Claim: releasedToken,
+		Role:  claim.RoleImplementer, ArmedAt: at.Add(-time.Hour), DueAt: at}); err != nil {
 		t.Fatalf("arm the backstop: %v", err)
 	}
 	taken, err := store.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeDelivery, at, 0)
@@ -353,8 +369,6 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 	if open, err := store.DuePodBackstops(ctx, "legion", at.Add(time.Hour)); err != nil || len(open) != 0 {
 		t.Fatalf("backstops after the wake = %+v, %v; want none: the pod is coming back", open, err)
 	}
-	// The resume is the one a pod-ready and a first-turn observation stamp, and it is no longer
-	// open once its first turn is in.
 	id, pause, found, err := store.OpenPodResume(ctx, "legion", rootIssue, releasedToken)
 	if err != nil || !found || id != records.Resumes[0].ID || pause != 0 {
 		t.Fatalf("OpenPodResume = %d, pause %d, %t, %v; want the resume the wake recorded, %d, which no pause held",
@@ -368,12 +382,6 @@ func TestTakingAWakeRecordsItAgainstTheNewestReleaseOnce(t *testing.T) {
 	}
 }
 
-// A wake taken while a release still stands, after that release recorded the role as `released`,
-// ends that release, and the take reads the release before it, since this one has no row yet. The
-// release's own record points that wake at it: its release and the release it saw become this
-// release, and its time and its stuck clock move to this release's time, when the pod starts to
-// come back. Nothing else is pointed: not a wake of a role the release never recorded, not a wake
-// whose role has taken its first turn, and not a wake taken before the mark.
 func TestARecordedReleasePointsTheWakeTakenUnderItsMarkAtItself(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -400,8 +408,6 @@ func TestARecordedReleasePointsTheWakeTakenUnderItsMarkAtItself(t *testing.T) {
 		}
 		return id
 	}
-	// A wake of the reviewer before the mark: the mark's wake_row is its id. The mark is written
-	// by hand so that resume stays open, which the mark of a release that suspends a role closes.
 	before := take(claim.RoleReviewer, at.Add(-time.Hour))
 	markRelease(t, store, 1, 1, 1, 0, claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester)
 	if _, err := store.Pool().Exec(ctx, `update issue_releases set wake_row = $2 where project = 'legion' and issue = $1`,
@@ -447,11 +453,6 @@ func TestARecordedReleasePointsTheWakeTakenUnderItsMarkAtItself(t *testing.T) {
 	}
 }
 
-// A release closes the resumes of the pod it stops, and closing is its own column: the role can
-// be woken again afterwards, the records report no first turn for the closed row, and the stranded
-// and stuck reports pass it over, since a wake of a pod that is gone is nothing either warns
-// about. Writing first_turn_at to close a row, as this branch first did, reports a turn the daemon
-// never saw: the release records serve that field and the plugin measures each wake's wait by it.
 func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -502,10 +503,6 @@ func TestClosingAResumeWritesNoFirstTurnAndFreesTheRole(t *testing.T) {
 	}
 }
 
-// R5: a wake resumes one role, so it cancels that role's backstop and no other's. A released
-// tester waiting on a deploy run has nothing but its own backstop to bring it back, and a pod
-// woken for its architect may be held again — by an unanswered question to a person, by
-// background work — before it ever reaches the tester's work.
 func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -513,7 +510,8 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		if err := store.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-			Role: role, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
+			Claim: claim.Token("legion-legion-legion-208-" + string(role)),
+			Role:  role, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
 			t.Fatalf("arm the %s backstop: %v", role, err)
 		}
 	}
@@ -529,12 +527,139 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 		t.Fatalf("open backstops after the implementer's wake = %+v, want the tester's alone", open)
 	}
 
-	// A path that takes the whole released pod over leaves none of them: nothing of that pod is
-	// a wake's any more.
 	if err := store.CancelPodBackstopsOf(ctx, "legion", rootIssue, ""); err != nil {
 		t.Fatalf("cancel the pod's backstops: %v", err)
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", at.Add(2*time.Hour)); err != nil || len(open) != 0 {
 		t.Fatalf("open backstops after the take-over = %+v, %v; want none", open, err)
+	}
+}
+
+func TestBackstopReadersReachOldFormRowsByTheirFullTokens(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	const keyed = claim.Token("legion-legion-legion-208-implementer-2")
+	const reviewer = claim.Token("legion-legion-legion-208-reviewer")
+	tester, err := claim.NewToken("legion", rootIssue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arm := func(t *testing.T, st *Store, token claim.Token, beside claim.Role) {
+		t.Helper()
+		now := time.Now().UTC()
+		if err := st.ArmPodBackstop(t.Context(), PodWakeBackstop{Project: "legion", Issue: rootIssue, Claim: token,
+			Role: beside, ArmedAt: now, DueAt: now}); err != nil {
+			t.Fatalf("arm the backstop of %s beside %s: %v", token, beside, err)
+		}
+	}
+	type opened struct {
+		token claim.Token
+		open  bool
+	}
+	wantOpen := func(t *testing.T, st *Store, want ...opened) {
+		t.Helper()
+		records := podRecords(t, st)
+		inTx(t, st, func(tx pgx.Tx) error {
+			for _, w := range want {
+				if open, err := records.OpenPodBackstop(t.Context(), tx, rootIssue, w.token); err != nil || open != w.open {
+					t.Fatalf("open backstop of %s = %t, %v; want %t", w.token, open, err, w.open)
+				}
+			}
+			return nil
+		})
+	}
+	wantRows := func(t *testing.T, st *Store, after string, want ...string) {
+		t.Helper()
+		const open = `select role || ':' || claim from pod_wake_backstops where not fired order by role, claim`
+		if got := rowsAsText(t, st, open); !slices.Equal(got, want) {
+			t.Fatalf("open backstops after %s = %q, want %q", after, got, want)
+		}
+	}
+
+	t.Run("an old writer's rows beside a keyed claim of the role", func(t *testing.T) {
+		ctx := t.Context()
+		st := migratedStore(t)
+		seedReleasedPod(t, st, "session-1")
+		legacyArm(t, st, role)
+		legacyArm(t, st, claim.RoleTester)
+		now := time.Now().UTC()
+		arm(t, st, keyed, role)
+		wantOpen(t, st, opened{releasedToken, true}, opened{tester, true}, opened{keyed, true}, opened{reviewer, false})
+		wantDue := func(want ...claim.Token) {
+			t.Helper()
+			rows, err := st.DuePodBackstops(ctx, "legion", now.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []claim.Token
+			for _, row := range rows {
+				got = append(got, row.Claim)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("due backstop tokens = %q, want %q", got, want)
+			}
+		}
+		wantDue(releasedToken, tester, keyed)
+		if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, role, pods.WakeRoleMessage, now, 0); err != nil || !taken {
+			t.Fatalf("take the old writer's implementer wake = %t, %v; want taken", taken, err)
+		}
+		wantDue(tester, keyed)
+	})
+
+	t.Run("a claim armed beside a role that is not its slot", func(t *testing.T) {
+		ctx := t.Context()
+		st := migratedStore(t)
+		arm(t, st, releasedToken, role)
+		arm(t, st, tester, role)
+		wantRows(t, st, "the arming", "implementer:", "implementer:"+string(tester))
+		wantOpen(t, st, opened{releasedToken, true}, opened{tester, true})
+		if taken, err := st.TakePodWake(ctx, "legion", rootIssue, tester, claim.RoleTester, pods.WakeAgentMessage, time.Now(), 0); err != nil || !taken {
+			t.Fatalf("take the tester's wake = %t, %v; want taken", taken, err)
+		}
+		wantRows(t, st, "the tester's wake", "implementer:")
+		wantOpen(t, st, opened{releasedToken, true}, opened{tester, false})
+	})
+
+	t.Run("a keyed claim beside its role's own", func(t *testing.T) {
+		const keyedTester = claim.Token("legion-legion-legion-208-tester-2")
+		ctx := t.Context()
+		st := migratedStore(t)
+		arm(t, st, tester, claim.RoleTester)
+		arm(t, st, keyedTester, claim.RoleTester)
+		wantRows(t, st, "the arming", "tester:", "tester:"+string(keyedTester))
+		if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, keyedTester); err != nil {
+			t.Fatal(err)
+		}
+		wantRows(t, st, "the keyed claim's cancel", "tester:")
+		wantOpen(t, st, opened{tester, true}, opened{keyedTester, false})
+		arm(t, st, keyedTester, claim.RoleTester)
+		if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, tester); err != nil {
+			t.Fatal(err)
+		}
+		wantRows(t, st, "the tester's cancel", "tester:"+string(keyedTester))
+		wantOpen(t, st, opened{tester, false}, opened{keyedTester, true})
+	})
+}
+
+func TestADueBackstopWhoseTokenCannotBeBuiltHoldsBackNoOther(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	log := captureLog(t, st.pool)
+	legacyArm(t, st, claim.RoleImplementer)
+	var refused int64
+	if err := st.Pool().QueryRow(ctx, `insert into pod_wake_backstops (project, issue, claim, role, armed_at, due_at)
+		values ('legion', $1, '', $2, now(), now()) returning id`, rootIssue, string(claim.RoleController)).Scan(&refused); err != nil {
+		t.Fatal(err)
+	}
+	due, err := st.DuePodBackstops(ctx, "legion", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("read the due backstops: %v", err)
+	}
+	if len(due) != 1 || due[0].Claim != releasedToken {
+		t.Fatalf("due backstops = %+v, want the implementer's alone", due)
+	}
+	if n := logged(log, "is not fired", "level=WARN", fmt.Sprintf("backstop=%d ", refused), "issue="+rootIssue, "role=controller", "error="); n != 1 {
+		t.Fatalf("the due read logged %d warnings of the controller's backstop %d, want one", n, refused)
 	}
 }

@@ -17,29 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows the store keeps for a room fold to the room's own document when a peer's update parks in
-// the room: a keystroke sent before the keystroke it was typed after waits in the room's pending
-// queue, which the update the room hands its store leaves out, and the room integrates it once the
-// earlier keystroke arrives. A load of the stored rows - the fold a room load and a compaction make -
-// reads the document the room holds, both while the keystroke waits and once it has landed.
 func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// No settlement writes the room between the load of its stored rows and the read of the room
-	// that load is compared with.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Seed.\n")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	alpha := connectPeer(t, server.URL, artifactID, "alice")
-	beta := connectPeer(t, server.URL, artifactID, "alice")
+	alpha := connectWriter(t, server.URL, artifactID, "alice")
+	beta := connectWriter(t, server.URL, artifactID, "alice")
 	testwait.Until(t, "both peers to hold the room's document", func() (string, bool) {
 		a, b := strings.TrimSpace(peerMarkdown(alpha)), strings.TrimSpace(peerMarkdown(beta))
 		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "Seed." && b == "Seed."
 	})
 
-	// Two keystrokes of one writer, the second typed after the first, so the second parks in a
-	// document that lacks the first.
 	writer := crdt.New()
 	if err := crdt.ApplyUpdateV1(writer, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
@@ -55,7 +46,8 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 		if live == nil {
 			return "no room is resident", false
 		}
-		items := live.PendingStats().Items
+		pending := live.PendingStats()
+		items := pending.Items + pending.Guarded
 		return fmt.Sprintf("the room holds %d pending items", items), items > 0
 	})
 	requireStoredRowsFoldToTheRoom(t, service, artifactID, "while the second keystroke waits")
@@ -76,8 +68,6 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	}
 }
 
-// requireStoredRowsFoldToTheRoom loads the room's stored rows as a cold read folds them and requires
-// the document they make to be the room's: the same rendering and the same state vector.
 func requireStoredRowsFoldToTheRoom(t *testing.T, service *Service, artifactID, when string) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)

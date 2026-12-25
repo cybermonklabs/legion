@@ -8,18 +8,8 @@ import (
 	"time"
 )
 
-// precisionTolerance is how far apart a grown fact and the computation at the same moment may
-// stand: a ten-thousandth of an hour, what R2 holds a stored row read at its own clock to, and
-// 1e-9 beside it, so floating-point noise in the sum of a value and its rate times the hours
-// fails no run.
 const precisionTolerance = 1e-4 + 1e-9
 
-// TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHour: over the closing
-// fixtures (seedClosingHistory), each open issue's facts as ProjectFactsClosed closes them, grown
-// to each closing moment (ClosedFacts.FactsAt), hold every hours fact the computation run at that
-// moment over the same inputs answers (factsAt) to a ten-thousandth of an hour. The property test
-// beside it holds the same facts to a tenth of an hour; this one holds the bound a stored row's
-// read is held to. It logs the largest difference it found.
 func TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHour(t *testing.T) {
 	seeded := seedClosingHistory(t)
 	pool, project := seeded.database.Pool, seeded.fixture.Project

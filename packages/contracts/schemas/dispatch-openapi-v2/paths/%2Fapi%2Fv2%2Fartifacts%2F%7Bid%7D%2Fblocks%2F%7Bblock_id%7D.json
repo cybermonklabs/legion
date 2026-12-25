@@ -73,6 +73,7 @@
     "x-auth": "any",
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BLOCK_NOT_FOUND": 404,
@@ -96,9 +97,11 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     }

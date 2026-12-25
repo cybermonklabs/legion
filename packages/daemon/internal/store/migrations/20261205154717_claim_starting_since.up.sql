@@ -13,7 +13,7 @@
 -- changes no outbox kind and no queued row.
 --
 -- At a rollback, run this way back in its place among the ways back the store's recorded
--- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

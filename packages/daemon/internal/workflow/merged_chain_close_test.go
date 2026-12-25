@@ -10,22 +10,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// One departure can end the wait of more than one merged issue above it, and closing the nearest
-// one is itself a departure that may end the next one's. A chain of merged issues therefore closes
-// whole once the last issue beneath it leaves, one read after each departure: a merged issue in
-// verifying is in the workflow, holds no admission slot, since verifying keeps none
-// (record.KeepsSlot), stands in neither part of the waiting line, and refuses its tree root's
-// sign_off for as long as it stands there.
 func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, child, grandchild, leaf := "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress",
-		Rank: "U", LastDispatchSeq: 1})
+		Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
 	apply := applyFacts(t, pool, engine)
 	rootKey, childKey, grandchildKey := root, child, grandchild
@@ -34,15 +28,15 @@ func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T)
 		parent *string
 		number int
 	}{{child, &rootKey, 43}, {grandchild, &childKey, 44}} {
-		seedIssue(t, pool, record.Issue{Key: merged.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: merged.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: root, Parent: merged.parent, Project: "LEGION", Title: merged.key, Phase: phase.Merging,
-			Generation: 3, Status: "retro", Rank: "V" + merged.key, LastDispatchSeq: 1})
+			Generation: 3, Status: "retro", Rank: "V" + merged.key, LastDispatchSeq: 1}, phase.Merging)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: merged.key, Repo: "sjawhar/legion",
 			Number: merged.number, Branch: "legion/" + merged.key, HeadSHA: "head", Failing: []string{}})
 	}
-	seedIssue(t, pool, record.Issue{Key: leaf, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: leaf, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &grandchildKey, Project: "LEGION", Title: "leaf", Phase: phase.Implementing, Generation: 3,
-		Status: "in_progress", Rank: "V3", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "V3", LastDispatchSeq: 1}, phase.Implementing)
 	apply("child-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	apply("grandchild-merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 	read := func(issue string, children ...dispatch.IssueChild) {
@@ -55,7 +49,6 @@ func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T)
 			t.Fatalf("%s stands at %s after its merge, want verifying", key, at)
 		}
 	}
-	// The reads each merge queued run out, as their executor finishing them does.
 	if _, err := pool.Exec(t.Context(), "delete from outbox where kind = 'close_read'"); err != nil {
 		t.Fatalf("finish the reads of the merges: %v", err)
 	}

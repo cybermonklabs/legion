@@ -1,7 +1,4 @@
 # shellcheck shell=bash
-# The cleanup trap and the helper functions of node-visibility-census.sh (check c-census), which
-# sources this file from beside it, after lib-processes.sh. Sourced, never run. Its functions read
-# and set the driver's own variables.
 
 cleanup() {
   local code=$?
@@ -15,24 +12,18 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# stop_server SECTION WHAT: stops the server this driver started last, which deletes its row of
-# server_processes as its drain ends, and reads that no process of the run is registered then, so
-# the next server is the only one serving the database.
 stop_server() {
   baseline_stop_pid "$server_pid"
   server_pid=""
   want_value "$1" "$2: server_processes holds no row once it stopped" 0 "select count(*) from server_processes"
 }
 
-# registered_commit SECTION WHAT: the commit the one row of server_processes names, in $answer.
 registered_commit() {
   query "$1" "$2" "select count(*) || '|' || coalesce(min(commit), '') from server_processes"
   [[ "$answer" == 1\|* ]] || fail "$1" "$2" "server_processes holds '$answer', want one row"
   answer="${answer#1|}"
 }
 
-# ask SECTION LOGIN WORDS: LOGIN's cookie asks the command bar WORDS of the project, and the answer
-# is the stored run, whose id goes to $asked.
 ask() {
   request "cookie:$2" POST /api/v1/going/requests "$(jq -cn --arg w "$3" --arg p "$project" '{words: $w, project: $p}')"
   want_status 201 "$1" "$2 asks the command bar"
@@ -40,8 +31,6 @@ ask() {
   pass "$1" "$2 asked the command bar \"$3\" (run $asked)"
 }
 
-# read_stream SECTION LOGIN RUN: LOGIN's cookie reads RUN's stream until it ends, and it holds a
-# terminal frame.
 read_stream() {
   status="$(curl -sS -N --max-time 60 -o "$work/stream" -w '%{http_code}' -b "$work/jar.$2" \
     "$base/api/v1/going/requests/$3/stream" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
@@ -51,9 +40,6 @@ read_stream() {
   pass "$1" "$2 read run $3's stream to its terminal frame ($(grep -E '^event: ' "$work/stream" | tr '\n' ' '))"
 }
 
-# run_cli SECTION WHAT ARGS…: runs this head's envoy-dispatch ARGS against the run's database, its
-# output in $work/cli.out and its exit status in $cli_code; a status of 2 or above, which says the
-# command could not run at all, fails.
 run_cli() {
   local section="$1" what="$2"
   shift 2
@@ -62,7 +48,6 @@ run_cli() {
   [[ "$cli_code" -lt 2 ]] || fail "$section" "$what" "envoy-dispatch $* exited $cli_code: $(<"$work/cli.out")"
 }
 
-# backfill SECTION: runs envoy-dispatch backfill-graph-store, which exits 0, and prints its lines.
 backfill() {
   run_cli "$1" "run envoy-dispatch backfill-graph-store" backfill-graph-store
   [[ "$cli_code" == 0 ]] || fail "$1" "envoy-dispatch backfill-graph-store exits 0" "exited $cli_code: $(<"$work/cli.out")"
@@ -70,15 +55,6 @@ backfill() {
   pass "$1" "envoy-dispatch backfill-graph-store ran over the run's database"
 }
 
-# take_census SECTION NAME EXIT: runs envoy-dispatch census --store, whole, keeps its report in
-# $work/census.NAME and prints each kind's line, the store-only and project lines, the total of
-# differences and the verdict. The command exits 0 when nothing refuses, 1 when the report refuses
-# and 2 when it could not take the census (cmd/dispatch's census), and the report refuses on a
-# difference, a project finding, a far end that does not resolve or a kind that checked no row
-# (graphcensus's StoreReport.Refused). EXIT is 0 for a census of the store as its writers left it,
-# every kind of it checked, whose verdict is `census: store ok`, and 1 for a census beside a
-# planted difference, whose verdict is `census: store REFUSED (<n> difference(s))`, the reason the
-# report names first.
 take_census() {
   local verdict want
   run_cli "$1" "run envoy-dispatch census --store" census --store
@@ -100,45 +76,10 @@ take_census() {
   pass "$1" "envoy-dispatch census --store, run whole, exited $3: $verdict"
 }
 
-# start_nats: builds natsd, packages/envoy's one nats-server for a shell script
-# (internal/testnats/cmd/natsd, the nats-server its go.mod pins, with JetStream on, on a loopback
-# address it claims for itself, 127.0.0.1 off Linux), as scripts/e2e/dispatch-claimant-delivery.sh
-# builds it for its Dispatch, and starts it on a port the kernel picks (-p -1), its store under
-# $work. It sets $nats_url from the <address>:<port> natsd names on its client line, and its pid
-# joins the fakes' (pids), so stop_processes stops it with them. run-server.sh starts a server's
-# events outbox only for a server it hands a NATS (DISPATCH_E2E_NATS_URLS), and that publisher is
-# the one writer of a role's node and its page beside the row that addresses the role
-# (outbox.deliveredGraph).
-start_nats() {
-  local pid line
-  mkdir -p "$work/bin" "$work/nats-store"
-  go -C "$tree/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
-    fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
-  "$work/bin/natsd" -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
-  pid="$!"
-  pids+=("$pid")
-  await_line setup "start the NATS server" "$pid" "$work/nats.log" 'Server is ready'
-  line="$(grep -m 1 -E 'Listening for client connections on [^ ]+:[0-9]+$' "$work/nats.log")" ||
-    fail_with_log setup "start the NATS server" "it logged no client address" "$work/nats.log"
-  nats_url="nats://${line##* }"
-  [[ "$nats_url" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]] || fail setup "start the NATS server" "its line reads: $line"
-  readonly nats_url
-  printf '%s: natsd, a NATS server with JetStream, listens on %s (pid %s)\n' "$driver" "$nats_url" "$pid"
-}
-
-# boot_head SECTION NAME: boots this head's server (boot_server) with the run's NATS as its
-# DISPATCH_E2E_NATS_URLS, which run-server.sh hands it as NATS_URLS, so its events outbox
-# publishes and writes what a delivery states in the store, as a deployment's does. The base build
-# boots with none, in B1 through lib-baseline.sh and in B2 through boot_server.
 boot_head() {
   DISPATCH_E2E_NATS_URLS="$nats_url" boot_server "$1" "$2" "$server_bin"
 }
 
-# fleet_reads SECTION COMMIT: the server serving now answers /healthz with COMMIT as the commit it
-# serves and as its fleet_commit, the commit of the newest announcement its startup.Announcer wrote
-# once processes.Live read every live server process as serving that one build. The announcer reads
-# Live as the process registers and every 5 s after (startup.Interval), so the read is tried for up
-# to 30 s.
 fleet_reads() {
   local tries=0
   while true; do
@@ -156,9 +97,6 @@ fleet_reads() {
   pass "$1" "processes.Live reads every live server process as the one build $2: /healthz answers $(jq -c '{commit, fleet_commit}' "$work/body")"
 }
 
-# move_state SECTION ADDRESS STORE-ID FROM TO: alice moves the node ADDRESS, whose store address is
-# STORE-ID, from the state FROM to TO, through POST /api/v1/issues/{key}/nodes/{id}/state, or
-# through POST .../settle for TO settled, which the state route takes from no caller.
 move_state() {
   if [[ "$5" == settled ]]; then
     request "cookie:$alice" POST "/api/v1/issues/$key/nodes/$(q "$3")/settle"
@@ -171,19 +109,12 @@ move_state() {
     '{address: .node.address, previous, state: .node.state}'
 }
 
-# at URL COMMAND ARGS…: runs COMMAND, a function of this driver or of lib.sh, with $base set to URL,
-# the server it talks to while two builds serve (B2). Every function that sends a request reads
-# $base when it runs, so it reads the local below, and $base is the same again once COMMAND ends.
 at() {
   local base="$1"
   shift
   "$@"
 }
 
-# census_kind FILE KIND: KIND's counts in the census report FILE, into $c_store, $c_rows,
-# $c_row_differences and $c_store_differences, and into $c_side what its store side counts: node,
-# or tuple for a kind the census holds triple by triple (graphcensus's KindReport.Triples), whose
-# line counts tuples where every other kind's counts nodes.
 census_kind() {
   local line
   line="$(grep -m 1 -E "^census: store kind=$2 (nodes|tuples)=" "$1")" || return 1
@@ -195,8 +126,6 @@ census_kind() {
   c_store_differences="${BASH_REMATCH[7]//,/}"
 }
 
-# census_zero SECTION NAME KIND: the census NAME read KIND at zero differences in both directions,
-# having checked more than zero rows of it; a kind that checked no row fails, named.
 census_zero() {
   census_kind "$work/census.$2" "$3" || fail "$1" "the census reads the kind $3" "no line of it in: $(<"$work/census.$2")"
   [[ "$c_row_differences" == 0 && "$c_store_differences" == 0 ]] ||
@@ -207,29 +136,10 @@ census_zero() {
   pass "$1" "the census reads $3 at zero differences: it checked $c_rows row(s) against $c_store $c_side(s)"
 }
 
-# The eight kinds of the store cybermonklabs/legion#4173 adds: a decision's shaped, from_ask and
-# decided_by, an ask's followers, a reading's parent, and an ask's placement, anchor and answer.
-# The census refuses none of them for holding no row and no tuple (graphcensus's emptyAgrees: a
-# deployment holds none until a decision is written or an ask answered), so a census that read
-# one of them over no row would pass while proving nothing of it. H2 writes a row of each, and
-# every census of the store as its writers left it reads each through census_zero, which fails
-# on a kind that checked no row, naming it.
 readonly -a decision_kinds=(shaped from_ask decided_by followed_by reading_parent ask_parent ask_anchor ask_answer)
-# The six kinds the census holds of graph_edges' answer of those ties (graphcensus's
-# edgeProjection, graphEdgesOut): shaped, from_ask and decided_by out of a block, shaped,
-# followed_by and anchored_to out of an ask, and an ask's owned_by (ask_parent_edge), which only an
-# ask a document owns states: an ask on no issue, whose asks.artifact_id names that document
-# (graphstore.AskPlaces' Owner). The census refuses none of them for holding no row either, so H2
-# writes such an ask, and every census that reads the eight reads these six through census_zero
-# too, each named where it checked no row.
 readonly -a edge_kinds=(shaped_edge from_ask_edge decided_by_edge followed_by_edge ask_parent_edge ask_anchor_edge)
-# The fourteen kinds H2 gives a row each, decision_kinds and edge_kinds, which every census of the
-# store as its writers left it reads through census_zero.
 readonly -a populated_kinds=("${decision_kinds[@]}" "${edge_kinds[@]}")
 
-# wait_settled SECTION WHAT: waits, 120 s at most, until no document owes a settlement
-# (doc_settlements_pending) or its block index (a document_block_versions row with a null version),
-# so the census that follows reads every write before it, as decision-nodes.sh waits.
 readonly owed_sql="select (select count(*) from doc_settlements_pending)
   + (select count(*) from document_block_versions where version is null)"
 wait_settled() {
@@ -244,8 +154,6 @@ wait_settled() {
   done
 }
 
-# wait_ask SECTION ISSUE BLOCK: waits, 60 s at most, for the one ask of ISSUE whose block is BLOCK,
-# whose row settlement opens once the block is written, and sets $ask_id to its id.
 wait_ask() {
   local waited=0
   while true; do
@@ -260,8 +168,6 @@ wait_ask() {
   done
 }
 
-# census_differences SECTION NAME: the census NAME read zero differences over every kind, on its total line,
-# which ends with the read sequence its snapshot saw (`read_seq=`).
 census_differences() {
   local line
   line="$(grep -m 1 -E '^census: store rows_checked=' "$work/census.$2")" ||
@@ -271,8 +177,6 @@ census_differences() {
   pass "$1" "the census reads zero differences over every kind ($line)"
 }
 
-# runs_json SECTION WHAT FILE: every run going_requests holds, with its going_events rows as its
-# frames, one JSON array in FILE: each run's id, author, project, words and frames.
 readonly runs_sql="select coalesce(json_agg(json_build_object(
     'id', r.id::text, 'author', r.author, 'project', r.project, 'words', r.words,
     'frames', coalesce((select json_agg(json_build_object('sequence', e.sequence, 'name', e.name, 'data', e.data)
@@ -285,8 +189,6 @@ runs_json() {
   printf '%s\n' "$answer" >"$3"
 }
 
-# nodes_json SECTION WHAT FILE: every interaction node the store holds, one JSON array in FILE: each
-# node's id, its made_by as author, its words, state, visibility and frame values in sequence.
 readonly nodes_sql="select coalesce(json_agg(json_build_object(
     'id', n.id, 'author', n.made_by, 'words', n.attributes->>'words', 'state', n.state,
     'visibility', n.visibility,
@@ -301,14 +203,6 @@ nodes_json() {
   printf '%s\n' "$answer" >"$3"
 }
 
-# ends_at_moved: the statements that set the ends_at of the run psql's :'run' names to now() plus
-# psql's :'by', an interval, on both sides, for a caller to run inside its own transaction. In
-# production no recorded fact moves: a run's ends_at is written once, by the write that records the
-# run. So a move moves the going_requests row, the interaction node's ends_at attribute and a new
-# ends_at value tuple together, written as graphstore.InteractionFacts writes that attribute, the
-# writer through which the backfill gives each run its node (RFC 3339 in UTC with the fraction of
-# a second time.RFC3339Nano writes, stated by the run's made_by and caused by no event), so the
-# newest tuple and the column agree with the row.
 readonly ends_at_moved="
   update going_requests set ends_at = now() + :'by'::interval where id = :'run'::uuid;
   with moved as (
@@ -327,9 +221,6 @@ readonly ends_at_moved="
   select 'interaction', node.id, 'ends_at', 'value', moved.ends_at, now(), node.made_by, 0, null, true
   from node join moved on moved.id = node.id;"
 
-# want_ends_at SECTION WHAT RUN WHEN: RUN's going_requests row holds an ends_at of which WHEN, an SQL
-# condition over r.ends_at, holds, and its interaction node's ends_at attribute and its newest
-# ends_at value tuple both equal it.
 want_ends_at() {
   want_value "$1" "$2" "true|true|true" \
     "select ($4)::text || '|' || (r.ends_at = (n.attributes->>'ends_at')::timestamptz)::text || '|'
@@ -341,10 +232,6 @@ want_ends_at() {
      where r.id = '$3'"
 }
 
-# against_inventory INVENTORY STORE TABLE: one line for each run INVENTORY holds that the store's
-# interaction nodes (STORE) or the going tables (TABLE) lack or hold otherwise: its author, its words
-# or its frames. A side holds a run's frames when the inventory's are the first frames it holds: a
-# sweep may end a run after the inventory was read, and the frame it appends is no loss.
 readonly against_inventory_jq='
   def keyed: map({key: .id, value: .}) | from_entries;
   def framed($have; $want): ($have | length) >= ($want | length) and $have[0:($want | length)] == $want;

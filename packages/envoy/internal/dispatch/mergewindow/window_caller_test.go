@@ -13,16 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// windowCaller is the caller kind the rate reading's lines name the window's calls by: the value
-// of core_own and graphql_own a log query reads, so the test holds it to its spelling.
 const windowCaller = "merge_window"
 
-// rateHeaders answers every answer of the fake GitHub with the headers of a counter GitHub names,
-// one call used of 5,000 and a reset an hour away, the core counter's for a REST call and the
-// graphql counter's for a query, as GitHub does: a githubrate.Counter counts only an answer that
-// names its counter.
 type rateHeaders struct {
 	next  http.RoundTripper
 	reset string
@@ -32,7 +27,7 @@ func (r rateHeaders) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.next.RoundTrip(request)
 	if response != nil {
 		resource := githubrate.Core
-		if request.URL.Path == "/graphql" {
+		if githubtest.Path(request.URL.Path) == "/graphql" {
 			resource = githubrate.GraphQL
 		}
 		response.Header.Set("X-RateLimit-Resource", resource)
@@ -43,16 +38,6 @@ func (r rateHeaders) RoundTrip(request *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// Every GitHub call of the window is counted in Dispatch's rate reading under the window's own
-// caller, and none under githubrate.Other: a complete reconcile pass's queries and rules read, a
-// refresh's direct read, the evaluator's scoped token mints (each reads the repository with the
-// installation's token), its check-run writes and, after a write whose answer was lost, its
-// check-run reads. Each step must make calls with a token the App minted, and the counts must
-// add up to every such call GitHub saw, so a count of nothing proves nothing. A call under the
-// App's own JWT is in no count (githubrate.Counter), so the window has none to name. Negative
-// control: dropping the caller from one of the window's entries, the evaluator's pass, the
-// reconcile's complete pass or its refresh, counts that entry's calls under other, and the test
-// fails.
 func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -64,7 +49,6 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	counted := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: rateHeaders{next: recorder, reset: reset}}), githubapp.WithRateCounter(counter))
 
-	// minted is the requests GitHub saw since seen that carried a token the App minted.
 	minted := func(seen int) []seenRequest {
 		return slices.DeleteFunc(recorder.requests()[seen:], func(r seenRequest) bool { return !h.GitHub.Minted(r.token) })
 	}
@@ -84,7 +68,6 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 			t.Fatalf("the complete pass: %v", err)
 		}
 	})
-	// bob's approval of Q, which a review event records and no writers-only read has answered.
 	at := time.Now().UTC()
 	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
 		p.Approvals = append(p.Approvals, mergewindowtest.Review{Reviewer: "bob", Commit: x.q, WriteAccess: true, ID: 99, SubmittedAt: at})
@@ -122,7 +105,7 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 		}
 	}
 
-	core, graphql := counted.OwnCalls(1)
+	core, graphql, _, _ := counted.OwnCalls(1)
 	total := 0
 	for resource, kinds := range map[string]map[string]int{githubrate.Core: core, githubrate.GraphQL: graphql} {
 		for kind, n := range kinds {

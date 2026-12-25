@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// stillClock is time that never moves: the machine's timers are armed and never fire, so the test
-// sees only what its own events did.
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
@@ -33,22 +33,17 @@ type stopped struct{}
 
 func (stopped) Stop() bool { return true }
 
-// fixedSpecs is a launch the fake runtime accepts: the machine fills in who it is for.
 type fixedSpecs struct{}
 
 func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
 }
 
-// A session id is the agent's own, taken at its registration as the agent sent it, so it can
-// hold a NUL, which the store keeps as U+FFFD. The claim holds the session as the store keeps it
-// from its registration on, so a request from that session is the claim's own before a restart
-// and after one, when the claim is read back from the store: it is never refused as another
-// agent's (claim.SameAgentRefusal), which would leave the claim's own agent unable to say it is
-// ready from the first restart on.
 func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	testdb.RequireUnderBazel(t)
 	st := testpg.CloneStore(t, "legion_supervise_test")
 	const project, tree, issue = "legion", "LEGION-208", "LEGION-209"
 	const session, stored = "ses_\x00implementer", "ses_\uFFFDimplementer"
@@ -76,7 +71,7 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	handle := func(m *supervise.Machine, ev supervise.Event) error {
 		t.Helper()
 		err := m.Handle(ctx, ev)
-		m.Wait()
+		testwait.Returns(t, "the decisions in flight of the machine that took the event to end", m.Wait)
 		return err
 	}
 
@@ -120,10 +115,9 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	}
 }
 
-// readBack is token's claim as the store reads it back, as a daemon's boot reads every claim.
 func readBack(t *testing.T, ctx context.Context, st *store.Store, token claim.Token) supervise.Claim {
 	t.Helper()
-	claims, err := st.EveryClaimOfProject(ctx, "legion")
+	claims, err := testpg.ClaimSnapshot(ctx, st, "legion")
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}

@@ -9,13 +9,10 @@ import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from 
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PlanTab } from "./PlanTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The words a block reference resolves to, which is what a pointer's link shows. */
 const BLOCK_TEXT: Record<string, string> = {
   "dispatch://CORE-1/artifact/plan-md#b-t0": "Add the routes.",
   "dispatch://CORE-1/artifact/plan-md#b-t1": "Draw the panel.",
@@ -65,8 +62,6 @@ const blocks: ArtifactBlock[] = [
     type: "paragraph",
   },
   {
-    // `serves` and `needs` are `block[]` attributes in the one block schema
-    // (`pmdoc/schema/blocks.json`), each value a canonical block reference.
     attributes: [
       { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
       { kind: "block[]", name: "needs", value: "dispatch://CORE-1/artifact/plan-md#b-t0" },
@@ -85,6 +80,14 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
   );
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({
+      ref,
+      kind: "block",
+      name: BLOCK_TEXT[ref] ?? (ref.endsWith("#b-gone") ? "Gone block's old title" : ""),
+      gone: ref.endsWith("#b-gone"),
+    })),
+  }));
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -95,7 +98,13 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getArtifactBlocks, getReferences, view };
+  restore = () => {
+    view.unmount();
+    names.mockRestore();
+    getReferences.mockRestore();
+    getArtifactBlocks.mockRestore();
+  };
+  return { getArtifactBlocks, getReferences, names };
 }
 
 let restore: (() => void) | undefined;
@@ -104,15 +113,73 @@ afterEach(() => {
   restore = undefined;
 });
 
-test("a plan task shows the requirements it serves and the tasks it needs", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan());
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+test("a Plan pointer to a deleted document names its deletion", async () => {
+  const gone = "dispatch://CORE-1/artifact/notes-md#b-r1";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "needs", value: gone }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  names.mockResolvedValue({
+    targets: [
+      {
+        ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
+        kind: "block",
+        name: "Draw the panel.",
+        gone: false,
+      },
+      {
+        ref: gone,
+        kind: "block",
+        name: "",
+        gone: false,
+        deleted_at: "2026-10-01T00:00:00Z",
+        deleted_by: { kind: "user", id: "alice" },
+      },
+    ],
+  });
+  const task = within(await screen.findByTestId("plan-task"));
+  const needs = within(task.getByTestId("plan-task-needs"));
+  expect(
+    (await needs.findByRole("link", { name: /^Deleted by alice$/ })).getAttribute("href")
+  ).toBe("/issues/CORE-1/artifacts/notes-md#b-r1");
+});
 
-  // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
+test("the Plan tab requests each task and pointer name once without reading graphs", async () => {
+  const { names, getReferences } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" }],
+      from: 0,
+      id: "t0",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t0",
+      type: "plan_task",
+    },
+    ...blocks,
+  ]);
+  await screen.findByRole("link", { name: "Draw the panel." });
+  expect(names.mock.calls).toEqual([
+    [
+      [
+        "dispatch://CORE-1/artifact/plan-md#b-t0",
+        "dispatch://CORE-1/artifact/plan-md#b-t1",
+        "dispatch://CORE-1/spec#b-r1",
+      ],
+    ],
+  ]);
+  expect(getReferences).not.toHaveBeenCalled();
+});
+
+test("a plan task shows the requirements it serves and the tasks it needs", async () => {
+  renderTab(plan());
+
   const tasks = await screen.findAllByTestId("plan-task");
   expect(tasks).toHaveLength(1);
   const task = within(tasks[0] as HTMLElement);
@@ -126,7 +193,7 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
 });
 
 test("a task that serves and needs nothing says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  renderTab(plan(), [
     {
       from: 0,
       id: "t9",
@@ -136,62 +203,45 @@ test("a task that serves and needs nothing says so", async () => {
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
 });
 
-// A pointer's link reads as the block's words through the label every reference link reads its
-// text through (`useReferenceLabel`), and a block whose text is empty has no words: its link
-// reads as the reference's short form, where an empty headline drew it as a link with no text
-// and no size, which a reader could neither see nor click.
-test("a pointer to a block whose text is empty reads as the reference's short form", async () => {
-  const empty = "dispatch://CORE-1/artifact/plan-md#b-t8";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
-    {
-      attributes: [
-        { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
-        { kind: "block[]", name: "needs", value: empty },
-      ],
-      from: 0,
-      id: "t1",
-      references: { asks: 0, comments: 0 },
-      to: 4,
-      token: "sha256:t1",
-      type: "plan_task",
-    },
-  ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+test.each(["t8", "gone"])(
+  "a pointer to an empty or gone block (%s) reads as its short form",
+  async (id) => {
+    const target = `dispatch://CORE-1/artifact/plan-md#b-${id}`;
+    const { names } = renderTab(plan(), [
+      {
+        attributes: [
+          { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
+          { kind: "block[]", name: "needs", value: target },
+        ],
+        from: 0,
+        id: "t1",
+        references: { asks: 0, comments: 0 },
+        to: 4,
+        token: "sha256:t1",
+        type: "plan_task",
+      },
+    ]);
 
-  const task = within(await screen.findByTestId("plan-task"));
-  // The serving block's words are drawn once its read lands, and the empty block's read lands
-  // beside it.
-  await within(task.getByTestId("plan-task-serves")).findByRole("link", {
-    name: "Every issue page shows a Plan tab.",
-  });
-  expect(getReferences).toHaveBeenCalledWith(empty);
-  const needs = within(task.getByTestId("plan-task-needs"));
-  expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
-});
+    const task = within(await screen.findByTestId("plan-task"));
+    await within(task.getByTestId("plan-task-serves")).findByRole("link", {
+      name: "Every issue page shows a Plan tab.",
+    });
+    expect(names.mock.calls.flat(2)).toContain(target);
+    const needs = within(task.getByTestId("plan-task-needs"));
+    expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
+  }
+);
 
-// A pointer names a block of a document, never a block of a comment or an issue message
-// (`parseBlockPointerValue`, after Go's `pmdoc.validateBlockPointerValues`): a value naming one is
-// no pointer at all, so the tab reads no post's block and prints none of its words. An edited or
-// deleted post has nothing here to mark or to withhold.
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { names, getReferences } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: comment },
@@ -205,24 +255,17 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
-  // The task's own block is read and drawn; the two values beside it are not.
   await task.findByRole("link", { name: "Draw the panel." });
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
-  expect(getReferences).not.toHaveBeenCalledWith(comment);
-  expect(getReferences).not.toHaveBeenCalledWith(message);
+  expect(names.mock.calls).toEqual([[["dispatch://CORE-1/artifact/plan-md#b-t1"]]]);
+  expect(getReferences).not.toHaveBeenCalled();
 });
 
-// A plan is approved by its plan review, never by a person, and the chip beside it says so.
 test("the plan review's approval shows on the tab", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(
+  renderTab(
     plan({
       carries_version: null,
       kind: "plan_review",
@@ -231,18 +274,13 @@ test("the plan review's approval shows on the tab", async () => {
       version: 2,
     })
   );
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   expect(screen.getByTestId("plan-approval").textContent).toContain("Approved by plan review v2");
   await screen.findAllByTestId("plan-task");
 });
 
 test("a plan that marks no tasks says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { names } = renderTab(plan(), [
     {
       from: 0,
       id: "p1",
@@ -252,30 +290,41 @@ test("a plan that marks no tasks says so", async () => {
       type: "paragraph",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   expect((await screen.findByTestId("plan-no-tasks")).textContent).toContain(
     "This plan marks no tasks."
   );
+  expect(names).not.toHaveBeenCalled();
 });
 
 test("an issue with no plan document shows the command that makes one", () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(undefined);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+  const { getArtifactBlocks, names } = renderTab(undefined);
 
   const empty = screen.getByTestId("plan-empty");
   expect(empty.textContent).toContain("CORE-1 has no plan document.");
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name plan.md");
-  // The note's words are asserted once, in `ArtifactUpload.test.tsx`, where they live: this
-  // case asks only that the tab shows the note.
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getArtifactBlocks).not.toHaveBeenCalled();
+  expect(names).not.toHaveBeenCalled();
+});
+
+test("a Plan with 300 distinct pointers reads two bounded batches", async () => {
+  const refs = Array.from({ length: 299 }, (_, index) => `dispatch://CORE-1/spec#b-r${index}`);
+  const { names, getReferences } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "serves", value: refs.join(" ") }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  await screen.findByRole("link", { name: "Draw the panel." });
+  expect(names.mock.calls).toHaveLength(2);
+  expect(names.mock.calls.flat(2).sort()).toEqual(
+    ["dispatch://CORE-1/artifact/plan-md#b-t1", ...refs].sort()
+  );
+  expect(getReferences).not.toHaveBeenCalled();
 });

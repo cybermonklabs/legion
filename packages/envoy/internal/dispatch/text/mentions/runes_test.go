@@ -3,15 +3,13 @@ package mentions
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// headRefsRow is one cut HeadRefs is held to: text cut at limit runes with ellipsis, read against
-// the deployment at origin ("" where the caller knows none), is head. Note says why, where a row
-// needs saying, and is read by no test.
 type headRefsRow struct {
 	Name     string `json:"name"`
 	Text     string `json:"text"`
@@ -22,17 +20,8 @@ type headRefsRow struct {
 	Note     string `json:"note"`
 }
 
-// linkTails is a single line of 1 MiB that is nothing but link tails, `](dispatch://CORE-1)`: a
-// body every one of whose addresses stands where a link's would, and none of which a `[` opens.
 var linkTails = strings.Repeat("](dispatch://CORE-1)", (1<<20)/len("](dispatch://CORE-1)"))
 
-// TestHeadRefsMatchesTheSharedHeadTable holds HeadRefs to its rule through the table the
-// dashboard's headRefs is held to as well (text's `testdata/head-refs.json`, which
-// `packages/dispatch/web/src/features/refs/head-refs.test.ts` reads), so the two copies cut every
-// row alike: a reference or a code span that crosses the cut moves the cut back to its start, and
-// so does a reference the head would read that the text does not write, while a text with no
-// reference at the cut, a URL of anywhere else, and a reference no cut can keep whole are cut as
-// text.HeadRunes cuts them, with the link or the code span that cut lands in closed after it.
 func TestHeadRefsMatchesTheSharedHeadTable(t *testing.T) {
 	raw, err := os.ReadFile("../testdata/head-refs.json")
 	if err != nil {
@@ -53,27 +42,14 @@ func TestHeadRefsMatchesTheSharedHeadTable(t *testing.T) {
 	}
 }
 
-// TestHeadRefsReadsAWindowOfTheText holds HeadRefs to the window it reads with texts the shared
-// table does not hold: a line of 1 MiB, which would make the table's file megabytes long, an
-// address longer than the window, and a code span whose closing backtick is the window's last
-// character, which needs the window's length counted out. The dashboard's copy reads the same
-// window, holds the last of these too (`head-refs.test.ts`), and the table's own window rows, a
-// link whose `)` stands past the window and code spans closing past it, hold both copies to it.
 func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 	longAddress := "dispatch://CORE-1/artifact/" + strings.Repeat("x", 200)
 	unit := "](dispatch://CORE-1)"
 	for _, row := range []headRefsRow{
 		{Name: "an address longer than the window is cut by runes", Text: "Read " + longAddress + strings.Repeat("x", 1000) + " now",
 			Limit: 160, Ellipsis: "…", Head: ("Read " + longAddress + strings.Repeat("x", 1000))[:159] + "…"},
-		// The window is the bound and 1,024 runes past it, so its last rune is the backtick after
-		// the 1,028 x's. The window reads a span that closes there, but the text's run of two
-		// backticks there may close nothing, so the span may run past the window: it counts as
-		// crossing the cut, which moves back to its backtick rather than leaving it open.
 		{Name: "a code span whose closing backtick ends the window counts as crossing the cut",
 			Text: "See `" + strings.Repeat("x", 1028) + "`` and more", Limit: 10, Ellipsis: "…", Head: "See…"},
-		// The `](` before the ellipsis is text, and stays: the line holds no `[`, so it opens no
-		// link and the cut splits none. A link that crosses the cut moves it back to the link's
-		// `[`, so a head can end in a `](` only where the text writes no link there.
 		{Name: "a line of 1 MiB cut as a first line", Text: linkTails, Limit: 160, Ellipsis: "…", Head: strings.Repeat(unit, 7) + "](…"},
 		{Name: "a line of 1 MiB cut as an excerpt", Text: linkTails, Limit: 240, Head: strings.Repeat(unit, 12)},
 	} {
@@ -84,18 +60,72 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 	}
 }
 
-// TestHeadRefsCostsTheSameOnABodyOfAnyLength holds a cut to the window it reads: each of 50 cuts
-// of a single line of 1 MiB - one of inline links side by side, each opening with a `[`, one of
-// link tails and one of keys - reads as many bytes (headWork) as the same cut of the line's first
-// 4 KiB, which holds every cut's window, where a cut that read the whole line would read all 1 MiB
-// of it. Each cut reads its window at least twice over, its walk to the window's end and the head
-// read from it, so a cut whose reads went uncounted, which would read as little on a line of any
-// length, fails too. Only a window holding a `[` is read through goldmark's link parser
-// (linkRanges), which is the costly read; the first cut of the line of links shows the parser read
-// the window, since a cut inside a link moves back to the link's `[` only where the link was read,
-// and the address alone would leave `[x](` before the ellipsis. It stops at the first cut that
-// reads otherwise, so a cut that reads the whole line fails it in that cut's time rather than in
-// all fifty's.
+func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
+	const body = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
+	plain := linkRanges(body)
+	if len(plain) != 2 {
+		t.Fatalf("linkRanges(%q) = %+v, want the reference link and the inline link", body, plain)
+	}
+	want := make([]linkRange, len(plain))
+	for index, link := range plain {
+		want[index] = linkRange{open: link.open + 3, words: link.words + 3, close: link.close + 3}
+	}
+	if got := linkRanges("\ufeff" + body); !slices.Equal(got, want) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v", "\ufeff"+body, got, want)
+	}
+	inline := linkRange{open: plain[1].open + 6, words: plain[1].words + 6, close: plain[1].close + 6}
+	if got := linkRanges("\ufeff\ufeff" + body); !slices.Equal(got, []linkRange{inline}) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+body, got, inline)
+	}
+}
+
+func TestHeadRefsOfPieceReadsTheLeadingMarkAsText(t *testing.T) {
+	address := "dispatch://CORE-1/artifact/" + strings.Repeat("a", 600)
+	for _, row := range []struct {
+		piece    string
+		limit    int
+		ellipsis string
+		head     string
+		whole    bool
+	}{
+		{"\ufeff" + address, 480, "", "\ufeff", true},
+		{"\ufeff" + address, 40, "…", "\ufeff…", true},
+		{"\ufeff\ufeff" + address, 480, "", "\ufeff\ufeff", false},
+		{"\ufeff[w](dispatch://CORE-1) " + strings.Repeat("x", 600), 10, "…", "\ufeff…", true},
+		{"\ufeff    ab `" + strings.Repeat("c", 100) + "` tail", 20, "…", "\ufeff    ab…", true},
+		{"\ufeffCORE-1234 " + strings.Repeat("y", 30), 8, "", "\ufeffCORE-12", false},
+		{"\ufeffabc", 0, "…", "…", false},
+		{"\ufeffabc", -1, "", "\ufeffabc", false},
+	} {
+		if got := HeadRefsOfPiece(row.piece, row.limit, row.ellipsis, text.Origins{}); got != row.head {
+			t.Errorf("HeadRefsOfPiece(%.80q, %d, %q) = %.200q, want %.200q", row.piece, row.limit, row.ellipsis, got, row.head)
+		}
+		if whole := HeadRefs(row.piece, row.limit, row.ellipsis, text.Origins{}); (whole != row.head) != row.whole {
+			t.Errorf("HeadRefs(%.80q, %d, %q) = %.200q: the row no longer tells the piece's cut from the whole text's as it says",
+				row.piece, row.limit, row.ellipsis, whole)
+		}
+	}
+
+	raw, err := os.ReadFile("../testdata/head-refs.json")
+	if err != nil {
+		t.Fatalf("read table: %v", err)
+	}
+	var rows []headRefsRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+	for _, row := range rows {
+		if strings.HasPrefix(row.Text, text.ByteOrderMark) {
+			continue
+		}
+		origins := text.NewOrigins(row.Origin)
+		if got, want := HeadRefsOfPiece(row.Text, row.Limit, row.Ellipsis, origins), HeadRefs(row.Text, row.Limit, row.Ellipsis, origins); got != want {
+			t.Errorf("%s: HeadRefsOfPiece(%.80q, %d, %q, %q) = %.200q, want HeadRefs' %.200q",
+				row.Name, row.Text, row.Limit, row.Ellipsis, row.Origin, got, want)
+		}
+	}
+}
+
 func TestHeadRefsCostsTheSameOnABodyOfAnyLength(t *testing.T) {
 	keys := strings.Repeat("CORE-1 ", (1<<20)/len("CORE-1 "))
 	const link = "[x](dispatch://CORE-1)"

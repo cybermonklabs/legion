@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A registration the listener answers during a NATS reconnect fails by name. The leader read
-// for principal admission fails at once, before any consumer call, and the server never comes
-// back, so the row runs on the listener build the package's other process tests share
-// (cmdtest.Build) with the production route budget.
-// TestReconnectRouteBudgetsFitTheClientAttempt checks that budget against the client's attempt.
 func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -43,4 +38,27 @@ func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	if strings.Contains(listener.Output.String(), reconnectBufferRefusal) {
 		t.Errorf("the listener logged %q during the outage, want the reconnect named instead", reconnectBufferRefusal)
 	}
+}
+
+func TestRegistrationCompletionObservationFromTheListenerProcess(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	_, uri := testnats.Start(t)
+	listener := startListenerProcess(t, binary, uri, "registration-completion")
+	listener.waitHealthy(t)
+	start := listener.Output.Len()
+	for i := range 2 {
+		from := listener.Output.Len()
+		postReconnectRoute(t, listener, "/v1/interests/subscribe", consumerRegistration("ses_process_completion", "epoch-1"))
+		line := waitChildRecord(t, listener, from, "listener registration accepted", "outcome", "accepted")
+		t.Log(line)
+		requireRegistrationCompletions(t, listener.Output.String()[start:], i+1)
+	}
+	answer := callReconnectRoute(t, listener, "/v1/interests/subscribe", `{"session_id":"ses_process_refused","port":1234}`)
+	if answer.err != nil || answer.status != http.StatusBadRequest {
+		t.Fatalf("registration naming a port answered %s; want 400", answer)
+	}
+	listener.Terminate(t)
+	listener.WaitExit(t, "stopping the listener after registration observations")
+	requireRegistrationCompletions(t, listener.Output.String()[start:], 2)
 }

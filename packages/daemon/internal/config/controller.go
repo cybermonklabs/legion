@@ -14,68 +14,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// ControllerConfigExample is the example every refusal of the operator-side file points at.
 const ControllerConfigExample = "deploy/kubernetes/daemon/controller.yaml.example"
 
-// controllerKeys is every key the operator-side file may carry: the same names as legion.yaml, only
-// the ones the controller needs.
 var controllerKeys = []string{
 	"project", "daemon_url", "operator_token_file", "envoy_url", "envoy_token_file", "nats_urls",
 	"nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
 	"instructions", "omp_invocation", "omp_launch_prefix", "state_dir",
 }
 
-// ControllerConfig is `legion controller start`'s operator-side file, settled. Every path is
-// absolute; an optional key the file leaves out is "" (or nil).
 type ControllerConfig struct {
-	// Project is the daemon's project token (claim.ProjectToken of the value as written).
-	Project string
-	// DaemonURL is the daemon's API base, with no trailing slash: `--daemon-url` when given,
-	// else the file's daemon_url.
-	DaemonURL         string
-	OperatorTokenFile string
-	EnvoyURL          string
-	EnvoyTokenFile    string
-	NatsURLs          []string
-	// NatsNkeySeedFile is the NATS nkey user seed's file the controller's Oh My Pi reads through
-	// NATS_NKEY_SEED_FILE, "" when the file names none.
-	NatsNkeySeedFile  string
-	DispatchURL       string
-	DispatchTokenFile string
-	// DispatchTokenBroker is `dispatch_token_broker`: the controller's Dispatch credential is
-	// this machine's own identity, traded at the secrets broker its environment names, rather
-	// than a bearer in a file (`dispatch_token_file`), the one alternative to it. The loader
-	// reads no environment, so it decides nothing about that trade; `legion controller start`
-	// makes it (controllerDispatchBroker).
-	DispatchTokenBroker bool
-	InstructionsPath    string
-	// instructionsUnshaped is whether the file writes `instructions` in no path's shape
-	// (pathShape), so a refusal of the file names the key and never the path (ReadInstructions).
+	Project              string
+	DaemonURL            string
+	OperatorTokenFile    string
+	EnvoyURL             string
+	EnvoyTokenFile       string
+	NatsURLs             []string
+	NatsNkeySeedFile     string
+	DispatchURL          string
+	DispatchTokenFile    string
+	DispatchTokenBroker  bool
+	InstructionsPath     string
 	instructionsUnshaped bool
-	// OmpInvocation is the invocation as configured, "" when the file sets none; the command
-	// resolves it as the daemon resolves its own (omplaunch.ResolveInvocation), with no pinned
-	// default in Go.
-	OmpInvocation   string
-	OmpLaunchPrefix []string
-	// StateDir is "" when the file sets none; the command then picks the default under
-	// `$XDG_STATE_HOME/legion`.
-	StateDir string
+	OmpInvocation        string
+	OmpLaunchPrefix      []string
+	StateDir             string
 }
 
-// LoadController reads the operator-side file strictly: a YAML mapping whose every key is one of
-// controllerKeys, so a typo fails on the operator's machine rather than in the controller session.
-// It is never the daemon's loader, which runs both GitHub Apps' private_key_command and demands
-// keys the controller never uses. Relative paths resolve against the file's directory; `~` is not
-// expanded. daemonURL, when not "", is `--daemon-url`, which replaces the file's daemon_url and is
-// validated the same way. A Dispatch credential is `dispatch_token_file` or `dispatch_token_broker`
-// and never both, and either needs `dispatch_url`; that a configured `dispatch_url` names one at
-// all is the start's rule, since only the start can prove the broker route.
 func LoadController(path, daemonURL string) (ControllerConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", path, err)
 	}
-	// yamlerr: the file's URLs can carry userinfo, and yaml.v3's text quotes the document.
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
 		return ControllerConfig{}, fmt.Errorf("Invalid controller configuration: %s", yamlerr.Reason(err))
@@ -120,8 +89,6 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 		return ControllerConfig{}, err
 	}
 	if cfg.Project, err = claim.ProjectToken(project); err != nil {
-		// By the key alone: claim.ProjectToken's refusal quotes the value, which holds no letter or
-		// digit and so fits no project's grammar.
 		return ControllerConfig{}, errors.New("project in the controller configuration must include at least one letter or digit")
 	}
 	fileDaemonURL, err := required("daemon_url")
@@ -168,12 +135,6 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 			return ControllerConfig{}, errors.New("dispatch_token_broker must be true or false")
 		}
 	}
-	// Which credential a configured Dispatch is written with is a file-shape question only so
-	// far: the two sources exclude each other, and either names a Dispatch to spend it on. That
-	// a configured dispatch_url has one of them at all is `legion controller start`'s rule, not
-	// this loader's (controllerStart): a machine's broker route is proved by trading at the
-	// broker, and this loader reads no environment, so a file naming neither is a configuration
-	// it takes and the start decides on.
 	switch {
 	case cfg.DispatchTokenFile != "" && cfg.DispatchTokenBroker:
 		return ControllerConfig{}, errors.New("dispatch_token_file and dispatch_token_broker are both set: the controller's Dispatch credential is the bearer a file holds or this machine's own identity traded at the secrets broker, never both")
@@ -197,8 +158,6 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 		return ControllerConfig{}, err
 	}
 	if node, set := values["omp_launch_prefix"]; set {
-		// The controller runs under the operator's own environment, not a pane's isolated XDG
-		// home, so a `secrets` prefix is theirs to use (readLaunchPrefix refuses it for panes).
 		if cfg.OmpLaunchPrefix, err = readStrings(node, "omp_launch_prefix"); err != nil {
 			return ControllerConfig{}, err
 		}
@@ -214,8 +173,6 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 	return cfg, nil
 }
 
-// daemonBase is a daemon URL the command appends a route to: baseURL keeps an operator's path but
-// refuses a query or fragment, which would otherwise turn that route into request data.
 func daemonBase(value, key string) (string, error) {
 	return baseURL(value, key)
 }

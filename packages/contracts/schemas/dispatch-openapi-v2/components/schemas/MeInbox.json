@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "counts": {
+      "$ref": "#/components/schemas/MeInboxCounts"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/MeInboxEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "counts"
+  ],
+  "type": "object"
+}

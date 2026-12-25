@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
 			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +
@@ -34,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, artifactNotDocumentRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			reasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},

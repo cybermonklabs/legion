@@ -1,31 +1,10 @@
-/** One row of `DISPATCH_CODE_RANGES`: what the row shows, a markdown body, and the characters of
- *  each code range the two deciders read in it, in order. */
 export interface DispatchCodeRangeRow {
   name: string;
   body: string;
   code: readonly string[];
 }
 
-/**
- * Bodies whose inline raw HTML or autolinks decide where a code span opens, with the code each one
- * holds: what pmdoc's display read (`pmdoc.ReadForDisplay`) and the browser editor's parse draw as
- * code there. The two deciders of where code begins and ends, `codeRanges` in
- * `packages/envoy/internal/dispatch/text/code.go` and in
- * `packages/dispatch/web/src/features/refs/code-ranges.ts`, are held to every row, the Go one
- * through its JSON copy, `packages/envoy/internal/dispatch/text/testdata/dispatch-code-ranges.json`,
- * as they are to `CODE_CONTEXT` (`dispatch-text-references-code.ts`), whose rows hold references.
- *
- * Inline raw HTML and an autolink hide what they hold, as CommonMark reads them: a `<` outside a
- * code span that opens one is read to its end, and no backtick inside it opens a span, while a
- * span that opens before the `<` holds it; no row of the first group holds a closing tag, whose
- * grammar admits no backtick. A `<` opens a construct only where one ends, and a construct ends
- * where its own closer does: a closing tag, which holds no backtick, ends at its `>`; `<!-->` and
- * `<!--->` are whole comments; and a `<` whose construct breaks off - at a backtick a tag or an
- * email address cannot hold, behind a backslash, or at the end of the paragraph - is text, and the
- * backticks after it open spans as they would with no `<` there.
- */
 export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
-  // Inline raw HTML and autolinks that hide a backtick.
   {
     name: "an open tag holding a backtick in an attribute value",
     body: "x <a title='`'> `y` z",
@@ -60,7 +39,6 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     body: "> x <!A\n> `b` > `y` z",
     code: ["`y`"],
   },
-  // A `<` that opens a construct only where one ends.
   { name: "a closing tag crossing a line", body: "x </a\n    > `y` z", code: ["`y`"] },
   { name: "no closing tag: a backtick after its space", body: "x </a `y` z>", code: ["`y`"] },
   { name: "the comment `<!-->`", body: "x <!--> `y` -->", code: ["`y`"] },
@@ -80,5 +58,25 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     name: "a comment no `-->` closes inside its paragraph",
     body: "x <!-- `y`\n\n-->",
     code: ["`y`"],
+  },
+  {
+    name: "a fenced block on the line behind one byte order mark",
+    body: "\uFEFF```\nhttps://x\n```",
+    code: ["```\nhttps://x\n```"],
+  },
+  {
+    name: "an indented block on the line behind one byte order mark",
+    body: "\uFEFF    indented `y`\n\nlast `z`",
+    code: ["    indented `y`\n", "`z`"],
+  },
+  {
+    name: "a fenced block in a quote opened on the line behind one byte order mark",
+    body: "\uFEFF> ```\n> dispatch://CORE-1\n> ```\n\n`span`",
+    code: ["> ```\n> dispatch://CORE-1\n> ```\n", "`span`"],
+  },
+  {
+    name: "a fence on the line behind two byte order marks",
+    body: "\uFEFF\uFEFF```\nhttps://x\n```",
+    code: ["```"],
   },
 ];

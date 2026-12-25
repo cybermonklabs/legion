@@ -13,36 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// TestTheRestoreWritesInBatchesWithinItsBounds clones kindsTemplate, a fixture of short specs that
-// holds each kind of version (textversionstest.WriteVersionKinds) filled with every row whole,
-// sweeps it (SweepToEnd), and restores it (filler.restoreSpecVectors) on a filler that does not
-// rest between batches (testFiller), with bounds lower than the defaults, set from the bytes of the
-// rows marked 'version' as a batch of the restore reads them (restoreBounds), so that its batches
-// are cut by rows, cut by bytes before the rows bound, and hold the long version's row alone, past
-// the byte bound. Before the restore one spec version loses its vector: one whose rows fall inside
-// a batch cut by rows that is not the last (goneSpecVersion). It has three leaves over the clone,
-// each starting from the state the one before it leaves, so each runs only where the one before it
-// passed.
-//
-// The first sweeps the clone, reads its rows marked 'version', sets the bounds from them, and
-// fails where the batches it plans for those bounds lack one of the three cuts
-// (requireRestoreCuts). In the second, with the vector gone, the rows the restore wrote, grouped
-// by the transaction that wrote them (xmin), are runs of consecutive keys, more than one, each
-// batch one transaction; each batch holds at most maxSweepRows rows, and at most maxSweepBytes
-// bytes unless it holds one row; and the batches hold each of the three cuts. The rows of the gone
-// vector keep their narrowed vector and their mark 'version', the restore counts each of them once
-// as failed and names them in key order, and the batches after theirs write: every other row
-// marked 'version' holds its vector from before the sweep with its mark gone, and no 'row' mark is
-// left. In the third, with the vector back, a second restore writes those rows and fails none, and
-// every row of the table holds its vector from before the sweep.
 func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, kindsTemplate)
 	kinds := kindsWritten
-	// What the first leaf leaves for the ones after it: each row's vector before and after the
-	// sweep; the rows marked 'version', the long version's among them; the bounds and the batches
-	// planned for them; the rows of the spec version whose vector goes, that version and its
-	// markdown. And the second's filler, which the third restores with again.
 	var (
 		whole, narrowed map[string]string
 		marked          []markedRow
@@ -88,8 +62,13 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 
 	if !t.Run("with one spec vector gone it writes every other row in batches within its bounds", func(t *testing.T) {
 		ctx := t.Context()
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number); err != nil {
-			t.Fatalf("take away the vector of %+v: %v", spec, err)
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, spec.Artifact, spec.Number); err != nil {
+				t.Fatalf("take away the vector of %+v: %v", spec, err)
+			}
 		}
 		fill = testFiller(database, nil, io.Discard)
 		fill.maxSweepRows, fill.maxSweepBytes = maxRows, maxBytes
@@ -165,21 +144,14 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 	})
 }
 
-// markedRow is a row search_text_versions_spec marks 'version' as a batch of the restore reads it
-// (restoreFromQuery): its key, the spec version it names, and the bytes of its vectors.
 type markedRow struct {
 	key   sweepKey
 	spec  textversionstest.SpecVersion
 	bytes int64
 }
 
-// String is the row's key as the restore names it: "<key>/<event_seq>".
 func (r markedRow) String() string { return fmt.Sprintf("%s/%d", r.key.ID, r.key.Seq) }
 
-// readMarkedRows reads the rows search_text_versions_spec marks 'version', in its primary key's
-// order, each with the bytes a batch of the restore counts against its byte bound: pg_column_size
-// of the row's stored, narrowed search and of its spec version's artifact_versions.search, as
-// restoreFromQuery reads them, spelled here apart from it.
 func readMarkedRows(t *testing.T, database *store.Store) []markedRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -205,8 +177,6 @@ func readMarkedRows(t *testing.T, database *store.Store) []markedRow {
 	return marked
 }
 
-// markedBytes is the bytes of each of marked, in order: restoreBounds sets the test's bounds from
-// them, and the test's log and failures name them.
 func markedBytes(marked []markedRow) []int64 {
 	bytes := make([]int64, len(marked))
 	for index, row := range marked {
@@ -215,13 +185,6 @@ func markedBytes(marked []markedRow) []int64 {
 	return bytes
 }
 
-// restoreBounds is the rows bound and the byte bound the test restores marked with, from the bytes
-// of its rows, of which the one at long names the long version (VersionKinds.Long). The byte bound
-// is the bytes of the heaviest of the other rows with those of the lightest, less one: each row but
-// the long version's fits it alone, so the long version's row is a batch alone, past the bound, and
-// the heaviest row shares a batch with no other, so the batch that holds it is cut by the bytes of
-// the row after it, a row that fits the bound alone. The rows bound is how many rows of the next
-// heaviest fit the byte bound, so a batch of the rows lighter than those two is cut by rows.
 func restoreBounds(t *testing.T, marked []markedRow, long int) (int, int64) {
 	t.Helper()
 	others := markedBytes(slices.Delete(slices.Clone(marked), long, long+1))
@@ -239,14 +202,10 @@ func restoreBounds(t *testing.T, marked []markedRow, long int) (int, int64) {
 	return maxRows, maxBytes
 }
 
-// rowSpan is a batch of a restore over rows marked 'version' in key order: the index of its first
-// row and of the row after its last.
 type rowSpan struct{ first, end int }
 
-// rows is how many rows the batch holds.
 func (s rowSpan) rows() int { return s.end - s.first }
 
-// bytes is the bytes of the batch's rows' vectors.
 func (s rowSpan) bytes(marked []markedRow) int64 {
 	var bytes int64
 	for _, row := range marked[s.first:s.end] {
@@ -255,18 +214,12 @@ func (s rowSpan) bytes(marked []markedRow) int64 {
 	return bytes
 }
 
-// keys is the batch's first and last key, for a message.
 func (s rowSpan) keys(marked []markedRow) string {
 	return marked[s.first].String() + " to " + marked[s.end-1].String()
 }
 
-// String is the batch as the indices of its rows, for the log.
 func (s rowSpan) String() string { return fmt.Sprintf("[%d,%d)", s.first, s.end) }
 
-// restoreBatchesOf is the batches a restore bounded by maxRows rows and maxBytes bytes cuts marked
-// into, spelled here apart from filler.batchFull: each takes the rows in key order, the first
-// whatever its bytes, until it holds maxRows rows or the next row would take its bytes past
-// maxBytes.
 func restoreBatchesOf(marked []markedRow, maxRows int, maxBytes int64) []rowSpan {
 	var batches []rowSpan
 	for first := 0; first < len(marked); {
@@ -281,12 +234,6 @@ func restoreBatchesOf(marked []markedRow, maxRows int, maxBytes int64) []rowSpan
 	return batches
 }
 
-// requireRestoreCuts calls fail where batches, of marked in key order, lack one of the cuts the
-// test needs: a batch cut by rows (maxRows rows); a batch cut by bytes before the rows bound that
-// is not the last, of fewer rows than maxRows, whose bytes with those of the next row pass
-// maxBytes though that row fits it alone; and the long version's row, at long, alone in its batch
-// and past maxBytes. what says which batches they are: those the test planned, or those the restore
-// wrote.
 func requireRestoreCuts(t *testing.T, fail func(format string, args ...any), marked []markedRow, batches []rowSpan, long, maxRows int, maxBytes int64, what string) {
 	t.Helper()
 	byRows := slices.ContainsFunc(batches, func(batch rowSpan) bool { return batch.rows() == maxRows })
@@ -302,12 +249,6 @@ func requireRestoreCuts(t *testing.T, fail func(format string, args ...any), mar
 	}
 }
 
-// goneSpecVersion answers the indices in marked of the rows that name the spec version whose
-// vector the test takes away: of the spec versions whose rows all fall inside one planned batch cut
-// by rows (maxRows rows) that is not the last, after its first row and before its last, the one the
-// most rows name, the first in key order. Its rows then count fewer bytes in the restore than
-// marked says, which changes no batch: theirs still holds maxRows rows within the byte bound, and
-// its first row, whose bytes cut the batch before it where bytes cut it, keeps its own.
 func goneSpecVersion(t *testing.T, marked []markedRow, planned []rowSpan, maxRows int) []int {
 	t.Helper()
 	var gone []int
@@ -334,11 +275,6 @@ func goneSpecVersion(t *testing.T, marked []markedRow, planned []rowSpan, maxRow
 	return gone
 }
 
-// restoredBatches reads the batches the restore wrote over marked in key order: the rows it wrote,
-// all of marked but those at gone, grouped by the transaction that wrote each (xmin), each group
-// a run of consecutive keys, with the rows at gone inside a run counted in its batch. It fails the
-// test where one transaction wrote rows apart from each other, or where a row at gone falls between
-// two runs, in no batch it can tell.
 func restoredBatches(t *testing.T, database *store.Store, marked []markedRow, gone []int) []rowSpan {
 	t.Helper()
 	ids, seqs := make([]string, len(marked)), make([]int32, len(marked))

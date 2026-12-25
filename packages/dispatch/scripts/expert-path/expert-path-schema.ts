@@ -1,3 +1,4 @@
+import type { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
@@ -5,6 +6,7 @@ import {
   type Mark,
   type RequestRow,
   ROUTES,
+  stamp,
   type Turn,
   type Window,
 } from "./expert-path-inputs";
@@ -36,11 +38,15 @@ const ISSUE_COMMENT_PARTS = {
 export const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
+    [ROUTES.comment]: `Server GET ${ROUTES.comment}`,
     [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
     [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
-  },
+  } satisfies Record<
+    (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES],
+    string
+  >,
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,
@@ -141,18 +147,70 @@ export interface Transcript {
   unknownWarning: boolean;
 }
 
+export interface Deployment {
+  server: string;
+  browser: string;
+  since: number;
+  until: number | undefined;
+  recordedAt: number | undefined;
+  proof: string;
+  rumEvidence: string | undefined;
+}
+
+export interface ListenerImage {
+  image: string;
+  commit: string;
+  proof: string;
+}
+
+export interface Selection {
+  deployments: readonly Deployment[];
+  podBuilds: ReadonlyMap<string, string> | undefined;
+  listenerImages: readonly ListenerImage[];
+}
+
+export const UNATTRIBUTED_BUILD = "Unattributed server build";
+export const PER_BUILD_LABEL = /^Server [0-9a-f]{40}, asset \S+$/;
+
+export function perBuildLabel({ server, browser }: Pick<Deployment, "server" | "browser">): string {
+  return `Server ${server}, asset ${browser}`;
+}
+
+export function deploymentSpan({ since, until }: Deployment): string {
+  return `${stamp(since)} to ${until === undefined ? "the time of the read" : stamp(until)}`;
+}
+
+export function selectionAssets({ deployments }: Selection): ReadonlySet<string> {
+  return new Set(deployments.map(({ browser }) => browser));
+}
+
+export function selectionLabel(selection: Selection): string {
+  return [...selectionAssets(selection)].join(", ");
+}
+
+export function markServer(selection: Selection | undefined, mark: Mark): string | undefined {
+  const named = selection?.deployments.filter(({ browser }) => browser === mark.build) ?? [];
+  return named.length === 1 ? named[0]?.server : undefined;
+}
+
+export function rowServer(
+  selection: Selection | undefined,
+  { pod }: Pick<RequestRow, "pod">
+): string | undefined {
+  return pod === undefined ? undefined : selection?.podBuilds?.get(pod);
+}
+
 export interface Inputs {
   window: Window;
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
-  build?: string | undefined;
-  // Collectors may scan requests more than once.
+  selection?: Selection | undefined;
   requests: Iterable<RequestRow>;
+  unmappedMarginRequests?: readonly RequestRow[] | undefined;
   askIssues?: ReadonlyMap<string, string> | undefined;
   listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
-  // Censor only when the reader observes the journal past the end of the acceptance window.
   journalObservedThrough?: number | undefined;
   transcript?: Transcript | undefined;
   marks: readonly Mark[];
@@ -179,36 +237,35 @@ export interface Sample {
   at: number;
   login: string;
   ms: number;
-  // A run that reached the bound with no draw measured. It ranks above every measured sample.
   overBound?: true;
-  // A zero mask still marks a request sample, just without either measurement.
   requestTiming?: number;
+  server?: string | undefined;
   evidence: Evidence | Evidence[];
 }
 
-/** The bound as the record names it. */
 export const BOUND = `${PRESS_LIMIT_MS / 1000} s`;
-/** The figure at a rank held by a run over the bound: above every measured number. */
 export const OVER_BOUND = "over the bound";
-/** A median whose upper middle run alone is over the bound: unknown, but at least the mean of the
- *  lower middle run and the bound. */
 export interface AtLeast {
   atLeast: number;
 }
 export type Figure = number | AtLeast | typeof OVER_BOUND;
 
-/** A median at least a value ranks with that value: above every number below it, and below a
- *  figure over the bound. */
 export function figureRank(figure: Figure): number {
   if (figure === OVER_BOUND) return Number.POSITIVE_INFINITY;
   return typeof figure === "number" ? figure : figure.atLeast;
 }
 
-/** In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
- *  named press, and a named press's browser request. */
-export function holdsBoundRuns(step: Step, part: string): boolean {
-  const press = PRESS_STEPS.some((id) => id === step);
-  return part === PRIMARY ? press || step.endsWith("-first") : part === PRESS_REQUEST_PART && press;
+export type StepKind = "first" | "press" | "delivery" | "display";
+
+export function stepKind(step: Step): StepKind {
+  if (step === "delivery" || step === "display") return step;
+  return PRESS_STEPS.some((id) => id === step) ? "press" : "first";
+}
+
+export function boundRows(kind: StepKind, part: string): boolean {
+  return part === PRIMARY
+    ? kind === "press" || kind === "first"
+    : part === PRESS_REQUEST_PART && kind === "press";
 }
 
 export type Collect = (
@@ -232,8 +289,6 @@ export interface ReportRow {
   median?: Figure | undefined;
   p90?: Figure | undefined;
   max?: Figure | undefined;
-  // The runs over the bound among `count`, on a row that can hold them: in a RUM read, the Whole
-  // step row of a first-screen or named-press step and the Browser request row of a named press.
   overBound?: number;
   source: string;
   cause?: string | undefined;
@@ -241,16 +296,10 @@ export interface ReportRow {
   rankedSample?: readonly { id: string; url: string | undefined }[];
 }
 
-export function rowKey(row: Pick<ReportRow, "step" | "part" | "cohort" | "build">): string {
+export function rowKey(row: { step: string; part: string; cohort: Cohort; build: string }): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
-/** A named press step's marks. `observed`, `bounded`, `overBound` and `excluded` split `marks`:
- *  each mark is in exactly one of them. The last three count marks that were not excluded, and one
- *  mark can be in several of them: `retried`, a mark that names more than one request attempt;
- *  `replayed`, a mark whose request was answered by a replay; `withoutServer`, a run with no
- *  server part (a requestless Inbox open, a request still out at the bound, or a replay with no
- *  timing ID). */
 export interface PressCounts {
   marks: number;
   observed: number;

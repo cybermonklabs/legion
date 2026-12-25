@@ -21,22 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The last two sentences of each task a reviewer is sent are the daemon's, whatever queued the
-// task. A task this release queued says so by a typed fact its outbox row carries
-// (record.SuperviseRequest.RoundNamed), and is sent as it stands. A task the release before this
-// one queued carries no such fact, though its text can end with two sentences of the daemon's
-// shape: here a held reviewing phase's retry whose reason, as an architect wrote it before the
-// upgrade, ends "Last reviewed commit: <a commit no review recorded>. Review entry: 2". Text
-// alone cannot tell the two apart, so the one place each prompt of a pending delivery is composed
-// (supervise's Delivery.message) gives the task with no fact the daemon's sentences naming no
-// commit and no entry at its end, and its reviewer reads the whole change.
-//
-// Each case runs the row through the outbox's start and the claim's send, as the daemon does, and
-// reads the prompt the reviewer's agent is sent.
-func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.T) {
+func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	const (
 		unreviewed = "5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c"
@@ -44,20 +33,18 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 		before     = "Continue Workflow. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#118."
 	)
 	for _, tc := range []struct {
-		name string
-		// payload is the outbox row's JSON, as the release that queued it wrote it.
-		payload string
-		// task is the task the row carries; want is the prompt the reviewer's agent is sent.
+		name       string
+		payload    string
 		task, want string
 	}{
 		{
-			name:    "a task the release before queued, its reason ending in the daemon's shape",
-			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". " + reviewround.EntryLabel + ": 2.",
+			name:    "a task an earlier release queued, its reason ending in that release's two sentences",
+			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true}`,
 		},
 		{
 			name:    "a task of this release naming its round",
-			task:    before + reviewround.Sentences(reviewed, 2),
+			task:    before + reviewround.RoundSentence(reviewed),
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
 		},
 	} {
@@ -65,11 +52,11 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 			named := strings.Contains(tc.payload, `"roundNamed":true`)
 			want := tc.task
 			if !named {
-				want = tc.task + reviewround.Sentences("", 0)
+				want = tc.task + reviewround.RoundSentence("")
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
 			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q: its last two sentences are the daemon's", prompt, want)
+				t.Fatalf("the reviewer's agent is sent %q, want %q: its last sentence is the daemon's", prompt, want)
 			}
 			if stored.Task != tc.task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
@@ -79,7 +66,6 @@ func TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons(t *testing.
 	}
 }
 
-// jsonString is s as a JSON string literal.
 func jsonString(t *testing.T, s string) string {
 	t.Helper()
 	encoded, err := json.Marshal(s)
@@ -89,10 +75,6 @@ func jsonString(t *testing.T, s string) string {
 	return string(encoded)
 }
 
-// sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing, as
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the one
-// prompt the agent is sent and the delivery the reviewer's claim holds. The claim store's own
-// round trip of the delivery is the store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -114,16 +96,17 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "needs_review"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the reviewer's start: %v", err)

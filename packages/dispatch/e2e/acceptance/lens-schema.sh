@@ -1,47 +1,4 @@
 #!/usr/bin/env bash
-# Drives a type of the store read in the write's own transaction (check c-schema-bump, spec
-# requirement r-lens-catalogue). A type is a `supertag` row of the
-# store, so a write of a node checks the node's type against the store inside its own transaction
-# and no process holds a list of types read at boot. This driver starts one Dispatch server over an
-# empty database of the run's own, which the server migrates at boot, and then, with that one
-# process serving throughout:
-#
-#   - deletes the `lens` supertag row and the attribute rows of that supertag with psql, in one
-#     transaction, and writes a lens under a spec through the server: the write is refused 409
-#     SUPERTAG_NOT_HELD, the spec holds no lens, and the store holds nothing of the write - no
-#     lens, no finding and no tuple - so neither the node nor the rest of the write was stored,
-#     where a list of types read at boot would have taken it;
-#   - writes the deleted rows back with psql, as they were, writes the same lens again through the
-#     same server and reads it among the spec's lenses;
-#   - reads the server's row of server_processes before and after, and fails if its instance or
-#     its started_at changed, so no restart stood between the two writes;
-#   - adds one lens kind with its constraint through `envoy-dispatch lens-kind-add` and reads it in
-#     the catalogue, with the installed block schema version unmoved from boot, the rows of
-#     schema_migrations the same before and after the add and the server's row of server_processes
-#     the same, so the new kind is a row: no migration ran and no restart.
-#
-# It starts the server with e2e/run-server.sh (lib-processes.sh's boot_server), one server process
-# on a port the kernel chooses, which the server's own line names, and the two fakes
-# run-server.sh needs - e2e/fake-envoy.ts and e2e/fake-github.ts - each on a port the OS chooses,
-# read from the line each prints; no secrets broker, which nothing here reads. It stops every
-# process it started when it exits, also when a check fails, so the run can drop its database
-# after it.
-#
-# Inputs: DATABASE_URL (an empty database on this machine that the run created and may drop; the
-# server migrates it and this driver reads and writes its rows), and optionally
-# DISPATCH_E2E_SERVER_BIN (the envoy-dispatch binary to serve and to run lens-kind-add with,
-# default $TMPDIR/bin/envoy-dispatch, this head's build) and DEV_SIGNIN_LOGIN (the person the dev
-# sign-in route signs in to own the project, default alice). The server accepts the bearer
-# `e2e-token` (run-server.sh). Each unmet input is exit 2.
-#
-# The first PASS line is `PASS: lens-schema.sh the catalogue holds its ten kinds`, read before any
-# lens is written; the lines before it say what was started. Each passing check prints
-# `PASS: <section> <what>`; the first failing one prints `FAIL: <section> <what>: <observed>`,
-# naming the write and the answer it took, and the script exits 1. The last line is
-# `PASS: lens-schema.sh complete`.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -71,18 +28,13 @@ stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="lens-schema-$stamp"
 readonly project=SCHEMA
-# The kind lens-kind-add adds: a slug of letters and digits in words joined by single hyphens.
 readonly added_kind="schema-bump-$stamp"
 
-# The rows deleted and written back: the `lens` supertag row, and each attribute row an
-# attribute_of tuple ties to that supertag, which is how a reader of the schema reads them.
 readonly lens_type_rows="(n.kind = 'supertag' and n.id = 'lens')
   or (n.kind = 'attribute' and exists (
     select 1 from graph_tuples t
     where t.from_kind = 'attribute' and t.from_id = n.id and t.kind = 'attribute_of'
       and t.to_kind = 'supertag' and t.to_id = 'lens' and t.asserted))"
-# What a lens write leaves in the store: lens nodes, findings (block nodes whose id names a lens),
-# and the tuples out of either.
 readonly lens_census="select (select count(*) from graph_nodes where kind = 'lens') || '|'
   || (select count(*) from graph_nodes where kind = 'block' and id like 'lens/%') || '|'
   || (select count(*) from graph_tuples where from_kind = 'lens' or (from_kind = 'block' and from_id like 'lens/%'))"
@@ -100,8 +52,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# server_row SECTION WHAT: sets $server_row to the instance and started_at of the one row of
-# server_processes, which is this server's.
 server_row() {
   query "$1" "$2" "select count(*) || '|' || coalesce(min(instance::text), '') || '|' || coalesce(min(started_at::text), '')
     from server_processes"
@@ -109,7 +59,6 @@ server_row() {
   server_row="${answer#1|}"
 }
 
-# --- boot ---------------------------------------------------------------------------------------
 
 query boot "read the run's database before the server starts" \
   "select count(*) from information_schema.tables where table_schema = 'public'"
@@ -120,13 +69,11 @@ readonly tables_before="$answer"
 start_fakes
 boot_server setup "the server" "$server_bin"
 
-# --- the catalogue ------------------------------------------------------------------------------
 
 seeded_catalogue
 boot_version="$(jq -r '.version' "$work/catalogue.json")"
 readonly boot_version
 
-# --- boot: one process, over a database it migrated ---------------------------------------------
 
 pass boot "the run's database held no table before the server started"
 want_value boot "the server ran its migrations at boot: the store holds the lens supertag" 1 \
@@ -144,8 +91,6 @@ pass boot "the server installed block schema version $boot_version, which its ro
 cp "$work/catalogue.json" "$work/body"
 expect boot "the server reads lens among the store's types" true \
   '[.store_types[].name] | index("lens") != null'
-# A type is a row: each of the five types this tree's nodes take is a supertag row of the store,
-# and none of them is a block type, so adding one declares no block schema version.
 want_value boot "the store holds lens, risk, constraint, interaction and lens_kind as supertag rows" 5 \
   "select count(*) from graph_nodes where kind = 'supertag' and state <> 'gone'
      and id in ('lens', 'risk', 'constraint', 'interaction', 'lens_kind')"
@@ -155,7 +100,6 @@ expect boot "the server lists the five among the store's types, and none among t
    | {store_types: [.store_types[].name | select(. as $n | $five | index($n))] | sort,
       block_types: [.types[].name | select(. as $n | $five | index($n))]}'
 
-# --- setup: the person, the project and the spec ------------------------------------------------
 
 sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
@@ -171,7 +115,6 @@ lens_write="$(jq -cn --arg on "$spec" --argjson a "$(actor)" \
   '{on: $on, kind: "trade-off", verdict: "One store.", findings: ["A finding written with the lens."], actor: $a}')"
 readonly lens_write
 
-# --- S1: a write of a type the store no longer holds --------------------------------------------
 
 query S1 "read the lens supertag row and its attribute rows" \
   "select coalesce(json_agg(row_to_json(n) order by n.kind, n.id), '[]') from graph_nodes n where $lens_type_rows"
@@ -224,7 +167,6 @@ code="$(jq -r '.code // empty' "$work/body")"
 pass S1 "the refusal carries a code, $code"
 expect S1 "the refusal is SUPERTAG_NOT_HELD" '"SUPERTAG_NOT_HELD"' '.code'
 
-# --- S2: the rows written back, and the same write taken by the same process --------------------
 
 psql_run S2 "write the deleted rows back" -v rows="$(<"$work/lens-type-rows.json")" <<'SQL'
 insert into graph_nodes select * from json_populate_recordset(null::graph_nodes, :'rows'::json);
@@ -257,12 +199,9 @@ server_row S2 "read the server's row of server_processes again"
 kill -0 "$server_pid" 2>/dev/null || fail S2 "the server this driver started still serves" "pid $server_pid is gone"
 pass S2 "one process took both writes: its instance and started_at are the ones it had ($server_row)"
 
-# --- S3: a kind added at runtime: no migration, no restart, the block schema version unmoved -----
 
 readonly kind_source="Edward Tufte, The Visual Display of Quantitative Information, Graphics Press, 1983"
 readonly kind_reference='Cheshire, CT: Graphics Press, 1983; ch. 4, “Data-Ink and Graphical Redesign”, p. 93'
-# The rows of schema_migrations, each version with the time it was applied, in version order: a
-# migration, run by whatever runs it, adds a row, and the server ran its own at boot.
 readonly migrations_sql="select coalesce(json_agg(json_build_object('version', version, 'applied_at', applied_at)
   order by version), '[]') from schema_migrations"
 query S3 "read the rows of schema_migrations before the add" "$migrations_sql"

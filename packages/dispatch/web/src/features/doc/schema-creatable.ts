@@ -1,15 +1,5 @@
 import type { BlockElementVersions, BlockSchema } from "../../api/types";
 
-/**
- * R for `schema`: the highest `since` among the elements an editor of `schema.version` may create
- * (`creatable_since` at most that version), each number 1 where the manifest names none. A build
- * whose version is R or more reads everything this editor writes. It is Go's
- * `pmdoc.SchemaCreatable()` for the same manifest.
- *
- * It is a module of its own, apart from `schema.ts`, because that module imports the manifest JSON
- * with no import attribute: Vite and Bun take that, and Node, which loads the browser suite's spec
- * files, refuses it. A spec that computes R for another build's manifest imports this one.
- */
 export function schemaCreatable(schema: BlockSchema): number {
   let creatable = 0;
   const count = (element: BlockElementVersions | undefined) => {

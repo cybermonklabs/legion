@@ -10,10 +10,6 @@ import (
 	"time"
 )
 
-// readClock is a testClock that also moves on by perRead at each read of it. A Steps that read it
-// more than once at one boundary, one read to end a step and another to start the next, would give
-// the instants between the two reads to no step, and its steps would then add up to less than its
-// total.
 type readClock struct {
 	*testClock
 	perRead time.Duration
@@ -99,8 +95,6 @@ func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 		steps.Begin("github-delta")
 		clock.advance(900 * time.Millisecond)
 		steps.Fail()
-		// The clock's reads: started, then NewSteps', each Begin's and Fail's; the span from
-		// NewSteps' read to Fail's is the run's.
 		run := clock.now.Sub(started) - 2*perRead
 		want := []string{"step inputs took 0.8s", "step cache-wait took 2.1s", "step github-delta failed after 1.0s"}
 		if !slices.Equal(lines, want) {
@@ -116,18 +110,10 @@ func TestProvisionStepsGiveEachInstantToOneStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a nil Steps", func(t *testing.T) {
-		t.Parallel()
-		var steps *Steps
-		steps.Begin("checkout")
-		steps.Fail()
-		steps.End()
-	})
-
 	t.Run("a name that is no step's", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"", "Checkout", "check out", "jj_init", "-checkout", "checkout-", "jj--init", "pack2"} {
-			for _, steps := range []*Steps{nil, NewSteps(newTestClock(), func(string) {})} {
+			for _, steps := range []Steps{StepsOf(nil), NewSteps(newTestClock(), func(string) {}), NewStepsReportedTo(func(string) {})} {
 				said := func() (said any) {
 					defer func() { said = recover() }()
 					steps.Begin(name)

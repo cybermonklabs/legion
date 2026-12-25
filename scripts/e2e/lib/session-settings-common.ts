@@ -1,7 +1,3 @@
-// What every part of the dispatch-session-settings driver (dispatch-session-settings.ts) shares:
-// the run's setup as the shell script wrote it, the person the page signs in as, the transcript
-// (`== <name>`, notes, `ok <name>`, and the failure that ends a check), and the polling helpers.
-
 export interface Rig {
   readonly work: string;
   readonly evidence: string;
@@ -10,7 +6,6 @@ export interface Rig {
   readonly dispatchUrl: string;
   readonly envoyUrl: string;
   readonly natsUrl: string;
-  /** The two models the caller's keys serve: the profile's default and fallback target first. */
   readonly models: readonly [string, string];
   readonly plugin: string;
   readonly home: string;
@@ -20,16 +15,11 @@ export interface Rig {
   readonly envoyTokenFile: string;
   readonly dispatchTokenFile: string;
   readonly pidFile: string;
-  /** The profile's default thinking level (config.yml `defaultThinkingLevel`). */
   readonly defaultLevel: string;
-  /** A catalog model of a provider the run holds no key for. */
   readonly unkeyedModel: string;
 }
 
-/** The person the held-open page is signed in as, and whose sends the checks make. */
 export const PERSON = "alice";
-
-// ---- the transcript -------------------------------------------------------------------------------
 
 export class CheckFailure extends Error {}
 
@@ -37,11 +27,9 @@ let current = "setup";
 let checkNumber = 0;
 let checkStarted = Date.now();
 
-/** The check or setup stage running now, as the transcript names it. */
 export function currentName(): string {
   return current;
 }
-/** The running check's number, from 1; 0 during setup. */
 export function currentNumber(): number {
   return checkNumber;
 }
@@ -69,12 +57,8 @@ export function expect(condition: boolean, message: string): void {
   if (!condition) fail(message);
 }
 
-// ---- waiting --------------------------------------------------------------------------------------
-
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Polls `probe` every quarter second until it answers something other than undefined, for at
- *  most `limitMs`; the failure names what it waited for and the last thing it saw. */
 export async function until<T>(
   what: string,
   limitMs: number,

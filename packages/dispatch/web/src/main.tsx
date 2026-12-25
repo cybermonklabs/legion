@@ -1,28 +1,36 @@
-// First: an ES module's imports evaluate in order, and the schemas of @legion/contracts are made
-// when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
 import "./zod-jitless";
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { oneTaskNotifications } from "./api/notify-scheduler";
+import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
+import { preloadRoute, routeAt } from "./route-table";
 import "./styles.css";
 
-// Never two requests in flight for one read: an invalidation during a fetch fetches again once it
-// settles; and a search that ran past the server's bound is sent again only when the reader asks,
-// never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
+const notifications = oneTaskNotifications();
+notifyManager.setScheduler(notifications);
+
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+
+if (TEST_HOOKS) {
+  exposeQueryActivity(queryClient, notifications.queued);
+}
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -31,6 +39,12 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
+const firstRoute = routeAt(window.location.pathname);
+void preloadRoute(firstRoute);
+if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+
+observeFirstLoadPresses();
+observeResourceReads();
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {
   observeBrowserTimings();

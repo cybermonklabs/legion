@@ -3,14 +3,13 @@ package going_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError checks each constructor against the
-// generated vocabulary: the frame's name, the JSON its data is written as, and whether a reader
-// stops on it.
+// If this test fails because it is brittle, delete it.
 func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	hit := going.Hit{Kind: "issue", ID: "INFRA-1279", Title: "Answer a question", Href: "/issues/INFRA-1279"}
 	for _, tc := range []struct {
@@ -29,6 +28,9 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 		{going.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
 		{going.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
 		{going.None(), contracts.GoingEventNone, `{}`, false},
+		{going.Replace(), contracts.GoingEventReplace, `{}`, false},
+		{going.Wait(time.Date(2026, 12, 4, 11, 5, 1, 0, time.FixedZone("UTC+1", 3600))), contracts.GoingEventWait, `{"until":"2026-12-04T10:05:01Z"}`, false},
+		{going.Wait(time.Time{}), contracts.GoingEventWait, `{}`, false},
 		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
 			going.Fault(contracts.GoingErrorAnswerFailed),
@@ -55,8 +57,6 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	}
 }
 
-// TestHitKeyNamesAHitAcrossKinds: an id is unique only within its kind, so two hits of different
-// kinds that share an id have two keys.
 func TestHitKeyNamesAHitAcrossKinds(t *testing.T) {
 	issue := going.Hit{Kind: "issue", ID: "42"}
 	comment := going.Hit{Kind: "comment", ID: "42"}

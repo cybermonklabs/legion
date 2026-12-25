@@ -1,0 +1,22 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_205",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit › chromium › ",
+        "assertion": "after a Move with only closed issues marked and a live update that emptied the bar"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_206",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @webkit › webkit › ",
+        "assertion": "after a Move with only closed issues marked and a live update that emptied the bar"
+      }
+    ]
+  }
+]

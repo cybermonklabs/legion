@@ -1,14 +1,5 @@
 package main
 
-// A TCP relay that holds every chunk for half the round trip in each direction, in order, so a
-// Postgres round trip costs about rtt more, as it does through the Cloud SQL proxy. Same design
-// as internal/dispatch/outbox/throughput_test.go startLatencyProxy. In a gVisor sandbox a short
-// sleep oversleeps: -rtt 1ms measured about 4 ms added per round trip.
-//
-// With -stats it also reads the Postgres wire protocol of every connection (pgwire.go) and serves
-// its counts as JSON at http://<stats>/stats (proxyStats). The parse reads the chunks the relay
-// already copied, on its own goroutines, so the relay's timing is the same with or without it.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -62,8 +53,6 @@ func runProxy(args []string) error {
 			_ = client.Close()
 			continue
 		}
-		// The client's bytes are parsed as they reach the server, after the delay; the server's
-		// as they reach the proxy. A version insert's time is thus Postgres's, without the delay.
 		var toServer, fromServer *wireTap
 		if counters != nil {
 			wc := newWireConn(counters)
@@ -74,9 +63,6 @@ func runProxy(args []string) error {
 	}
 }
 
-// relay copies src to dst, holding each chunk for delay. read sees each chunk as it is read from
-// src, written as it has been written to dst; either may be nil. Both get the chunk the queue
-// holds, which nothing writes to, and neither blocks.
 func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap) {
 	type chunk struct {
 		data []byte

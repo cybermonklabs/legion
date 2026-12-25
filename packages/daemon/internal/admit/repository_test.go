@@ -14,16 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func rootTodo(key string, seq int64, resolved string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: handed, ResolvedRepo: resolved}
 }
 
-// Admission never records a root from a retained event whose repository nobody read
-// (ResolvedRepoMissing): the event is refused, so it is retried once the consumer's preparation
-// reads it, and the root is not admitted on a guess. A recorded root's retained event is applied
-// with the record's repository.
 func TestARetainedRootEventIsNeverAdmittedWithoutItsRepository(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -51,9 +48,6 @@ func TestARetainedRootEventIsNeverAdmittedWithoutItsRepository(t *testing.T) {
 	}
 }
 
-// A root handed to Legion in todo is recorded on the repository it resolves to, at that
-// repository's default branch, whatever the branch is named; a live event and the boot listing
-// record it the same way.
 func TestARootIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -70,10 +64,6 @@ func TestARootIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T)
 	}
 }
 
-// A root whose repository resolves to none, or one GitHub does not answer for as a repository a
-// role App reaches, is not admitted, and the daemon says why on the issue once for that
-// resolution: a repeated event and the boot listing say nothing again, and once its repository
-// resolves to one GitHub answers for, it is admitted.
 func TestARootOnARepositoryLegionDoesNotServeIsNotAdmittedAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -103,16 +93,11 @@ func TestARootOnARepositoryLegionDoesNotServeIsNotAdmittedAndSaysWhy(t *testing.
 	}
 }
 
-// An admitted root's repository follows the one Dispatch resolves it to: the first pass that
-// reads the change — a live event here — corrects the record onto acme/widgets and its default
-// branch and keeps acme/tools as the repository the issue left, and the boot listing and the
-// re-admission behind it find the record already on the repository Dispatch names, so they write
-// nothing and the issue is told nothing at all.
 func TestARecordedRootsRepositoryFollowsDispatchAcrossAnEditAListingAndAReadmission(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER",
 		Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true})
@@ -123,6 +108,7 @@ func TestARecordedRootsRepositoryFollowsDispatchAcrossAnEditAListingAndAReadmiss
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-LINGER", Title: "LEGION-LINGER", Status: "done", Rank: "A", HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets"},
 	}, 10, 10, true)
+	confirmNeverMerged(t, pool, "LEGION-LINGER")
 	apply(t, pool, admission, "readmitted", rootTodo("LEGION-LINGER", 3, "acme/widgets"), engine)
 
 	got := issue(t, pool, "LEGION-LINGER")

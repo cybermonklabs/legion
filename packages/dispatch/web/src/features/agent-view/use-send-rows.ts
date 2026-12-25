@@ -1,21 +1,27 @@
 import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
-import { compareAgentStreamHistoryPosition } from "@legion/contracts/agent-stream";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import type { CreateAgentMessageInput } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
+import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
-import { type DispatchTurn, matchTurnBody, type StreamPosition } from "./conversation";
+import {
+  compareMessages,
+  type DispatchTurn,
+  matchTurnBody,
+  type StreamMessage,
+  type StreamPosition,
+} from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
 
-// Match the recent root window in listAgentMessages. Unread conversations in the GET are
-// independent of this cap on local acknowledgements.
 const RECENT_SENDS = 50;
 
 interface SendAttempt {
   readonly rowKey: string;
   readonly requestKey: string;
   readonly attemptId: number;
+  readonly delivery?: CreateAgentMessageInput["delivery"];
   readonly restored?: true;
 }
 
@@ -25,7 +31,6 @@ type AcknowledgedSlot = SendAttempt & { readonly kind: "acknowledged"; readonly 
 type BoundSlot = SendAttempt & {
   readonly kind: "bound";
   readonly messageId: string;
-  // GET can confirm the identity while the POST is still out and the reader still has controls.
   readonly held: boolean;
 };
 
@@ -36,8 +41,6 @@ interface Landing {
   readonly slot: PostedSlot | AcknowledgedSlot;
 }
 
-/** Both snapshots (held writes and local answers) update in the same write-store turn. Read them
- *  on the same React lane so removing the hold cannot briefly expose the deferred stream turn. */
 function landingStore() {
   let count = 0;
   let recent: ReadonlyMap<string, Landing> = new Map();
@@ -114,11 +117,10 @@ export function sendSlotBody(slot: HeldSlot | AcknowledgedSlot): string {
 }
 
 function attemptOf({ id, request, restored, rowKey }: HeldSend): SendAttempt {
-  return { attemptId: id, requestKey: request.sendKey, restored, rowKey };
+  const delivery = isSessionSend(request) ? agentMessage(request).delivery : undefined;
+  return { attemptId: id, delivery, requestKey: request.sendKey, restored, rowKey };
 }
 
-/** Local slots keep their first press's position and key even when Retry changes the HTTP
- * key. Only the current request can bind a slot to a stored message, never equal text. */
 export function useSendRows(
   previous: RefObject<SendRowsCommit | null>,
   pending: readonly HeldSend[],
@@ -137,7 +139,6 @@ export function useSendRows(
       byId.set(message.id, message);
       const key = message.send_request_key;
       if (key == null || !isViewer(message.author, viewer)) continue;
-      // HTTP keys expire; even if a caller reused one, two stored messages are two rows.
       byKey.set(key, byKey.has(key) ? null : message.id);
     }
     return { byId, byKey };
@@ -180,7 +181,7 @@ function reconcile(
   }
 
   function binding(slot: HeldSlot | PostedSlot | AcknowledgedSlot): BoundSlot | undefined {
-    const { attemptId, requestKey, restored, rowKey } = slot;
+    const { attemptId, delivery, requestKey, restored, rowKey } = slot;
     const before = previous?.slots.get(rowKey);
     const priorId = before?.requestKey === requestKey ? sendMessageId(before) : undefined;
     const messageId =
@@ -190,6 +191,7 @@ function reconcile(
     }
     return {
       attemptId,
+      delivery,
       held: slot.kind === "held",
       kind: "bound",
       messageId,
@@ -200,7 +202,6 @@ function reconcile(
   }
 
   for (const slot of previous?.slots.values() ?? []) {
-    // Once the read has taken over, keep that row's local key as long as it is in the transcript.
     if (
       slot.kind === "bound" &&
       !slot.held &&
@@ -228,8 +229,6 @@ function reconcile(
   const deferred = new Map<string, DeferredTurn>();
   const seen = new Set<string>();
 
-  // Keep the original holder first; only a new tag can go to the first in-flight Send.
-  // If the holder cannot keep it, a body match can defer it for a Send awaiting its read.
   function deferTurn(streamedId: string, turn: DispatchTurn): DeferredTurn | undefined {
     const prior = previous?.deferred.get(streamedId)?.slot;
     if (prior === undefined && previous?.seen.has(streamedId)) return undefined;
@@ -238,7 +237,9 @@ function reconcile(
     const current = slot?.attemptId === holder?.attemptId ? slot : undefined;
     if (current !== undefined && holdsStreamTurns(current)) {
       const matchesBody = matchTurnBody(turn, sendSlotBody(current)) !== undefined;
-      if (current.kind === "held" || matchesBody) return { matchesBody, slot: current };
+      if ((current.kind === "held" && turn.via === "turn") || matchesBody) {
+        return { matchesBody, slot: current };
+      }
     }
     const acknowledged = awaitingRead.find(
       (candidate) => matchTurnBody(turn, candidate.body) !== undefined
@@ -276,44 +277,46 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
   return send.status === "sending" || stoppable(send);
 }
 
+export function takesTurn(slot: SendSlot): boolean {
+  if (slot.kind === "held" && slot.send.status === "refused") return false;
+  return slot.delivery === "steer" || slot.delivery === "aside";
+}
+
 interface TranscriptTail {
   readonly id: string;
   readonly at: number;
 }
 
-/** A stored row keeps the precision that its render time (a Date) cannot hold. */
 export type TranscriptMessage = KeyedMessage & {
   readonly storedAt?: string;
   readonly stream?: StreamPosition;
 };
 
 export interface TranscriptSend {
+  readonly bound?: true;
+  readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
   readonly storedAt?: string;
   readonly stream?: StreamPosition;
 }
 
-// A null anchor marks a ready press with no visible transcript predecessor.
 type SendPosition = TranscriptTail | null | { readonly seenStreamTail: StreamPosition | undefined };
 
 interface PlacedTranscript {
+  readonly awaiting: ReadonlySet<string>;
   readonly messages: readonly TranscriptMessage[];
   readonly positions: ReadonlyMap<string, SendPosition>;
   readonly ready: boolean;
   readonly streamTail: StreamPosition | undefined;
   readonly tail: TranscriptTail | null;
+  readonly taken: ReadonlyMap<string, StreamPosition>;
 }
 
-const messageTime = (message: KeyedMessage): number => message.createdAt?.getTime() ?? 0;
+const messageTime = (message: TranscriptMessage): number =>
+  message.stream?.at ?? message.createdAt?.getTime() ?? 0;
 
-/** Time, then the host's tie, then first sequence (`StreamPosition`): rows the host tied keep the
- *  order the conversation sorts them in (`compareMessages`), and a Send's echo takes its place. */
-function compareStream(left: StreamPosition, right: StreamPosition): number {
-  return compareAgentStreamHistoryPosition(left, right) || left.sequence - right.sequence;
-}
-
-function anchorOf(message: KeyedMessage | undefined): TranscriptTail | null {
+function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null {
   return message === undefined ? null : { at: messageTime(message), id: messageKey(message) };
 }
 
@@ -329,7 +332,7 @@ function isAfterSend(
   }
   const stream = row.stream;
   if (stream !== undefined && send.stream !== undefined) {
-    return compareStream(stream, send.stream) > 0;
+    return compareMessages(stream, send.stream) > 0;
   }
   if (position === null) return true;
   if ("at" in position) {
@@ -340,16 +343,54 @@ function isAfterSend(
   const seen = position.seenStreamTail;
   return (
     !replayedIds.has(stream.id) &&
-    (seen === undefined || (stream.id !== seen.id && compareStream(stream, seen) > 0))
+    (seen === undefined || (stream.id !== seen.id && compareMessages(stream, seen) > 0))
   );
 }
 
-/** A surviving transcript row never changes sides of a surviving local Send. A press follows
- *  all history already drawn and precedes its own answer. For a newly drawn stored row, compare
- *  exact Dispatch times; a stored row goes above a Send with no stored time. For a streamed row,
- *  the echo's host position (`compareStream`) takes precedence over the press anchor. Without an
- *  echo, a ready press uses its visible anchor (or goes first if none); before readiness, replay
- *  and the stream position seen at the press distinguish history from new frames. */
+function belowLostEcho(
+  row: TranscriptMessage,
+  group: number,
+  sends: readonly { readonly send: TranscriptSend }[],
+  awaited: ReadonlySet<string> | undefined
+): number {
+  const stream = row.stream;
+  if (stream === undefined) return group;
+  let below = group;
+  let pastTake = false;
+  for (let i = group; i < sends.length; i++) {
+    const send = sends[i]?.send;
+    const turn = send?.stream;
+    if (send === undefined || turn === undefined || compareMessages(stream, turn) <= 0) continue;
+    pastTake ||= awaited?.has(send.message.id) === true;
+    if (pastTake) below = i + 1;
+  }
+  return below;
+}
+
+function withWaiting(
+  messages: readonly TranscriptMessage[],
+  waiting: readonly TranscriptSend[],
+  pending: ReadonlySet<string>
+): readonly TranscriptMessage[] {
+  if (waiting.length === 0) return messages;
+  const placed = [...messages];
+  for (const send of waiting) {
+    let at = 0;
+    for (const [index, row] of placed.entries()) {
+      if (
+        !pending.has(row.id) &&
+        (row.storedAt === undefined ||
+          send.storedAt === undefined ||
+          compareTimestamps(row.storedAt, send.storedAt) <= 0)
+      ) {
+        at = index + 1;
+      }
+    }
+    placed.splice(at, 0, send.message);
+  }
+  return placed;
+}
+
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
@@ -358,14 +399,33 @@ export function placeSendRows(
   initialReady: boolean
 ): PlacedTranscript {
   const ready = initialReady || previous?.ready === true;
+  const taken = new Map<string, StreamPosition>();
+  const fixed = new Map<string, TranscriptSend>();
+  const ordered = [...candidates];
+  const waiting: TranscriptSend[] = [];
+  const awaiting = new Set<string>();
+  for (const [id, send] of local) {
+    const turn = send.stream ?? previous?.taken.get(id);
+    if (turn !== undefined) taken.set(id, turn);
+    if (send.bound !== true) {
+      fixed.set(id, send.stream === turn ? send : { ...send, awaitsTurn: undefined, stream: turn });
+    } else if (turn !== undefined) {
+      const { storedAt: _storedAt, ...message } = send.message;
+      ordered.push({ ...message, stream: turn });
+    } else if (send.awaitsTurn) {
+      awaiting.add(id);
+      waiting.push(send);
+    } else {
+      ordered.push(send.message);
+    }
+  }
   const positions = new Map<string, SendPosition>();
-  // Keep the first press order as the write store, POST and GET hand rows to one another.
   for (const [id, position] of previous?.positions ?? []) {
-    if (local.has(id)) positions.set(id, position);
+    if (fixed.has(id)) positions.set(id, position);
   }
   const survivingSends = positions.size;
-  let firstNewPress = local.size;
-  for (const [id, send] of local) {
+  let firstNewPress = fixed.size;
+  for (const [id, send] of fixed) {
     if (positions.has(id)) continue;
     if (!send.restored) firstNewPress = Math.min(firstNewPress, positions.size);
     positions.set(
@@ -378,30 +438,37 @@ export function placeSendRows(
   const anchorTimes = new Set<number>();
   const missingAnchors = new Set<string>();
   const sends = [];
+  const pending = new Set<string>();
   for (const [id, position] of positions) {
-    const send = local.get(id);
+    const send = fixed.get(id);
     if (send === undefined) continue;
     sends.push({ position, send });
+    if (send.awaitsTurn) {
+      awaiting.add(id);
+      pending.add(id);
+    }
     if (position !== null && "at" in position) {
       anchorTimes.add(position.at);
       missingAnchors.add(position.id);
     }
   }
 
-  // Count surviving Sends in the drawn order, not in the candidate timeline. A stored turn
-  // and the stream frame that takes it over have the same canonical key.
   const drawn = new Map<string, { readonly group: number; readonly index: number }>();
   if (sends.length > 0 && previous !== null) {
     let group = 0;
     for (const [index, row] of previous.messages.entries()) {
       if (previous.positions.has(row.id)) {
-        if (local.has(row.id)) group++;
-      } else {
-        const key = messageKey(row);
-        const placement = { group, index };
-        drawn.set(key, placement);
-        if (key !== row.id) drawn.set(row.id, placement);
+        if (fixed.has(row.id)) {
+          group++;
+          continue;
+        }
+      } else if (previous.awaiting.has(row.id)) {
+        continue;
       }
+      const key = messageKey(row);
+      const placement = { group, index };
+      drawn.set(key, placement);
+      if (key !== row.id) drawn.set(row.id, placement);
     }
   }
   function priorOf(row: KeyedMessage) {
@@ -409,18 +476,18 @@ export function placeSendRows(
     return drawn.get(key) ?? (key === row.id ? undefined : drawn.get(row.id));
   }
 
-  const timeline = [...candidates].sort((left, right) => {
+  const timeline = ordered.sort((left, right) => {
     const at = messageTime(left);
     const byTime = at - messageTime(right);
     if (byTime !== 0) return byTime;
     if (anchorTimes.has(at)) {
-      // New turns in an anchor's millisecond go after the turns that were already visible.
       const leftIndex = priorOf(left)?.index ?? Infinity;
       const rightIndex = priorOf(right)?.index ?? Infinity;
       if (leftIndex !== rightIndex) return leftIndex - rightIndex;
     }
     if (left.stream === undefined) return right.stream === undefined ? 0 : 1;
-    return right.stream === undefined ? -1 : compareStream(left.stream, right.stream);
+    if (right.stream === undefined) return -1;
+    return compareMessages(left.stream, right.stream);
   });
   let streamTail: StreamPosition | undefined;
   for (const row of timeline) {
@@ -428,34 +495,46 @@ export function placeSendRows(
     const stream = row.stream;
     if (
       stream !== undefined &&
-      (streamTail === undefined || compareStream(stream, streamTail) > 0)
+      (streamTail === undefined || compareMessages(stream, streamTail) > 0)
     ) {
       streamTail = stream;
     }
   }
   if (sends.length === 0) {
-    return { messages: timeline, positions, ready, streamTail, tail: anchorOf(timeline.at(-1)) };
+    const tail = anchorOf(timeline.at(-1));
+    const messages = withWaiting(timeline, waiting, pending);
+    return { awaiting, messages, positions, ready, streamTail, tail, taken };
   }
 
-  // Partition rows individually: a later stored reply must not pull its Send above an older
-  // streamed row. For new rows, use the last Send they follow so Sends stay in press order.
   const groups: TranscriptMessage[][] = [];
   for (const row of timeline) {
     const prior = priorOf(row);
     let group = prior?.group ?? 0;
-    // Already drawn rows cannot pass a surviving Send or one just pressed in this view.
     let last = sends.length;
     if (prior !== undefined) last = group < survivingSends ? group : firstNewPress;
+    let firstWaiting = last;
+    if (row.storedAt === undefined) {
+      for (let i = group; i < last; i++) {
+        if (sends[i]?.send.awaitsTurn) {
+          firstWaiting = i;
+          break;
+        }
+      }
+    }
     for (let i = last; i > group; i--) {
       const entry = sends[i - 1];
+      if (entry === undefined) continue;
+      const turn = entry.send.stream;
       if (
-        entry !== undefined &&
-        isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
+        i > firstWaiting
+          ? row.stream !== undefined && turn !== undefined && compareMessages(row.stream, turn) > 0
+          : isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
       ) {
         group = i;
         break;
       }
     }
+    if (prior !== undefined) group = belowLostEcho(row, group, sends, previous?.awaiting);
     const rows = groups[group];
     if (rows === undefined) groups[group] = [row];
     else rows.push(row);
@@ -466,11 +545,23 @@ export function placeSendRows(
   for (let i = 0; i <= sends.length; i++) {
     const rows = groups[i];
     if (rows !== undefined) {
-      for (const row of rows) messages.push(row);
-      lastRow = rows.at(-1);
+      const inStreamOrder = rows
+        .filter((row): row is StreamMessage => row.stream !== undefined)
+        .sort((left, right) => compareMessages(left.stream, right.stream));
+      let next = 0;
+      for (const row of rows) messages.push(row.stream === undefined ? row : inStreamOrder[next++]);
+      lastRow = messages.at(-1);
     }
     const entry = sends[i];
     if (entry !== undefined) messages.push(entry.send.message);
   }
-  return { messages, positions, ready, streamTail, tail: anchorOf(lastRow) };
+  return {
+    awaiting,
+    messages: withWaiting(messages, waiting, pending),
+    positions,
+    ready,
+    streamTail,
+    tail: anchorOf(lastRow),
+    taken,
+  };
 }

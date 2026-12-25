@@ -1,13 +1,23 @@
-import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import type {
+  MarkType,
+  Node as ProseMirrorNode,
+  ResolvedPos,
+  Slice,
+} from "@milkdown/kit/prose/model";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  Selection,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 
-/** One keystroke's text as `handleTextInput` was given it: the document it was typed into, the
- *  range it replaces there (empty for a caret), what was typed and who typed it. */
 interface TypedText {
   by: string;
   doc: ProseMirrorNode;
@@ -16,8 +26,23 @@ interface TypedText {
   to: number;
 }
 
-/** Whether `tr` is a change nobody typed here: another reader's, which the binding applies, or
- *  the progressive build's (`isTheDocumentsOwn`), or a document load (`DOCUMENT_LOAD_META`). */
+interface ComposingOver {
+  by: string;
+  doc: ProseMirrorNode;
+  from: number;
+  id?: unknown;
+  to: number;
+  text: string;
+}
+
+interface Marked {
+  by: string;
+  from: number;
+  to: number;
+}
+
+const LINE_BREAK = /[\r\n]/;
+
 function notTypedHere(tr: Transaction): boolean {
   return isTheDocumentsOwn(tr) || tr.getMeta(DOCUMENT_LOAD_META) === true;
 }
@@ -31,76 +56,202 @@ function holdsMark(slice: Slice, type: MarkType): boolean {
   return found;
 }
 
-/** The key of `authoredTrackerPlugin`, which an editor holds only where it records authorship. */
+function typedMapping(transactions: readonly Transaction[]): Mapping | null {
+  if (!transactions.some((tr) => tr.docChanged) || transactions.some(notTypedHere)) return null;
+  const mapping = new Mapping();
+  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  return mapping;
+}
+
+function typedRange(
+  input: TypedText,
+  transactions: readonly Transaction[],
+  newState: EditorState
+): Marked | null {
+  const mapping = typedMapping(transactions);
+  if (mapping === null) return null;
+  const from = mapping.map(input.from, -1);
+  const to = mapping.map(input.to, 1);
+  const $from = newState.doc.resolve(from);
+  if (to - from !== input.text.length || !$from.parent.inlineContent || to > $from.end()) {
+    return null;
+  }
+  if (newState.doc.textBetween(from, to) !== input.text) return null;
+  return { by: input.by, from, to };
+}
+
+function holdsOnlyText($from: ResolvedPos, to: number): boolean {
+  let text = true;
+  $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
+    if (!node.isText) text = false;
+    return false;
+  });
+  return text;
+}
+
+function selectedInputRange(
+  input: TypedText,
+  transactions: readonly Transaction[],
+  newState: EditorState
+): Marked | null {
+  const from = typedMapping(transactions)?.map(input.from, -1);
+  if (from === undefined) return null;
+  const to = from + input.text.length;
+  const $from = newState.doc.resolve(from);
+  if (
+    !$from.parent.inlineContent ||
+    to > $from.end() ||
+    !newState.selection.empty ||
+    newState.selection.head !== to ||
+    newState.doc.textBetween(from, to) !== input.text
+  )
+    return null;
+  return holdsOnlyText($from, to) ? { by: input.by, from, to } : null;
+}
+
+function composingAfter(
+  over: ComposingOver | undefined,
+  transactions: readonly Transaction[],
+  oldState: EditorState,
+  newState: EditorState
+): ComposingOver | undefined {
+  if (over === undefined || oldState.doc !== over.doc) return undefined;
+  if (newState.doc === over.doc) return over;
+  let { id } = over;
+  const mapping = new Mapping();
+  for (const tr of transactions) {
+    if (tr.docChanged) {
+      const read: unknown = tr.getMeta("composition");
+      if (notTypedHere(tr)) return undefined;
+      if (read === undefined) {
+        if (tr.getMeta("appendedTransaction") === undefined) return undefined;
+      } else {
+        if (id !== undefined && read !== id) return undefined;
+        id = read;
+      }
+    }
+    mapping.appendMapping(tr.mapping);
+  }
+  const from = mapping.map(over.from, -1);
+  const to = mapping.map(over.to, 1);
+  return { by: over.by, doc: newState.doc, from, id, text: over.text, to };
+}
+
+function composedRange(
+  over: ComposingOver,
+  transactions: readonly Transaction[],
+  newState: EditorState
+): Marked | null {
+  const [read] = transactions;
+  if (!over.text || read?.getMeta("composition") === undefined || read.steps.length !== 1)
+    return null;
+  const replaced: [number, number][] = [];
+  read.steps[0].getMap().forEach((oldStart, oldEnd) => {
+    replaced.push([oldStart, oldEnd]);
+  });
+  if (replaced.length !== 1) return null;
+  const [[oldStart, oldEnd]] = replaced;
+  if (oldStart < over.from || oldEnd > over.to) return null;
+  const mapping = new Mapping();
+  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  const start = newState.doc.resolve(mapping.map(over.from, -1));
+  const $from = start.parent.inlineContent ? start : Selection.findFrom(start, 1, true)?.$from;
+  if ($from === undefined || !$from.parent.inlineContent) return null;
+  const from = $from.pos;
+  const to = from + over.text.length;
+  if (to > $from.end() || newState.doc.textBetween(from, to) !== over.text) return null;
+  return holdsOnlyText($from, to) ? { by: over.by, from, to } : null;
+}
+
 const authoredTrackerKey = new PluginKey("authored-tracker");
 
-/**
- * Marks `from` to `to` of `tr`'s document as typed by this editor's person (`proofAuthored`, by
- * `getCurrentActor()`), where `state`'s editor records authorship, that is, holds
- * `authoredTrackerPlugin`. It is for new text a command of the editor writes from what the person
- * entered outside the document, such as the address the link box puts in at a caret, which reaches
- * neither of that plugin's handlers.
- */
 export function markAsTyped(state: EditorState, tr: Transaction, from: number, to: number): void {
   const authored = state.schema.marks.proofAuthored;
   if (authored === undefined || authoredTrackerKey.get(state) === undefined) return;
   tr.addMark(from, to, authored.create({ by: getCurrentActor() }));
 }
 
-/**
- * Marks the text a person types with their authorship (`proofAuthored`, by `getCurrentActor()`),
- * and text pasted without any authorship as `unknown:pasted`, in place of the fork's
- * `authoredTrackerPlugin`.
- *
- * The fork's plugin recorded each keystroke as the range `from` to `from + text.length` of the
- * document before it, and marked that range in the document after it. An input rule takes the
- * keystroke and never inserts it: typed on an empty line, `## `, three backticks and a space, or
- * `> ` delete the marker and turn the line into a heading, a code block or a quote. The recorded
- * range then lies on the next paragraph, whose first character (`## `) or second (three
- * backticks) took the typist's mark, over another author's mark or none, and the shared document
- * data kept it.
- *
- * Here a keystroke's range is mapped through the transactions that keystroke made: its start
- * before anything inserted there, its end after. That is exactly the text the keystroke put in
- * the document, and it is marked only where it holds what was typed, inside one text block. A
- * keystroke an input rule took maps to an empty range and marks nothing, and no mark outside
- * the typed text is added, removed or changed.
- *
- * A keystroke is read once, by the `appendTransaction` of the next transaction, which is the
- * keystroke's own: `handleTextInput` hands the text to the input rules and the other handlers,
- * and ProseMirror inserts it when none takes it, before the event ends. That transaction must
- * start from the document the keystroke was typed into, change it, and be the reader's own
- * edit; a keystroke no edit followed is dropped there, so it never marks a later change's text.
- */
 export const authoredTrackerPlugin = $prose(() => {
   let typed: TypedText | undefined;
+  let selected: TypedText | undefined;
+  let composing: ComposingOver | undefined;
   return new Plugin({
     key: authoredTrackerKey,
     appendTransaction(transactions, oldState, newState) {
       const input = typed;
       typed = undefined;
+      const inserted = selected;
+      selected = undefined;
+      const over = composing;
+      composing = composingAfter(over, transactions, oldState, newState);
       const authored = newState.schema.marks.proofAuthored;
-      if (input === undefined || authored === undefined || oldState.doc !== input.doc) return null;
-      if (!transactions.some((tr) => tr.docChanged) || transactions.some(notTypedHere)) {
-        return null;
+      if (authored === undefined) return null;
+      let marked: Marked | null =
+        inserted !== undefined && oldState.doc === inserted.doc
+          ? selectedInputRange(inserted, transactions, newState)
+          : null;
+      if (marked === null && over !== undefined && composing !== undefined)
+        marked = composedRange(over, transactions, newState);
+      if (marked === null && input !== undefined && oldState.doc === input.doc) {
+        marked = typedRange(input, transactions, newState);
       }
-      const mapping = new Mapping();
-      for (const tr of transactions) mapping.appendMapping(tr.mapping);
-      const from = mapping.map(input.from, -1);
-      const to = mapping.map(input.to, 1);
-      const $from = newState.doc.resolve(from);
-      if (to - from !== input.text.length || !$from.parent.inlineContent || to > $from.end()) {
-        return null;
-      }
-      if (newState.doc.textBetween(from, to) !== input.text) return null;
-      const tr = newState.tr.addMark(from, to, authored.create({ by: input.by }));
-      return tr.docChanged ? tr : null;
+      if (marked === null) return null;
+      const tr = newState.tr.addMark(marked.from, marked.to, authored.create({ by: marked.by }));
+      if (!tr.docChanged) return null;
+      if (composing !== undefined) composing = { ...composing, doc: tr.doc };
+      return tr;
     },
     props: {
       handleTextInput(view, from, to, text) {
         typed =
           text === "" ? undefined : { by: getCurrentActor(), doc: view.state.doc, from, text, to };
         return false;
+      },
+      handleDOMEvents: {
+        beforeinput(view, event) {
+          selected = undefined;
+          const { selection, doc } = view.state;
+          const { data } = event;
+          if (
+            !view.composing &&
+            !event.isComposing &&
+            event.inputType === "insertText" &&
+            data &&
+            !LINE_BREAK.test(data) &&
+            selection instanceof TextSelection &&
+            !selection.empty &&
+            selection.$from.sameParent(selection.$to) &&
+            selection.$from.parent.isTextblock
+          )
+            selected = {
+              by: getCurrentActor(),
+              doc,
+              from: selection.from,
+              text: data,
+              to: selection.to,
+            };
+          return false;
+        },
+        compositionstart(view) {
+          selected = undefined;
+          const { selection } = view.state;
+          composing =
+            view.composing || selection.empty
+              ? undefined
+              : {
+                  by: getCurrentActor(),
+                  doc: view.state.doc,
+                  from: selection.from,
+                  to: selection.to,
+                  text: "",
+                };
+          return false;
+        },
+        compositionupdate(view, event) {
+          if (!view.composing || LINE_BREAK.test(event.data)) composing = undefined;
+          else if (composing !== undefined) composing = { ...composing, text: event.data };
+          return false;
+        },
       },
       handlePaste(view, _event, slice) {
         const authored = view.state.schema.marks.proofAuthored;

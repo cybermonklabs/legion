@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// subjectIssuer is the identity provider of every account below.
 const subjectIssuer = "https://accounts.google.com"
 
-// pendingLoginOf opens a machine login whose login_hint is person, and answers its record id and
-// code.
 func pendingLoginOf(t *testing.T, svc *Service, person string) (recordID, code string) {
 	t.Helper()
 	code, err := openLogin(t, svc, signMachineLogin(t, person, "example-host-devbox", ""))
@@ -30,16 +27,12 @@ func pendingLoginOf(t *testing.T, svc *Service, person string) (recordID, code s
 	return view.RecordID, code
 }
 
-// ageReplacements moves every replacement recorded at person's address back past
-// ApprovalInFlightWindow. A replacement's replaced_at never moves (migration 0047's guard), so the
-// fixture writes it with the guard off.
 func ageReplacements(t *testing.T, svc *Service, person string) {
 	t.Helper()
 	storetest.TestOnlyWriteReplacedSubjects(t, svc.Store, `update replaced_person_subjects set replaced_at = replaced_at - make_interval(secs => $2) where person = $1`,
 		person, (ApprovalInFlightWindow + time.Minute).Seconds())
 }
 
-// mintedFrom counts the launcher credentials minted from recordID.
 func mintedFrom(t *testing.T, svc *Service, recordID string) int {
 	t.Helper()
 	var n int
@@ -49,14 +42,6 @@ func mintedFrom(t *testing.T, svc *Service, recordID string) int {
 	return n
 }
 
-// TestAnApprovalAsAReplacedAccountIsRefusedAndRecordsTheHolders: after a revoke, an approval
-// carrying no session generation, as an older Dispatch relays it, relayed as the account the
-// revoke named replaced is ErrApproverReplaced and mints nothing, the login staying pending;
-// approved as the holder it mints a credential recording the holder. An approval naming no
-// account and carrying no generation is ErrApprovalNamesNoAccount (an ErrApproverReplaced) for
-// ApprovalInFlightWindow after the revoke, the login staying pending, since it may be one checked
-// before the address moved; once the window has passed, approved with no account, as an older
-// Dispatch or a deployment whose sign-in records no account relays it, it mints one recording none.
 func TestAnApprovalAsAReplacedAccountIsRefusedAndRecordsTheHolders(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -103,12 +88,6 @@ func TestAnApprovalAsAReplacedAccountIsRefusedAndRecordsTheHolders(t *testing.T)
 	}
 }
 
-// TestAnApprovalCheckedBeforeAReplacementIsRefusedByItsGeneration: a revoke recorded the
-// replacement at session generation 4. An approval carrying generation 3, the one a check before
-// the replacement read, is ErrApprovalCheckedBeforeReplacement (an ErrApproverReplaced), whether it
-// names no account or the holder, mints nothing and leaves the login pending, and stays refused once
-// ApprovalInFlightWindow has passed, since a generation needs no window; one carrying 4 or more,
-// checked after it, is approved, naming no account or the holder.
 func TestAnApprovalCheckedBeforeAReplacementIsRefusedByItsGeneration(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -146,46 +125,10 @@ func TestAnApprovalCheckedBeforeAReplacementIsRefusedByItsGeneration(t *testing.
 	}
 }
 
-// TestARevokeAndAnApprovalByTheReplacedAccountNeverLeaveItALiveLogin races, many times over, the
-// revoke of a replaced account against an approval whose identity check Dispatch passed before
-// the address moved: relayed as that account, relayed naming no account as Dispatch relays a
-// credential that records none, both with no session generation, as an older Dispatch relays them,
-// and relayed naming no account carrying the generation the check read, the one before the
-// generation the revoke carries. Whichever commits first, the login that approval mints is not
-// live once both have: an approval that went first is ended by the revoke (which ends the
-// address's credentials recording none too), and one that went second is refused, the one naming
-// no account with no generation for the revoke's window (ApprovalInFlightWindow), the one carrying
-// a generation for being below the revoke's. What makes that hold is the person's lock both take
-// (store.LockPerson): without it the approval reads no replaced record while the revoke reads no
-// credential, and both commit.
-//
-// Controls: make store.LockPerson take no lock, and rounds fail with a live credential the
-// replaced account approved; drop ApplyDecision's refusal of an approval naming no account
-// (ErrApprovalNamesNoAccount), and the second case fails with a live credential recording none;
-// drop its refusal by the generation (ErrApprovalCheckedBeforeReplacement), and the third case
-// fails with a live credential recording none.
-//
-// The rounds make a statistical claim: with the code changed as any control above says, at least
-// one round of each case that control reaches fails in one run of the test with probability at
-// least 1 − α, α = 10⁻⁶. So rounds = ⌈ln α / ln(1 − p)⌉, where p is the Wilson 95 % lower bound of
-// a control's catch rate in a case, read on the worst run, over the worst control and case. It is
-// one number for the three cases, which run at once as they did in the measurement: running them
-// at once lowers the lock control's rate. The measurements (600 rounds a run, the three cases at
-// once):
-//
-//   - In a build Job of 4 CPUs with CI's Postgres image (five runs), the worst case was
-//     store.LockPerson taking no lock, as the replaced account: 403 to 453 of 600 caught,
-//     p = 0.633, 14 rounds.
-//   - In a gVisor pod of 2 CPUs (three runs), the same case caught 251 to 272 of 600,
-//     p = 0.380, 29 rounds. The rounds are this larger reading.
-//   - The ErrApprovalNamesNoAccount and ErrApprovalCheckedBeforeReplacement controls each caught
-//     at least 598 of 600 in the case they reach. The unchanged code caught nothing in any run.
 func TestARevokeAndAnApprovalByTheReplacedAccountNeverLeaveItALiveLogin(t *testing.T) {
 	for _, approver := range []struct {
 		name    string
 		account func(person string) store.IssuerSubject
-		// checked is the generation the approval carries, nil for none; revoked is the one the
-		// revoke carries.
 		checked *int64
 		revoked int64
 	}{

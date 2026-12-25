@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// One launch try is bounded inside the runtime call at LaunchBound, counted from the moment it
-// holds its pod's launch turn, Spawn's and Resume's alike (both are relaunch): a try whose launcher
-// never answers ends at the bound, not at the boot timeout its launcher wait would have run to,
-// with an error naming the bound and the stage it stood in, and the caller's own context is
-// untouched, so the supervisor reads the failure as the runtime's and charges it.
-// The bound is armed only once that launcher wait is the one stage left to outlast: the pod this
-// try keeps is already made, Running and bound (awaitingItsRoleLauncher), so no earlier wait of a
-// replacing try — the wait for the previous pod, for the new pod — can be the one the bound ends
-// in. The row reads the stage the error names and the deadline it carries; how long the try took
-// is no statement of the runtime's and is read nowhere here, a bound counted from the launch turn
-// being no promise about the wall clock of a loaded machine.
 func TestALaunchTryEndsAtItsBoundNamingIt(t *testing.T) {
 	t.Parallel()
 	for name, launch := range map[string]func(g *rig, spec runtime.SpawnSpec) error{
@@ -63,13 +52,6 @@ func TestALaunchTryEndsAtItsBoundNamingIt(t *testing.T) {
 	}
 }
 
-// awaitingItsRoleLauncher leaves spec's issue Sandbox Running with the pod a launch made and that
-// pod's role launchers bound to it, no launcher answering: the state a launch into it keeps its
-// pod in, so the try that follows runs no wait but awaitRoleLauncher's. A first launch, on a
-// context of its own, is cut short once the stores hold what awaitNewPod's predicate reads — the
-// Sandbox Running and a pod it owns — and the bind that follows has landed, which is what the next
-// launch's launcherBound reads of a pod it may keep. The rig starts no pod (autoStart), so the
-// launcher of that pod never says hello, here or in the try the caller measures.
 func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 	t.Helper()
 	l, err := g.r.prepare(spec)
@@ -97,16 +79,11 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 		return err == nil && unbound == ""
 	})
 	cutShort()
-	<-ended
+	testwait.Receive(t, "the first launch to end once cut short", ended)
 }
 
-// Through the supervisor, a try that runs out of its bound is a launch failure like a refusal: the
-// claim is charged one, and the next try begins at the next generation while the claim is still
-// launching. Each try runs out the same way here, so the launch budget runs out and the claim
-// fails, its last error naming the bound.
+//nolint:paralleltest // it reads the second 500 ms try while that try runs, which other tests' load could make it read only after the try ran out.
 func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
-	// Not parallel: it reads the second 500 ms try while that try runs, which other tests' load could
-	// make it read only after the try ran out.
 	g := newRig(t, nil)
 	g.autoStart.Store(false)
 	g.r.launchBound = 500 * time.Millisecond
@@ -121,7 +98,7 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 			view.State, view.Generation, view.Budgets.LaunchFailures, view.Locator)
 	}
 
-	err := <-launched
+	err := testwait.Receive(t, "the supervised launch", launched)
 	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
 		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
 	}
@@ -133,9 +110,6 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 	}
 }
 
-// The sibling: a try the caller's own context ends — the daemon's stop — is not the bound's, and
-// is charged nothing. The claim stays launching at the same generation with no process recorded,
-// for the next boot to launch again, and the supervisor says why.
 func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -151,7 +125,7 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	g.pendingPod(SandboxName(spec.Claim), pulling)
 	cancel()
 
-	err := <-launched
+	err := testwait.Receive(t, "the cut-short launch", launched)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "the launch try's bound") {
 		t.Fatalf("the launch ended with %v, want the caller's cancellation, naming no bound", err)
 	}
@@ -164,29 +138,16 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	}
 }
 
-// launchBound is the sum of a replacing try's waits and of its relaunchCalls calls at apiTimeout:
-// three boot timeouts, the repository cache's waits (cacheWaits: five boot timeouts and one other
-// ensure's calls), the launcher backstop (launcherBackstop: the start bound, the boot timeout,
-// ProvisionBound and two recheck intervals), the termination grace, then the calls. At the
-// daemon's production defaults — worker_boot_timeout_seconds 120 and worker_stop_timeout_seconds
-// 10 (config), and ProvisionBound's 295 minutes (workspace.FetchBudget, whose terms hold the
-// fetch's 15-minute attempt on the repository cache's bucket, workspace.BucketFetchTimeout, +
-// workspace.CloneTimeout + workspace.CheckoutTimeout) — the start bound is the boot timeout, and
-// the sum is 6 h 7 min 11 s with relaunchCalls at 89: well past the 295-minute floor a
-// provisioning pod's rightful wait sets, and never under the boot timeout, ProvisionBound and the
-// grace together. With keep_volume on, the start bound is the kept-volume bound of 7 minutes
-// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 12 min 11 s. The rig's runtime
-// answers the same arithmetic over its own options.
 func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	t.Parallel()
 	boot, provision, grace := 120*time.Second, 295*time.Minute, 10*time.Second
-	if relaunchCalls(len(claim.Roles)) != 89 || cacheEnsureCalls != 15 {
-		t.Fatalf("relaunchCalls = %d, want 89: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
+	if relaunchCalls(len(claim.Roles)) != 105 || cacheEnsureCalls != 15 {
+		t.Fatalf("relaunchCalls = %d, want 105: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
 	}
 	cache := 5*boot + 15*apiTimeout
 	waits := 3*boot + cache + (boot + boot + provision + 2*recheckInterval) + grace
-	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+89*apiTimeout; got != want || want != 6*time.Hour+7*time.Minute+11*time.Second {
-		t.Fatalf("launchBound = %s, want %s (6h7m11s)", got, want)
+	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+105*apiTimeout; got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
+		t.Fatalf("launchBound = %s, want %s (6h15m11s)", got, want)
 	}
 	production := testOptions()
 	production.BootTimeout, production.TerminationGrace = boot, grace
@@ -202,8 +163,8 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	if r, err = configure(kept); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+12*time.Minute+11*time.Second {
-		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h12m11s)", got, want)
+	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+20*time.Minute+11*time.Second {
+		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h20m11s)", got, want)
 	}
 	g := newRig(t, nil)
 	if got, want := g.r.LaunchBound(), launchBound(g.opts.BootTimeout, g.opts.BootTimeout, g.r.ProvisionBound(), g.opts.TerminationGrace, len(claim.Roles)); got != want {
@@ -211,7 +172,6 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	}
 }
 
-// countingTokens counts the provisioning-token mints of staticTokens.
 type countingTokens struct{ mints *atomic.Int32 }
 
 func (c countingTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -219,8 +179,6 @@ func (c countingTokens) Token(ctx context.Context, repo ghrepo.Repository) (stri
 	return staticTokens{}.Token(ctx, repo)
 }
 
-// countingStore counts the store reads a launch makes (ensureSandbox, provision) over the rig's
-// store.
 type countingStore struct {
 	Store
 	reads *atomic.Int32
@@ -231,24 +189,18 @@ func (s countingStore) IssueRunsElsewhere(ctx context.Context, project, issue, t
 	return s.Store.IssueRunsElsewhere(ctx, project, issue, tree)
 }
 
-// relaunchCalls never undercounts a replacing try: one that reads every launcher binding of a live
-// pod, finds it unbound and replaces it — the longest path a try takes — makes no more bounded
-// calls than relaunchCalls counts, every request through the fakes (the informers' lists and
-// watches aside), every mint, every store read and every launcher frame together.
 func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	t.Parallel()
 	var mints, renders, reads atomic.Int32
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Tokens = countingTokens{&mints}
-		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			renders.Add(1)
-			return staticCredential(ctx, role, repo)
+			return staticCredential(ctx, issue, role, repo)
 		})
 		o.Store = countingStore{Store: o.Store, reads: &reads}
 	}))
 	tester := g.spawn(workerSpec(t))
-	// The merger's Secret, the last of the pod's six a start reads (launcherBound), binds another
-	// pod: the reviewer's start reads every binding, finds the pod unbound, and replaces it.
 	editSecret(g, roleSecretName(tester.Sandbox.Name, claim.RoleMerger), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
@@ -274,9 +226,6 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 		}
 		t.Fatalf("the replacing try made %d bounded calls, more than the %d relaunchCalls counts; its requests:\n%s", calls, relaunchCalls(len(claim.Roles)), strings.Join(listed, "\n"))
 	}
-	// One credential per App role of the pod, not per claim role: a bundle is the App role and
-	// the repository and nothing else, so the launch builds one for each of its two Apps and
-	// hands it to the roles that run as it (appauth.Bundles, gitHubBundles).
 	if frames != 1 || mints.Load() != 2 || renders.Load() != int32(len(appauth.Roles)) {
 		t.Fatalf("the replacing try sent %d launcher frames, minted %d tokens and rendered %d credentials, want one Start, two mints (the provisioning token and the repository cache's) and one credential per App role",
 			frames, mints.Load(), renders.Load())

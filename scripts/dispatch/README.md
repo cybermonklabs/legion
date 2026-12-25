@@ -70,13 +70,14 @@ The first is each spec-approval ask on a root whose chain, read up to its first 
 project, reaches an issue whose spec held a person's approval of its latest version when the ask
 opened: a person was asked to approve a design that an approved issue of another project already
 held. The second is each design gate step that an ancestor of another project opened: each
-message whose first line is exactly `Design gate opened on an ancestor's approval.` and whose line
-`- The ancestor is KEY.` names an issue of another project than the one the message is on. That
-message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+comment or message whose first line is exactly `Design gate opened on an ancestor's approval.` and
+whose line `- The ancestor is KEY.` names an issue of another project than the one the post is on.
+That post is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow/gate_basis.go`),
+a comment, or a message from a daemon before comments,
 and its first spec reference is the root's own, so the census reads the ancestor from that line.
 
 ```bash
-bun scripts/dispatch/cross-project-basis-census.ts \
+bun run census:cross-project-basis \
   --project LEGION \
   --project ACME \
   --from 2026-11-07T00:00:00Z \
@@ -84,7 +85,7 @@ bun scripts/dispatch/cross-project-basis-census.ts \
   --pair LEGION-12=ACME-6
 ```
 
-`--project` is required and repeats: the asks and the messages on the issues of each named
+`--project` is required and repeats: the asks, comments and messages on the issues of each named
 project are counted. The census reads them as Dispatch's events state them:
 
 - A spec-approval ask is the first `ask.opened` of an approval request whose document is the
@@ -108,7 +109,7 @@ event through that id, 1,000 events a page, and keeps each event whose `created_
 `--from` and before `--to`. It reads every page because ids and times are not in one order:
 Dispatch stamps an event with its transaction's start, and a transaction that started earlier can
 append later, so no event's time says where the window's other events lie. The cost is that a live
-census reads the whole event log once, whatever the window. The asks and the messages counted are
+census reads the whole event log once, whatever the window. The asks, comments and messages counted are
 the window's. The chains, the approvals they are read against and each ask's first opening are
 each issue's whole history (`GET /api/v1/issues/{key}/events`), read for each ask's issue and for
 each issue its chain reaches, eight issues at a time, so a parent set, an approval given or an ask
@@ -116,7 +117,7 @@ opened before the window is read as it stood. Dispatch is resolved as for the as
 
 `--events-file PATH` reads a saved log instead, one event to a line as the event log route serves
 it, such as the `dispatch-events.jsonl` an end-to-end run keeps. `--from` and `--to`, when given,
-only narrow the asks and the messages counted; the whole file is read for the chains, the
+only narrow the asks, comments and messages counted; the whole file is read for the chains, the
 approvals and each ask's first opening. A chain that reaches an issue the log holds no issue event
 of stops the run and names the issue, in both modes.
 
@@ -129,27 +130,17 @@ ancestor's spec held.
 
 `--json` prints `{asks, openings, pairs}` as one JSON object on stdout and nothing else.
 
-`__tests__/cross-project-basis-census.test.ts` runs the census on
-`__fixtures__/cross-project-basis-census.json`, the whole event log of a scratch Dispatch built from
-this repository. The log holds an ask under an approved issue of another project, which is listed;
-an ask under an approved issue of the same project, one under an issue of another project that no
-person approved, and one under an issue a person approved at an older version than its latest,
-none of which is listed; and a message in `basisOpenedMessage`'s format whose ancestor is of
-another project, which is listed, beside one whose ancestor is of the same project, which is not.
-That Dispatch refused a parent of another project, so the fixture's links across projects were
-written in its database and reach the log in the `issue.updated` of a label write.
-
 ## Display read census
 
 `display-read-census.ts` reads every stored text of a Dispatch deployment through its API and
 asks, text by text, whether Go's display read (`pmdoc.ReadForDisplay`) says what the browser's own
-engine says. It is the measurement INFRA-635 rests on, and the recipe is INFRA-172's
-(`docs/solutions/envoy/a-change-to-how-dispatch-reads-stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md`).
+engine says. The recipe it follows is in
+`docs/solutions/envoy/a-change-to-how-dispatch-reads-stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md`.
 
 ```bash
-bun scripts/dispatch/display-read-census.ts --fetch-only   # hours: read production
-bun scripts/dispatch/display-read-census.ts --no-fetch      # minutes: class what was read
-bun scripts/dispatch/display-read-census.ts --no-fetch --json
+bun run census:display-read --fetch-only   # hours: read production
+bun run census:display-read --no-fetch      # minutes: class what was read
+bun run census:display-read --no-fetch --json
 ```
 
 It reads comments, the messages on issues, each ask's question, option labels and descriptions,
@@ -167,8 +158,7 @@ thousand issues takes between one and a half and two hours.
 The corpus is written under `$TMPDIR` (`--work`, `--corpus`) and **is never committed**: it is
 production's prose. It doubles as the resume file. Each unit of work - one list, one version - is
 appended as one JSONL line as it lands, and a pass started again skips every unit already in it,
-so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
-to an outage and was discarded.
+so an outage an hour in costs the hour and not the pass.
 
 The census never decodes as JSON a version the route answers as an attachment (a stored file's
 bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
@@ -205,17 +195,6 @@ It refuses a file that holds, run together with its whitespace collapsed, the fi
 of any paragraph of any text the census read, and names the text it came from; it exits 1 on a hit
 and 0 on none. It reads the corpus and nothing else, so it needs a pass to have been run.
 
-`__tests__/display-read-census.test.ts` holds the classing to
-`__fixtures__/display-read-census.json`: ten texts written for the purpose, eight of them with the
-trees this repository's own two readers made of them, and the two pairs no text produced written
-by hand, plus the stored texts and files the guard is tested on.
-
-The fixture is generated, not written by hand: `/legion/scratch/tmp/drc-probe/fixture.ts` on the
-pod that ran the census holds the texts and calls `classifyCorpus` and `classifyBatch`, then
-writes the JSON; `bun fixture.ts` followed by `bunx biome check --write scripts/dispatch` gives
-back the committed file byte for byte. It stays scratch and out of the tree; its whole input is
-the fixture's own `markdown` and `why` fields, so it can be written again from them.
-
 ## Comment delivery
 
 `comment-delivery/report.ts` answers which comments people wrote in Dispatch reached no agent
@@ -240,9 +219,13 @@ reaches both Dispatch's database and the transcript store.
 
 Use one window for both steps. That run chooses `TO`. Both times are UTC, in the form
 `2026-10-01T00:00:00Z`. Each psql run is one read-only transaction, so a mistake cannot write, and
-`-q` keeps psql's `SET` line out of the CSV. The subcommand's runs are each one read-only
-transaction too, on the database `DATABASE_URL` names, and its output is psql's byte for byte;
-example-org/deployment's runner uses the psql form.
+`-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. The subcommand's runs
+are each one read-only transaction too, on the database `DATABASE_URL` names, and its output is
+psql's byte for byte. A psql runner, example-org/deployment's runner included, must pass `-q`, as
+the commands below do: without it, each script's `set local statement_timeout = 0` writes a
+leading `SET` line into the output.
 
 ```bash
 FROM=2026-10-01T00:00:00Z

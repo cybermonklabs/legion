@@ -1,6 +1,18 @@
 {
   "additionalProperties": false,
   "properties": {
+    "attesters": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttester"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "block_id": {
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
@@ -26,7 +38,8 @@
   "required": [
     "id",
     "steps",
-    "needs"
+    "needs",
+    "attesters"
   ],
   "type": "object"
 }

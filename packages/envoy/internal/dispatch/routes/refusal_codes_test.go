@@ -14,14 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// codedRefusal is a refusal's body as a client reads it.
 type codedRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 	Hint  string `json:"hint"`
 }
 
-// requireCodedRefusal fails unless response is status with a JSON body naming code and a message.
 func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
 	t.Helper()
 	var body codedRefusal
@@ -31,14 +29,12 @@ func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return body
 }
 
-// failingSignIns is a people store whose sign-ins cannot be recorded.
 type failingSignIns struct{ *memoryPeopleStore }
 
 func (failingSignIns) SignIn(context.Context, string, string, string) error {
 	return errors.New("the people store is down")
 }
 
-// failingSessions is a session store that cannot ensure or revoke a generation.
 type failingSessions struct{ *memorySessionStore }
 
 func (failingSessions) EnsureSession(context.Context, string) (int64, error) {
@@ -49,8 +45,6 @@ func (failingSessions) RevokeSessions(context.Context, string) error {
 	return errors.New("the session store is down")
 }
 
-// rebuilt is the rig's router built again with options changed by change: another process
-// holding the same keys, so a sign-in the rig started completes on it.
 func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	options := r.options
@@ -64,18 +58,11 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 	return handler
 }
 
-// A refusal of the /auth routes, of the cookie-origin guard and of an unknown API path is a
-// {code, error} body a client can tell apart by its code (R7, R3.2), the /auth refusals and the
-// origin guard among them, but GET /auth/callback's 403 for a person the issuer vouched for
-// and Dispatch does not admit is a browser page, not a refusal an API client reads. The callback
-// is a top-level navigation back from the issuer, so it renders an HTML sign-in refusal page for
-// the person (writeSignInRefusedPage, text/html), which carries no code.
 func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Parallel()
 	t.Run("a callback with an expired state", func(t *testing.T) {
 		rig := newSignInRig(t, "")
 		rig.issuer.SignInAs(personClaims(rigGroup))
-		// Read the state as of the start request, before the router signs it.
 		started := time.Now()
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())

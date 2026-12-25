@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "awssdk_test",
+    size = "small",
     srcs = ["awssdk_test.go"],
     deps = [
         ":awssdk",

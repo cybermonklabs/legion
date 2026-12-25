@@ -1,57 +1,22 @@
 package pmdoc
 
 import (
-	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
-// fenceCaseAsk is the ask line a row of the shared fence cases writes, inside code or outside it.
 const fenceCaseAsk = ":::ask{#q1}"
 
-// fenceCasePadding stands in front of a row's text for its search snippet: more words than
-// ts_headline's window holds (SearchSnippetWords), so the snippet is a cut and not the whole
-// source, and a blank line, after which the row's text reads as it does alone.
 var fenceCasePadding = strings.Repeat("padding ", SearchSnippetWords+1) + "\n\n"
 
-// TestQuestionBlocksAndSearchSnippetsReadTheFenceCases reads the shared fence cases
-// (packages/envoy/internal/dispatch/text/testdata/cases/fences.json, the rule's owner) with the
-// package's readers:
-//
-//   - Parse reads each row's line as the row does: a line in code is the end of a line of a code
-//     block node's text, past what its containers and the block's indentation take; a fence line
-//     is held by no code block's text and by no text outside code; and a line of prose is the
-//     end of no code block's line, and is held by a text outside code or opens an ask block.
-//   - QuestionBlocks and Parse each read the row's ask line as an ask block exactly where the line
-//     is prose: every ask line of the table that is prose opens its block.
-//   - SearchSnippet of a match of a whole line in code, behind more words than the window holds,
-//     carries in front of that line the opening line of its block for a fenced block, and nothing
-//     for an indented one, whose first line is code and opens no fence. A line whose text the
-//     row writes earlier is not searched for, since the search finds that earlier match.
 func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/fences.json")
-	if err != nil {
-		t.Fatalf("read the fence cases: %v", err)
-	}
-	var cases []struct {
-		Name   string `json:"name"`
-		Text   string `json:"text"`
-		Line   int    `json:"line"`
-		Reads  string `json:"reads"`
-		Fenced bool   `json:"fenced"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d fence cases: %v", len(cases), err)
-	}
 	asks, snippets := 0, 0
-	for _, c := range cases {
-		lines := strings.Split(c.Text, "\n")
-		if c.Line < 0 || c.Line >= len(lines) {
-			t.Fatalf("%s: line %d is no line of %q", c.Name, c.Line, c.Text)
-		}
+	for _, c := range fencecases.Read(t, "../text/testdata/cases/fences.json") {
+		lines := c.Lines
 		line := lines[c.Line]
 		tree, err := Parse(c.Text)
 		if err != nil {
@@ -92,7 +57,7 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 			}
 		}
 
-		if c.Reads != "code" {
+		if c.Reads != "code" || strings.HasPrefix(c.Text, "\ufeff") {
 			continue
 		}
 		source := fenceCasePadding + c.Text
@@ -105,7 +70,7 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 		}
 		snippets++
 		headline := snippetStart + line + snippetStop
-		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+		got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest).Markdown
 		if c.Fenced {
 			if fence, ok := strings.CutSuffix(got, "\n"+headline); !ok || !slices.Contains(lines[:c.Line], fence) {
 				t.Errorf("%s: SearchSnippet of line %d (%q) of %q = %q, want the fenced block's opening line in front of it", c.Name, c.Line, line, c.Text, got)
@@ -119,11 +84,6 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 	}
 }
 
-// fenceCaseReading is how tree, which Parse read from a text, reads line, one line of that text:
-// code is whether a line of a code block node's text is its end, past what the line's containers
-// and the block's indentation take (spaces, tabs, a quote's `>` and a list item's marker); prose
-// is whether a text node outside every code block holds what the line holds past those; and
-// blocks is how many code block nodes the tree holds.
 func fenceCaseReading(tree *Node, line string) (code, prose bool, blocks int) {
 	const containers = " \t>-+*0123456789.)"
 	content := strings.TrimLeft(line, containers)

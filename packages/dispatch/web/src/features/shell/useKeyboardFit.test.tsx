@@ -4,7 +4,6 @@ import { useRef } from "react";
 
 import { useKeyboardFit } from "./useKeyboardFit";
 
-/** iOS Safari with its keyboard up: the visual viewport is 500 px tall at the top of the page. */
 function keyboardUp(): void {
   const viewport = Object.assign(new EventTarget(), { height: 500, offsetTop: 0 });
   Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
@@ -14,8 +13,6 @@ afterEach(() => {
   Reflect.deleteProperty(window, "visualViewport");
 });
 
-/** A shell whose composer already has focus when it mounts: React focuses an `autoFocus`
- *  textarea before the shell's layout effect runs, so no listener hears that focus. */
 function Shell({ enabled }: { enabled: boolean }) {
   const main = useRef<HTMLElement>(null);
   useKeyboardFit(main, enabled);

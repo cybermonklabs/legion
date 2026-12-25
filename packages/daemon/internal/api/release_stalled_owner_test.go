@@ -21,15 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A release_children that stalls answers the architect that called it, so its child-release-stalled
-// notice is queued on that architect's own issue, where the owner walk takes it to that architect
-// while it holds its role, and on up the tree once it does not: a sub-architect's release is told
-// to the sub-architect, not to the root's architect. That holds for the release whose unrecorded
-// parent ran out of attempts (CHILD_RELEASE_STALLED) and for the one the recovery of an unread
-// repository will not record, since its chain stops at a parent in backlog.
 func TestASubArchitectsStalledReleaseIsToldOnItsOwnIssue(t *testing.T) {
+	t.Parallel()
 	const root, own = "LEGION-208", "LEGION-209"
 	stalledOn := func(t *testing.T, h *harness, issue string) []string {
 		t.Helper()
@@ -54,7 +50,7 @@ func TestASubArchitectsStalledReleaseIsToldOnItsOwnIssue(t *testing.T) {
 		const parent, child = "LEGION-210", "LEGION-211"
 		h := newHarness(t)
 		records := record.NewStore()
-		engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 		statuses := &statusRecorder{}
 		h.handler = NewServer("127.0.0.1", 8437, Options{
 			Steps:      config.DesignGateRootIssues.Steps(),

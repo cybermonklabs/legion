@@ -1,29 +1,21 @@
 package bus
 
 import (
-	"context"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A candidate the server stored from its family's own create needs no correction: the correction
-// compares each setting after the server's own defaulting of the create (serverDefaulted), so a
-// setting the create leaves to the server (max deliver, ack wait, a pull consumer's max waiting)
-// reads as the server stored it. The creates are the session family's own (freshConfig, which sets
-// each of them) and a durable's that leaves every one unset, as Dispatch's leaves max deliver. A
-// candidate whose setting really differs is still corrected: one stored with max deliver 5, which
-// the create leaves unset, is corrected to the server's default, -1. Before, the correction
-// compared the create's unset max deliver (0) and ack wait (0) with the server's stored -1 and 30 s,
-// and sent an update on every bind of such a durable.
 func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
-	js, err := jetstream.New(owner.Connection())
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

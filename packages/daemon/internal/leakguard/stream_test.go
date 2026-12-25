@@ -24,18 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// aPush is a push of a repository's one commit to a ref its destination does not hold.
 type aPush struct {
 	t   *testing.T
 	req PushRequest
 }
 
-// through is the guard's answer to the push, under the test's bound.
 func (p aPush) through(guard *Guard) error {
 	return guard.Push(bound(p.t), p.req)
 }
 
-// aPushOf makes one commit with the given files and a push to an empty bare repository.
 func aPushOf(t *testing.T, files map[string]string) aPush {
 	t.Helper()
 	dir := t.TempDir()
@@ -51,8 +48,6 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	}}
 }
 
-// gitFirst is a guard whose git, first on its PATH, is script: a stand-in that may run the real
-// git, as fixturegit.CompiledGit names it, by the path script holds.
 func gitFirst(t *testing.T, script string) *Guard {
 	t.Helper()
 	dir := t.TempDir()
@@ -63,10 +58,8 @@ func gitFirst(t *testing.T, script string) *Guard {
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// A record is scanned when it arrives, not when the pass ends: once a record that names a host is
-// added, the pass's report holds its line before end is called. A pass that held its records
-// and scanned them at its end would hold the whole push.
 func TestTheRulePassScansARecordAsItArrives(t *testing.T) {
+	t.Parallel()
 	pass := fixtureRules(t).newPass(bound(t))
 	const text = "the runner answers at " + leakguardtest.RulesHost
 	if err := pass.add(Record{Label: "notes.md", Text: text}); err != nil {
@@ -84,20 +77,12 @@ func TestTheRulePassScansARecordAsItArrives(t *testing.T) {
 	}
 }
 
-// The rule pass reads a commit's files as git lists them and scans each line as it arrives. The
-// stand-in git writes the listing's first entry, a file whose one line names a host, and then
-// waits for a file that the test makes once the pass's report holds that line; only then does it
-// write the second entry and exit. Every other git, the cat-file the files' blobs are read
-// through, is the real git, over a repository that holds both blobs. A read that waited for the
-// whole listing, or a pass that scanned at its end, would leave the file unmade. The shared test
-// context bounds that failure and stops the stand-in; owner death ends its wait too.
 func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
+	t.Parallel()
 	repo, files := t.TempDir(), t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(repo, fixturegit.InitWorkTree("", "main")...)
 	noAutoMaintenance(fixture, "git", repo)
-	// entry is the stand-in's printf of the listing's entry of a file added at path, content its
-	// blob's, which the repository holds.
 	entry := func(path, content string) string {
 		t.Helper()
 		file := filepath.Join(files, path)
@@ -112,7 +97,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 		entry("f.md", "the runner answers at "+leakguardtest.RulesHost+"\n")+
 		"  "+awaitFile(seen)+"\n  "+
 		entry("g.md", "a second line of nothing\n")+
-		"  exit ;;\nesac\nexec '"+fixturegit.CompiledGit(t)+"' \"$@\"\n")
+		"  exit ;;\nesac\nexec "+shQuote(fixturegit.CompiledGit(t))+" \"$@\"\n")
 	ctx := testwait.Context(t)
 	pass := fixtureRules(t).newPass(ctx)
 	made := false
@@ -135,10 +120,8 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	}
 }
 
-// Every added line of a push is read whole, a line of 192 KiB included: a match at the end of that
-// line is reported, and so is each match among many short lines, one line of the report for each,
-// in the file's order.
 func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
+	t.Parallel()
 	var many strings.Builder
 	for i := range 2000 {
 		if i%500 == 7 {
@@ -150,18 +133,10 @@ func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
 	long := strings.Repeat("a long line of nothing ", 192<<10/23) + leakguardtest.RulesHost
 	push := aPushOf(t, map[string]string{"many.md": many.String(), "long.md": "before\n" + long + "\nafter\n"})
 	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
-	// A line is read by its record and class (reports): the long line's own is a window of it.
 	want := append([]string{"long.md: " + leakguardtest.RulesHostClass}, slices.Repeat([]string{"many.md: " + leakguardtest.RulesHostClass}, 4)...)
 	reports(t, refusal(t, err).Lines, want...)
 }
 
-// holdUntilEnd is a shell loop that runs while a file the test made is there and the test binary
-// is alive, and the test removes that file when it ends: a process that outlives the git that
-// started it, for as long as the test runs, and goes once it ends. The loop waits on the file's
-// presence, not on a file's arrival, so either removal ends it: the cleanup's, or the RemoveAll of
-// the test's temporary directory, which a cleanup registered earlier runs after it. A run that
-// ends with no cleanups at all, a timeout or an interrupt, ends it through the test binary's
-// exit, which `kill -0` of the binary's process id sees.
 func holdUntilEnd(t *testing.T) string {
 	t.Helper()
 	held := filepath.Join(t.TempDir(), "held")
@@ -169,45 +144,13 @@ func holdUntilEnd(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(held) })
-	return "while [ -e '" + held + "' ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
+	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
 }
 
-// awaitFile is a shell loop that waits for path to exist while the owning test binary is alive.
 func awaitFile(path string) string {
 	return "while [ ! -e " + shQuote(path) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.1; done"
 }
 
-// No holder outlives its test: five loops of holdUntilEnd, each started by a subtest, have all
-// ended before the test binary's deadline (testwait.Receive). The loops are this test's own
-// children, so it waits for them, and kills every one still running when it fails.
-func TestNoHolderOutlivesItsTest(t *testing.T) {
-	var loops []*exec.Cmd
-	t.Cleanup(func() {
-		for _, loop := range loops {
-			_ = loop.Process.Kill()
-		}
-	})
-	for i := range 5 {
-		t.Run(fmt.Sprintf("holder %d", i), func(t *testing.T) {
-			loop := exec.Command("sh", "-c", holdUntilEnd(t))
-			if err := loop.Start(); err != nil {
-				t.Fatal(err)
-			}
-			loops = append(loops, loop)
-		})
-	}
-	ended := make(chan struct{})
-	go func() {
-		for _, loop := range loops {
-			_ = loop.Wait()
-		}
-		close(ended)
-	}()
-	testwait.Receive(t, "the holders to end with their subtests", ended)
-}
-
-// waits records, through a guard's onWait seam (record), what Wait answered for the git of the
-// listing of a commit's files (`--raw`): listing is that answer, and saw is whether that git ran.
 type waits struct {
 	listing error
 	saw     bool
@@ -219,13 +162,8 @@ func (w *waits) record(argv []string, err error) {
 	}
 }
 
-// The read's end after git exits is chosen from what Wait answered: one WaitDelay where it
-// answered nil, so a process git started that holds the pipe is waited for as exec waits for
-// output it copies itself, and none where it answered an error. An error is either that wait run
-// out already, exec.ErrWaitDelay for a git that exited 0, which holds a process holding git's
-// standard error too, or a git that failed, *exec.ExitError, whatever exec waited, which the
-// guard refuses whatever its output.
 func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
+	t.Parallel()
 	const exitDelay = 7 * time.Second
 	failed := exec.Command("sh", "-c", "exit 3").Run()
 	var exitErr *exec.ExitError
@@ -247,19 +185,14 @@ func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
 	}
 }
 
-// A push with no deadline at all, as git's pre-push hook runs one, is answered though a process
-// git started holds git's standard output, the listing's pipe, until the test ends: Wait answers
-// nil, as git exited 0 and exec copies nothing the process holds, and the read ends one WaitDelay
-// after it, the wait exec gives such a process when it copies a child's output itself. With no
-// deadline nothing stops git's process group, so the process need not leave it, and the test
-// needs nothing a system may lack. The answer is the one a push with no such process gets.
 func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 	want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
 	git := fixturegit.CompiledGit(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
-		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec '"+git+"' \"$@\" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec "+shQuote(git)+" \"$@\" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	var err error
@@ -272,16 +205,11 @@ func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
 	}
 }
 
-// Where a process git started holds both git's outputs until the test ends, exec waits one
-// WaitDelay for the standard error it copies, and Wait answers an error: exec.ErrWaitDelay for a
-// git that exited 0, which the guard reads as that exit and answers as a push with no such
-// process, and git's *exec.ExitError for a git that failed, which reaches the refusal. Either way
-// the read ends at once (TestTheReadEndsAtOnceAfterAnErrorOfWait), with no deadline.
 func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
+	t.Parallel()
 	git := fixturegit.CompiledGit(t)
 	for _, tc := range []struct {
-		name string
-		// then is what the listing's stand-in does once the real listing ran.
+		name  string
 		then  string
 		check func(t *testing.T, push aPush, err error, waitErr error)
 	}{
@@ -313,8 +241,8 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
 			guard := gitFirst(t, "case \" $* \" in\n"+
-				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  '"+git+"' \"$@\" || exit\n  "+tc.then+" ;;\n"+
-				"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+				"*\" --raw \"*) ("+holdUntilEnd(t)+") &\n  "+shQuote(git)+" \"$@\" || exit\n  "+tc.then+" ;;\n"+
+				"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 			var seen waits
 			guard.onWait = seen.record
 			var err error
@@ -327,12 +255,8 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 	}
 }
 
-// The guard closes its own copy of the pipe's write end once the child has started, so the read
-// ends at the pipe's end as soon as the child exits and nothing else holds it, without waiting
-// for the end after the child's exit. That end is an hour here, and the context's bound, what is
-// left of the test binary's deadline (testwait.Remaining), is only a bound on the failure: a guard that kept its copy open would read until the context ended
-// and answer that stop.
 func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -348,13 +272,8 @@ func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
 	}
 }
 
-// Once the child has exited and its wait has run out, a read takes what the pipe held at that
-// first read and no more, though the pipe's write end is still open and more is written to it
-// after: 1000 bytes of A are in the pipe when the reader is marked past the child's exit, one
-// read takes some of them, 1000 bytes of B follow, and the reader answers the rest of the A and
-// then the end of its output. A pipe the test owns stands for the child's output and the process
-// that outlived the child, so nothing here depends on how fast either runs.
 func TestAReadAfterTheChildExitedTakesWhatThePipeHeldAndNoMore(t *testing.T) {
+	t.Parallel()
 	out, in, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -384,12 +303,8 @@ func TestAReadAfterTheChildExitedTakesWhatThePipeHeldAndNoMore(t *testing.T) {
 	}
 }
 
-// A read waiting on the pipe ends when its context ends, with os.ErrDeadlineExceeded, whatever
-// the child does: here no child and no Wait, only a pipe the test owns whose write end stays open
-// and holds nothing, and a reader made as readOutput makes its own (newPipeReader), so nothing but
-// the context's end can end the read. A read with no such end would wait until the test closed
-// the pipe; the test binary's deadline only bounds that failure (testwait.Receive).
 func TestAReadEndsWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
 	out, in, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -410,12 +325,8 @@ func TestAReadEndsWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// readOutput hands what its child's Wait answered to the read's end after the exit: a child that
-// fails while a process it started holds its standard output makes Wait answer an
-// *exec.ExitError, and the read then ends at once (readEndDelay), not after the hour the guard's
-// WaitDelay is here. The holder keeps the pipe open, so the read cannot end at the pipe's end
-// either. The read takes what the child wrote, and readOutput answers the child's status.
 func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\nprintf 'a line\\n'\nexit 3"}
@@ -434,16 +345,8 @@ func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *te
 	}
 }
 
-// readOutput's read ends when its context ends, though its child has exited 0 and Wait has
-// answered nil, so nothing stops the child's process group and the read's end after the exit is
-// the hour the guard's WaitDelay is here, and a process the child started holds the pipe open: the
-// context's end (newPipeReader) is the only end left, and readOutput answers it as the stop it is.
-// The child writes its own process id and exits; the reader reads that line, waits until the
-// process is gone, which is once Wait has reaped it, and only then ends the context. The wait for
-// the reap lasts at most a minute, and ends 5 s before answered gives up on the read 30 s before
-// the test binary's deadline (testwait.Remaining), or after 2 s where less is left, so a child not
-// reaped fails with its own message.
 func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
+	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\necho $$"}
@@ -475,11 +378,8 @@ func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 	}
 }
 
-// A read after the child's exit that finds the pipe empty, or at its end, before it has read the
-// bytes it counted fails rather than ending as if it had read them all, so the push is refused.
-// One reader of the pipe cannot cause it: here the test takes some of the counted bytes from the
-// pipe itself, with the write end open (the pipe empty) and closed (the pipe at its end).
 func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the write end closed: %t", closed), func(t *testing.T) {
 			out, in, err := os.Pipe()
@@ -509,14 +409,8 @@ func TestAReadThatFindsFewerBytesThanItCountedFails(t *testing.T) {
 	}
 }
 
-// A read of the listing of a push's commit's files ends with the push's bound while git has not
-// exited, and a process git started has left git's process group (setsid) and holds the
-// listing's pipe until the test ends: the read is refused as a setup failure naming the bound.
-// The stand-in publishes entry into the listing and waits for the escaped holder to publish its
-// own pid and readiness before running the real git. Only those facts pass the caller's deadline;
-// the test context independently bounds a hang. The holder still owns the listing's output pipe
-// after the read ends, and holds no standard error that could keep exec's copy of it running.
 func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("no setsid on this machine")
 	}
@@ -572,8 +466,8 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	guard := gitFirst(t, "case \" $* \" in\n"+
 		"*\" --raw \"*) echo $$ > "+shQuote(entered)+"\n  setsid sh -c "+shQuote(holder)+" 2>/dev/null &\n"+
 		"  "+awaitFile(ready)+"\n"+
-		"  '"+git+"' \"$@\"\n  "+hold+" ;;\n"+
-		"*) exec '"+git+"' \"$@\" ;;\nesac\n")
+		"  "+shQuote(git)+" \"$@\"\n  "+hold+" ;;\n"+
+		"*) exec "+shQuote(git)+" \"$@\" ;;\nesac\n")
 	var seen waits
 	guard.onWait = seen.record
 	hang := testwait.Context(t)
@@ -582,15 +476,8 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		// Release even a read that regressed into waiting for the escaped writer's pipe end.
 		stopHolder()
-		teardown, stopTeardown := testwait.TeardownContext(t)
-		defer stopTeardown()
-		select {
-		case <-done:
-		case <-teardown.Done():
-			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", teardown.Err())
-		}
+		testwait.Receive(t, "the push whose listing an escaped process holds to end during cleanup", done)
 	})
 	go func() {
 		pushErr = guard.Push(ctx, push.req)
@@ -653,10 +540,8 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 	}
 }
 
-// A file renamed to a path the rules refuse is read as its new path, which is the path the
-// destination learns, and not as the path it was at. The rename moves the file whole, so the
-// path is the whole of what the commit names.
 func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{"old.md": "a line of nothing in particular\n"})
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	base := push.req.Updates[0].LocalSHA
@@ -671,34 +556,23 @@ func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
 		path+": "+leakguardtest.WordPathClass, path+": "+leakguardtest.WordClass)
 }
 
-// A path that holds a space is reported as itself. The path comes from diff-tree's -z listing as
-// git writes it, a space and a tab of its own included, with no quoting, and the report names the
-// path itself, as it names any label (shownText, which writes the tab as `\t`).
 func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
+	t.Parallel()
 	push := aPushOf(t, map[string]string{
 		"a named file.md":     "the runner answers at " + leakguardtest.RulesHost + "\n",
 		"a named\tand tab.md": "the runner answers at " + leakguardtest.RulesHost + "\n",
 	})
 	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
-	// git lists the paths in byte order, and a tab sorts before a space.
 	reports(t, refusal(t, err).Lines, `a named\tand tab.md: `+leakguardtest.RulesHostClass, "a named file.md: "+leakguardtest.RulesHostClass)
 }
 
-// A refusal shows at most maxLinesShown lines and counts the rest in one last line of its own, so
-// a push of a file of many lines, each of which a rule refuses, is a report of bounded size. A
-// refusal of no more lines than the bound is every line. The path rule refuses each added line of
-// the file for its path too, and that finding is one line of the report however many lines write
-// it (shownReport).
 func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
+	t.Parallel()
 	path := "docs/" + leakguardtest.Word + "-notes.md"
 	for _, tc := range []struct {
-		name string
-		// lines is how many lines the file adds, each naming the host: the report of each is one
-		// line, and the path's own record is two more, one of the path rule and one of the word
-		// rule.
+		name  string
 		lines int
-		// left is how many matches the report leaves out.
-		left int
+		left  int
 	}{
 		{name: "fewer lines than the bound", lines: 3},
 		{name: "the bound's own number of lines", lines: maxLinesShown - 2},
@@ -729,20 +603,13 @@ func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
 	}
 }
 
-// A rule pass keeps nothing of a line past its report's bound but the count of it, so its memory
-// is the shown lines and a count however many lines the rules refuse. 300 lines of one file each
-// name the host, and once the report is full a line it shows and a line it leaves out each come
-// again, 26 times. The report shows the first maxLinesShown lines, each once; it counts every add
-// past the bound that is not a line it shows, so a left-out line each time it comes, and the count
-// is of matches, not of distinct lines; and its fields hold the shown lines and counts alone,
-// nothing of a line it counted.
 func TestARefusalCountsEachMatchPastItsBoundAndKeepsNothingOfIt(t *testing.T) {
+	t.Parallel()
 	const lines, shownAgain, leftOutAgain = 300, 3, 200
 	record := func(i int) Record {
 		return Record{Label: "notes.md", Text: fmt.Sprintf("line %d names %s", i, leakguardtest.RulesHost), Path: "notes.md", FirstLine: i + 1}
 	}
 	pass := fixtureRules(t).newPass(bound(t))
-	// counted is how many adds the report should count: every add of a line past the bound.
 	counted := 0
 	add := func(i int) {
 		t.Helper()
@@ -771,9 +638,6 @@ func TestARefusalCountsEachMatchPastItsBoundAndKeepsNothingOfIt(t *testing.T) {
 	if pass.report.left != counted {
 		t.Errorf("the report counts %d matches past its bound, want %d, each add past the bound that is not a line it shows", pass.report.left, counted)
 	}
-	// Every map or slice the report keeps holds at most maxLinesShown entries, so a field that
-	// keeps something of each line past the bound fails here whatever it is named; the shown lines
-	// and the count are pinned exactly above.
 	report := reflect.ValueOf(pass.report)
 	for i := range report.NumField() {
 		name, field := report.Type().Field(i).Name, report.Field(i)

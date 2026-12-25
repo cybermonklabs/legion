@@ -1,0 +1,61 @@
+name: legion-ci-cache-r2
+runtime: yaml
+description: The Actions secrets of Legion CI's Bazel remote cache on Cloudflare R2.
+
+
+config:
+  unpublished:
+    type: object
+
+variables:
+  repository: legion
+
+resources:
+  github:
+    type: pulumi:providers:github
+    properties:
+      owner: cybermonklabs
+    options:
+      version: 6.15.1
+
+  secret-endpoint:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_ENDPOINT
+      value: ${unpublished.accountId}.r2.cloudflarestorage.com
+    options:
+      provider: ${github}
+
+  secret-bucket:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_BUCKET
+      value: ${unpublished.bucket}
+    options:
+      provider: ${github}
+
+  secret-access-key-id:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_ACCESS_KEY_ID
+      value: ${unpublished.ciAccessKeyId}
+    options:
+      provider: ${github}
+
+  secret-secret-access-key:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_R2_SECRET_ACCESS_KEY
+      value: ${unpublished.ciSecretAccessKey}
+    options:
+      provider: ${github}
+
+outputs:
+  bucket:
+    fn::secret: ${unpublished.bucket}
+  endpoint:
+    fn::secret: ${unpublished.accountId}.r2.cloudflarestorage.com

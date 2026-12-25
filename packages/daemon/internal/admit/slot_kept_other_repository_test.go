@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A linked acme/deploy#42 is not the sjawhar/legion#42 whose approval binds the issue's slot.
-// Recording it must end the binding without moving the retro or replacing its queued start,
-// and release the slot to the waiting issue.
 func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *testing.T) {
 	t.Parallel()
 	const work, competitor, own, deploy = pathsChild, "LEGION-300", "sjawhar/legion", "acme/deploy"
@@ -70,7 +67,6 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 	assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 }
 
-// pullRequestOf is the record's pull request number of repo, nil for none.
 func pullRequestOf(t *testing.T, pool *pgxpool.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

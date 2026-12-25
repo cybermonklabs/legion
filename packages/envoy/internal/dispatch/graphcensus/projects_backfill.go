@@ -41,15 +41,15 @@ type objectKind struct {
 	rows string
 	// owners answers, for a kind some writer deletes rows of, the owner each row of the ids $1
 	// stands under, as (issue, document id): the owner whose lock that writer takes before anything
-	// else (api's removeArtifact takes its document's issue's). It is empty for a kind no writer
-	// deletes a row of.
+	// else (the removal of an untouched document, which the releases before this one serve, takes
+	// its document's issue's). It is empty for a kind no writer deletes a row of.
 	owners string
 }
 
 // unmarked is the backfill's marker for these kinds, unset: the store holds no node of kind at the
 // address id, at a state but gone, that names a project or parties. The node is the marker, since
 // no row of these kinds names its node in a column of its own; one not gone, since a row whose node
-// is gone is one a build before this one created at an address this build's removal stated gone,
+// is gone is one a build before this one created at an address a release's removal stated gone,
 // and is owed a live node as much as a row with none (classGone), while a state a later release
 // adds, such as a requirement's proposed, is a node there as live is; and one naming a project or
 // parties, since a node naming neither is the census's unscoped class, which this pass cures by
@@ -205,6 +205,8 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // issue's key and an issue's project never changes - so it is a store a person has to read. The
 // run answers every such row joined, after writing all the others.
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+	// kept for one release: decisions-step
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "backfillObjectNodes")
 	var done []KindBackfill
 	var moved []error
 	for _, kind := range objectKinds {
@@ -213,8 +215,8 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 			return done, err
 		}
 		moved = append(moved, refused...)
-		var remaining int64
-		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
+		remaining, err := countUnmarked(ctx, database, kind)
+		if err != nil {
 			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
 		}
 		report.Remaining = remaining
@@ -222,6 +224,26 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 		done = append(done, report)
 	}
 	return done, errors.Join(moved...)
+}
+
+func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) (int64, error) {
+	var remaining int64
+	count := func(rows pgx.Rows) error {
+		var err error
+		remaining, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		return err
+	}
+	err := database.Pool.SendBatch(ctx, objectRead(`select count(*) from (`+kind.read+`) as remaining`, []any{kind.start, nil}, count)).Close()
+	return remaining, err
+}
+
+const objectReadStatementTimeout = 340 * time.Second
+
+func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, objectReadStatementTimeout)
+	batch.Queue(sql, args...).Query(read)
+	return batch
 }
 
 // ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
@@ -254,6 +276,8 @@ type ObjectPass struct {
 // (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
 // row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
+	// kept for one release: decisions-step
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
 	var pass ObjectPass
 	var failed, moved []error
 	budget := &batches
@@ -301,12 +325,22 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 		report.Tuples += written.Tuples
 		report.Skipped += written.Skipped
 	}
+	// logReads is whether the walk logs each read of a batch of asks (logAskBatchRead): only on a
+	// decisions tick, so the block-index tick's pass, which names none, logs no read.
+	// kept for one release: decisions-step
+	logReads := kind.kind == graphstore.KindAsk && askDecisionsTick(ctx)
 	for {
 		if budget != nil && *budget == 0 {
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
+		// kept for one release: decisions-step
+		readAt := time.Now()
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
+		// kept for one release: decisions-step
+		if logReads {
+			logAskBatchRead(ctx, "objects", readAt, after, nodes, func(node objectRow) string { return node.ID }, err)
+		}
 		if err != nil {
 			return report, false, moved, err
 		}
@@ -447,52 +481,58 @@ type objectRow struct {
 
 // readObjectNodes reads one batch of a kind's rows their marker does not mark, and answers the node its
 // kind's writer writes for each (graphstore.IssueNode and its siblings), caused by the row's own
-// create event where the read found one, and at the sentinel otherwise.
+// create event where the read found one, and at the sentinel otherwise. The read is one of its
+// own (objectRead).
 func readObjectNodes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]objectRow, error) {
-	rows, err := database.Pool.Query(ctx, read, after, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s rows their marker does not mark: %w", kind, err)
-	}
-	defer rows.Close()
 	var nodes []objectRow
-	for rows.Next() {
-		var id, identity string
-		var createdAt time.Time
-		var authorJSON, rootAuthorJSON []byte
-		var project, session, rootTarget *string
-		var ownEvent *int64
-		if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
-			return nil, fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
-		}
-		var author model.Actor
-		if err := json.Unmarshal(authorJSON, &author); err != nil {
-			return nil, fmt.Errorf("read the author of %s %s: %w", kind, id, err)
-		}
-		_, parties := graphstore.SessionScope(derefText(project), derefText(session))
-		var node graphstore.Node
-		switch kind {
-		case graphstore.KindIssue:
-			node = graphstore.IssueNode(id, derefText(project), author, createdAt)
-		case graphstore.KindArtifact:
-			node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
-		case graphstore.KindAsk:
-			node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
-		case graphstore.KindMessage:
-			if project == nil {
-				if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
-					return nil, err
-				}
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id, identity string
+			var createdAt time.Time
+			var authorJSON, rootAuthorJSON []byte
+			var project, session, rootTarget *string
+			var ownEvent *int64
+			if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
+				return fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
 			}
-			node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
-		default:
-			return nil, fmt.Errorf("the backfill writes no node of kind %q", kind)
+			var author model.Actor
+			if err := json.Unmarshal(authorJSON, &author); err != nil {
+				return fmt.Errorf("read the author of %s %s: %w", kind, id, err)
+			}
+			_, parties := graphstore.SessionScope(derefText(project), derefText(session))
+			var node graphstore.Node
+			switch kind {
+			case graphstore.KindIssue:
+				node = graphstore.IssueNode(id, derefText(project), author, createdAt)
+			case graphstore.KindArtifact:
+				node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
+			case graphstore.KindAsk:
+				node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
+			case graphstore.KindMessage:
+				if project == nil {
+					var err error
+					if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
+						return err
+					}
+				}
+				node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
+			default:
+				return fmt.Errorf("the backfill writes no node of kind %q", kind)
+			}
+			if ownEvent != nil {
+				node.SourceEvent = *ownEvent
+			}
+			nodes = append(nodes, objectRow{Node: node, identity: identity})
 		}
-		if ownEvent != nil {
-			node.SourceEvent = *ownEvent
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the %s rows their marker does not mark: %w", kind, err)
 		}
-		nodes = append(nodes, objectRow{Node: node, identity: identity})
+		return nil
 	}
-	return nodes, rows.Err()
+	if err := database.Pool.SendBatch(ctx, objectRead(read, []any{after, limit}, scan)).Close(); err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
 
 // threadParties is the parties of message id on no issue: those of its thread's root, whose author
@@ -536,15 +576,17 @@ func derefText(value *string) string {
 // The batch was read before this transaction opened, and a removal may commit in between: a node
 // written live then would stand behind no row. So for a kind a writer deletes rows of
 // (objectKind.owners) the transaction first takes the owner lock each of its rows stands under
-// (lockObjectOwners): api's removeArtifact takes the document's issue owner lock before it states
-// the node gone and deletes the row, and a removal of a build before this one takes it too and
-// states nothing. Under those locks it reads the stable identity of each row that still stands
-// (objectKind.rows), and writes only the node of the same row the batch read. A replacement
-// document has another UUID even when its created_at is identical; it is left for the next run,
-// which the report's remaining count names. A removal waiting for this batch removes a row whose
-// node is live, and this build's removal then states that node gone. The owner locks come first
-// and the nodes after them, the order every writer of these nodes takes (a document's create and
-// its removal). A kind no writer deletes a row of takes no lock and is read again the same way.
+// (lockObjectOwners): the removal of an untouched document, which the releases before this one
+// serve, takes the document's issue owner lock before it deletes the row, and states the node
+// gone under it in a release whose removal states one. Under those locks it reads the stable
+// identity of each row that still stands (objectKind.rows), and writes only the node of the same
+// row the batch read. A replacement document has another UUID even when its created_at is
+// identical; it is left for the next run, which the report's remaining count names. A removal
+// waiting for this batch removes a row whose node is live, and states that node gone where its
+// release states one, or leaves it standing behind no row, which the orphan sweep states gone
+// (OrphanedDocumentNodes, StateOrphanedGone). The owner locks come first and the nodes after
+// them, the order every writer of these nodes takes (a document's create and its removal). A kind
+// no writer deletes a row of takes no lock and is read again the same way.
 //
 // Under those locks it reads the nodes the store holds of the batch (heldNodes). One that is not
 // gone, its row's own (ownLiveStatement, for a document a removal can take; any such one for the
@@ -568,6 +610,11 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		ids[index] = node.ID
 	}
 	var written KindBackfill
+	// askIDs, pid and xid name a batch of ask nodes in its committed-write line (logAskBatchWrite).
+	// kept for one release: decisions-step
+	var askIDs []string
+	var xid string
+	var pid uint32
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if kind.owners != "" {
 			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
@@ -643,9 +690,31 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			written.Tuples += appended
 			start = end
 		}
+		// kept for one release: decisions-step
+		if kind.kind == graphstore.KindAsk && len(write) > 0 {
+			askIDs = make([]string, len(write))
+			for index, node := range write {
+				askIDs[index] = node.ID
+			}
+			// On a decisions tick the line also names the transaction, which costs a statement
+			// (askBatchTransaction). The block-index tick's pass runs this batch for good and
+			// names no tick, so there the line names the connection's backend alone, which costs
+			// none.
+			pid = tx.Conn().PgConn().PID()
+			// kept for one release: decisions-step
+			if askDecisionsTick(ctx) {
+				if _, xid, err = askBatchTransaction(ctx, tx); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}); err != nil {
 		return KindBackfill{}, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
+	}
+	// kept for one release: decisions-step
+	if len(askIDs) > 0 {
+		logAskBatchWrite(ctx, "writeObjectBatch", askIDs, pid, xid)
 	}
 	return written, nil
 }

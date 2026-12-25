@@ -8,17 +8,18 @@ go_library(
         "events.go",
         "github.go",
         "modes.go",
+        "runs.go",
         "worker.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/mergegroupcancel",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -37,6 +38,7 @@ go_test(
         "store_calls_test.go",
         "store_claims_test.go",
         "store_events_test.go",
+        "store_runs_test.go",
         "store_test.go",
         "unknown_handoff_test.go",
         "worker_handoff_test.go",
@@ -46,19 +48,19 @@ go_test(
         "worker_started_test.go",
         "worker_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/cancel/cancel_test.tsv",
     data = glob(["testdata/**"]) + [
-        "//:.github/merge-group-cancels.cases.json",  # keep
+        "//packages/envoy/mergegroupcancel:merge-group-cancels.cases.json",  # keep
     ],
     embed = [":cancel"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",

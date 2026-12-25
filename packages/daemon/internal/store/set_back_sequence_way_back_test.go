@@ -11,20 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// setBackSequenceVersion is the version of 20261120012547_set_back_observed_seq, whose header
-// carries the way back of the release that lets the owning architect's status stand.
 const setBackSequenceVersion = 20261120012547
 
-// setBackSequenceRelease names that release, as a failure to read the header's block names it.
 const setBackSequenceRelease = "the release that lets the owning architect's status stand"
 
-// statusWriteBeforeTheSequence is record.StatusWrite as the release before this one declares it:
-// every field of this release's shape but ObservedSeq. It is a copy because that release's type is
-// not in the tree. That release decodes a dispatch_status row strictly (record.DecodeOutboxPayload,
-// DisallowUnknownFields), so a row this shape refuses is a row it fails at every attempt.
 type statusWriteBeforeTheSequence struct {
 	Kind            string `json:"kind"`
 	Status          string `json:"status"`
@@ -35,8 +29,6 @@ type statusWriteBeforeTheSequence struct {
 	CloseGeneration uint64 `json:"closeGeneration,omitempty"`
 }
 
-// decodedBeforeTheSequence is the error the release before's strict decode of a dispatch_status
-// payload gives, nil where it takes the payload.
 func decodedBeforeTheSequence(payload []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -44,23 +36,6 @@ func decodedBeforeTheSequence(payload []byte) error {
 	return decoder.Decode(&value)
 }
 
-// The way back of the release that lets the owning architect's status stand takes the key
-// observedSeq off each status row of the project that rolls back, and changes nothing else. The
-// rows are pending writes of two projects as this release queues them (record.NewOutboxRow), as the
-// daemon stops for the rollback: the set-back of a worker's backlog, which Dispatch refused twice
-// and which waits on its backoff with its last error, a set-back an earlier release queued with no
-// sequence, a phase status write, a close with its reason and a message of LEGION, and another
-// project's set-back. The block runs for LEGION as the migration's header carries it, as one exec
-// (the simple protocol a psql run uses). Then LEGION's set-back is the same write without its
-// sequence, every other row reads as it was queued, and each row keeps its retry state. Each status
-// row of LEGION takes the strict decode of the release before, and OTHER's set-back keeps its key:
-// a daemon of OTHER that stays on this release still checks its own set-backs.
-//
-// The control comes first, on the same rows: the strict decode of the release before refuses each
-// set-back that carries a sequence, and takes every other status row.
-//
-// What this cannot show is the earlier daemon running: its binary is not here, so its decode is the
-// copy above (statusWriteBeforeTheSequence).
 func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,13 +45,10 @@ func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 	}
 	stopped := time.Date(2026, 11, 20, 1, 30, 0, 0, time.UTC)
 	queued := []struct {
-		name    string
-		issue   string
-		payload record.OutboxPayload
-		// after is what this release reads of the row once the way back has run, nil where it is
-		// the payload as it was queued.
-		after record.OutboxPayload
-		// attempts and lastError are the row's retry state when the daemon stops.
+		name      string
+		issue     string
+		payload   record.OutboxPayload
+		after     record.OutboxPayload
 		attempts  int
 		lastError string
 	}{
@@ -89,7 +61,6 @@ func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		{name: "a message", issue: "LEGION-2", payload: record.MessagePost{Body: "Pull request checks are blocked."}},
 		{name: "another project's set-back", issue: "OTHER-7", payload: record.ReassertStatusWrite("in_progress", "done", 9)},
 	}
-	// retryState is a row's attempts, the time it is next due and its last error.
 	type retryState struct {
 		attempts  int
 		nextAt    time.Time
@@ -104,7 +75,7 @@ func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		}
 		state := retryState{attempts: q.attempts, nextAt: stopped, lastError: q.lastError}
 		for attempt := range q.attempts {
-			state.nextAt = state.nextAt.Add(record.RetryBackoff(attempt))
+			state.nextAt = state.nextAt.Add(fault.Backoff(attempt))
 		}
 		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, $3, $4, $5, $6) returning id`, string(row.Kind), row.Issue, row.Payload, state.attempts, state.nextAt, state.lastError).Scan(&ids[i]); err != nil {

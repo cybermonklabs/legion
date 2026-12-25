@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The Inbox thread API includes replies to direct messages that a session took as a turn, except messages starting with `/` or `!`, whose command output appears in the live conversation.
+time: 2026-12-20T21:45:43Z

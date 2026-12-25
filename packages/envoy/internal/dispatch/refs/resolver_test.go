@@ -21,12 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// testOrigins is the one dashboard origin the package's tests read their text at.
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
-// The ids the resolver tests write their items under: one ask a prefix names alone, two an
-// ambiguous prefix names, one comment, and one ask of another issue, which a reference naming
-// this issue must not resolve to.
 const (
 	resolverAsk       = "1a2b3c4d-0000-4000-8000-000000000001"
 	resolverAmbiguous = "5e6f7a8b-0000-4000-8000-000000000001"
@@ -35,14 +31,10 @@ const (
 	resolverElsewhere = "7a7a7a7a-0000-4000-8000-000000000001"
 )
 
-// resolverSource is the id of the nth comment a test indexes text from.
 func resolverSource(n int) string {
 	return fmt.Sprintf("%08d-0000-4000-8000-000000000000", n)
 }
 
-// insertResolverIssue writes one issue of the ACME project under number, which
-// createReferenceIssue numbers 1 for every issue and so writes only one of (issues is unique on
-// (project_key, number)).
 func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -53,7 +45,6 @@ func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 	}
 }
 
-// storedRefs is every edge stored for one source, in kind then id order.
 func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -77,11 +68,6 @@ func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target
 	return stored
 }
 
-// A reference whose id is written short is stored under the whole id the one item of the owner it
-// names carries, so the target's panel lists it; a prefix two items carry, one no item carries
-// and one carried only by an item of another owner are stored exactly as the text writes them, as
-// a target that does not exist is. A bare key is an edge to its issue while that issue exists,
-// and no row at all otherwise.
 func TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -160,11 +146,6 @@ func TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist(t *testing.
 	}
 }
 
-// An ask or a comment written on a project document is owned by that document, and its
-// reference names it (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`), so a short id in it is
-// stored under the whole id the one item of that document carries. The same prefix carried only
-// by an item of another document of the project, or by one of an issue, names nothing there and
-// is stored as the text writes it.
 func TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -238,10 +219,6 @@ func TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference(t *testing.T) 
 	}
 }
 
-// A `#id` is stored as the edge the ask's own address makes, resolved against the question blocks
-// of the document the text belongs to: a comment anchored to a document reads that document's
-// questions, and one on an issue and no document its issue's spec. A `#id` the text's own
-// document does not declare names nothing and is stored as no edge.
 func TestQuestionReferencesResolveAgainstTheTextsOwnDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -309,8 +286,6 @@ func TestQuestionReferencesResolveAgainstTheTextsOwnDocument(t *testing.T) {
 	}
 }
 
-// Every mention keeps the offset it was written at, the bare ones among them, so a block mention
-// written after a bare key is still paired to the block holding it.
 func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -347,16 +322,12 @@ func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the comment's block mentions: %v", err)
 	}
-	// A `#b-` fragment names the block id after it (text.EncodeBlockID), so `#b-two` is block
-	// two of the document.
 	want := []string{"b1 -> issue:ACME-1", "b2 -> block:ACME-1/notes#two"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the comment's block mentions are %v; want %v", got, want)
 	}
 }
 
-// rebuildFixture writes, in one committed transaction, the project, issue, spec, question block
-// and ask a rebuild's text cites, and the comment whose text an older grammar stored no edge of.
 func rebuildFixture(t *testing.T, database *store.Store, source, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -379,8 +350,6 @@ func rebuildFixture(t *testing.T, database *store.Store, source, body string) st
 	return question
 }
 
-// rebuild-refs reads every source with this build's whole grammar, so text stored before it
-// gains the edges of the bare keys, `#id`s and short ids it writes, with no edit.
 func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -401,11 +370,8 @@ func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 	}
 }
 
-// errResolverRead is the failure every read of a failingQueryer meets.
 var errResolverRead = errors.New("the database is unreachable")
 
-// failingQueryer is a database no read reaches, the failure the resolver answers as nothing
-// resolved.
 type failingQueryer struct{}
 
 func (failingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
@@ -418,7 +384,6 @@ type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errResolverRead }
 
-// countingHandler counts the records logged at or above error, with the source each names.
 type countingHandler struct {
 	records []string
 }
@@ -442,12 +407,8 @@ func (h *countingHandler) Handle(_ context.Context, record slog.Record) error {
 func (h *countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *countingHandler) WithGroup(string) slog.Handler      { return h }
 
-// A resolver that cannot reach the database answers nothing resolved for every kind, logs each
-// failure naming the source, and leaves the write storing what the text writes: the short id as
-// written, and no edge for a bare key or a `#id`, which only the database could have resolved.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), which Reader.failed writes to.
 func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault), which
-	// Reader.failed writes to.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -490,16 +451,12 @@ func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 	}
 }
 
-// failingScanQueryer is a database whose every read answers one row no scan reads: the failure a
-// candidate reader meets after its query has run rather than at it.
 type failingScanQueryer struct{ failingQueryer }
 
 func (failingScanQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return &failingRows{}, nil
 }
 
-// failingRows is one row whose scan fails with errResolverRead. The methods no candidate reader
-// calls are those of the nil pgx.Rows it embeds.
 type failingRows struct {
 	pgx.Rows
 	read bool
@@ -515,16 +472,8 @@ func (*failingRows) Scan(...any) error { return errResolverRead }
 func (*failingRows) Close()            {}
 func (*failingRows) Err() error        { return nil }
 
-// A short id whose read fails is logged (Reader.failed), and the error it logs, like the one
-// ResolvePrefix answers the API with, is built of constant words: it quotes nothing a reference
-// wrote, neither the prefix nor its length nor the owner, so two references of one kind that
-// differ in all three fail with the same text. It still wraps the database's failure, met at the
-// query or at the scan of each kind's reader. A comment or a message whose delete mark does not
-// decode fails with a text that names neither its kind nor its id, whose head is the prefix a
-// reference wrote.
+//nolint:paralleltest // it swaps the process's default logger (logtest.Swap, in loggedErrors), which Reader.failed writes to.
 func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
-	// Not parallel: it swaps the process's default logger (logtest.Swap, in loggedErrors), which
-	// Reader.failed writes to.
 	ctx := context.Background()
 	databases := []struct {
 		name string
@@ -533,9 +482,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		{"failing its query", failingQueryer{}},
 		{"failing its scan", failingScanQueryer{}},
 	}
-	// Each body writes one short id: a reader whose read fails resolves no later short id of
-	// the body and asks for none, so each kind's reader is reached by a body of its own. The two
-	// bodies of a kind differ in the prefix, its length and its owner.
 	type reference struct {
 		body    string
 		written []string
@@ -599,7 +545,7 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		for _, resolve := range resolves {
 			var texts [2]string
 			for index, asked := range resolve.pair {
-				_, err := ResolvePrefix(ctx, database.q, prefixAuthor, resolve.kind, asked.scope, asked.prefix, Viewer{})
+				_, err := ResolvePrefix(ctx, database.q, prefixAuthor, resolve.kind, asked.scope, asked.prefix, Viewer{Projects: everyProject})
 				if err == nil {
 					t.Errorf("the %s %q resolved with the database %s", resolve.kind, asked.prefix, database.name)
 					continue
@@ -613,8 +559,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 		}
 	}
 
-	// The id of a row a prefix's read matches starts with that prefix, so a candidate's error
-	// that quoted its id would quote what the reference wrote.
 	const id = "0c1d2e3f-0000-4000-8000-000000000001"
 	deletedAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	for _, kind := range []string{"comment", "message"} {
@@ -629,8 +573,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	}
 }
 
-// loggedErrors is every error a resolver over q logs as it reads body, failing t on a logged
-// error attribute that holds no error.
 func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -654,8 +596,6 @@ func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	return logged
 }
 
-// requireQuotesNone fails t where err does not wrap errResolverRead or its text quotes any of
-// written, the text a reference wrote.
 func requireQuotesNone(t *testing.T, err error, written []string) {
 	t.Helper()
 	if !errors.Is(err, errResolverRead) {
@@ -668,14 +608,8 @@ func requireQuotesNone(t *testing.T, err error, written []string) {
 	}
 }
 
-// A body citing a prefix two asks of the issue carry, a prefix a third ask carries alone and a
-// prefix no ask carries reads the lone ask's whole id and the other two as written, and its
-// reader logs nothing: a prefix that names two items is no failure, any more than one that names
-// none. ResolvePrefix still refuses the shared prefix with ErrPrefixAmbiguous naming both asks,
-// the answer the API's 409 lists.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), and its claim is that the read logs nothing there.
 func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault), and its claim
-	// is that the read logs nothing there.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -705,7 +639,7 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 		t.Errorf("the body logged %q; want nothing logged", record.Message)
 	}
 
-	_, err = ResolvePrefix(ctx, tx, prefixAuthor, "ask", Scope{IssueKey: issue}, shared, Viewer{})
+	_, err = ResolvePrefix(ctx, tx, prefixAuthor, "ask", Scope{IssueKey: issue}, shared, Viewer{Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || ambiguous.Prefix != shared || len(ambiguous.Candidates) != 2 ||
 		ambiguous.Candidates[0].ID != resolverAmbiguous || ambiguous.Candidates[1].ID != resolverTwin {
@@ -713,7 +647,6 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 	}
 }
 
-// countingQueryer counts every read one resolver makes.
 type countingQueryer struct {
 	store.Queryer
 	reads *int
@@ -729,8 +662,6 @@ func (q countingQueryer) QueryRow(ctx context.Context, sql string, args ...any) 
 	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
-// One resolver resolves each distinct (kind, owner, prefix) once however many times the texts it
-// reads write it, so an ask whose question and options cite the same short id asks once.
 func TestAResolverResolvesEachPrefixOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

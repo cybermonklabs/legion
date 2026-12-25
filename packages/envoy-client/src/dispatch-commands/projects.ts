@@ -1,4 +1,4 @@
-import type { ArchitectureSource, CreatedProject, Project } from "@legion/contracts";
+import type { ArchitectureSource, CreatedProject } from "@legion/contracts";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -11,9 +11,6 @@ import { linkFor } from "./links";
 import { namedPerson } from "./render-item";
 import { withWriteRecipients } from "./results";
 
-/** One source's answer to `dispatch architecture-sync`: its imported commit, or the recorded
- *  failure and what of that source's model stays up. A source re-saved on another branch has no
- *  recorded commit yet but keeps its earlier components until an import replaces them. */
 function architectureSyncLines(project: string, source: ArchitectureSource): string {
   if (source.last_error === null) {
     return `Synced ${project} architecture from ${source.repo}@${source.branch}: commit ${source.last_commit ?? "unknown"} (${source.last_sync_at ?? "unknown time"}).`;
@@ -32,7 +29,6 @@ function architectureSyncLines(project: string, source: ArchitectureSource): str
   ].join("\n");
 }
 
-/** `dispatch project`: open a project. */
 export async function projectCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, linkBase } = context;
   let project: CreatedProject;
@@ -44,20 +40,12 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
       actor,
     });
   } catch (error) {
-    // PROJECT_EXISTS and INVALID_PROJECT ask for different things, and the description names
-    // both by code. The INVALID_PROJECT that names default_assignee says what the call must
-    // carry, so the server's own words reach the agent unchanged.
     throw refusalWithCode(error);
   }
   const href = linkFor(`/projects/${encodeURIComponent(project.key)}`, linkBase);
-  // Every project names a default assignee and the create answers it, so it is absent only from
-  // a Dispatch older than that answer, and the output then names nobody rather than a person it
-  // was not given.
   const projectDefault = namedPerson(project.default_assignee);
   return withWriteRecipients(
     {
-      // The default is returned with the project. It receives questions without an explicit
-      // recipient on an issue nobody holds.
       text:
         `Created project ${project.key} (${project.name}) at ${project.created_at}: ${href}` +
         (projectDefault === undefined
@@ -74,8 +62,6 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
-/** `dispatch projects`: every project Dispatch holds, by key. A project whose proven-sessions
- *  setting is on says so on its line. */
 export async function projectsCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client } = context;
   const rows = await client.listProjects();
@@ -94,33 +80,6 @@ export async function projectsCommand(context: CommandContext): Promise<Dispatch
   };
 }
 
-/** `dispatch project-update`: turn a project's proven-sessions setting on or off. */
-export async function projectUpdateCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor } = context;
-  const key = stringArg(args, "project");
-  let project: Project;
-  try {
-    project =
-      stringArg(args, "proven_sessions") === "on"
-        ? await client.turnOnProvenSessions(key, { actor })
-        : await client.turnOffProvenSessions(key);
-  } catch (error) {
-    // OAUTH_SCOPE_REQUIRED (an off without the person scope) and PROJECT_SCOPE (a token scoped
-    // to one project, for a project that does not exist or a private project that it does not
-    // name) ask for different things, and the description names both by code.
-    throw refusalWithCode(error);
-  }
-  const setting = project.proven_sessions ? "on" : "off";
-  return withWriteRecipients(
-    {
-      text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
-      details: { project: project.key, proven_sessions: project.proven_sessions },
-    },
-    project
-  );
-}
-
-/** `dispatch architecture-sync`: import one project's architecture model from its sources. */
 export async function architectureSyncCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {

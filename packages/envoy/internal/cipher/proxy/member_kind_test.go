@@ -19,6 +19,7 @@ import (
 // member-kind read failed because its caller gave up (context.Canceled) is 503
 // MEMBER_KIND_UNCHECKABLE in the fixed words and is logged at INFO, since it says nothing of
 // Dispatch; a failure to ask Dispatch is the same answer logged at ERROR.
+// If this test fails because it is brittle, delete it.
 func TestAMemberKindReadTheCallerEndedIsNoDispatchFailure(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -56,6 +57,7 @@ func TestAMemberKindReadTheCallerEndedIsNoDispatchFailure(t *testing.T) {
 // MEMBER_KIND_UNCHECKABLE, and never GRANT_UNREADABLE, which says only that a read did not happen.
 // No value is forwarded and the bound host is sent nothing, and no answer carries a word of the
 // failure itself, which can name Dispatch's address.
+// If this test fails because it is brittle, delete it.
 func TestAPersonWhoseMemberKindCannotBeReadIsCarriedNothing(t *testing.T) {
 	uncheckable := &projectaccess.MemberKindUncheckable{Person: "uma@example.com", Err: databaseDown}
 	carriesNothing := func(t *testing.T, r *rig, status int, body string) {
@@ -92,6 +94,7 @@ func TestAPersonWhoseMemberKindCannotBeReadIsCarriedNothing(t *testing.T) {
 // AirlockConnection ends such a grant and answers ErrGrantNotLive). The first call is carried with
 // the value; once the connection read refuses, the next call is 407 in the broker's words, and the
 // bound host is sent nothing more.
+// If this test fails because it is brittle, delete it.
 func TestAGrantWhosePersonBecameRestrictedIsRefusedAtTheNextCall(t *testing.T) {
 	r := newRig(t, Options{})
 	client := r.client(workerPlaceholder)
@@ -101,8 +104,6 @@ func TestAGrantWhosePersonBecameRestrictedIsRefusedAtTheNextCall(t *testing.T) {
 	}
 	restricted := fmt.Errorf("%w: restricted member: this grant is released to no restricted member's session", requests.ErrGrantNotLive)
 	r.grants.refuseConnection(workerPlaceholder, restricted)
-	// The same client, so the same connection the first call left open: nothing but the read
-	// each request makes can refuse it.
 	answer, body = r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
 	if answer.StatusCode != http.StatusProxyAuthRequired || !strings.Contains(body, restricted.Error()) {
 		t.Fatalf("the call after the person became restricted answered %d %q; want 407 in the broker's words", answer.StatusCode, body)

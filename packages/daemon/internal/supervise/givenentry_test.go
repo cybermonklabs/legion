@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The entry a start was queued for is written on the claim in the transaction that writes the
-// delivery (Claim.GivenEntry, queue), and the entry its worker took at the retirement of the
-// task that turn confirmed (Claim.ServedEntry, retirePending). A write the store refuses leaves
-// the claim neither the delivery nor the number, so the row's retry gives that entry's task.
 func TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 
@@ -57,10 +54,8 @@ func TestTheGivenEntryIsWrittenWithTheDeliveryAndTheServedEntryAtItsRetirement(t
 	}
 }
 
-// Both numbers are the claims row's, so a daemon that restarts reads back what the role was
-// given and what its worker took, and judges the next start on the record rather than on what
-// the machine it lost held.
 func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -76,12 +71,8 @@ func TestARestartReadsTheGivenEntryAndTheServedEntryBack(t *testing.T) {
 	}
 }
 
-// A task of an entry no turn confirmed never reached the worker, so its retirement puts
-// GivenEntry back to ServedEntry: the role is owed that entry's work again, which is what the
-// admission pass reads off the difference between the entry its phases row names
-// (record.PhaseRow.Entry) and the entry its claim was given. The start that carries that entry's
-// work then queues a task where the duplicate rule declined one before.
 func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -89,8 +80,6 @@ func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	// Entry 2's task is queued and the daemon suspends the claim before a turn takes it. That
-	// suspension ends the claim's phase, so settle retires the task unconfirmed.
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:41", Row: 41,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
 	if c := h.claim(); c.GivenEntry != 2 {
@@ -121,11 +110,8 @@ func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	}
 }
 
-// The retirement puts the number back only for the entry the claim stands on. A task of an older
-// entry retired unconfirmed — one a daemon that restarted read back beneath a newer start's
-// number — lowers nothing: the entry the claim was last given has been given, and owing it again
-// would send its work a second time.
 func TestAnUnconfirmedRetirementBelowTheGivenEntryLowersNothing(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateReady)
 	restored.GivenEntry, restored.ServedEntry = 3, 1
 	restored.Pending.Phase, restored.Pending.Entry = phase.Implementing, 2
@@ -149,9 +135,8 @@ func TestAnUnconfirmedRetirementBelowTheGivenEntryLowersNothing(t *testing.T) {
 	}
 }
 
-// A delivery that carries no entry — here the resume of a cancelled idle release, which hands
-// the role no new work — leaves both numbers where they are, queued and retired alike.
 func TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -181,10 +166,8 @@ func TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone(t *testing.
 	}
 }
 
-// The row of an entry the claim has taken and finished is run again — a failure after its
-// delivery, or a crash before the row finished — and queues nothing: that entry's work was given
-// once.
 func TestARowRunAgainAfterTheGivenEntryWasRetiredQueuesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	start := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -209,10 +192,8 @@ func TestARowRunAgainAfterTheGivenEntryWasRetiredQueuesNothing(t *testing.T) {
 	}
 }
 
-// A second row of the same entry — one written while the first was still leased — queues nothing
-// over the task the first row gave, and records no row of its own: the entry decides, so the row
-// the claim never queued a task from is declined all the same.
 func TestASecondRowOfTheGivenEntryQueuesNothingWhileTheFirstIsLeased(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -234,13 +215,8 @@ func TestASecondRowOfTheGivenEntryQueuesNothingWhileTheFirstIsLeased(t *testing.
 	}
 }
 
-// A start that hands the role the work of the entry its phases row already names says so
-// (RequestDeliver.ResendEntry, the held phase's retry), and the claim takes its task though it
-// was given that entry: the retry carries a task of its own that names the retry's reason, and
-// a claim whose worker confirmed the entry's last task and whose turn then ended holds that
-// entry with no delivery pending, so the entry test alone would relaunch the worker with no
-// prompt. The same request without the mark is the control, and queues nothing.
 func TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
@@ -285,15 +261,13 @@ func TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt(t *test
 	h.wantPrompts(prompts)
 }
 
-// EntryGiven is what records an entry whose task the outbox held back because the claim already
-// holds that entry's work. It raises the number and persists it, and a call naming an entry the
-// claim is already at or above writes nothing.
 func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	writes := len(h.store.history())
 
-	if err := h.m.EntryGiven(h.ctx, 4); err != nil {
+	if err := h.m.EntryGiven(h.ctx, "", 4); err != nil {
 		t.Fatalf("record entry 4 as given: %v", err)
 	}
 	if c := h.claim(); c.GivenEntry != 4 {
@@ -308,7 +282,7 @@ func TestEntryGivenRaisesTheGivenEntryAndNeverLowersIt(t *testing.T) {
 	}
 
 	for _, entry := range []int64{4, 3} {
-		if err := h.m.EntryGiven(h.ctx, entry); err != nil {
+		if err := h.m.EntryGiven(h.ctx, "", entry); err != nil {
 			t.Fatalf("record entry %d as given: %v", entry, err)
 		}
 		if c := h.claim(); c.GivenEntry != 4 {

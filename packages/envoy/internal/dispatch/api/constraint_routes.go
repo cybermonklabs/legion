@@ -18,28 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// --- POST and GET /api/v1/issues/{key}/constraints ----------------------------------------------
-
-// constraintInput is the body of a constraint under an issue: a standard with its reference, or a
-// measurement with its value and where it was taken, and nothing of the other shape.
 type constraintInput struct {
-	Actor *model.Actor `json:"actor"`
-	// Standard is the standard a requirement is held to, with its Reference.
-	Standard  string `json:"standard"`
-	Reference string `json:"reference"`
-	// Measurement is what was measured, with its Value and where it was taken (TakenWhere).
-	Measurement string `json:"measurement"`
-	Value       string `json:"value"`
-	TakenWhere  string `json:"taken_where"`
-	// Visibility is who the constraint is for: project, the default, or author. A constraint
-	// stands under its issue, which every reader of the project sees, so it takes project where
-	// the body names none.
-	Visibility string `json:"visibility" enum:"project,author"`
+	Actor       *model.Actor `json:"actor"`
+	Standard    string       `json:"standard"`
+	Reference   string       `json:"reference"`
+	Measurement string       `json:"measurement"`
+	Value       string       `json:"value"`
+	TakenWhere  string       `json:"taken_where"`
+	Visibility  string       `json:"visibility" enum:"project,author"`
 }
 
-// constraintShape is the refusal of a constraint body that is neither of a constraint's shapes,
-// empty for one that is: a standard with its reference, or a measurement with its value and where
-// it was taken, with nothing of the other.
 func (input constraintInput) constraintShape() string {
 	standard := !blankText(input.Standard) || !blankText(input.Reference)
 	measurement := !blankText(input.Measurement) || !blankText(input.Value) || !blankText(input.TakenWhere)
@@ -61,8 +49,6 @@ func (input constraintInput) constraintShape() string {
 	return ""
 }
 
-// missingFields names the fields of one shape a body leaves blank, in the order the shape names
-// them.
 func missingFields(fields map[string]string) string {
 	var missing []string
 	for _, name := range []string{"standard", "reference", "measurement", "value", "taken_where"} {
@@ -73,13 +59,6 @@ func missingFields(fields map[string]string) string {
 	return strings.Join(missing, " and ")
 }
 
-// constraintRead is one constraint of an issue: its address, `dispatch://constraint/<uuid>`, the
-// fields of its shape (each null where it holds none), the person or session its authored_by
-// tuple names (the session its body names for one written on the shared bearer, and none where
-// the write named only a workload), when it was written, and its state and visibility. Each field
-// of its shape is markdown, and each one it holds carries its display tree beside it for a caller
-// that sent `Dispatch-Trees: 1` (constraintRead.shape), and none otherwise: every tree field is
-// omitempty, so an answer without the header keeps its bytes.
 type constraintRead struct {
 	Address         string                   `json:"address"`
 	ID              string                   `json:"id"`
@@ -99,9 +78,6 @@ type constraintRead struct {
 	Visibility      string                   `json:"visibility" enum:"project,author"`
 }
 
-// texts walks each field of its shape the constraint holds, each beside its tree field, in the
-// order the shape names them (textVisit): the one list its shape registers and its write stores.
-// A field it holds none of, null, is visited nowhere and carries no tree.
 func (constraint *constraintRead) texts(visit textVisit) {
 	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
 	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
@@ -110,21 +86,15 @@ func (constraint *constraintRead) texts(visit textVisit) {
 	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
 }
 
-// shape registers each text the constraint holds (texts) with reader - the request's own for the
-// list, one that reads each text where it stands for the write's answer (shapeBuilt) - in the
-// latest mode a stored text that is no body is read in.
 func (constraint *constraintRead) shape(reader *displayTreeReader) {
 	constraint.texts(reader.text)
 }
 
-// issueConstraints is the constraints under one issue, in the order they were written there.
 type issueConstraints struct {
 	Issue       string           `json:"issue"`
 	Constraints []constraintRead `json:"constraints"`
 }
 
-// constraintAttributes are a constraint's fields as its row carries them: each one the body
-// names, by its attribute's name; a blank field is one the row does not carry.
 func (input constraintInput) constraintAttributes() graphstore.ConstraintAttributes {
 	carried := func(value string) string {
 		if blankText(value) {
@@ -138,7 +108,6 @@ func (input constraintInput) constraintAttributes() graphstore.ConstraintAttribu
 	}
 }
 
-// namedOrNull is text where it holds something, and null where it is blank.
 func namedOrNull(text string) *string {
 	if blankText(text) {
 		return nil
@@ -146,10 +115,6 @@ func namedOrNull(text string) *string {
 	return &text
 }
 
-// writeConstraint is POST /api/v1/issues/{key}/constraints: one constraint under the issue,
-// placed there by its part_of tuple to the issue's node, with the fields of its shape as
-// attributes of its row. A body that is neither shape is 400 CONSTRAINT_INPUT and stores nothing.
-// A requirement points at it through POST .../nodes/{id}/pointers (constrained_by).
 func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	var input constraintInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -160,13 +125,8 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The standard, or the measurement where it names none, is the constraint's text, which a
-	// reference to it shows as the tree the server reads it into (refs' standing text), so each is
-	// read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	input.Standard = pmdoc.LineFeeds(input.Standard)
 	input.Measurement = pmdoc.LineFeeds(input.Measurement)
-	// The reference, the value and where it was taken are stored with line feeds alone too, as
-	// every text a write stores is.
 	input.Reference = pmdoc.LineFeeds(input.Reference)
 	input.Value = pmdoc.LineFeeds(input.Value)
 	input.TakenWhere = pmdoc.LineFeeds(input.TakenWhere)
@@ -199,8 +159,6 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		}},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		// The issue's row is the first thing the write reads, under the issue's owner lock
-		// (lockIssueOwner), so an issue nobody holds is this.
 		s.writeHandlerError(w, r, errorf(apicode.NotFound, "issue not found"))
 		return
 	}
@@ -220,20 +178,11 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	// The answer reads its texts where they stand, as a write's own answer does, before the write
-	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// issueConstraintsQuery reads the constraints under one issue ($1) for a reader ($3): each
-// constraint whose current part_of tuple points at the issue's node, in the order those tuples
-// were appended, that is not gone ($2) and that the reader may see through the predicate of its
-// kind (refs.VisibleKindRow). Beside each ride its fields, its stored state and visibility, read
-// off the row the read joins (refs.StoredRowOf), and the far end of its current authored_by tuple
-// (refs.CurrentFarEndSQL).
 var issueConstraintsQuery = `
 	select held.id, held.made_at,
 	       held.attributes->>'` + graphstore.AttributeStandard + `', held.attributes->>'` + graphstore.AttributeReference + `',
@@ -253,11 +202,6 @@ var issueConstraintsQuery = `
 	where placed.asserted and held.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindConstraint, "held", "$3") + `
 	order by placed.seq`
 
-// listIssueConstraints is GET /api/v1/issues/{key}/constraints: the constraints under the issue
-// the caller may see, in the order they were written there, each with its fields, its author, its
-// state and its visibility. A constraint reserved for its author is in its author's list alone,
-// and an issue nobody holds is 404 NOT_FOUND. An issue that holds a constraint exists, so only an
-// empty list asks whether the issue does.
 func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 	reader, ok := s.actingReader(w, r)
 	if !ok {
@@ -302,8 +246,6 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The list is whole, so each constraint's texts are registered where they stand when the
-	// request's reader resolves, which fills their trees before the answer is written.
 	trees := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range read.Constraints {
 		read.Constraints[index].shape(trees)

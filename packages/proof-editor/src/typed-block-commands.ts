@@ -1,10 +1,9 @@
-// The subpath and not the package root, for the reason `block-pointers.ts` gives.
 import { blockPointersProblem, parentProblem } from "@legion/contracts/dispatch-block-ref";
 import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
 import {
-  askReferenceProblem,
+  assertScalarReference,
   blockPointerRefusal,
   findBlock,
   otherIssueRefusal,
@@ -17,15 +16,13 @@ import {
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
-import { validateMinutesAttribute } from "./minutes-attribute.js";
+import { minutesValue } from "./minutes-attribute.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
 
 export interface TypedBlockCommandContext {
   blockSchema?: BlockSchema;
-  /** The open document's unversioned reference, which a `block[]` pointer to one of its own
-   *  blocks names; without it, no pointer is refused for its target's type. */
   documentRef?: string;
   getState(): EditorState;
   dispatch(transaction: Transaction): void;
@@ -37,13 +34,9 @@ export interface TypedBlockMenuItem {
 }
 
 export interface TypedBlockCommands {
-  /** Inserts a typed block containing an empty paragraph at the selection. */
   insertTypedBlock(typeName: string, attrs?: TypedBlockAttributes): boolean;
-  /** Replaces one block with a typed block while preserving its stable block id. */
   retypeBlock(blockId: string, typeName: string, attrs?: TypedBlockAttributes): boolean;
-  /** Updates client-owned attributes of a typed block. */
   setBlockAttributes(blockId: string, attrs: TypedBlockAttributes): boolean;
-  /** Items a host can render in its block menu for the current selection. */
   blockMenuItems(): readonly TypedBlockMenuItem[];
 }
 
@@ -87,15 +80,10 @@ function validateValue(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`
         );
       return;
-    case "ask": {
-      const problem =
-        typeof value === "string" ? askReferenceProblem(value) : "must be an ask reference";
-      if (problem !== undefined)
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-        );
+    case "ask":
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return;
-    }
     case "bool":
       if (typeof value !== "boolean")
         throw new Error(
@@ -103,7 +91,7 @@ function validateValue(
         );
       return;
     case "minutes":
-      validateMinutesAttribute(typeName, name, value);
+      minutesValue(typeName, name, value);
       return;
     case "enum":
       if (typeof value !== "string" || !attribute.choices?.includes(value)) {
@@ -174,9 +162,6 @@ function selectedParagraph(state: EditorState): LocatedBlock | null {
   return null;
 }
 
-/** Dispatches `tr`, or throws the refusal of the block it leaves, unchanged: a `block[]` pointer
- *  at a block of the document whose type the attribute does not allow (`blockPointerRefusal`), or
- *  something of another issue than the document's (`otherIssueRefusal`). */
 function dispatchUnlessRefused(
   context: TypedBlockCommandContext,
   tr: Transaction,
@@ -209,9 +194,6 @@ function insert(
   return true;
 }
 
-/** The body `source` gives a `typedNode` block it is retyped into: its own node without its id,
- *  or null where the typed node's content does not take it, so no block is retyped into a block
- *  it cannot be. */
 function retypedBody(typedNode: NodeType, source: LocatedBlock): ProseMirrorNode | null {
   const body = source.node.type.create(
     { ...source.node.attrs, [BLOCK_ID_ATTR]: null },
@@ -279,12 +261,7 @@ function setAttributes(
   return true;
 }
 
-function canRetype(
-  state: EditorState,
-  schema: BlockSchema,
-  source: LocatedBlock,
-  type: BlockTypeSchema
-): boolean {
+function canRetype(state: EditorState, source: LocatedBlock, type: BlockTypeSchema): boolean {
   try {
     const typedNode = nodeType(state, type);
     const body = retypedBody(typedNode, source);
@@ -296,11 +273,6 @@ function canRetype(
   }
 }
 
-/**
- * Creates the command set exposed by a browser editor handle. Keeping the commands
- * independent of the editor view also lets hosts wrap dispatch for their own state
- * management and makes their document-level behavior testable without a DOM.
- */
 export function createTypedBlockCommands(context: TypedBlockCommandContext): TypedBlockCommands {
   const schema = context.blockSchema;
   if (!schema) {
@@ -324,8 +296,6 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
     },
     blockMenuItems() {
       const state = context.getState();
-      // A type naming parents stands only at the end of one of them, never where the selection
-      // is, so the menu offers it nowhere.
       const types = schema.types.filter(
         (type) => creatable(schema.version, type) && (type.parents?.length ?? 0) === 0
       );
@@ -336,7 +306,7 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
       const paragraph = selectedParagraph(state);
       if (paragraph === null) return items;
       for (const type of types) {
-        if (!canRetype(state, schema, paragraph, type)) continue;
+        if (!canRetype(state, paragraph, type)) continue;
         const blockId = blockIdOf(paragraph.node);
         if (blockId === null) continue;
         items.push({

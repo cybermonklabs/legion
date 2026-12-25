@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The two hits a test's citation set holds, and one target no citation set holds: the filter
-// admits a link by its href alone, so the href is what each test names.
 var (
 	citedIssue   = Hit{Kind: "issue", ID: "INFRA-1279", Title: "Answer a question", Href: "/issues/INFRA-1279"}
 	citedComment = Hit{Kind: "comment", ID: "7", Title: "Who owns the order", Href: "/issues/INFRA-1279#c7"}
@@ -19,15 +17,12 @@ var (
 
 const outsideHref = "/issues/INFRA-9999"
 
-// stream is one filter and everything it emitted, so a test reads the stream as a reader does.
 type stream struct {
 	events []Event
-	// failAt is the event the writer fails at, counted from one; zero never fails.
 	failAt int
 	fault  error
 }
 
-// emit is the stream's writer, which fails at failAt so a test can prove the filter stops there.
 func (s *stream) emit(event Event) error {
 	s.events = append(s.events, event)
 	if s.failAt > 0 && len(s.events) == s.failAt {
@@ -37,7 +32,6 @@ func (s *stream) emit(event Event) error {
 	return nil
 }
 
-// names is every event's name in the order it was emitted.
 func (s *stream) names() []string {
 	names := make([]string, len(s.events))
 	for i, event := range s.events {
@@ -46,7 +40,6 @@ func (s *stream) names() []string {
 	return names
 }
 
-// tail is the last n event names, the order Close's own events are checked in.
 func (s *stream) tail(n int) []string {
 	names := s.names()
 	if len(names) < n {
@@ -55,9 +48,6 @@ func (s *stream) tail(n int) []string {
 	return names[len(names)-n:]
 }
 
-// text is the whole answer a reader saw, every text frame of it joined in order, which is what
-// each rule of the filter is asserted over: a link the server would not pass on may be in no
-// frame of it, and no two frames of it may meet in one.
 func (s *stream) text() string {
 	var out strings.Builder
 	for _, event := range s.events {
@@ -68,7 +58,6 @@ func (s *stream) text() string {
 	return out.String()
 }
 
-// only is the one event named, and fails the test when the stream holds none or several.
 func (s *stream) only(t *testing.T, name string) Event {
 	t.Helper()
 	var found []Event
@@ -83,7 +72,6 @@ func (s *stream) only(t *testing.T, name string) Event {
 	return found[0]
 }
 
-// count is how many events of that name the stream holds.
 func (s *stream) count(name string) int {
 	total := 0
 	for _, event := range s.events {
@@ -94,8 +82,6 @@ func (s *stream) count(name string) int {
 	return total
 }
 
-// dropped is how many pieces the changed event says the server did not pass on, and zero when
-// the stream holds no changed event at all.
 func (s *stream) dropped(t *testing.T) int {
 	t.Helper()
 	if s.count(contracts.GoingEventChanged) == 0 {
@@ -104,7 +90,6 @@ func (s *stream) dropped(t *testing.T) int {
 	return s.only(t, contracts.GoingEventChanged).Data.(ChangedData).Dropped
 }
 
-// terminal checks the one rule every run of the filter keeps: exactly one terminal event, last.
 func (s *stream) terminal(t *testing.T) Event {
 	t.Helper()
 	var terminals []Event
@@ -122,7 +107,6 @@ func (s *stream) terminal(t *testing.T) Event {
 	return terminals[0]
 }
 
-// citationsOf is the citation set the run gave the model, keyed by href as the filter reads it.
 func citationsOf(hits ...Hit) map[string]Hit {
 	citations := make(map[string]Hit, len(hits))
 	for _, hit := range hits {
@@ -131,8 +115,6 @@ func citationsOf(hits ...Hit) map[string]Hit {
 	return citations
 }
 
-// drive writes every delta to one filter and closes it, failing the test on an error the test
-// did not ask for.
 func drive(t *testing.T, citations map[string]Hit, deltas ...string) *stream {
 	t.Helper()
 	emitted := &stream{}
@@ -148,8 +130,6 @@ func drive(t *testing.T, citations map[string]Hit, deltas ...string) *stream {
 	return emitted
 }
 
-// pieces cuts text into runs of size bytes, so a test drives the filter with deltas that fall on
-// no boundary of a word or a link, as a real completion's frames do.
 func pieces(text string, size int) []string {
 	var out []string
 	for len(text) > size {
@@ -162,7 +142,6 @@ func pieces(text string, size int) []string {
 	return out
 }
 
-// words is a reply of n words, each of them distinct, so a cut can be located in the answer.
 func words(n int) string {
 	var out strings.Builder
 	for i := range n {
@@ -175,16 +154,10 @@ func words(n int) string {
 	return out.String()
 }
 
-// marked reports whether letter is one of the ASCII punctuation bytes a renderer may read as
-// markdown, which is every one of them: CommonMark allows a backslash escape before each, and
-// the contract is that the server writes that backslash. It is written out here rather than
-// taken from the filter, so a test is a second opinion on the set and not a copy of one.
 func marked(letter byte) bool {
 	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", letter) >= 0
 }
 
-// escaped is the text frame a reader is owed for text: every ASCII punctuation byte of it behind
-// a backslash, and every other byte as the model wrote it.
 func escaped(text string) string {
 	var out strings.Builder
 	for i := range len(text) {
@@ -196,16 +169,10 @@ func escaped(text string) string {
 	return out.String()
 }
 
-// plainText checks the contract of a text frame over the whole answer: every ASCII punctuation
-// byte a reader is sent stands behind a backslash, which is what closes markdown's own
-// constructs - no frame of the stream can become a link, an image, a tag or a code span, and no
-// two frames can meet in one. It is not what keeps a literal autolink out, since a renderer
-// decodes the escape before GFM looks for one: noAutolink checks that rule.
 func plainText(t *testing.T, answer string) {
 	t.Helper()
 	for i := 0; i < len(answer); i++ {
 		if answer[i] == '\\' {
-			// The byte the backslash escapes, whatever it is, makes no markdown.
 			i++
 			continue
 		}
@@ -217,12 +184,6 @@ func plainText(t *testing.T, answer string) {
 	}
 }
 
-// beforeLinkify is what a renderer holds before it reads the text for markdown's own
-// constructs: the character references decoded, and the raw HTML tags taken out of it, so
-// whatever stood on either side of a tag meets. A backslash escape closes a construct and stops
-// a reference, so an escaped byte is copied with its backslash and decodes to nothing. It
-// closes no literal autolink, which a renderer finds in the text the escapes decode to: that is
-// what decoded and noAutolink are for.
 func beforeLinkify(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); {
@@ -253,9 +214,6 @@ func beforeLinkify(text string) string {
 	return out.String()
 }
 
-// characterReference reads the numeric character reference text begins with - &#46; and &#x2e;
-// alike - and answers its size in bytes and the character it decodes to, or zero when text
-// begins with none.
 func characterReference(text string) (int, rune) {
 	end := strings.IndexByte(text, ';')
 	if end < 3 || text[1] != '#' {
@@ -272,28 +230,15 @@ func characterReference(text string) (int, rune) {
 	return end + 1, rune(code)
 }
 
-// offers reports whether text holds the bytes a renderer needs to make shape a link or a fetch:
-// the bytes as the model wrote them, or the bytes a renderer holds once it has decoded the
-// references and taken the tags out - which is how two pieces of an answer meet in a link the
-// server deleted nothing but the tag between them.
 func offers(text, shape string) bool {
 	return strings.Contains(text, shape) || strings.Contains(beforeLinkify(text), shape)
 }
 
-// autolinkMarks are the marks GFM links a word by with no markdown around it at all, and
-// emailShape the address it links the same way: a local part, an @, and a host whose labels are
-// made of [-\w] with a dot between them, which is how mdast-util-gfm-autolink-literal 2.0.1
-// reads a host. Both are written out here rather than taken from the filter, so a test is a
-// second opinion on the set and not a copy of one.
 var (
 	autolinkMarks = []string{"www.", "://", "mailto:", "xmpp:"}
 	emailShape    = regexp.MustCompile(`[A-Za-z0-9._+-]+@[A-Za-z0-9_-]+\.[A-Za-z0-9_-]`)
 )
 
-// decoded is the text a renderer holds once it has decoded the character escapes the server
-// wrote: a backslash and the byte after it are that byte alone. It is the text GFM's autolink
-// extension reads, because remark decodes the escape before the extension looks at it, which is
-// why the escape closes markdown's own constructs and closes none of its literal autolinks.
 func decoded(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); i++ {
@@ -305,9 +250,6 @@ func decoded(text string) string {
 	return out.String()
 }
 
-// noAutolink checks the invariant a renderer reads: the whole answer, decoded as a renderer
-// decodes it, carries no www. host, no scheme's ://, no mailto: or xmpp: and no address, so
-// there is nothing in it for GFM to link with no markdown at all.
 func noAutolink(t *testing.T, answer string) {
 	t.Helper()
 	text := decoded(answer)
@@ -323,10 +265,6 @@ func noAutolink(t *testing.T, answer string) {
 	}
 }
 
-// TestFilterEmitsWholeWordsAsTheyArrive: a reader is told the words of each delta as that delta
-// arrives, so the answer still streams, and never the half of a word the delta ended in - that
-// word is held until a space, or Close, completes it, which is what lets every word be judged
-// before a reader sees it.
 func TestFilterEmitsWholeWordsAsTheyArrive(t *testing.T) {
 	deltas := []string{"Dispatch keeps ", "the broadcast or", "der on the issue."}
 	seen := []string{
@@ -354,9 +292,6 @@ func TestFilterEmitsWholeWordsAsTheyArrive(t *testing.T) {
 	emitted.terminal(t)
 }
 
-// TestFilterCutsTheAnswerAtTheWordCap: a reply far past the cap is cut at
-// contracts.GoingAnswerWordMax words, cut says so with that count, nothing after it is emitted,
-// and end still follows - a cut answer is an answer.
 func TestFilterCutsTheAnswerAtTheWordCap(t *testing.T) {
 	emitted := drive(t, citationsOf(citedIssue), pieces(words(300), 7)...)
 	if got := len(strings.Fields(emitted.text())); got != contracts.GoingAnswerWordMax {
@@ -387,10 +322,6 @@ func TestFilterCutsTheAnswerAtTheWordCap(t *testing.T) {
 	}
 }
 
-// TestFilterKeepsALinkInTheCitationSet: a link to a hit the model was given reaches the reader
-// as its own visible text, escaped like every other byte of the answer, and as one item frame
-// carrying that hit's href - the one place a link lives. The hit is named once however often
-// the answer links it, and such a link is no change to report: the item carries it.
 func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -434,7 +365,6 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 				if event.Name != contracts.GoingEventItem {
 					continue
 				}
-				// An item frame's href is exactly a cited hit's own: it is the answer's link.
 				if href := event.Data.(ItemData).Href; citationsOf(citedIssue, citedComment)[href].Href != href {
 					t.Errorf("an item's href = %q, want a cited hit's own href", href)
 				}
@@ -460,11 +390,6 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 	}
 }
 
-// linkProbe is one form a renderer makes a link of: what the model wrote, the whole text of
-// every frame the reader gets of it, the bytes a renderer would make the link or the fetch out
-// of, and what the stream says became of it. The forms are declared here, once, because two
-// tests read them - the one that checks each form's own text and counts, and the one that
-// checks the invariant a renderer reads over every answer of the suite at once.
 type linkProbe struct {
 	name    string
 	answer  string
@@ -533,9 +458,6 @@ var linkProbes = []linkProbe{
 		dropped: 1,
 	},
 	{
-		// The tag stood between the scheme and the host, so the word a reader sees is the
-		// one word https://evil.example: the filter judges that word, drops it whole, and
-		// counts the tag it was built across as a drop of its own.
 		name:    "a tag whose deletion would join a bare URL out of its neighbours",
 		answer:  "Read https:<b>//evil.example now.",
 		want:    escaped("Read ") + escaped(" now."),
@@ -641,8 +563,6 @@ var linkProbes = []linkProbe{
 		dropped: 1,
 	},
 	{
-		// The joins: what a reader sees of a word is the word the filter must judge,
-		// however many pieces of the model's text the filter built that word out of.
 		name:    "a tag whose deletion joins a www host out of its neighbours",
 		answer:  "Read www<b>.evil.com now.",
 		want:    escaped("Read ") + escaped(" now."),
@@ -657,9 +577,6 @@ var linkProbes = []linkProbe{
 		dropped: 2,
 	},
 	{
-		// The model's own bytes carry no www. host; the text the server reduced the link
-		// to, meeting what follows it, does. linked is therefore the piece that text runs
-		// into, and the whole join is what the decoded answer may not carry.
 		name:    "a link the server reduced, whose text joins a www host",
 		answer:  "Read [ww](" + outsideHref + ")w.evil.com now.",
 		want:    escaped("Read ") + escaped(" now."),
@@ -667,8 +584,6 @@ var linkProbes = []linkProbe{
 		dropped: 2,
 	},
 	{
-		// The link was cited, so the item frame arrives even though the word was dropped:
-		// it carries that hit's own href, and it is the one honest link such an answer has.
 		name:    "a cited link the server reduced, whose text joins a www host",
 		answer:  "Read [ww](/issues/INFRA-1279)w.evil.com now.",
 		want:    escaped("Read ") + escaped(" now."),
@@ -677,8 +592,6 @@ var linkProbes = []linkProbe{
 		items:   1,
 	},
 	{
-		// GFM leaves the sentence's own full stop out of the link rather than refusing the
-		// link, so a host is judged by its labels and not by the byte it trails off in.
 		name:    "an address the sentence's own full stop follows",
 		answer:  "Write to user@evil.com. Thanks",
 		want:    escaped("Write to ") + escaped(" Thanks"),
@@ -686,10 +599,6 @@ var linkProbes = []linkProbe{
 		dropped: 1,
 	},
 	{
-		// An image is dropped and its alt text is what a reader is left with, so the alt joins
-		// what stood on the image's two sides exactly as a reduced link's text does. linked is
-		// the piece the alt runs into, as it is for the reduced links above, since the model's
-		// own bytes carry the host in no other form.
 		name:    "an image the server dropped, whose alt text joins a www host",
 		answer:  "Host ![ww](https://a.example/p.png)w.evil.com now.",
 		want:    escaped("Host ") + escaped(" now."),
@@ -697,8 +606,6 @@ var linkProbes = []linkProbe{
 		dropped: 2,
 	},
 	{
-		// The autolink is dropped whole, and the word its two sides make is the one a reader
-		// would have linked; the tag cases above cover the same join through another drop.
 		name:    "an autolink the server dropped, whose neighbours join a www host",
 		answer:  "Host www<https://a.example>.evil.com now.",
 		want:    escaped("Host ") + escaped(" now."),
@@ -706,8 +613,6 @@ var linkProbes = []linkProbe{
 		dropped: 2,
 	},
 	{
-		// A comment renders as nothing at all, so the bytes on its two sides are adjacent to
-		// a reader even before the server drops it.
 		name:    "a comment the server dropped, whose neighbours join an address",
 		answer:  "Mail user<!--x-->@evil.com now.",
 		want:    escaped("Mail ") + escaped(" now."),
@@ -715,9 +620,6 @@ var linkProbes = []linkProbe{
 		dropped: 2,
 	},
 	{
-		// GFM's host is labels of letters, digits, - and _ with a dot between them -
-		// [-\w]+(?:\.[-\w]+)+ in mdast-util-gfm-autolink-literal 2.0.1 - so a label may
-		// begin with a - or a _, and the address is one a reader can click all the same.
 		name:    "an address whose host label begins with a -",
 		answer:  "mail a@b.-c now",
 		want:    escaped("mail ") + escaped(" now"),
@@ -747,17 +649,9 @@ var linkProbes = []linkProbe{
 	},
 }
 
-// TestFilterEmitsNoLinkInATextFrame: every form a renderer makes a link of, reduced to the text
-// a reader sees of it or dropped, counted, and escaped. Each case carries the bytes a renderer
-// needs for the link - linked - and the test checks both sides of the rule: the answer the model
-// wrote offers those bytes, and the whole text of every frame the reader gets offers them in no
-// form at all, decoded references and deleted tags included. Each case is driven at several
-// delta sizes, since a form the model splits over frames is the same form.
 func TestFilterEmitsNoLinkInATextFrame(t *testing.T) {
 	for _, tc := range linkProbes {
 		t.Run(tc.name, func(t *testing.T) {
-			// The control: the form the model wrote really does offer a renderer the bytes of
-			// the link, so what the rule below asserts is the rule's own doing.
 			if !offers(tc.answer, tc.linked) {
 				t.Fatalf("the model's own answer %q offers no %q: this case tests nothing", tc.answer, tc.linked)
 			}
@@ -784,9 +678,6 @@ func TestFilterEmitsNoLinkInATextFrame(t *testing.T) {
 	}
 }
 
-// plainProbes are the shapes that are not links: a bracket no reference or definition follows,
-// a < that opens no tag, a host with no scheme. They are declared here, once, for the test that
-// keeps each rule above honest and for the one that reads the whole suite's invariant.
 var plainProbes = []string{
 	"The order is [not a link] here.",
 	"The order is [not a link][ here.",
@@ -800,18 +691,11 @@ var plainProbes = []string{
 	"Mind the <3 and the [brackets] alike.",
 }
 
-// suiteProbe is one probe of the whole suite: the name the suite knows it by, and the answer
-// the model wrote. A plain probe has no name of its own and is named by its own text, as
-// TestFilterKeepsTextThatOnlyLooksLikeALink names it.
 type suiteProbe struct {
 	name   string
 	answer string
 }
 
-// allProbes is every probe the suite holds, the link forms and the plain shapes alike, in the
-// order this file declares them. It is the one list of them: the invariant read over the whole
-// suite and the golden the renderer's test reads are both built from it, so neither can miss a
-// form the other has.
 func allProbes() []suiteProbe {
 	probes := make([]suiteProbe, 0, len(linkProbes)+len(plainProbes))
 	for _, probe := range linkProbes {
@@ -823,9 +707,6 @@ func allProbes() []suiteProbe {
 	return probes
 }
 
-// TestFilterKeepsTextThatOnlyLooksLikeALink: the control for every form above. The same shapes
-// that are not links are the answer's own words, and a reader is given every one of them,
-// escaped as plain text, so each rule above drops a link and not the prose around it.
 func TestFilterKeepsTextThatOnlyLooksLikeALink(t *testing.T) {
 	for _, answer := range plainProbes {
 		t.Run(answer, func(t *testing.T) {
@@ -842,11 +723,6 @@ func TestFilterKeepsTextThatOnlyLooksLikeALink(t *testing.T) {
 	}
 }
 
-// TestFilterOffersARendererNoAutolink: the invariant a renderer reads, over every probe of the
-// suite at once. A character escape closes markdown's own constructs - a link, an image, a raw
-// tag, a code span, a definition - but a renderer decodes it before GFM's autolink extension
-// reads the text, so what that extension is given is the decoded answer, and the decoded answer
-// of every probe may carry no www. host, no scheme's ://, no mailto: or xmpp: and no address.
 func TestFilterOffersARendererNoAutolink(t *testing.T) {
 	for _, probe := range allProbes() {
 		t.Run(probe.answer, func(t *testing.T) {
@@ -858,18 +734,12 @@ func TestFilterOffersARendererNoAutolink(t *testing.T) {
 	}
 }
 
-// TestFilterSaysNoneOnlyWhenTheModelWroteNothing: none says the model produced no answer text at
-// all - a run that spent its calls and wrote nothing - and says nothing about what became of
-// that text. An answer the server reduced or dropped every word of is still an answer the model
-// wrote: changed says what the server did, and end's items of 0 says it rests on no source.
 func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		deltas []string
-		// text is the whole answer the reader is shown, and tail the events that close the
-		// stream after it, however many text events the deltas came to.
-		text string
-		tail []string
+		text   string
+		tail   []string
 	}{
 		{
 			name: "the model wrote nothing at all",
@@ -919,9 +789,6 @@ func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	}
 }
 
-// TestFilterHoldsALinkSpanSplitAcrossDeltas: the span arrives in pieces no one of which is a
-// link, and nothing of it is emitted until it closes - what reaches a reader before that is
-// always the start of the answer it ends with, and never half a span.
 func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -962,8 +829,6 @@ func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 					t.Fatalf("Write(%d, %q): %v", i, delta, err)
 				}
 				held := emitted.text()
-				// Everything emitted so far is the answer's own opening: a byte that is not
-				// there is a byte the filter emitted before it knew whether to.
 				if !strings.HasPrefix(tc.want, held) {
 					t.Fatalf("after delta %d the answer is %q, want a start of %q", i, held, tc.want)
 				}
@@ -983,14 +848,6 @@ func TestFilterHoldsALinkSpanSplitAcrossDeltas(t *testing.T) {
 	}
 }
 
-// TestFilterBoundsTheTextItHolds: a word with no whitespace after it, and a [ the model never
-// closed, are each held to a bound of their own - the word to heldWordMax, the span to
-// heldByteMax - so no delta re-scans without end and a reader is never left waiting on text the
-// model has already written. The two bounds end differently, and must: the span is decided as
-// the ordinary text it turned out to be, while the word is dropped whole, because the escape is
-// no answer to a literal autolink and the half of a word a bound kept would be a link to a
-// renderer wherever GFM would link that half. The rest of the word is dropped with it and
-// counted once, and the words after it still reach the reader.
 func TestFilterBoundsTheTextItHolds(t *testing.T) {
 	const tail = " and the rest of it."
 	for _, tc := range []struct {
@@ -1017,8 +874,6 @@ func TestFilterBoundsTheTextItHolds(t *testing.T) {
 					t.Fatalf("after delta %d the filter holds a word of %d bytes, want fewer than the bound of %d", i, held, heldWordMax)
 				}
 				if held := emitted.text(); !strings.HasPrefix(tc.want, held) {
-					// Half of the word the bound cut would be here, and a renderer links a
-					// half as readily as a whole.
 					t.Fatalf("after delta %d the reader has seen %q, want a start of %q", i, held[:min(len(held), 40)], tc.want)
 				}
 			}
@@ -1043,9 +898,6 @@ func TestFilterBoundsTheTextItHolds(t *testing.T) {
 	}
 }
 
-// TestFilterDropsAHeldLinkTheCutWouldSplit: the cap falls inside a link's own text, so the
-// answer ends at the cap, the item is never named - a link whose text a reader was not shown
-// cites nothing for them - and the drop is the cut's doing: it raises no changed.
 func TestFilterDropsAHeldLinkTheCutWouldSplit(t *testing.T) {
 	answer := words(contracts.GoingAnswerWordMax-1) + " [Answer a question](/issues/INFRA-1279) and more words after it."
 	emitted := drive(t, citationsOf(citedIssue), pieces(answer, 9)...)
@@ -1069,8 +921,6 @@ func TestFilterDropsAHeldLinkTheCutWouldSplit(t *testing.T) {
 	emitted.terminal(t)
 }
 
-// TestFilterDropsAHeldWordTheCutWouldSplit: the cap falls at a word still being written, so the
-// answer ends at the word before it and no half word is emitted.
 func TestFilterDropsAHeldWordTheCutWouldSplit(t *testing.T) {
 	emitted := &stream{}
 	filter := newAnswerFilter(citationsOf(citedIssue), emitted.emit)
@@ -1094,10 +944,6 @@ func TestFilterDropsAHeldWordTheCutWouldSplit(t *testing.T) {
 	}
 }
 
-// TestFilterEmitsASpanThatIsNoLink: a span resolved as no link at all is emitted as the text it
-// is - a ] no target follows, a newline inside the span, a span the model never closed - and
-// escaped like every other byte, so the brackets the model wrote reach the reader as brackets
-// and link nothing.
 func TestFilterEmitsASpanThatIsNoLink(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1130,9 +976,6 @@ func TestFilterEmitsASpanThatIsNoLink(t *testing.T) {
 	}
 }
 
-// TestFilterHandsTheWritersFailureToItsCaller: the stream's writer has failed, so the filter
-// stops where it failed and hands that error back. It keeps no copy of the failure of its own:
-// the run holds that the writer failed, and one copy of that state is all there is to keep true.
 func TestFilterHandsTheWritersFailureToItsCaller(t *testing.T) {
 	t.Run("the text before an item", func(t *testing.T) {
 		emitted := &stream{failAt: 1}
@@ -1160,9 +1003,6 @@ func TestFilterHandsTheWritersFailureToItsCaller(t *testing.T) {
 	})
 }
 
-// TestFilterCountsTheWordsStringsFieldsCounts: the count the cut and the end carry is
-// strings.Fields over everything the reader saw, however the deltas split its words. An escape
-// adds no space, so the words the server counts are the words the reader reads.
 func TestFilterCountsTheWordsStringsFieldsCounts(t *testing.T) {
 	for _, size := range []int{1, 3, 7, 1000} {
 		answer := "Dispatch keeps the broadcast order on [Answer a question](/issues/INFRA-1279) itself, not on the comment."
@@ -1171,5 +1011,135 @@ func TestFilterCountsTheWordsStringsFieldsCounts(t *testing.T) {
 		if got := emitted.terminal(t).Data.(EndData).Words; got != want {
 			t.Errorf("deltas of %d bytes: end words = %d, want strings.Fields' own %d", size, got, want)
 		}
+	}
+}
+
+var timeLinkShape = regexp.MustCompile(`\[([^\[\]\n]*)\]\(dispatch-time:[^)\s]*\)`)
+
+func timeWords(text string) string {
+	return timeLinkShape.ReplaceAllString(text, "$1")
+}
+
+func TestFilterPassesOnATimeLink(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		want   string
+		items  int
+	}{
+		{
+			"a time in relative words",
+			"The issue closed [5 days ago](dispatch-time:2026-11-18T11:35:00Z).",
+			escaped("The issue closed ") + "[5 days ago](dispatch-time:2026-11-18T11:35:00Z)" + escaped("."),
+			0,
+		},
+		{
+			"an exact time with a fraction and an offset, inside parentheses",
+			"It started ([at 09:59:01 UTC](dispatch-time:2026-11-15T09:59:01.250+01:00)).",
+			escaped("It started (") + "[" + escaped("at 09:59:01 UTC") + "](dispatch-time:2026-11-15T09:59:01.250+01:00)" + escaped(")."),
+			0,
+		},
+		{
+			"two in one word",
+			"Seen [today](dispatch-time:2026-11-18T09:00:00Z)/[yesterday](dispatch-time:2026-11-17T09:00:00Z) here.",
+			"Seen [today](dispatch-time:2026-11-18T09:00:00Z)" + escaped("/") + "[yesterday](dispatch-time:2026-11-17T09:00:00Z)" + escaped(" here."),
+			0,
+		},
+		{
+			"words that open with a space",
+			"Seen [ 2 hours ago](dispatch-time:2026-11-18T09:40:00Z).",
+			"Seen [ 2 hours ago](dispatch-time:2026-11-18T09:40:00Z)" + escaped("."),
+			0,
+		},
+		{
+			"beside a cited link",
+			"See [Answer a question](/issues/INFRA-1279), closed [last week](dispatch-time:2026-11-10T12:00:00Z).",
+			escaped("See Answer a question, closed ") + "[last week](dispatch-time:2026-11-10T12:00:00Z)" + escaped("."),
+			1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, size := range []int{1, 4, 1000} {
+				emitted := drive(t, citationsOf(citedIssue, citedComment), pieces(tc.answer, size)...)
+				got := emitted.text()
+				if got != tc.want {
+					t.Errorf("deltas of %d bytes: answer = %q, want %q", size, got, tc.want)
+				}
+				var sent strings.Builder
+				for _, event := range emitted.events {
+					if event.Name == contracts.GoingEventText {
+						sent.WriteString(event.Data.(TextData).Text)
+						plainText(t, timeWords(sent.String()))
+					}
+				}
+				noAutolink(t, got)
+				if dropped := emitted.dropped(t); dropped != 0 {
+					t.Errorf("deltas of %d bytes: changed dropped = %d, want none for a time link: %v", size, dropped, emitted.names())
+				}
+				if items := emitted.count(contracts.GoingEventItem); items != tc.items {
+					t.Errorf("deltas of %d bytes: stream holds %d item events, want %d: %v", size, items, tc.items, emitted.names())
+				}
+				if got, want := emitted.terminal(t).Data.(EndData).Words, len(strings.Fields(timeWords(got))); got != want {
+					t.Errorf("deltas of %d bytes: end words = %d, want the %d words a reader reads", size, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestFilterCutsAMalformedTimeLinkToItsWords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  string
+		want    string
+		dropped int
+	}{
+		{"a time to the minute", "Closed [5 days ago](dispatch-time:2026-11-18T11:35Z).", escaped("Closed 5 days ago."), 1},
+		{"no time", "Closed [soon](dispatch-time:tomorrow).", escaped("Closed soon."), 1},
+		{"a day no month has", "Closed [then](dispatch-time:2026-11-31T09:00:00Z).", escaped("Closed then."), 1},
+		{"spaces around the target", "Closed [then]( dispatch-time:2026-11-18T11:35:00Z ).", escaped("Closed then."), 1},
+		{"the scheme in capitals", "Closed [then](DISPATCH-TIME:2026-11-18T11:35:00Z).", escaped("Closed then."), 1},
+		{"a title", `Closed [then](dispatch-time:2026-11-18T11:35:00Z "when").`, escaped("Closed then."), 1},
+		{"an image", "Closed ![then](dispatch-time:2026-11-18T11:35:00Z).", escaped("Closed then."), 1},
+		{"inside another link's words", "Closed [[then](dispatch-time:2026-11-18T11:35:00Z)](" + outsideHref + ").", escaped("Closed then."), 2},
+		{"its only word joins a host", "Down www[.example.com](dispatch-time:2026-11-18T11:35:00Z) today.", escaped("Down  today."), 2},
+		{"its last word joins a host", "[5 days ago www](dispatch-time:2026-11-18T11:35:00Z).example.com is down.", escaped("5 days ago  is down."), 2},
+		{"its first word joins a host", "www.example.com[ 5 days](dispatch-time:2026-11-18T11:35:00Z) ago.", escaped(" 5 days ago."), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, size := range []int{1, 4, 1000} {
+				emitted := drive(t, citationsOf(citedIssue, citedComment), pieces(tc.answer, size)...)
+				got := emitted.text()
+				if got != tc.want {
+					t.Errorf("deltas of %d bytes: answer = %q, want %q", size, got, tc.want)
+				}
+				plainText(t, got)
+				noAutolink(t, got)
+				if dropped := emitted.dropped(t); dropped != tc.dropped {
+					t.Errorf("deltas of %d bytes: changed dropped = %d, want %d: %v", size, dropped, tc.dropped, emitted.names())
+				}
+				emitted.terminal(t)
+			}
+		})
+	}
+}
+
+func TestFilterDropsATimeLinkTheCutWouldSplit(t *testing.T) {
+	answer := words(contracts.GoingAnswerWordMax-1) + " [5 days ago](dispatch-time:2026-11-18T11:35:00Z) and more words after it."
+	for _, size := range []int{1, 9, 1000} {
+		emitted := drive(t, citationsOf(citedIssue), pieces(answer, size)...)
+		got := emitted.text()
+		if want := escaped(words(contracts.GoingAnswerWordMax-1)) + " 5 "; got != want {
+			t.Errorf("deltas of %d bytes: answer ends %q, want it to end %q, with no part of the link's markup",
+				size, got[max(0, len(got)-40):], want[len(want)-40:])
+		}
+		plainText(t, got)
+		if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
+			t.Errorf("deltas of %d bytes: cut words = %d, want %d", size, words, contracts.GoingAnswerWordMax)
+		}
+		if got := emitted.count(contracts.GoingEventChanged); got != 0 {
+			t.Errorf("deltas of %d bytes: stream holds %d changed events, want none: the cut ended that link", size, got)
+		}
+		emitted.terminal(t)
 	}
 }

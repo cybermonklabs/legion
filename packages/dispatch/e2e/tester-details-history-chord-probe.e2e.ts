@@ -13,8 +13,6 @@ interface HeldFrames {
   requestAnimationFrame: typeof requestAnimationFrame;
 }
 
-// The same frame hold as deep-links.e2e.ts:249-284: network answers and React commits
-// continue, but a frame-scheduled landing waits for the reader and the live update.
 async function holdFrames(page: Page): Promise<void> {
   await page.evaluate(() => {
     const frames = new Map<number, FrameRequestCallback>();

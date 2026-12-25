@@ -2,11 +2,6 @@
 
 package gcp_test
 
-// The fixture TestRouteCheckRefusesARouteThatIsNotTheHubs (clusteredhub_routecheck_live_test.go)
-// runs on: a staged hub of local nats-servers that moves through routeAuthorization's stages, the
-// stamping of each server's output as a container runtime stamps it, the Sources that refuse or
-// rotate what the hub gives, and the route peers and clients the scenarios speak to it as.
-
 import (
 	"bufio"
 	"context"
@@ -17,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -26,28 +22,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stagedServer is one server of a stagedHub: a nats-server named as a hub pod, on ports of its
-// own, on the nats.conf of the stage it has reached, with the route variables a pod has from the
-// env stage on. Each start lets the kernel choose its client and monitoring ports at host,
-// a loopback address of the test's own. A client another test left dialing 127.0.0.1 cannot
-// reach them and write a line into the log the check reads (requireNoStrayReaches).
-// Its route port listens on 127.0.0.1, its pod IP here
-// (stagedHub.Pods): the check takes a route connection from a pod IP as the hub's own, and a route
-// from 127.0.0.1 reads as from 127.0.0.1 on any loopback (on the Linux kernel's loopback every
-// connection does, whatever 127/8 address it dials; under gVisor a connection comes from the
-// address it dials, here 127.0.0.1). A stray client can dial that route port, since reservePorts
-// stops a second bind and not a dial, but the check reads nothing of it: it skips a route
-// connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split
-// (routes/log.go, routeConnections; the "the hub's servers alone" row probes it). restarts and
-// startedAt are what the API server would report for its container: the number of times it was
-// started again, and when the running one started. stamps is when each line of its output was
-// first seen, as the container runtime stamps each line.
 type stagedServer struct {
 	name                   string
 	dir                    string
@@ -60,9 +42,6 @@ type stagedServer struct {
 	stamps                 *stamper
 }
 
-// stamper records the time it first saw each line of a process's output, polling it every few
-// milliseconds, as a container runtime stamps each line it reads from a container's output: a
-// time no process in the pod sets.
 type stamper struct {
 	p      *cmdtest.Process
 	mu     sync.Mutex
@@ -70,7 +49,6 @@ type stamper struct {
 	stamps []time.Time
 }
 
-// stampOutput starts stamping p's output, until p exits.
 func stampOutput(p *cmdtest.Process) *stamper {
 	st := &stamper{p: p}
 	go func() {
@@ -89,7 +67,6 @@ func stampOutput(p *cmdtest.Process) *stamper {
 	return st
 }
 
-// read stamps, with now, every line the output has completed since the last read.
 func (st *stamper) read() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -104,8 +81,6 @@ func (st *stamper) read() {
 	}
 }
 
-// log is the output's complete lines, each after the time it was first seen and a space, as
-// `kubectl logs --timestamps` prints a container's log.
 func (st *stamper) log() []byte {
 	st.read()
 	st.mu.Lock()
@@ -118,15 +93,11 @@ func (st *stamper) log() []byte {
 	return []byte(out.String())
 }
 
-// stagedHub is three servers that move through routeAuthorization's stages as the hub's pods do:
-// started on the env render, then each reloaded onto routes, then each onto authorization. It is
-// the Source the route check reads, as the API server and a port-forward give it a live hub.
 type stagedHub struct {
 	renders                map[string]*clusteredHubRender
 	natsServer, release    string
 	servers                []*stagedServer
 	routePorts             []int
-	routeURLs              string
 	passwordVar, routesVar string
 }
 
@@ -137,7 +108,6 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	})
 }
 
-// prepare must return an unstarted fixture.
 func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 	t.Helper()
 	var h *stagedHub
@@ -172,7 +142,6 @@ func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, nats
 	h.passwordVar, h.routesVar = "NATS_ROUTE_PASSWORD="+password, "NATS_ROUTE_URLS=["+strings.Join(urls, ", ")+"]"
 	for i := range 3 {
 		s := &stagedServer{name: fmt.Sprintf("%s-%d", r.release, i), dir: t.TempDir(), host: host, route: routePorts[i]}
-		// NATS uses -1 for a listener's port 0. Neither endpoint is named before this start.
 		s.args = routeServerArgs(t, r, s.dir, s.host, -1, -1)
 		s.vars = []string{"SERVER_NAME=" + s.name, h.passwordVar, h.routesVar}
 		h.writeConf(t, s, "env")
@@ -181,9 +150,6 @@ func prepareStagedHub(t *testing.T, renders map[string]*clusteredHubRender, nats
 	return h
 }
 
-// writeConf writes the stage's nats.conf, and auth.conf, into s's directory as its own
-// (writeRouteServerConf), and, at env, with the chart's route URLs, which name the pods by their
-// headless Service, replaced by the three servers' route ports.
 func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	t.Helper()
 	local := map[string]string{}
@@ -195,15 +161,11 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-// Restarts keep the route endpoint named in the other servers' environments.
-// The recorded start uses UTC with one-second precision, as the API server reports it.
-// Output timestamps follow the container runtime's convention.
 func (h *stagedHub) start(t *testing.T, s *stagedServer) {
 	t.Helper()
 	require.NoError(t, h.tryStart(t, s))
 }
 
-// tryStart sets s.proc even when startup fails.
 func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
@@ -212,7 +174,7 @@ func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	p := startLogged(t, s.name, cmd)
 	s.proc = p
 	s.stamps = stampOutput(p)
-	if err := awaitReady(p, listeningForRoutes(s.route)); err != nil {
+	if err := awaitReady(t, s.name, p, listeningForRoutes(s.route)); err != nil {
 		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
 	}
 	out := p.Output.String()
@@ -221,7 +183,6 @@ func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
 	return nil
 }
 
-// Call it after the route listener is ready, when both earlier listeners have bound.
 func natsListenPort(t *testing.T, out, notice string) int {
 	t.Helper()
 	_, after, ok := strings.Cut(out, "[INF] "+notice)
@@ -233,9 +194,6 @@ func natsListenPort(t *testing.T, out, notice string) int {
 	return port
 }
 
-// reload moves every server, one at a time, onto the stage's nats.conf by the reload the chart's
-// config reloader sends, and waits for each to log it, then for the mesh. Before the reload onto
-// authorization it waits as a rollout's applies do (beforeAuthorization).
 func (h *stagedHub) reload(t *testing.T, stage string) {
 	t.Helper()
 	if stage == "authorization" {
@@ -245,10 +203,6 @@ func (h *stagedHub) reload(t *testing.T, stage string) {
 	h.awaitMesh(t)
 }
 
-// beforeAuthorization waits until every server started more than 11 s ago, so the reload onto
-// authorization comes more than the route check's startDelay (10 s) after each container's start.
-// A row's peers and reloads before authorization stay out of the check's window, which opens at
-// the hangup that begins that reload (routes/log.go, authorizationWindow).
 func (h *stagedHub) beforeAuthorization() {
 	until := time.Now()
 	for _, s := range h.servers {
@@ -259,15 +213,11 @@ func (h *stagedHub) beforeAuthorization() {
 	time.Sleep(time.Until(until))
 }
 
-// reloadRefused sends every server the stage's nats.conf the same way, and waits for each to log
-// that it refused it, as a server does whose new nats.conf it cannot load.
 func (h *stagedHub) reloadRefused(t *testing.T, stage string) {
 	t.Helper()
 	h.reloadEach(t, stage, "Failed to reload server configuration", "Reloaded server configuration")
 }
 
-// reloadEach writes each server the stage's nats.conf, sends it the hangup, and waits for one more
-// want line in its output, failing on one more unwanted line.
 func (h *stagedHub) reloadEach(t *testing.T, stage, want, unwanted string) {
 	t.Helper()
 	for _, s := range h.servers {
@@ -275,7 +225,7 @@ func (h *stagedHub) reloadEach(t *testing.T, stage, want, unwanted string) {
 		out := s.proc.Output.String()
 		wantBefore, unwantedBefore := strings.Count(out, want), strings.Count(out, unwanted)
 		require.NoError(t, s.proc.Cmd.Process.Signal(syscall.SIGHUP))
-		within(t, 15*time.Second, s.name+" reloading onto "+stage, func() error {
+		within(t, s.name+" reloading onto "+stage, func() error {
 			out := s.proc.Output.String()
 			if strings.Count(out, unwanted) > unwantedBefore {
 				t.Fatalf("%s logged %q on the %s nats.conf:\n%s", s.name, unwanted, stage, out)
@@ -288,19 +238,16 @@ func (h *stagedHub) reloadEach(t *testing.T, stage, want, unwanted string) {
 	}
 }
 
-// restart kills s and starts it again on the nats.conf it has, as the kubelet restarts a container:
-// one more restart, a new start, and a log that begins again.
 func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	t.Helper()
 	require.NoError(t, s.proc.Cmd.Process.Signal(syscall.SIGKILL))
 	s.proc.WaitExit(t, "SIGKILL")
 	s.restarts++
-	time.Sleep(time.Second) // so the new start is a new second, as startedAt is reported
+	time.Sleep(time.Second)
 	h.start(t, s)
 	h.awaitMesh(t)
 }
 
-// serverIDs is each server's id, from its /varz.
 func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
@@ -308,7 +255,7 @@ func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 		var varz struct {
 			ID string `json:"server_id"`
 		}
-		within(t, 15*time.Second, s.name+"'s /varz", func() error {
+		within(t, s.name+"'s /varz", func() error {
 			return getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+"/varz", &varz)
 		})
 		ids[s.name] = varz.ID
@@ -316,11 +263,10 @@ func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 	return ids
 }
 
-// awaitMesh waits until every server has a route to each of the other two, by server id.
 func (h *stagedHub) awaitMesh(t *testing.T) {
 	t.Helper()
 	ids := h.serverIDs(t)
-	within(t, 30*time.Second, "the three servers' mesh", func() error {
+	within(t, "the three servers' mesh", func() error {
 		for _, s := range h.servers {
 			routez, err := routezOf(s.host, s.monitor)
 			if err != nil {
@@ -340,7 +286,6 @@ func (h *stagedHub) awaitMesh(t *testing.T) {
 	})
 }
 
-// routezOf is the /routez of the server whose monitoring port is host:monitor.
 func routezOf(host string, monitor int) (routes.Routez, error) {
 	body, err := monitorGet("http://" + net.JoinHostPort(host, strconv.Itoa(monitor)) + "/routez")
 	if err != nil {
@@ -354,7 +299,7 @@ func monitorGet(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -374,14 +319,10 @@ func (h *stagedHub) server(name string) *stagedServer {
 	return nil
 }
 
-// Cluster is the one cluster the staged hub stands for.
 func (h *stagedHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: "local", Server: "https://127.0.0.1"}, nil
 }
 
-// Pods is the three servers as the API server reports the pods: each pod's IP 127.0.0.1, where it
-// listens, a uid of its own, a UUID as Kubernetes gives each pod and as routes check requires of a
-// record, and its container's restarts and start.
 func (h *stagedHub) Pods(context.Context) ([]routes.Pod, error) {
 	var pods []routes.Pod
 	for i, s := range h.servers {
@@ -399,8 +340,6 @@ func (h *stagedHub) Monitor(_ context.Context, pod, path string) ([]byte, error)
 	return monitorGet("http://" + net.JoinHostPort(s.host, strconv.Itoa(s.monitor)) + path)
 }
 
-// Log is the server's whole output since its start, as `kubectl logs --timestamps` gives the
-// running container's: each line after the time it was first seen.
 func (h *stagedHub) Log(_ context.Context, pod string) ([]byte, error) {
 	s := h.server(pod)
 	if s == nil {
@@ -409,7 +348,6 @@ func (h *stagedHub) Log(_ context.Context, pod string) ([]byte, error) {
 	return s.stamps.log(), nil
 }
 
-// RouteExchange is routes.Exchange with the server's route port, as a port-forward to 6222 gives it.
 func (h *stagedHub) RouteExchange(ctx context.Context, pod string, send []byte) ([]byte, []byte, error) {
 	s := h.server(pod)
 	if s == nil {
@@ -420,8 +358,6 @@ func (h *stagedHub) RouteExchange(ctx context.Context, pod string, send []byte) 
 
 func (h *stagedHub) Close() error { return nil }
 
-// refusedVarz is a Source whose /varz of one pod is refused, as a port-forward the API server
-// refuses leaves it.
 type refusedVarz struct {
 	routes.Source
 	pod string
@@ -434,8 +370,6 @@ func (r refusedVarz) Monitor(ctx context.Context, pod, path string) ([]byte, err
 	return r.Source.Monitor(ctx, pod, path)
 }
 
-// rotatedLog is a Source whose log of one pod has lost its first line, as the newest file of a log
-// the kubelet rotated begins after the server's start.
 type rotatedLog struct {
 	routes.Source
 	pod string
@@ -450,21 +384,9 @@ func (r rotatedLog) Log(ctx context.Context, pod string) ([]byte, error) {
 	return []byte(rest), nil
 }
 
-// startPeer starts a nats-server named name whose route port is on routeHost, in the hub's cluster
-// by name, soliciting routes to the hub's servers on routeTo, and advertising its own route
-// address: the peer dials the hub's route ports at 127.0.0.1, and such a connection comes from
-// 127.0.0.1 (on the Linux kernel's loopback whatever address is dialed, under gVisor because it is
-// the address dialed), not from the peer's route address, so the address a hub server would see on
-// a pod network is the one the peer advertises, which the hub's other servers then dial as an
-// implicit route (nats-server 2.15.1 server/route.go:859-871). A reload onto
-// authorization closes the routes a server accepted, so the peer's own routes close there; the
-// ones the hub's servers dialed stay. Its client and monitoring ports listen at a loopback address
-// of its own (testport.LoopbackIP), apart from the route address the rows name it by, so a client
-// another test left dialing 127.0.0.1 cannot reach them; it returns the monitoring endpoint.
 func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) (*cmdtest.Process, string) {
 	t.Helper()
 	host := testport.LoopbackIP().String()
-	// Neither endpoint needs a fixed port. Read the monitoring port after NATS binds it.
 	var urls []string
 	for _, port := range routeTo {
 		urls = append(urls, fmt.Sprintf("nats://127.0.0.1:%d", port))
@@ -478,7 +400,6 @@ func startPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) 
 	return p, net.JoinHostPort(host, strconv.Itoa(monitor))
 }
 
-// command must use port 0 for its client and monitoring listeners.
 func startRoutePeer(t *testing.T, name, routeHost string, command func(route int) *exec.Cmd) *cmdtest.Process {
 	t.Helper()
 	var p *cmdtest.Process
@@ -491,17 +412,67 @@ func startRoutePeer(t *testing.T, name, routeHost string, command func(route int
 	return p
 }
 
-// peerID is the server id of the peer whose monitoring endpoint is monitor, a host:port.
+type poolPeer struct {
+	proc    *cmdtest.Process
+	monitor string
+	route   int
+	reload  func(t *testing.T, poolSize int)
+}
+
+func startPoolPeer(t *testing.T, natsServer, name, routeHost string, routeTo []int) poolPeer {
+	t.Helper()
+	host := testport.LoopbackIP().String()
+	var urls []string
+	for _, port := range routeTo {
+		urls = append(urls, strconv.Quote(fmt.Sprintf("nats://127.0.0.1:%d", port)))
+	}
+	conf := filepath.Join(t.TempDir(), name+".conf")
+	var (
+		drawn []int
+		route int
+		p     *cmdtest.Process
+	)
+	write := func(t *testing.T, poolSize int) {
+		t.Helper()
+		listen := net.JoinHostPort(routeHost, strconv.Itoa(route))
+		body := fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\ncluster {\n  name: envoy-nats\n  listen: %q\n  advertise: %q\n  routes: [%s]\n  pool_size: %d\n}\n",
+			name, net.JoinHostPort(host, strconv.Itoa(drawn[0])), net.JoinHostPort(host, strconv.Itoa(drawn[1])),
+			listen, listen, strings.Join(urls, ", "), poolSize)
+		require.NoError(t, os.WriteFile(conf, []byte(body), 0o600))
+	}
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		drawn = reservePortsOn(t, host, 2)
+		route = reservePorts(t, 1)[0]
+		write(t, 3)
+		var err error
+		p, err = startReady(t, name, exec.Command(natsServer, "-c", conf), listeningForRoutesOn(routeHost, route))
+		return []*cmdtest.Process{p}, err
+	})
+	reload := func(t *testing.T, poolSize int) {
+		t.Helper()
+		seen := p.Output.Len()
+		write(t, poolSize)
+		require.NoError(t, p.Cmd.Process.Signal(syscall.SIGHUP))
+		testwait.Until(t, name+" applying the route pool size "+strconv.Itoa(poolSize), func() (string, bool) {
+			since := p.Output.String()[seen:]
+			if strings.Contains(since, "Failed to reload server configuration") {
+				t.Fatalf("%s refused its reload onto the route pool size %d:\n%s", name, poolSize, since)
+			}
+			return since, strings.Contains(since, "Reloaded: cluster") && strings.Contains(since, "Reloaded server configuration")
+		})
+	}
+	return poolPeer{proc: p, monitor: net.JoinHostPort(host, strconv.Itoa(drawn[1])), route: route, reload: reload}
+}
+
 func peerID(t *testing.T, monitor string) string {
 	t.Helper()
 	var varz struct {
 		ID string `json:"server_id"`
 	}
-	within(t, 15*time.Second, "the peer's /varz", func() error { return getJSON("http://"+monitor+"/varz", &varz) })
+	within(t, "the peer's /varz", func() error { return getJSON("http://"+monitor+"/varz", &varz) })
 	return varz.ID
 }
 
-// routedTo is whether any hub server's /routez lists a route with ip or remote_id.
 func routedTo(h *stagedHub, ip, id string) (bool, error) {
 	for _, s := range h.servers {
 		if ok, err := routedBy(s, ip, id); err != nil || ok {
@@ -511,8 +482,6 @@ func routedTo(h *stagedHub, ip, id string) (bool, error) {
 	return false, nil
 }
 
-// routedBy is whether s's /routez lists a route with ip or remote_id. An empty ip matches no
-// route: a route nats-server is closing has none (routes.go's closedRoute).
 func routedBy(s *stagedServer, ip, id string) (bool, error) {
 	routez, err := routezOf(s.host, s.monitor)
 	if err != nil {
@@ -526,8 +495,6 @@ func routedBy(s *stagedServer, ip, id string) (bool, error) {
 	return false, nil
 }
 
-// findingNames is whether report has a finding of verdict about pod whose detail holds each of
-// parts.
 func findingNames(report routes.Report, verdict routes.Verdict, pod string, parts ...string) bool {
 	for _, f := range report.Findings {
 		if f.Verdict != verdict || (pod != "" && f.Pod != pod) {
@@ -544,22 +511,15 @@ func findingNames(report routes.Report, verdict routes.Verdict, pod string, part
 	return false
 }
 
-// serverLine is a line in nats-server's logger form, as a process of id pid writes it at at.
 func serverLine(pid string, at time.Time, level, message string) string {
 	return "[" + pid + "] " + at.UTC().Format("2006/01/02 15:04:05.000000") + " [" + level + "] " + message
 }
 
-// removedRouteLine is the message a server logs for a route URL a rollback removes, with password
-// in the URL. It builds the URL from its parts, and over two lines, so that no line of this source
-// holds a URL carrying a user and a password, which the repository's own scan of what it pushes
-// reads as a credential.
 func removedRouteLine(password string) string {
 	url := "nats://" + "route" + ":" + password
 	return "Removed route " + url + "@10.0.0.1:6222"
 }
 
-// dialFrom opens a TCP connection to port on 127.0.0.1 from local, any 127/8 address, closed when
-// the test ends.
 func dialFrom(t *testing.T, local string, port int) net.Conn {
 	t.Helper()
 	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}, Timeout: 5 * time.Second}
@@ -569,18 +529,19 @@ func dialFrom(t *testing.T, local string, port int) net.Conn {
 	return conn
 }
 
-// fakeRoute is a route connection the test speaks itself, as a route peer could: it logs in, and
-// its INFO names a server, which nats-server keeps as the route's remote name (route.go:824) and
-// prints unquoted when the route closes (client.go:2125), with gossip off. It answers the server's
-// PINGs until it is closed or the server closes it.
+func awaitAnswers(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		require.NoError(t, conn.SetDeadline(deadline))
+	}
+}
+
 type fakeRoute struct {
 	conn net.Conn
 	pong chan struct{}
 	done chan struct{}
 }
 
-// dialFakeRoute opens a fakeRoute to port from local, logging in with user and pass, and naming
-// the server name.
 func dialFakeRoute(t *testing.T, local string, port int, user, pass, name string) *fakeRoute {
 	t.Helper()
 	conn := dialFrom(t, local, port)
@@ -627,8 +588,6 @@ func dialFakeRoute(t *testing.T, local string, port int, user, pass, name string
 	return f
 }
 
-// awaitPong waits for the server's answer to the route's first PING, which it sends once it has
-// taken the route's CONNECT and INFO.
 func (f *fakeRoute) awaitPong(t *testing.T) {
 	t.Helper()
 	select {
@@ -640,24 +599,23 @@ func (f *fakeRoute) awaitPong(t *testing.T) {
 	}
 }
 
-// close closes the fake route and waits for its reader to end.
 func (f *fakeRoute) close() {
 	_ = f.conn.Close()
 	<-f.done
 }
 
-// localPort is the port the fake route connects from.
 func (f *fakeRoute) localPort() string { return strconv.Itoa(f.conn.LocalAddr().(*net.TCPAddr).Port) }
 
-// refusedRouteLogin opens one route connection to port from local (any 127/8 address), reads the
-// INFO, sends a route CONNECT with no credential, and returns the server's answer: the login the
-// route credential exists to refuse.
 func refusedRouteLogin(t *testing.T, local string, port int) string {
 	t.Helper()
 	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}, Timeout: 5 * time.Second}
 	conn, err := dialer.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the refused route: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	info, err := reader.ReadString('\n')
@@ -669,13 +627,10 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 	return strings.TrimSpace(answer)
 }
 
-// requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
-// reaches the nats-server named name that listens at host:port: a client another test left
-// dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A
-// listener that answers at 127.0.0.1:port is another program's unless the INFO it sends names
-// this server. The control is the same read at host:port, whose INFO must name it, so a read that
-// could not see a server's name fails here rather than pass. Off Linux every server listens on
-// 127.0.0.1, so there is no other address to dial.
+func strayAddressDialer() net.Dialer {
+	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
+}
+
 func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -685,38 +640,63 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	own := net.JoinHostPort(host, strconv.Itoa(port))
 	require.Contains(t, firstLine(t, own), named, "control: the INFO %s sends at %s names it", name, own)
 	stray := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", stray, 2*time.Second)
+	dialer := strayAddressDialer()
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", stray)
 	if err != nil {
+		require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of %s was neither taken nor refused, so whether it reaches %s is unknown", stray, name)
 		t.Logf("a client at %s reaches nothing (%v); %s listens at %s", stray, err, name, own)
 		return
 	}
-	defer conn.Close()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
-	info, _ := bufio.NewReader(conn).ReadString('\n')
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray connection: %v", err)
+		}
+	}()
+	awaitAnswers(t, conn)
+	reader := bufio.NewReader(conn)
+	prefix, err := reader.Peek(1)
+	require.NoError(t, err, "the listener at %s sent no first byte. Whether it is %s is unknown", stray, name)
+	if prefix[0] == 0 {
+		frame, err := http2.NewFramer(nil, reader).ReadFrame()
+		require.NoError(t, err, "the listener at %s sent an invalid HTTP/2 frame", stray)
+		settings, ok := frame.(*http2.SettingsFrame)
+		if !ok {
+			t.Fatalf("the listener at %s sent %T, not an HTTP/2 SETTINGS greeting", stray, frame)
+		}
+		require.False(t, settings.IsAck(), "the listener at %s sent a SETTINGS acknowledgement, not a server greeting", stray)
+		t.Logf("a client at %s reaches an HTTP/2 listener, not %s, which listens at %s", stray, name, own)
+		return
+	}
+	info, err := reader.ReadString('\n')
+	require.NoError(t, err, "the listener at %s sent no whole line. Whether it is %s is unknown", stray, name)
 	require.NotContains(t, info, named, "a client at %s reached %s, which listens at %s", stray, name, own)
 	t.Logf("a client at %s reaches another listener, not %s, which listens at %s", stray, name, own)
 }
 
-// firstLine is the first line a listener at address sends, its INFO for a nats-server.
 func firstLine(t *testing.T, address string) string {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
+	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address)
 	require.NoError(t, err)
-	defer conn.Close()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the INFO connection: %v", err)
+		}
+	}()
+	awaitAnswers(t, conn)
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err)
 	return line
 }
 
-// strayRouteLogin dials s's route port at 127.0.0.1, its pod IP, as a stray client can, and logs
-// in as the route user with a wrong password, which s refuses and logs as an authentication error
-// from 127.0.0.1.
 func strayRouteLogin(t *testing.T, s *stagedServer) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.route)), 5*time.Second)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray route: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')
@@ -726,14 +706,15 @@ func strayRouteLogin(t *testing.T, s *stagedServer) {
 	_, _ = reader.ReadString('\n')
 }
 
-// clientLine connects to s's client port as a client with no credential, which the hub's
-// no_auth_user takes, and sends one -ERR, whose text the server logs whole at the end of a
-// "Client Error" line (client.go:2268); it returns the server's answer to the CONNECT's PING.
 func clientLine(t *testing.T, s *stagedServer, text string) string {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(s.host, strconv.Itoa(s.client)), 5*time.Second)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the forged-line client: %v", err)
+		}
+	}()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	reader := bufio.NewReader(conn)
 	_, err = reader.ReadString('\n')
@@ -747,9 +728,6 @@ func clientLine(t *testing.T, s *stagedServer, text string) string {
 	return strings.TrimSpace(pong)
 }
 
-// rotatedAt is a Source whose log of each pod begins at the last line holding marker, as the
-// newest file of a log the kubelet rotated begins at whatever line came after the rotation; a log
-// without marker is whole.
 type rotatedAt struct {
 	routes.Source
 	marker string
@@ -767,8 +745,6 @@ func (r rotatedAt) Log(ctx context.Context, pod string) ([]byte, error) {
 	return log[strings.LastIndex(string(log[:at]), "\n")+1:], nil
 }
 
-// restartOnLog is the hub with one server restarted when the check reads its log: after the
-// check's read of the pods, and before its second.
 type restartOnLog struct {
 	*stagedHub
 	t   *testing.T
@@ -784,10 +760,6 @@ func (r *restartOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 	return r.stagedHub.Log(ctx, pod)
 }
 
-// bareOnLog is the hub with a bare connection, which sends nothing, opened from from to one
-// server's route port when the check reads that server's log, and held open while it does: what
-// any process that reaches the route port can do. It waits for the server to log the connection
-// before the log is read, and keeps the log it read.
 type bareOnLog struct {
 	*stagedHub
 	t    *testing.T
@@ -802,7 +774,7 @@ func (b *bareOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 		s := b.server(pod)
 		b.conn = dialFrom(b.t, b.from, s.route)
 		port := strconv.Itoa(b.conn.LocalAddr().(*net.TCPAddr).Port)
-		within(b.t, 10*time.Second, "the bare connection in the log", func() error {
+		within(b.t, "the bare connection in the log", func() error {
 			if !strings.Contains(s.proc.Output.String(), "] "+b.from+":"+port+" - rid:") {
 				return fmt.Errorf("%s has not logged the bare connection yet", s.name)
 			}

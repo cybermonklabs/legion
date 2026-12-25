@@ -2,7 +2,7 @@
   "status": 409,
   "body": {
     "code": "PARENT_STATUS_CONFLICT",
-    "error": "this change would leave a parent's status out of line with its children's. ACME-10 (triage) is a child of ACME-9 and is not done. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
+    "error": "this change would leave a parent's status out of line with its children's. ACME-10 (triage) is a child of ACME-9 and is not done. A closed issue has no open issue below it.",
     "issues": [
       {
         "key": "ACME-10",
@@ -30,6 +30,7 @@
           "labels": [],
           "parent": "ACME-7",
           "blocked_by": [],
+          "needs": [],
           "advances": [],
           "advances_revision": 0,
           "assignee": "alice",
@@ -58,7 +59,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 4
+          "last_seq": 4,
+          "rank_revision": 1
         }
       }
     ]

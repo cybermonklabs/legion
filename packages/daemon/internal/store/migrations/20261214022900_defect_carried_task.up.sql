@@ -1,0 +1,50 @@
+-- 20261214022900_defect_carried_task.up.sql — the task whose return carries a reported defect.
+--
+-- defects.carried_task is record.Defect.CarriedTask: the plan task whose return carries the defect
+-- (workflow's carryReturn), a return out of the retro or the merge or the restart of a stopped task
+-- at its first step. Every other carry writes '': a next change's carry of its reasons at its
+-- opening, a reason that joins an open change, and a carried request (record's CarryDefects writes
+-- the column with carried_by, so a carry never keeps the task of an earlier one). Each start of a
+-- task's first step, and the start of a return, names the open reported defects the issue's
+-- generation carries for that task, read from these rows, so a stop or a later version that clears
+-- the task's own start text loses none of them. Only a reported defect a change carries names a
+-- task, which the column's check holds.
+--
+-- A later version of the plan that removes a task gives back the carry of each open reported
+-- defect that the generation carries for it (record's DeleteTasks): carried_by and carried_task
+-- are cleared on those rows, and on no row whose carried_task is ''. A defect given back is a
+-- reason of the generation again, which the next return carries. Where no return carries it first,
+-- the next judge of an open next change that has not passed its last step joins it to that change
+-- (workflow's joinReasons), and the change's merge marks it merged. Otherwise a merge that no
+-- return carried it into leaves it open, so the change after the merge carries it.
+--
+-- Every row the table already holds takes the default, ''. A defect a return carried before this
+-- release names no task: the start that return composed named it, no later start names it, and a
+-- version that removes its task keeps its carry, so its generation's merge marks it merged, as the
+-- release before this one did.
+--
+-- The release before this one names each column of defects it reads and writes (the record
+-- store's defectColumns, PutDefect and CarryDefects), so it neither reads nor writes this one: a
+-- row it inserts takes '', and its carry, which writes no task, leaves the column as it stands.
+-- This release queues no outbox row that carries a task, so a rollback strips no outbox key.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the release before starts, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). It touches
+-- only defects.carried_task, with its check, and this migration's version row, which no other way
+-- back reads or writes. The release before needs neither the drop nor the delete, since it never
+-- names the column: the delete makes the version the store reports, its highest recorded row
+-- (store.SchemaVersionTx), that release's own again, and both are owed to the roll-forward, which
+-- then runs this file again and adds the column again at ''. What the drop costs is each carried
+-- defect's task: after the roll-forward a later start of that task names it no more, and a version
+-- that removes the task keeps its carry, as for a row the upgrade found. Each statement runs again
+-- with no error.
+--
+-- begin;
+-- alter table defects drop column if exists carried_task;
+-- delete from schema_version where version = 20261214022900;
+-- commit;
+alter table defects add column carried_task text not null default '',
+  add constraint defects_carried_task_check check (carried_task = '' or (kind = 'defect' and carried_by is not null));

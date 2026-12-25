@@ -7,8 +7,8 @@ import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
-import { useAgents } from "../../conversation/useAgents";
-import { useAgentText } from "../../refs/AgentName";
+import { useCachedAgentText } from "../../refs/AgentName";
+import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
 import { DetailAndSeen } from "../../refs/RefPickerList";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -16,37 +16,11 @@ import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";
 
-/** One party the chooser offers, and the mode a message to it goes in (R10). */
 interface Party {
   readonly option: MentionOption;
   readonly delivery: MessageDeliveryMode;
 }
 
-/**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10), in the main column: the chooser of
- * the agent, then the box, which holds the caret once New thread opens. It writes a message to an
- * agent, and nothing else.
- *
- * The chooser lists the parties the `@` picker offers on `main` (`useRefPicker.ts`): the live
- * sessions and the roles they hold (`mentionOptions`), then the issue's Legion roles that no live
- * session holds (`stoppedRoleOptions`), which a list that is not current leaves out, as the picker
- * does. Each is drawn by its name and its detail, both values of the registry, and a live party,
- * after them, by when its session was last seen, the line the `@` picker draws there
- * (`DetailAndSeen`). A field above them filters them by the name and the detail. It reads what the
- * picker reads for its parties and nothing else (R15): the agent registry (`useAgents`, kept fresh
- * by the shell's poller while New thread is open) and the issue's collaborators. Both go out as
- * New thread opens, not before, and the chooser draws its parties once both have answered, so it
- * never lists the live ones alone.
- *
- * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
- * `@` offers nothing and stores no mention (R11). It offers Send once an agent is chosen and it
- * holds words. Send writes a root message of the issue with the chosen party's target, in the mode
- * `plainDelivery` gives its live session's capabilities, or `aside` for a role no live session
- * holds, as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no
- * delivery mode, the box says before the send that a send to it records a failed attempt, from the
- * registry the chooser read (`MessageBox`). `onSent` takes Dispatch's answer, which the view opens
- * the new thread from.
- */
 export function NewThread({
   issueKey,
   onSent,
@@ -54,8 +28,8 @@ export function NewThread({
   readonly issueKey: string;
   readonly onSent: (message: Message) => void;
 }): ReactNode {
-  const text = useAgentText();
-  const live = useAgents(true, true);
+  const text = useCachedAgentText();
+  const live = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
   const [filter, setFilter] = useState("");
@@ -75,7 +49,6 @@ export function NewThread({
     ];
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
-  // The filter keeps a party whose title or detail holds its words, in any case (R10).
   const needle = filter.trim().toLocaleLowerCase();
 
   return (

@@ -16,8 +16,6 @@ import (
 
 const MembershipSchema = "github-native-cost-membership/v1"
 
-// NativeManifest fixes the prospective question, not a sampled installation limit.
-// Paths are relative to the manifest; membership is separate, independent evidence.
 type NativeManifest struct {
 	Schema        string         `json:"schema"`
 	Registration  string         `json:"registration"`
@@ -42,9 +40,6 @@ type NativeBudget struct {
 	Limit        *int64 `json:"limit"`
 }
 
-// NativeMembership is an operator-supplied census of ALL eligible processes,
-// including zero-request processes and processes that joined or left. The reader
-// checks this assertion against receipts; it cannot authenticate its completeness.
 type NativeMembership struct {
 	Schema       string              `json:"schema"`
 	Evidence     string              `json:"evidence"`
@@ -54,14 +49,12 @@ type NativeMembership struct {
 	Participants []NativeParticipant `json:"participants"`
 }
 
-// NativeParticipant names one process and its membership interval.
 type NativeParticipant struct {
 	ProcessIdentity
 	Joined time.Time  `json:"joined"`
 	Left   *time.Time `json:"left"`
 }
 
-// UnmarshalJSON requires left to be present; explicit null means no departure.
 func (p *NativeParticipant) UnmarshalJSON(body []byte) error {
 	type plain NativeParticipant
 	var wire struct {
@@ -83,13 +76,11 @@ func (p *NativeParticipant) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-// NativeAmount bounds a native-unit total; a nil upper bound is unknown.
 type NativeAmount struct {
 	Lower int64  `json:"lower"`
 	Upper *int64 `json:"upper"`
 }
 
-// NativeTotal reports attempts and native amounts for one caller and API.
 type NativeTotal struct {
 	Installation string `json:"installation"`
 	Credential   string `json:"credential"`
@@ -105,14 +96,12 @@ type NativeTotal struct {
 	NativeAmount
 }
 
-// NativeBudgetResult compares a native amount with its registered budget.
 type NativeBudgetResult struct {
 	NativeBudget
 	NativeAmount
 	Verdict string `json:"verdict"`
 }
 
-// NativeCostResult reports evidence completeness, totals and the budget verdict.
 type NativeCostResult struct {
 	Schema   string               `json:"schema"`
 	Verdict  string               `json:"verdict"`
@@ -126,7 +115,6 @@ type NativeCostResult struct {
 	Problems []string             `json:"problems"`
 }
 
-// ExitCode returns 0 for PASS, 3 for FAIL and 4 for UNKNOWN.
 func (r NativeCostResult) ExitCode() int {
 	switch r.Verdict {
 	case "PASS":
@@ -170,10 +158,6 @@ func (r *costReader) problem(format string, args ...any) {
 	r.result.Problems = append(r.result.Problems, fmt.Sprintf(format, args...))
 }
 
-// ReadNativeCost is the only native accumulator and verdict implementation.
-// It streams receipt files in per-process sequence order, holding only open
-// attempts, participant state and caller/installation totals. Every stream must
-// begin at open/sequence 1, even when the approved interval starts much later.
 func ReadNativeCost(path string) NativeCostResult {
 	r := newCostReader()
 	if err := readNativeJSON(path, &r.manifest); err != nil {
@@ -348,8 +332,6 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 		hasMarker := bytes.Contains(body, []byte(marker))
 		oversized := err == bufio.ErrBufferFull
 		for err == bufio.ErrBufferFull {
-			// Keep only a marker-sized boundary while draining this line.
-			// ReadSlice reuses its buffer, so save the suffix before reading.
 			var boundary [2 * (len(marker) - 1)]byte
 			n := 0
 			if !hasMarker {
@@ -365,7 +347,6 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			r.problem("receipt file %s cannot be read completely: %v", name, err)
 			return
 		}
-		// Production stderr includes ordinary JSON/text logs and old readings.
 		if !hasMarker {
 			continue
 		}
@@ -429,7 +410,7 @@ func (r *costReader) receive(event Receipt) {
 	case "attempt":
 		if event.Attempt != event.Sequence || attempt != nil || event.Caller == "" ||
 			(event.API != "rest" && event.API != "graphql") ||
-			(event.Credential != "installation" && event.Credential != "app" && event.Credential != "unknown" && event.Credential != "none") ||
+			!slices.Contains([]string{"installation", "app", "user", "unknown", "none"}, event.Credential) ||
 			(event.Credential == "installation") != (event.Installation != "") {
 			r.problem("process %s has a malformed attempt", event.Instance)
 			return
@@ -509,9 +490,7 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	}
 	if amount == nil {
 		total.Upper = nil
-		// Retain other callers separately; missing price on the judged caller
-		// cannot become zero or a timeout-based upper bound.
-		if start.Caller == m.Caller && start.Credential != "app" && start.Credential != "none" {
+		if start.Caller == m.Caller && chargesInstallation(start.Credential) {
 			r.problem("%s %s attempt on process %s has no bounded native amount", outcome, start.API, start.Instance)
 		}
 		return
@@ -529,31 +508,16 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	}
 	if outcome == "timeout" {
 		total.Upper = nil
-		if start.Caller == m.Caller && start.Credential != "app" && start.Credential != "none" {
+		if start.Caller == m.Caller && chargesInstallation(start.Credential) {
 			r.problem("GraphQL timeout penalty is unbounded on process %s attempt %d", start.Instance, start.Attempt)
 		}
 	}
 }
 
-// closeSkew is how long before a participant's closing boundary, the earlier of the interval's
-// end and its leave, its stream's close can come and still cover it. After the close no attempt
-// of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
-// Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), without waiting for its
-// GitHub loops, and its three installation-token clients (the API's, the CI reconcile's and the
-// merge-group cancel App's) stay on the counter, so an attempt any of them makes after the close
-// is refused (errReceiptStreamClosed). Its webhook redelivery sweep calls with the App's JWT
-// alone, which GitHub charges to no installation, and is on no counter.
-// The daemon closes it last in its workflow's stop
-// (packages/daemon/internal/daemon/workflow.go), after it takes the counter off its REST
-// transport. The exception: a daemon API handler that outlives the API drain's deadline (8 s of
-// the 10 s stop budget, stopBudget in packages/daemon/internal/daemon/daemon.go) can reach GitHub
-// through the default client after the stop, until the process exits, with no receipt. After
-// the close the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a leave
-// the census measures at the exit follows the close by less than that, and one minute leaves
-// room for the census's own clock. A close further before the boundary disagrees with the
-// census, as a missed restart does, and stays UNKNOWN. The residual risk: a restart the census
-// missed in the last minute before the boundary, with the replacement's receipts absent, still
-// passes.
+func chargesInstallation(credential string) bool {
+	return credential == "installation" || credential == "unknown"
+}
+
 const closeSkew = time.Minute
 
 func (r *costReader) checkMembership(m NativeMembership) {
@@ -579,8 +543,6 @@ func (r *costReader) checkMembership(m NativeMembership) {
 		if p.identity != participant.ProcessIdentity || p.opened.IsZero() || p.opened.Before(participant.Joined) {
 			r.problem("process %s conflicts with membership identity/join", id)
 		}
-		// A join's open precedes all sending clients. An already-running
-		// participant, however, needs opening coverage before the interval.
 		if !participant.Joined.After(interval.Start) && p.opened.After(interval.Start) {
 			r.problem("process %s has no opening coverage at interval start", id)
 		}

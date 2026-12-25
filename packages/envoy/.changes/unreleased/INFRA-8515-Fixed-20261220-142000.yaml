@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-infra roles generation advance` reports a body it will not write, such as one whose `--recovery-id` would make it longer than 64 KiB, as a refused write (`rolegeneration.ErrWriteRefused`), and no longer as an unreadable generation object. `infra/scripts/generation-release-check.sh` also reads an attestation that GitHub answers with a `bundle_url` in place of an inline bundle: it downloads the bundle with no token, decodes it, and verifies it with `gh attestation verify --bundle` as before.
+time: 2026-12-20T14:20:00Z
+custom:
+    Issue: INFRA-8515

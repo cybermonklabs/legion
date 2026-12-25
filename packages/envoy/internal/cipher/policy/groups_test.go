@@ -36,6 +36,7 @@ func loadOnly(t *testing.T, store *memory.Store, services ...string) *policy.Set
 
 // TestTheOwnerTagTakesAGroup: an owner tag group:<address> loads, the secret is served with that
 // owner, and the set answers it as group-owned; a person's secret is not.
+// If this test fails because it is brittle, delete it.
 func TestTheOwnerTagTakesAGroup(t *testing.T) {
 	set := loadOnly(t, memory.New(
 		policytest.Secret("TEAM_KEY", approversOwner, policy.TierHuman, "v"),
@@ -79,6 +80,7 @@ func TestMalformedGroupEntriesAreRefused(t *testing.T) {
 
 // TestSplitRequestersNeverAnswersAGroupAsAPerson: a group entry holds an @, and SplitRequesters
 // answers it as a group, never as a person.
+// If this test fails because it is brittle, delete it.
 func TestSplitRequestersNeverAnswersAGroupAsAPerson(t *testing.T) {
 	people, services, groups := policy.SplitRequesters("ada@example.com " + approversOwner + " legion-daemon " + reviewersOwner)
 	if !slices.Equal(people, []string{"ada@example.com"}) || !slices.Equal(services, []string{"legion-daemon"}) || !slices.Equal(groups, []string{approversOwner, reviewersOwner}) {
@@ -93,6 +95,7 @@ func TestSplitRequestersNeverAnswersAGroupAsAPerson(t *testing.T) {
 // a group owns is valid when its requesters name that group once and no person, beside services at
 // human tier; another group, a person, a second group or a service at agent tier is refused, and a
 // person owner's list names no group.
+// If this test fails because it is brittle, delete it.
 func TestRequesterRuleHoldsAGroupOwnedServiceAccountSecretToItsGroup(t *testing.T) {
 	owned := func(tier, requesters string) policy.TagSet {
 		return policy.TagSet{Type: policy.TypeGoogleServiceAccount, Owner: approversOwner, Tier: tier, Requesters: requesters, MaxGrant: time.Hour}
@@ -130,6 +133,7 @@ func TestRequesterRuleHoldsAGroupOwnedServiceAccountSecretToItsGroup(t *testing.
 // once and is an approval request to the group for anyone else, a member it was withheld from
 // included, and for anyone once the group is stale; a human-tier one is an approval request to the
 // group; a requesters entry naming a group admits a member and refuses a non-member.
+// If this test fails because it is brittle, delete it.
 func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	loaded := loadOnly(t, memory.New(
 		policytest.Secret("TEAM_KEY", approversOwner, policy.TierAgent, "v"),
@@ -173,8 +177,6 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 	if got := evaluate("TEAM_KEY", member); got.Outcome != policy.Approval || got.Approver != approversOwner {
 		t.Errorf("a member of a stale group, agent tier: Evaluate = %+v, want an approval request to %s", got, approversOwner)
 	}
-	// A list naming a group no fresh read lists the person on cannot say the person is off it:
-	// the deny says so, and a pod with no person, which no group lists, is denied as not listed.
 	for _, r := range []policy.Requester{member, outsider} {
 		if got := evaluate("LISTED_KEY", r); got.Outcome != policy.Deny || got.Reason != policy.ReasonRequesterGroupUnread {
 			t.Errorf("%s, listed by a stale group: Evaluate = %+v, want %s", r.Operator, got, policy.ReasonRequesterGroupUnread)
@@ -228,11 +230,12 @@ func TestARequestersGroupIsReadInOneLook(t *testing.T) {
 // the group is denied as not listed, even with no project state, since the list is read first;
 // and while the group is stale every member is denied as the group unread, before the project
 // rule is read.
+// If this test fails because it is brittle, delete it.
 func TestEvaluateReadsTheRequestersGroupBeforeTheProject(t *testing.T) {
 	tagged := policytest.ListedSecret("PRIV_LISTED", policy.OwnerShared, policy.TierAgent, approversOwner, "v")
 	tagged.Tags[policy.TagProject] = "PRIV"
 	loader := policytest.Loader(memory.New(tagged))
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loaded, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -295,9 +298,39 @@ func TestALoadNamesItsGroupsAndARereadDoesNot(t *testing.T) {
 	}
 }
 
+// TestTheRosterGroupsStayWantedAcrossAReload: the loader's roster groups (Loader.Rosters), which
+// no secret names, are named to the reader beside the policy's own at the first load and at every
+// full load after it, since a group a load leaves out is no longer read and admits nobody.
+func TestTheRosterGroupsStayWantedAcrossAReload(t *testing.T) {
+	const engineering, research = "engineering@example.com", "research@example.com"
+	store := memory.New(policytest.Secret("TEAM_KEY", approversOwner, policy.TierHuman, "v"))
+	fake := groupstest.New()
+	loader := policytest.Loader(store)
+	loader.Groups = fake
+	loader.Rosters = []string{engineering, research}
+	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("NewCurrent: %v", err)
+	}
+	if err := cur.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	want := []string{approversGroup, engineering, research}
+	wants := fake.Wants()
+	if len(wants) != 2 {
+		t.Fatalf("two loads named groups %d times, %v; want twice", len(wants), wants)
+	}
+	for i, named := range wants {
+		if got := slices.Sorted(slices.Values(named)); !slices.Equal(got, want) {
+			t.Errorf("load %d named %v to the reader, want %v: the roster groups beside the policy's", i+1, got, want)
+		}
+	}
+}
+
 // TestGroupNamesIsEveryGroupAServedSecretNames: the owner groups and the requesters group entries
 // of the served secrets, each once, sorted, as bare addresses; a refused secret's group is not
 // named.
+// If this test fails because it is brittle, delete it.
 func TestGroupNamesIsEveryGroupAServedSecretNames(t *testing.T) {
 	refused := policytest.Secret("REFUSED_KEY", record.GroupPrefix+"refused@example.com", policy.TierHuman, "v")
 	delete(refused.Tags, policy.TagTier)
@@ -327,6 +360,7 @@ func groupCurrent(t *testing.T, store *memory.Store, fake *groupstest.Directory)
 // TestEachPublishedSetCarriesTheLoadersDirectory: the set the first load makes live, and the set
 // a reread that changes a secret makes live, each carry the loader's group directory, so every
 // decision on a set Get answers asks the same reader; a set no Current published carries none.
+// If this test fails because it is brittle, delete it.
 func TestEachPublishedSetCarriesTheLoadersDirectory(t *testing.T) {
 	store := memory.New(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	fake := groupstest.New()

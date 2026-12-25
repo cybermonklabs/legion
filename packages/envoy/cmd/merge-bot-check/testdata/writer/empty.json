@@ -1,0 +1,93 @@
+{
+  "repo": "acme/widgets",
+  "day": "2026-12-22",
+  "read_at": "2026-12-23T00:10:00Z",
+  "main_ref": "origin/main",
+  "journal": [],
+  "main": [
+    {
+      "sha": "c107c107c107c107c107c107c107c107c107c107",
+      "parents": ["0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"],
+      "committed_at": "2026-12-23T00:05:00Z"
+    },
+    {
+      "sha": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "parents": ["0909090909090909090909090909090909090909"],
+      "committed_at": "2026-12-21T23:40:00Z"
+    }
+  ],
+  "github_main": "c107c107c107c107c107c107c107c107c107c107",
+  "merges": {
+    "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a": [
+      {
+        "number": 101,
+        "head": { "sha": "a101a101a101a101a101a101a101a101a101a101" },
+        "merged_at": "2026-12-21T23:40:00Z",
+        "merge_commit_sha": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ],
+    "c107c107c107c107c107c107c107c107c107c107": [
+      {
+        "number": 107,
+        "head": { "sha": "a107a107a107a107a107a107a107a107a107a107" },
+        "merged_at": "2026-12-23T00:05:00Z",
+        "merge_commit_sha": "c107c107c107c107c107c107c107c107c107c107",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ]
+  },
+  "main_activity": [
+    {
+      "id": 507,
+      "before": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "after": "c107c107c107c107c107c107c107c107c107c107",
+      "timestamp": "2026-12-23T00:05:00Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    },
+    {
+      "id": 501,
+      "before": "0909090909090909090909090909090909090909",
+      "after": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "timestamp": "2026-12-21T23:40:00Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    }
+  ],
+  "open_pulls": [],
+  "checks": {},
+  "ruleset": {
+    "id": 12331919,
+    "enforcement": "active",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "pull_request"
+      }
+    ],
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci-ok",
+              "integration_id": 15368
+            },
+            {
+              "context": "pr-title",
+              "integration_id": 15368
+            },
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ],
+          "strict_required_status_checks_policy": false
+        }
+      }
+    ]
+  }
+}

@@ -1,17 +1,7 @@
-import type { InboxRow } from "../../api/types";
+import type { InboxRow, SessionAskCount } from "../../api/types";
 
-/**
- * The one walk over an inbox read that counts a session's open asks, in a module of its own
- * rather than on the Agents page: the machine pages count the same asks per pane and per row, and
- * importing them from `AgentsPage.tsx` would pull that whole page - its composer, its broadcast
- * queue, its keymap - into every machine page's chunk.
- */
-
-/** Open asks from each session whose turn is the viewer's, keyed by session ID. */
 export type NeedsYouBySession = ReadonlyMap<string, number>;
 
-/** Open asks a session authored, tallied by that session's id: the walk both card numbers make
- *  over the one inbox query, each over the rows it counts (`keep`, every row by default). */
 export function tallyBySession(
   asks: readonly InboxRow[],
   keep: (ask: InboxRow) => boolean = () => true
@@ -22,4 +12,18 @@ export function tallyBySession(
     counts.set(ask.author.id, (counts.get(ask.author.id) ?? 0) + 1);
   }
   return counts;
+}
+
+export interface SessionTallies {
+  readonly issueKeys: ReadonlyMap<string, readonly string[]>;
+  readonly waitingOnAgent: ReadonlyMap<string, number>;
+  readonly waitingOnYou: NeedsYouBySession;
+}
+
+export function sessionTallies(sessions: readonly SessionAskCount[]): SessionTallies {
+  return {
+    issueKeys: new Map(sessions.map((entry) => [entry.session_id, entry.issue_keys ?? []])),
+    waitingOnAgent: new Map(sessions.map((entry) => [entry.session_id, entry.waiting_on_agent])),
+    waitingOnYou: new Map(sessions.map((entry) => [entry.session_id, entry.waiting_on_you])),
+  };
 }

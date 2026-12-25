@@ -1,19 +1,3 @@
-/**
- * The upload matrix: the names an upload is sent under crossed with the paths it is read from.
- * It is the matrix the tester ran through the head's own command under a live AskGate record
- * (dispatch://INFRA-4071/artifact/tester-tools-r20-tgz-b64-txt, gate16/matrix.py), with the
- * paths review 6012684631 added at e0d2289b, and names on which Go's `strings.TrimSpace` and
- * JavaScript's `trim` part (`GO_TRIM_SPLIT`, packages/contracts/src/go-blank.ts): `a.md` and
- * U+0085, which Dispatch stores as `a.md`, and `a.md` and U+FEFF, which it stores as sent.
- *
- * Tests read it: the CLI's ("on the tester's matrix",
- * src/__tests__/dispatch-execute.test.ts), which holds that AskGate and the type `dispatch
- * artifact` declares agree on each pair, and AskGate's pre-check's ("the pre-check holds every
- * upload the CLI's gate holds", packages/pi-envoy/extensions/askgate/askgate.test.ts), which
- * holds that the pre-check lets no pair the CLI holds run unread.
- */
-
-/** The names an upload is sent under. */
 export const UPLOAD_MATRIX_NAMES: readonly string[] = [
   "a.md",
   "a.MD",
@@ -50,13 +34,6 @@ export const UPLOAD_MATRIX_NAMES: readonly string[] = [
   "a.md\uFEFF",
 ];
 
-/**
- * The paths an upload is read from, relative to the working directory the test runs it in.
- * A test adds `<cwd>/notes.md/.`, the absolute path of its own working directory's notes.md.
- * `notes.md/`, `notes.md/.` and `notes.md/x/..` resolve to notes.md, `../notes.md/` to the
- * notes.md one directory up, and `a/b/..` and `notes.md/..` to the directories a and the working
- * directory itself, which no upload can read.
- */
 export const UPLOAD_MATRIX_PATHS: readonly string[] = [
   "x.md",
   "x.txt",

@@ -17,8 +17,6 @@ import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Three sessions with no field in common, so a match on one field never comes from another: the
-// title, directory and machine each carry a word the other two sessions lack.
 const scrum: FakeSession = {
   capabilities: ["aside"],
   dir: "/workspaces/scrum-bot",
@@ -44,11 +42,6 @@ const archivist: FakeSession = {
   title: "Archivist",
 };
 
-/** All three sessions live, each with Dispatch activity of its own so none of them is `Idle` or
- *  `Quiet`: the Scrum session's open ask waits on the viewer, which lists it under `Needs you`
- *  first, and the Release session comments last, which lists it above the Archivist under
- *  `Active`. Returns the issue key the Scrum session's ask names - the only issue key any
- *  session's ask names. */
 async function seed(): Promise<string> {
   await setLiveSessions([scrum, release, archivist]);
   await createProject({ key: "CORE", name: "Core" });
@@ -81,29 +74,21 @@ test("the search box narrows by a word in the title, directory, machine, session
     const titles = () => shownAgentRows(page).locator("h2");
     await expect(titles()).toHaveText(["Scrum planning", "Release notes", "Archivist"]);
 
-    // A title fragment, case-insensitive.
     await search.fill("SCRUM");
     await expect(titles()).toHaveText(["Scrum planning"]);
 
-    // A directory fragment none of the titles share.
     await search.fill("archive");
     await expect(titles()).toHaveText(["Archivist"]);
 
-    // A machine name.
     await search.fill("release-host");
     await expect(titles()).toHaveText(["Release notes"]);
 
-    // The session id itself.
     await search.fill(archivist.session_id);
     await expect(titles()).toHaveText(["Archivist"]);
 
-    // An issue key: the one session with an open ask on it.
     await search.fill(issueKey);
     await expect(titles()).toHaveText(["Scrum planning"]);
 
-    // Two words found in two different fields of the one session - its title and the issue key
-    // one of its asks names - still match, wherever each word appears; the same two words
-    // exclude a session missing either.
     await search.fill(`scrum ${issueKey}`);
     await expect(titles()).toHaveText(["Scrum planning"]);
     await page.screenshot({
@@ -114,7 +99,6 @@ test("the search box narrows by a word in the title, directory, machine, session
     await expect(titles()).toHaveText([]);
     await expect(page.getByText("No agent matches these filters.")).toBeVisible();
 
-    // Clearing shows every session again.
     await search.fill("");
     await expect(titles()).toHaveText(["Scrum planning", "Release notes", "Archivist"]);
     await page.screenshot({
@@ -149,7 +133,6 @@ test("the query survives a reload through the page's address, / focuses the box 
     await expect(page.getByRole("searchbox", { name: "Search agents" })).toBeFocused();
     await expect(page.getByRole("searchbox", { name: "Search agents" })).toHaveValue("scrum");
     await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
-    // The page's actions and Dispatch-wide hits stay one key away.
     await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
   } finally {
@@ -157,8 +140,6 @@ test("the query survives a reload through the page's address, / focuses the box 
   }
 });
 
-// Unseen for 45 minutes and with nothing waiting on the reader, so it sits under `Quiet`; the
-// time is this spec's own, evaluated when the worker reaches it.
 const stale: FakeSession = {
   capabilities: ["aside"],
   dir: "/workspaces/ledger",
@@ -168,7 +149,6 @@ const stale: FakeSession = {
   session_id: "ledger-session",
   title: "Ledger reconciler",
 };
-// Live but never heard from in Dispatch, so it sits under `Idle`.
 const silent: FakeSession = {
   capabilities: ["aside"],
   dir: "/workspaces/quiet",
@@ -191,8 +171,6 @@ test("a search shows a matching session a group the reader closed holds, and cle
     const titles = shownAgentRows(page).locator("h2");
     const idle = agentGroupToggle(page, "idle");
     const quiet = agentGroupToggle(page, "quiet");
-    // Every group opens with the page, so the reader closes the two this row is about; the
-    // windowed list then draws no row of either, and those rows are in no part of the page.
     await expect(titles).toHaveText([
       "Scrum planning",
       "Release notes",
@@ -205,7 +183,6 @@ test("a search shows a matching session a group the reader closed holds, and cle
     await expect(agentRow(page, stale.session_id)).toHaveCount(0);
     await expect(titles).toHaveText(["Scrum planning", "Release notes", "Archivist"]);
 
-    // Searching is how a reader finds a session they cannot see, so it opens every group.
     const search = page.getByRole("searchbox", { name: "Search agents" });
     await search.fill("ledger");
     await expect(titles).toHaveText(["Ledger reconciler"]);
@@ -213,7 +190,6 @@ test("a search shows a matching session a group the reader closed holds, and cle
     await search.fill("quiet-host");
     await expect(titles).toHaveText(["Quiet watcher"]);
 
-    // Clearing hands the groups back closed, as the reader left them.
     await search.fill("");
     await expect(titles).toHaveText(["Scrum planning", "Release notes", "Archivist"]);
     await expect(idle).toHaveAttribute("aria-expanded", "false");
@@ -232,24 +208,16 @@ test("a ?machine= no live session reports hides every row honestly, and the Mach
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The address a machine whose sessions have all ended leaves behind: an old link, or
-    // `/machines/<machine>`'s own "Agents on this machine", which that page offers even when no
-    // live session reports the machine.
     await page.goto("/agents?machine=ended-host");
     await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
-    // The three filters are in the panel the row's one **Filter** trigger opens.
     await openAgentFilters(page);
     const machine = agentFilter(page, "machine");
     const titles = shownAgentRows(page).locator("h2");
 
-    // The filter is in force and the list is honestly empty - and the control says one machine
-    // is picked, rather than reading as though nothing were, over a list with nothing in it.
     await expect(machine).toContainText("1");
     await expect(titles).toHaveText([]);
     await expect(page.getByText("No agent matches these filters.")).toBeVisible();
 
-    // So the one control that shows the filter can clear it: unticking that machine is a change
-    // of the selection, and every session comes back.
     await pickAgentFilter(page, "machine", "ended-host");
     await expect(titles).toHaveText(["Scrum planning", "Release notes", "Archivist"]);
     expect(new URL(page.url()).searchParams.get("machine")).toBeNull();

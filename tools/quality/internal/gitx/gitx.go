@@ -1,5 +1,3 @@
-// Package gitx runs git for the quality command: the one runner every package calls, the change
-// between two commits, the content of paths at a commit and the base side's worktree.
 package gitx
 
 import (
@@ -7,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
-// Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
-// returns its standard output. A failure names the command, its error and its standard error.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
 	var err error
 	if repo, err = filepath.Abs(repo); err != nil {
@@ -33,16 +30,12 @@ func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]b
 	return stdout.Bytes(), nil
 }
 
-// Change is one path a change adds, modifies, deletes or renames.
 type Change struct {
-	Status  byte   // 'A', 'M', 'D' or 'R'
-	Path    string // the head path; for 'D', the base path
+	Status  byte
+	Path    string
 	OldPath string
 }
 
-// Changes lists the paths head changes against base, as git diff -z --name-status -M
-// --no-ext-diff lists them. A type change (T, such as a file that becomes a symbolic link) is a
-// modification: the path is on both sides.
 func Changes(ctx context.Context, repo, base, head string) ([]Change, error) {
 	out, err := Run(ctx, repo, nil, "diff", "-z", "--name-status", "-M", "--no-ext-diff", base, head, "--")
 	if err != nil {
@@ -78,22 +71,16 @@ func Changes(ctx context.Context, repo, base, head string) ([]Change, error) {
 	return changes, nil
 }
 
-// AddWorktree checks rev out, detached, into a new worktree at dir. The checkout of a partial
-// clone fetches every blob it needs, so it can be slow: the context bounds it.
 func AddWorktree(ctx context.Context, repo, rev, dir string) error {
 	_, err := Run(ctx, repo, nil, "worktree", "add", "--detach", dir, rev)
 	return err
 }
 
-// RemoveWorktree removes the worktree at dir and its registration, whatever it holds, until ctx
-// ends. Deferred report cleanup follows the live report/root context, allowing one shared
-// removal grace after cancellation before the command helper's session and pipe bounds.
 func RemoveWorktree(ctx context.Context, repo, dir string) error {
 	_, err := Run(ctx, repo, nil, "worktree", "remove", "--force", dir)
 	return err
 }
 
-// Commit is the SHA of the commit rev names.
 func Commit(ctx context.Context, repo, rev string) (string, error) {
 	out, err := Run(ctx, repo, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
 	if err != nil {
@@ -102,9 +89,17 @@ func Commit(ctx context.Context, repo, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Blobs reads the content of each path at rev, in one git cat-file --batch. A path that rev does
-// not hold as a file (absent, a directory or a submodule) is absent from the map. --batch reads
-// one name a line, so a path that holds a newline is read by a git cat-file blob of its own.
+func HoldsCommit(ctx context.Context, repo, rev string) bool {
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		return false
+	}
+	cmd := process.CommandContext(ctx, "git", "-C", abs, "cat-file", "-e", rev+"^{commit}")
+	cmd.Dir = abs
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	return cmd.Run() == nil
+}
+
 func Blobs(ctx context.Context, repo, rev string, paths []string) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(paths))
 	var batch []string
@@ -128,7 +123,6 @@ func Blobs(ctx context.Context, repo, rev string, paths []string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	// Each answer is "<object> missing" or "<oid> <type> <size>", the content and a newline.
 	for _, p := range batch {
 		end := bytes.IndexByte(answers, '\n')
 		if end < 0 {

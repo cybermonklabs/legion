@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// GitHub answers some writes with one of two 2xx statuses that mean two things, and the second
-// carries no body: POST /merges is 201 with the merge commit, or 204 with nothing when the base
-// holds the head already. PostStatus answers the status, reads a body into into where there is
-// one, and reads nothing from a 204, which is no malformed answer; any other answer is an *Answer
-// as Post's is.
 func TestPostStatusAnswersTheStatusAndReadsOnlyABody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

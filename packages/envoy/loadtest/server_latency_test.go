@@ -1,475 +1,429 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-const (
-	questionMapRoute = "GET /api/v1/references/questions"
-	answersRoute     = "GET /api/v1/agents/{session_id}/answers"
-	// The mix lines of routes-polls.txt, as summary.json keys them (routeSummary).
-	qmapBlocksLine   = "browser GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}"
-	answersEmptyLine = "host GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000"
-	answersFullLine  = "host GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000"
-)
-
-// latencyResult is one server-latency run: its report, the report's table by route and column, and
-// the error it answered.
-type latencyResult struct {
-	out  string
-	rows map[string]map[string]string
-	err  error
-}
-
-func (r latencyResult) cell(t *testing.T, route, column string) string {
-	t.Helper()
-	row, ok := r.rows[route]
-	if !ok {
-		t.Fatalf("the report has no row for %s:\n%s", route, r.out)
-	}
-	cell, ok := row[column]
-	if !ok {
-		t.Fatalf("the report has no column %q:\n%s", column, r.out)
-	}
-	return cell
-}
-
-func (r latencyResult) wantCells(t *testing.T, route string, want map[string]string) {
-	t.Helper()
-	for column, cell := range want {
-		if got := r.cell(t, route, column); got != cell {
-			t.Errorf("%s %s = %q, want %q\n%s", route, column, got, cell, r.out)
-		}
-	}
-}
-
-func (r latencyResult) wantVerdict(t *testing.T, route, prefix string, mentions ...string) {
-	t.Helper()
-	got := r.cell(t, route, "verdict")
-	if !strings.HasPrefix(got, prefix) {
-		t.Errorf("%s verdict = %q, want it to start with %q\n%s", route, got, prefix, r.out)
-	}
-	for _, m := range mentions {
-		if !strings.Contains(got, m) {
-			t.Errorf("%s verdict = %q, want it to name %q\n%s", route, got, m, r.out)
-		}
-	}
-}
-
-func (r latencyResult) wantPass(t *testing.T) {
-	t.Helper()
-	if r.err != nil || !strings.Contains(r.out, "verdict: pass") {
-		t.Errorf("the run fails (%v), want a pass:\n%s", r.err, r.out)
-	}
-}
-
-func (r latencyResult) wantFail(t *testing.T, mentions ...string) {
-	t.Helper()
-	if r.err == nil {
-		t.Errorf("the run passes, want it to fail:\n%s", r.out)
-	}
-	for _, m := range mentions {
-		if !strings.Contains(r.out, m) {
-			t.Errorf("the report does not name %q:\n%s", m, r.out)
-		}
-	}
-}
-
-// reportRows reads the report's table: the line that starts with "| route |" and the rows under it.
-func reportRows(out string) map[string]map[string]string {
-	rows := map[string]map[string]string{}
-	var columns []string
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "| ") {
-			if columns != nil && !strings.HasPrefix(line, "|-") {
-				columns = nil
-			}
-			continue
-		}
-		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
-		if cells[0] == "route" {
-			columns = cells
-			continue
-		}
-		if columns == nil || len(cells) != len(columns) {
-			continue
-		}
-		row := map[string]string{}
-		for i, c := range columns {
-			row[c] = cells[i]
-		}
-		rows[strings.ReplaceAll(cells[0], `\|`, "|")] = row
-	}
-	return rows
-}
-
-// serverLatencyOver runs server-latency over log with args, --log naming a file that holds it.
-func serverLatencyOver(t *testing.T, log string, args ...string) latencyResult {
-	t.Helper()
-	path := writeTemp(t, "dispatch.log", log)
-	var out strings.Builder
-	err := serverLatency(append([]string{"--log", path}, args...), &out, io.Discard)
-	return latencyResult{out: out.String(), rows: reportRows(out.String()), err: err}
-}
-
-func readTestdata(t *testing.T, name string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func writeTemp(t *testing.T, name, text string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func routesFile(t *testing.T, routes ...string) string {
-	t.Helper()
-	return writeTemp(t, "routes.txt", "# the routes the run must cover\n"+strings.Join(routes, "\n")+"\n")
-}
-
-// summaryFile writes a step's summary.json holding these mix lines and set_aside.
-func summaryFile(t *testing.T, lines map[string]routeSummary, aside *setAsideSummary) string {
-	t.Helper()
-	var sum struct {
-		Requests struct {
-			Routes map[string]routeSummary `json:"routes"`
-		} `json:"requests"`
-		SetAside *setAsideSummary `json:"set_aside"`
-	}
-	sum.Requests.Routes, sum.SetAside = lines, aside
-	b, err := json.Marshal(sum)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return writeTemp(t, "summary.json", string(b))
-}
-
-// sentAll is a mix line whose n scheduled arrivals were all sent and answered status.
-func sentAll(n, status int) routeSummary {
-	return routeSummary{Count: n, Scheduled: n, Status: map[string]int{strconv.Itoa(status): n}}
-}
-
-// fixtureRequestLine is the first request line of a fixture whose route is route.
-func fixtureRequestLine(t *testing.T, fixture, route string) string {
-	t.Helper()
-	for _, line := range strings.Split(readTestdata(t, fixture), "\n") {
-		if isRequestLine(line) && strings.Contains(line, " route="+route+" ") {
-			return line
-		}
-	}
-	t.Fatalf("%s holds no request line of %s", fixture, route)
-	return ""
-}
-
-// withFields is line with each named field's value replaced: pairs of name and value.
-func withFields(line string, pairs ...string) string {
-	for i := 0; i+1 < len(pairs); i += 2 {
-		name, value := pairs[i], pairs[i+1]
-		at := strings.Index(line, " "+name+"=") + 1
-		if strings.HasPrefix(line, name+"=") {
-			at = 0
-		}
-		end := strings.IndexByte(line[at:], ' ')
-		if end < 0 {
-			end = len(line) - at
-		}
-		line = line[:at] + name + "=" + value + line[at+end:]
-	}
-	return line
-}
-
-// latencyWindowStart is the synthetic windows' start: the polls capture step's.
-var latencyWindowStart = time.Date(2026, 12, 3, 22, 4, 30, 0, time.UTC)
-
-// logLines appends n copies of base to b, a millisecond apart from at (which it moves on), each
-// with status and elapsed_ms set.
-func logLines(b *strings.Builder, at *time.Time, base string, n, status int, elapsedMs int64) {
-	for range n {
-		b.WriteString(withFields(base, "time", at.Format(time.RFC3339Nano), "status", strconv.Itoa(status),
-			"elapsed_ms", strconv.FormatInt(elapsedMs, 10)))
-		b.WriteByte('\n')
-		*at = at.Add(time.Millisecond)
-	}
-}
-
-// pollsLog is a window of fast question-map and answers lines of the stack fixture's shape: for
-// each route, the count of answers of each status.
-func pollsLog(t *testing.T, qmap, answers map[int]int) string {
-	t.Helper()
-	qmapBase := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
-	answersBase := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/agents/{session_id}/answers")
-	var b strings.Builder
-	at := latencyWindowStart
-	for _, status := range []int{200, 304, 401, 499, 503} {
-		logLines(&b, &at, qmapBase, qmap[status], status, 9)
-		logLines(&b, &at, answersBase, answers[status], status, 4)
-	}
-	return b.String()
-}
-
-// TestTheServerLatencyReducerReadsCapturedRequestLines holds loadgen server-latency to Dispatch's
-// request lines as two logs wrote them, production's and a stack's (testdata/request-lines-*.txt,
-// each with its capture command), and to the generator's schedule a step's summary.json holds
-// (testdata/summary-polls.json, captured from the polls capture step).
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
-	from := latencyWindowStart.Format(time.RFC3339Nano)
-	both := []string{questionMapRoute, answersRoute}
-
-	t.Run("production's lines", func(t *testing.T) {
-		r := serverLatencyOver(t, readTestdata(t, "request-lines-production.txt"),
-			"--from", "2026-12-03T19:00:00Z", "--routes", routesFile(t, both...))
-		r.wantPass(t)
-		r.wantCells(t, answersRoute, map[string]string{"count": "10", "p50 ms": "3", "p95 ms": "5", "p99 ms": "5",
-			"max ms": "5", "≥ 1 s": "0", "5xx": "0", "503": "0", "mean db_ms": "2.8", "verdict": "pass"})
-		r.wantCells(t, questionMapRoute, map[string]string{"count": "5", "p50 ms": "8", "p95 ms": "11", "p99 ms": "11",
-			"max ms": "11", "mean db_ms": "8.2", "verdict": "pass"})
-		if !strings.Contains(r.out, "3 lines that are no request line") {
-			t.Errorf("the fixture's three comment lines are not skipped as no request:\n%s", r.out)
-		}
-	})
-
-	t.Run("a stack's lines, and the lines that are no request", func(t *testing.T) {
-		r := serverLatencyOver(t, readTestdata(t, "request-lines-stack.txt"),
-			"--from", "2026-12-03T17:00:00Z", "--routes", routesFile(t, both...))
-		r.wantPass(t)
-		// The caller-share line carries caller_kind, caller and db_ms=276981, and no request.
-		r.wantCells(t, questionMapRoute, map[string]string{"count": "10", "p50 ms": "59", "p95 ms": "82", "p99 ms": "82",
-			"max ms": "82", "mean db_ms": "41.9"})
-		r.wantCells(t, answersRoute, map[string]string{"count": "6", "p50 ms": "3", "p95 ms": "4", "mean db_ms": "2.8"})
-		if len(r.rows) != 2 || !strings.Contains(r.out, "11 lines that are no request line") {
-			t.Errorf("want the two polls' rows alone and 11 lines that are no request skipped:\n%s", r.out)
-		}
-	})
-
-	t.Run("a line outside the window", func(t *testing.T) {
-		r := serverLatencyOver(t, readTestdata(t, "request-lines-production.txt"),
-			"--from", "2026-12-03T19:33:00Z", "--to", "2026-12-03T19:33:55.5Z")
-		r.wantCells(t, questionMapRoute, map[string]string{"count": "3", "max ms": "11"})
-		if _, ok := r.rows[answersRoute]; ok || !strings.Contains(r.out, "3 in the window, 12 outside it") {
-			t.Errorf("the answers lines before --from and the question-map lines after --to are read:\n%s", r.out)
-		}
-	})
-
-	t.Run("a 200, a 304, a 401, a 499 and a 503", func(t *testing.T) {
-		r := serverLatencyOver(t, pollsLog(t, map[int]int{200: 1, 304: 1, 401: 1, 499: 1, 503: 1}, nil), "--from", from)
-		r.wantCells(t, questionMapRoute, map[string]string{"count": "5", "5xx": "1", "503": "1"})
-		r.wantVerdict(t, questionMapRoute, "FAIL", "1 of 5 answers are 5xx")
-	})
-
-	t.Run("elapsed_ms of 300 and of 1,000 pass, one more fails", func(t *testing.T) {
-		base := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
-		over := func(p95, p99 int64) latencyResult {
-			var b strings.Builder
-			at := latencyWindowStart
-			logLines(&b, &at, base, 94, 200, 5)
-			logLines(&b, &at, base, 4, 200, p95)
-			logLines(&b, &at, base, 2, 200, p99)
-			return serverLatencyOver(t, b.String(), "--from", from, "--routes", routesFile(t, questionMapRoute))
-		}
-		at := over(300, 1000)
-		at.wantPass(t)
-		at.wantCells(t, questionMapRoute, map[string]string{"count": "100", "p95 ms": "300", "p99 ms": "1,000", "≥ 1 s": "2"})
-		p95 := over(301, 1000)
-		p95.wantFail(t)
-		p95.wantVerdict(t, questionMapRoute, "FAIL", "p95 301 ms > 300 ms")
-		if v := p95.cell(t, questionMapRoute, "verdict"); strings.Contains(v, "p99") {
-			t.Errorf("a p99 of 1,000 ms fails: %s", v)
-		}
-		p99 := over(300, 1001)
-		p99.wantFail(t)
-		p99.wantVerdict(t, questionMapRoute, "FAIL", "p99 1001 ms > 1,000 ms")
-		if v := p99.cell(t, questionMapRoute, "verdict"); strings.Contains(v, "p95") {
-			t.Errorf("a p95 of 300 ms fails: %s", v)
-		}
-	})
-
-	t.Run("1,000 × 5xx equal to the count passes, one 5xx more fails", func(t *testing.T) {
-		at := serverLatencyOver(t, pollsLog(t, map[int]int{200: 999, 503: 1}, nil), "--from", from)
-		at.wantPass(t)
-		at.wantCells(t, questionMapRoute, map[string]string{"count": "1,000", "5xx": "1", "503": "1", "verdict": "pass"})
-		over := serverLatencyOver(t, pollsLog(t, map[int]int{200: 998, 503: 2}, nil), "--from", from)
-		over.wantFail(t)
-		over.wantVerdict(t, questionMapRoute, "FAIL", "2 of 1,000 answers are 5xx")
-	})
-
-	t.Run("a malformed request line is counted and named", func(t *testing.T) {
-		log := readTestdata(t, "request-lines-stack.txt")
-		line := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
-		cut, _, _ := strings.Cut(line, " elapsed_ms=")
-		log += cut + "\n" + strings.Replace(line, `caller=caller-a@example.test`, `caller="caller-a@example.test`, 1) + "\n"
-		r := serverLatencyOver(t, log, "--from", "2026-12-03T17:00:00Z", "--routes", routesFile(t, both...))
-		r.wantFail(t, "2 malformed", "malformed request line 28: no elapsed_ms, no db_ms",
-			"malformed request line 29: field caller has an unterminated quoted value")
-		r.wantCells(t, questionMapRoute, map[string]string{"count": "10", "verdict": "pass"})
-	})
-
-	t.Run("a listed route with no line fails", func(t *testing.T) {
-		r := serverLatencyOver(t, readTestdata(t, "request-lines-production.txt"),
-			"--from", "2026-12-03T19:00:00Z", "--routes", routesFile(t, questionMapRoute, answersRoute, "GET /api/v1/references"))
-		r.wantFail(t, "GET /api/v1/references: no request line in the window")
-		r.wantVerdict(t, "GET /api/v1/references", "FAIL", "no request line")
-		r.wantVerdict(t, questionMapRoute, "pass")
-	})
-
-	scheduled := func(t *testing.T, log string, routes []string, lines map[string]routeSummary) latencyResult {
-		t.Helper()
-		return serverLatencyOver(t, log, "--from", from, "--routes", routesFile(t, routes...),
-			"--scheduled", summaryFile(t, lines, nil))
-	}
-	hundredEach := map[string]routeSummary{qmapBlocksLine: sentAll(100, 200), answersEmptyLine: sentAll(100, 200)}
-
-	t.Run("the answers requests refused fast fail their route, and the question map passes", func(t *testing.T) {
-		lines := map[string]routeSummary{qmapBlocksLine: sentAll(100, 200), answersEmptyLine: sentAll(100, 401)}
-		r := scheduled(t, pollsLog(t, map[int]int{200: 100}, map[int]int{401: 100}), both, lines)
-		r.wantFail(t)
-		r.wantCells(t, answersRoute, map[string]string{"count": "100", "p95 ms": "4", "scheduled": "100", "200s": "0"})
-		r.wantVerdict(t, answersRoute, "FAIL", "0 answered 200 of 100 scheduled")
-		r.wantVerdict(t, questionMapRoute, "pass")
-	})
-
-	t.Run("question-map reads answered 304 fail on the unexpected 304s", func(t *testing.T) {
-		r := scheduled(t, pollsLog(t, map[int]int{304: 100}, map[int]int{200: 100}), both, hundredEach)
-		r.wantFail(t)
-		r.wantCells(t, questionMapRoute, map[string]string{"p95 ms": "9", "304s": "100"})
-		r.wantVerdict(t, questionMapRoute, "FAIL", "100 unexpected 304s")
-		r.wantVerdict(t, answersRoute, "pass")
-	})
-
-	t.Run("99 fast 200s and one fast 304 of 100 scheduled: the bound holds, the 304 fails", func(t *testing.T) {
-		r := scheduled(t, pollsLog(t, map[int]int{200: 99, 304: 1}, map[int]int{200: 100}), both, hundredEach)
-		r.wantFail(t)
-		r.wantCells(t, questionMapRoute, map[string]string{"200s": "99", "304s": "1"})
-		r.wantVerdict(t, questionMapRoute, "FAIL", "1 unexpected 304")
-		if v := r.cell(t, questionMapRoute, "verdict"); strings.Contains(v, "scheduled") {
-			t.Errorf("99 answers of 100 scheduled fail the 95%% bound: %s", v)
-		}
-	})
-
-	t.Run("successes at exactly 95% of the schedule pass, one fewer fails", func(t *testing.T) {
-		at := scheduled(t, pollsLog(t, map[int]int{200: 95, 401: 5}, map[int]int{200: 100}), both, hundredEach)
-		at.wantPass(t)
-		below := scheduled(t, pollsLog(t, map[int]int{200: 94, 401: 6}, map[int]int{200: 100}), both, hundredEach)
-		below.wantFail(t)
-		below.wantVerdict(t, questionMapRoute, "FAIL", "94 answered 200 of 100 scheduled")
-	})
-
-	t.Run("a sent request with no line fails", func(t *testing.T) {
-		r := scheduled(t, pollsLog(t, map[int]int{200: 98}, map[int]int{200: 100}), both, hundredEach)
-		r.wantFail(t)
-		r.wantCells(t, questionMapRoute, map[string]string{"sent": "100", "count": "98"})
-		r.wantVerdict(t, questionMapRoute, "FAIL", "2 sent requests have no request line")
-	})
-
-	t.Run("a listed route with lines in the log and nothing scheduled fails", func(t *testing.T) {
-		// The stack fixture's answers lines, with only the question map's mix line in the schedule.
-		unlisted := serverLatencyOver(t, readTestdata(t, "request-lines-stack.txt"), "--from", "2026-12-03T17:00:00Z",
-			"--routes", routesFile(t, both...), "--scheduled", summaryFile(t, map[string]routeSummary{qmapBlocksLine: sentAll(10, 200)}, nil))
-		unlisted.wantFail(t, answersRoute+": nothing was scheduled for it (no mix line is credited to it)")
-		unlisted.wantCells(t, answersRoute, map[string]string{"count": "6", "scheduled": "0", "sent": "0", "200s": "6"})
-		unlisted.wantVerdict(t, answersRoute, "FAIL", "nothing was scheduled for it")
-		unlisted.wantVerdict(t, questionMapRoute, "pass")
-
-		// Both answers mix lines credited to the route, neither of them with an arrival scheduled.
-		lines := map[string]routeSummary{qmapBlocksLine: sentAll(100, 200), answersEmptyLine: {}, answersFullLine: {}}
-		zero := scheduled(t, pollsLog(t, map[int]int{200: 100}, map[int]int{200: 100}), both, lines)
-		zero.wantFail(t, answersRoute+": nothing was scheduled for it (the 2 mix lines credited to it scheduled no arrival)")
-		zero.wantCells(t, answersRoute, map[string]string{"count": "100", "scheduled": "0", "200s": "100"})
-		zero.wantVerdict(t, answersRoute, "FAIL", "nothing was scheduled for it")
-		zero.wantVerdict(t, questionMapRoute, "pass")
-	})
-
-	// summary-polls.json, the polls capture step's schedule: its routes and its set_aside.
-	var polls struct {
-		Requests struct {
-			Routes map[string]routeSummary `json:"routes"`
-		} `json:"requests"`
-		SetAside *setAsideSummary `json:"set_aside"`
-	}
-	if err := json.Unmarshal([]byte(readTestdata(t, "summary-polls.json")), &polls); err != nil {
+	question := routeKey{"GET", "/api/v1/references/questions"}
+	answers := routeKey{"GET", "/api/v1/agents/{session_id}/answers"}
+	from, err := time.Parse(time.RFC3339, latencyFixtureFrom)
+	if err != nil {
 		t.Fatal(err)
 	}
-	pollsSum := func(prefix string) (n int) {
-		for name, line := range polls.Requests.Routes {
-			if strings.HasPrefix(name, prefix) {
-				n += line.Scheduled
+	to := from.Add(time.Minute)
+	line := func(at time.Time, key routeKey, status, elapsed, db int) string {
+		return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s status=%d elapsed_ms=%d db_ms=%d`,
+			at.Format(time.RFC3339Nano), key.method, key.route, status, elapsed, db)
+	}
+
+	t.Run("log", func(t *testing.T) {
+		valid := line(from, question, 200, 12, 3)
+		log := strings.Join([]string{
+			line(from.Add(-time.Second), question, 200, 900, 800),
+			valid,
+			line(from.Add(time.Second), question, 304, 5, 0),
+			line(from.Add(2*time.Second), question, 401, 20, 2),
+			line(from.Add(3*time.Second), question, 499, 30, 7),
+			line(to, question, 503, 1000, 8),
+			strings.Replace(line(to, answers, 200, 9, 1), "route="+answers.route, `route="`+answers.route+`"`, 1),
+			line(to.Add(time.Second), answers, 200, 800, 700),
+			strings.Replace(valid, `msg="dispatch: request"`, `msg="dispatch: request closed by its client"`, 1),
+			strings.Replace(valid, " elapsed_ms=12", "", 1),
+			valid + ` caller="unterminated`,
+		}, "\n")
+		got, err := readLatencyLog(strings.NewReader(log), from, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.inWindow != 6 || got.outside != 2 || got.other != 1 {
+			t.Errorf("read %d in-window, %d outside, %d unrelated; want 6, 2, 1", got.inWindow, got.outside, got.other)
+		}
+		if len(got.malformed) != 2 || got.malformed[0].line != 10 || got.malformed[1].line != 11 {
+			t.Errorf("malformed lines = %+v, want 10 and 11", got.malformed)
+		}
+		q := got.routes[question]
+		if q == nil {
+			t.Fatal("no question-map latency was read")
+		}
+		if !slices.Equal(q.elapsed, []int64{5, 12, 20, 30, 1000}) || q.dbSum != 20 || q.fiveXX != 1 || q.five03 != 1 || q.slow != 1 ||
+			!maps.Equal(q.status, map[int]int{200: 1, 304: 1, 401: 1, 499: 1, 503: 1}) {
+			t.Errorf("question-map metrics = %+v, want sorted durations, 20 ms in the database, and one 503 slow response", q)
+		}
+		if a := got.routes[answers]; a == nil || !slices.Equal(a.elapsed, []int64{9}) || a.dbSum != 1 || a.status[200] != 1 {
+			t.Errorf("answers metrics = %+v, want the single quoted route on the window boundary", a)
+		}
+	})
+
+	t.Run("latency limits", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			p95, p99 int64
+			failures int
+		}{
+			{"both bounds inclusive", 300, 1000, 0},
+			{"p95 exceeds its bound", 301, 1000, 1},
+			{"p99 exceeds its bound", 300, 1001, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				elapsed := append(slices.Repeat([]int64{10}, 94), slices.Repeat([]int64{tc.p95}, 4)...)
+				elapsed = append(elapsed, tc.p99, tc.p99)
+				row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: elapsed}}
+				row.judge()
+				if len(row.reasons) != tc.failures {
+					t.Errorf("p95 %d, p99 %d: reasons %v, want %d", tc.p95, tc.p99, row.reasons, tc.failures)
+				}
+			})
+		}
+		for _, n := range []int{1, 2} {
+			row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
+			row.judge()
+			if len(row.reasons) != n-1 {
+				t.Errorf("%d server errors out of 1000: reasons %v, want %d", n, row.reasons, n-1)
 			}
 		}
-		return n
+	})
+
+	t.Run("schedule limits", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                                       string
+			scheduled, sent, ok, notModified, rejected int
+			failures                                   int
+		}{
+			{"all refused", 100, 100, 0, 0, 100, 1},
+			{"all not modified", 100, 100, 0, 100, 0, 2},
+			{"one unexpected 304", 100, 100, 99, 1, 0, 1},
+			{"exactly 95 percent", 100, 100, 95, 0, 5, 0},
+			{"below 95 percent", 100, 100, 94, 0, 6, 1},
+			{"one missing request line", 100, 100, 99, 0, 0, 1},
+			{"multiple missing request lines", 100, 100, 98, 0, 0, 1},
+			{"listed route never scheduled", 0, 0, 10, 0, 0, 1},
+			{"listed route has no lines", 100, 100, 0, 0, 0, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
+					rl: &routeLatency{elapsed: slices.Repeat([]int64{9}, tc.ok+tc.notModified+tc.rejected),
+						status: map[int]int{200: tc.ok, 304: tc.notModified, 401: tc.rejected}}}
+				row.judge()
+				if len(row.reasons) != tc.failures {
+					t.Errorf("verdict has %d reasons (%v), want %d", len(row.reasons), row.reasons, tc.failures)
+				}
+			})
+		}
+	})
+
+	const empty = "browser GET /api/v1/agents/{empty}/answers?max_chars=8000"
+	const full = "browser GET /api/v1/agents/{full}/answers?max_chars=8000"
+	t.Run("credit", func(t *testing.T) {
+		var sum latencySummary
+		sum.Requests.Routes = map[string]routeSummary{
+			empty: {Scheduled: 20, DroppedInflightCap: 3, Count: 17, Status: map[string]int{"0": 1}},
+			full:  {Scheduled: 36, DroppedInflightCap: 3, Count: 33},
+		}
+		counts, credited, refused := creditMixLines(sum, []routeKey{question, answers})
+		want := scheduledCounts{lines: 2, scheduled: 56, dropped: 6, sent: 50, answered: 49}
+		if counts[answers] == nil || *counts[answers] != want || *counts[question] != (scheduledCounts{}) || len(credited) != 2 || len(refused) != 0 {
+			t.Errorf("answers route = %+v, want %+v; credits %v refusals %v", counts[answers], want, credited, refused)
+		}
+		const stray = "browser GET /api/v1/references?kind=artifact"
+		sum.Requests.Routes[stray] = routeSummary{Scheduled: 10, Count: 10}
+		counts, credited, refused = creditMixLines(sum, []routeKey{question, answers})
+		if *counts[answers] != want || *counts[question] != (scheduledCounts{}) || len(credited) != 2 || len(refused) != 1 || !strings.Contains(refused[0], stray) {
+			t.Errorf("an unmatched mix line must be refused without a credit: %v / %v", credited, refused)
+		}
+		twin := routeKey{"GET", "/api/v1/agents/{id}/answers"}
+		counts, credited, refused = creditMixLines(sum, []routeKey{question, answers, twin})
+		if *counts[answers] != (scheduledCounts{}) || *counts[twin] != (scheduledCounts{}) || len(credited) != 0 || len(refused) != 3 {
+			t.Errorf("ambiguous mix lines must be refused without a credit: %v / %v", credited, refused)
+		}
+	})
+
+	t.Run("command", func(t *testing.T) {
+		good := line(from, question, 200, 12, 4)
+		lines := []string{
+			line(from, question, 200, 5, 1), good, line(from, question, 200, 17, 7),
+			strings.Replace(good, `msg="dispatch: request"`, `msg="dispatch: request closed by its client"`, 1),
+		}
+		for rank := 1; rank <= 100; rank++ {
+			status, elapsed := 200, 12
+			switch {
+			case rank == 100:
+				status, elapsed = 503, 2700
+			case rank == 99:
+				elapsed = 1300
+			case rank == 98:
+				elapsed = 1000
+			case rank >= 95:
+				elapsed = 240
+			case rank == 1:
+				status = 500
+			}
+			lines = append(lines, line(from, answers, status, elapsed, 10))
+		}
+		log := strings.Join(lines, "\n")
+		out, err := runLatencyFixture(t, log, []string{question.String()}, nil)
+		if err != nil {
+			t.Errorf("an unlisted failing route took a verdict: %v", err)
+		}
+		wantLatencyCells(t, out, question.String(), map[string]string{"count": "3", "p50 ms": "12", "mean db_ms": "4.0", "verdict": "pass"})
+		wantLatencyCells(t, out, answers.String(), map[string]string{
+			"count": "100", "p50 ms": "12", "p95 ms": "240", "p99 ms": "1,300", "max ms": "2,700",
+			"≥ 1 s": "3", "5xx": "2", "503": "1", "verdict": "not listed",
+		})
+
+		malformed := good + "\n" + strings.TrimSuffix(good, " elapsed_ms=12 db_ms=4") + "\n" + good + ` caller="unterminated`
+		out, err = runLatencyFixture(t, malformed, []string{question.String()}, nil)
+		if err == nil || !strings.Contains(err.Error(), "2 malformed request lines") {
+			t.Errorf("command verdict for malformed requests = %v", err)
+		}
+		for _, diagnostic := range []string{"malformed request line 2: no elapsed_ms, no db_ms", "malformed request line 3: field caller has an unterminated quoted value"} {
+			if !strings.Contains(out, diagnostic) {
+				t.Errorf("report is missing %q:\n%s", diagnostic, out)
+			}
+		}
+		wantLatencyCells(t, out, question.String(), map[string]string{"count": "1", "verdict": "pass"})
+
+		out, err = runLatencyFixture(t, line(from, answers, 200, 9, 1), []string{question.String()}, nil)
+		if err == nil || !strings.Contains(err.Error(), question.String()+": no request line") {
+			t.Errorf("the command must refuse the missing question-map route, got %v", err)
+		}
+		row := latencyCommandCells(t, out, question.String())
+		if !strings.HasPrefix(row["verdict"], "FAIL: no request line") {
+			t.Errorf("missing route verdict = %q, want a refusal naming the missing lines", row["verdict"])
+		}
+	})
+
+	t.Run("set aside has no verdict", func(t *testing.T) {
+		var sum latencySummary
+		const reason = "the fixture generator fell behind"
+		sum.SetAside = &setAsideSummary{Why: reason}
+		sum.Requests.Routes = map[string]routeSummary{
+			"browser GET /api/v1/references/questions?kind=artifact": {Scheduled: 1, Count: 1},
+			empty: {Scheduled: 1, Count: 1},
+		}
+		log := line(from, question, 200, 9, 1) + "\n" + line(from, answers, 200, 4, 1)
+		out, err := runLatencyFixture(t, log, []string{question.String(), answers.String()}, &sum)
+		if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("the set-aside step took a verdict: %v", err)
+		}
+		for _, route := range []routeKey{question, answers} {
+			row := latencyCommandCells(t, out, route.String())
+			if !strings.HasPrefix(row["verdict"], "no verdict: the step is set aside") || !strings.Contains(row["verdict"], reason) {
+				t.Errorf("route %s got a verdict %q on a set-aside step", route, row["verdict"])
+			}
+		}
+	})
+}
+
+func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
+	const route = "GET /api/v1/agents/{session_id}/answers"
+	for _, tc := range []struct {
+		name                                     string
+		scheduled, sent, served, ok, notModified int
+		failure                                  string
+	}{
+		{"95 percent passes", 100, 100, 100, 95, 0, ""},
+		{"94 percent fails", 100, 100, 100, 94, 0, "94 answered 200 of 100 scheduled"},
+		{"unexpected 304 fails", 100, 100, 100, 99, 1, "1 unexpected 304"},
+		{"missing request line fails", 100, 100, 99, 99, 0, "1 sent request has no request line"},
+		{"nothing scheduled fails", 0, 0, 10, 10, 0, "nothing was scheduled for it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log strings.Builder
+			for i := range tc.served {
+				status := 401
+				switch {
+				case i < tc.ok:
+					status = 200
+				case i < tc.ok+tc.notModified:
+					status = 304
+				}
+				writeLatencyRequestLine(&log, route, status, 9, 1)
+			}
+			var sum latencySummary
+			sum.Requests.Routes = map[string]routeSummary{
+				"host GET /api/v1/agents/{full}/answers?max_chars=8000": {Scheduled: tc.scheduled, Count: tc.sent},
+			}
+			out, err := runLatencyFixture(t, log.String(), []string{route}, &sum)
+			if tc.failure == "" {
+				if err != nil {
+					t.Errorf("command refused measured schedule: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.failure) {
+				t.Errorf("command verdict = %v, want a failure for %q", err, tc.failure)
+			}
+			cells := latencyCommandCells(t, out, route)
+			for col, want := range map[string]int{"count": tc.served, "scheduled": tc.scheduled, "dropped": 0,
+				"sent": tc.sent, "answered": tc.sent, "200s": tc.ok, "304s": tc.notModified} {
+				if got := cells[col]; got != fmt.Sprint(want) {
+					t.Errorf("reported %s = %q, want %d", col, got, want)
+				}
+			}
+			if got := cells["verdict"]; tc.failure == "" && got != "pass" ||
+				tc.failure != "" && (!strings.HasPrefix(got, "FAIL:") || !strings.Contains(got, tc.failure)) {
+				t.Errorf("reported verdict = %q, failure reason = %q", got, tc.failure)
+			}
+		})
 	}
-	qmapScheduled := pollsSum("browser GET /api/v1/references/questions?")
-	empty, full := polls.Requests.Routes[answersEmptyLine].Scheduled, polls.Requests.Routes[answersFullLine].Scheduled
-	if empty == 0 || full == 0 || empty == full || polls.SetAside != nil || qmapScheduled == 0 {
-		t.Fatalf("summary-polls.json: answers lines scheduled %d and %d, question map %d, set_aside %+v; want two unequal answers lines, a question map and no set_aside",
-			empty, full, qmapScheduled, polls.SetAside)
-	}
-	sum := empty + full
-	ninetyFive := func(n int) int { return (95*n + 99) / 100 }
-	overPolls := func(t *testing.T, summary string, answers200 int) latencyResult {
+}
+
+func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
+	const (
+		questions = "GET /api/v1/references/questions"
+		answers   = "GET /api/v1/agents/{session_id}/answers"
+		twin      = "GET /api/v1/agents/{id}/answers"
+		qmap      = "browser GET /api/v1/references/questions?kind=artifact"
+		empty     = "host GET /api/v1/agents/{empty}/answers?max_chars=8000"
+		full      = "host GET /api/v1/agents/{full}/answers?max_chars=8000"
+		stray     = "browser GET /api/v1/references?kind=artifact"
+	)
+	both := []string{questions, answers}
+	run := func(t *testing.T, routes []string, lines map[string]routeSummary, answered int) (string, error) {
 		t.Helper()
-		log := pollsLog(t, map[int]int{200: qmapScheduled}, map[int]int{200: answers200, 401: sum - answers200})
-		return serverLatencyOver(t, log, "--from", from, "--routes", routesFile(t, both...), "--scheduled", summary)
+		var log strings.Builder
+		for i := range 100 {
+			writeLatencyRequestLine(&log, questions, 200, 12, 4)
+			status := 401
+			if i < answered {
+				status = 200
+			}
+			writeLatencyRequestLine(&log, answers, status, 9, 1)
+		}
+		var sum latencySummary
+		sum.Requests.Routes = lines
+		return runLatencyFixture(t, log.String(), routes, &sum)
 	}
+	sched := func(n int) routeSummary { return routeSummary{Scheduled: n, Count: n} }
 
-	t.Run("a step set aside gives no verdict", func(t *testing.T) {
-		_, aside := judgePacing(arrivalsFile{Window: []arrivalSecond{{Second: 35, RequestsScheduled: 60, RequestsSent: 924}}}, paceTargets{requests: true})
-		if aside == nil {
-			t.Fatal("judgePacing sets no burst aside")
-		}
-		r := overPolls(t, summaryFile(t, polls.Requests.Routes, aside), sum)
-		r.wantFail(t, aside.Why)
-		for _, route := range both {
-			r.wantVerdict(t, route, "no verdict: the step is set aside", aside.Why)
-		}
-		if strings.Contains(r.out, "| pass |") || strings.Contains(r.out, "verdict: pass") {
-			t.Errorf("a route of a set-aside step takes a verdict:\n%s", r.out)
+	t.Run("two answer windows sum at the pass boundary", func(t *testing.T) {
+		lines := map[string]routeSummary{qmap: sched(100), empty: sched(40), full: sched(60)}
+		for _, answered := range []int{95, 94} {
+			out, err := run(t, both, lines, answered)
+			if answered == 95 && err != nil || answered == 94 && (err == nil || !strings.Contains(err.Error(), "94 answered 200 of 100 scheduled")) {
+				t.Errorf("%d answered requests: command verdict %v", answered, err)
+			}
+			wantLatencyCells(t, out, answers, map[string]string{"scheduled": "100", "sent": "100", "200s": fmt.Sprint(answered)})
+			wantLatencyCells(t, out, questions, map[string]string{"scheduled": "100", "verdict": "pass"})
 		}
 	})
 
-	t.Run("the answers poll's two window lines sum into its schedule", func(t *testing.T) {
-		summary := writeTemp(t, "summary.json", readTestdata(t, "summary-polls.json"))
-		at := overPolls(t, summary, ninetyFive(sum))
-		at.wantPass(t)
-		at.wantCells(t, answersRoute, map[string]string{"scheduled": num(float64(sum), 0), "200s": num(float64(ninetyFive(sum)), 0)})
-		at.wantCells(t, questionMapRoute, map[string]string{"scheduled": num(float64(qmapScheduled), 0)})
-		below := overPolls(t, summary, ninetyFive(sum)-1)
-		below.wantFail(t)
-		below.wantVerdict(t, answersRoute, "FAIL", "of "+num(float64(sum), 0)+" scheduled")
-		for _, alone := range []int{empty, full} {
-			r := overPolls(t, summary, ninetyFive(alone))
-			r.wantFail(t)
-			r.wantVerdict(t, answersRoute, "FAIL", num(float64(ninetyFive(alone)), 0)+" answered 200 of "+num(float64(sum), 0)+" scheduled")
+	t.Run("not credited differs from credited but not scheduled", func(t *testing.T) {
+		for _, tc := range []struct {
+			answers map[string]routeSummary
+			reason  string
+		}{
+			{nil, answers + ": nothing was scheduled for it (no mix line is credited to it)"},
+			{map[string]routeSummary{empty: {}, full: {}}, answers + ": nothing was scheduled for it (the 2 mix lines credited to it scheduled no arrival)"},
+		} {
+			lines := map[string]routeSummary{qmap: sched(100)}
+			maps.Copy(lines, tc.answers)
+			out, err := run(t, both, lines, 100)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("command verdict = %v, want refusal %q", err, tc.reason)
+			}
+			wantLatencyCells(t, out, answers, map[string]string{"count": "100", "scheduled": "0", "sent": "0", "200s": "100"})
+			wantLatencyCells(t, out, questions, map[string]string{"verdict": "pass"})
 		}
 	})
 
-	t.Run("a mix line that matches no listed route fails the command", func(t *testing.T) {
-		const stray = "browser GET /api/v1/references?kind=artifact&id={qmap_doc_plain}"
-		lines := map[string]routeSummary{qmapBlocksLine: sentAll(100, 200), answersEmptyLine: sentAll(100, 200), stray: sentAll(10, 200)}
-		r := scheduled(t, pollsLog(t, map[int]int{200: 100}, map[int]int{200: 100}), both, lines)
-		r.wantFail(t, "mix line "+stray+" matches no listed route")
-		r.wantVerdict(t, questionMapRoute, "pass")
+	t.Run("unmatched mix line is refused", func(t *testing.T) {
+		out, err := run(t, both, map[string]routeSummary{qmap: sched(100), empty: sched(100), stray: sched(10)}, 100)
+		if err == nil || !strings.Contains(err.Error(), "mix line "+stray+" matches no listed route") {
+			t.Errorf("unmatched mix line: %v", err)
+		}
+		wantLatencyCells(t, out, questions, map[string]string{"verdict": "pass"})
+		wantLatencyCells(t, out, answers, map[string]string{"scheduled": "100", "verdict": "pass"})
 	})
 
-	t.Run("a mix line that matches two listed routes fails the command and credits neither", func(t *testing.T) {
-		const twin = "GET /api/v1/agents/{id}/answers"
-		r := scheduled(t, pollsLog(t, map[int]int{200: 100}, map[int]int{200: 100}), []string{questionMapRoute, answersRoute, twin}, hundredEach)
-		r.wantFail(t, "mix line "+answersEmptyLine+" matches 2 listed routes ("+answersRoute+", "+twin+"); it is credited to neither")
-		r.wantCells(t, answersRoute, map[string]string{"scheduled": "0"})
-		r.wantCells(t, twin, map[string]string{"scheduled": "0"})
-		r.wantVerdict(t, questionMapRoute, "pass")
+	t.Run("ambiguous mix line is credited to neither route", func(t *testing.T) {
+		out, err := run(t, []string{questions, answers, twin}, map[string]routeSummary{qmap: sched(100), empty: sched(100)}, 100)
+		want := "mix line " + empty + " matches 2 listed routes (" + answers + ", " + twin + "); it is credited to neither"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ambiguous mix line: %v, want %q", err, want)
+		}
+		wantLatencyCells(t, out, questions, map[string]string{"verdict": "pass"})
+		for _, route := range []string{answers, twin} {
+			wantLatencyCells(t, out, route, map[string]string{"scheduled": "0"})
+		}
 	})
+}
+
+const latencyFixtureFrom = "2026-01-01T00:00:00Z"
+
+func writeLatencyRequestLine(w io.Writer, route string, status, elapsedMs, dbMs int) {
+	method, pattern, _ := strings.Cut(route, " ")
+	fmt.Fprintf(w, "time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s status=%d elapsed_ms=%d db_ms=%d\n",
+		latencyFixtureFrom, method, pattern, status, elapsedMs, dbMs)
+}
+
+func runLatencyFixture(t *testing.T, log string, routes []string, schedule *latencySummary) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name string, contents []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	args := []string{"--from", latencyFixtureFrom, "--log", write("dispatch.log", []byte(log)), "--routes", write("routes.txt", []byte(strings.Join(routes, "\n")))}
+	if schedule != nil {
+		body, err := json.Marshal(schedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--scheduled", write("summary.json", body))
+	}
+	var output bytes.Buffer
+	err := serverLatency(args, &output, io.Discard)
+	return output.String(), err
+}
+
+func wantLatencyCells(t *testing.T, out, route string, want map[string]string) {
+	t.Helper()
+	got := latencyCommandCells(t, out, route)
+	for column, expect := range want {
+		if got[column] != expect {
+			t.Errorf("%s column %q = %q, want %q", route, column, got[column], expect)
+		}
+	}
+}
+
+func latencyCommandCells(t *testing.T, text, route string) map[string]string {
+	t.Helper()
+	var header []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := runEvidenceCells(line)
+		if header == nil {
+			header = cells
+			continue
+		}
+		if cells[0] != route {
+			continue
+		}
+		if len(cells) != len(header) {
+			t.Fatalf("route %q has %d cells for %d columns", route, len(cells), len(header))
+		}
+		row := make(map[string]string, len(header))
+		for i, name := range header {
+			row[name] = cells[i]
+		}
+		return row
+	}
+	t.Fatalf("report omits route %q", route)
+	return nil
 }

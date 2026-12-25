@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "made_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerTask"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "generation",
+    "made_at",
+    "tasks"
+  ],
+  "type": "object"
+}

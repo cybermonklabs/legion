@@ -9,6 +9,7 @@ import {
   shortSessionId,
 } from "./actor-label";
 import type { ActorAct } from "./dispatch-api";
+import { ActorActSchema } from "./dispatch-api-core";
 
 const titles = new Map([["abcdef1234567890", "Planner"]]);
 
@@ -96,7 +97,6 @@ test("a session a service token authenticated keeps the service account after th
       titles
     )
   ).toBe("Planner (as legion/dispatch)");
-  // Two namespaces' `default` are different identities, so they must not read alike.
   expect(
     actorLabel({
       id: "other-session",
@@ -111,7 +111,6 @@ test("a session a service token authenticated keeps the service account after th
 
 test("an actor's attribution is what its label adds after its name", () => {
   expect(actorAttribution({ id: "s", kind: "session", owner: "alice" })).toBe(" (for alice)");
-  // An owner wins over a service: the human the write was made for is the one named.
   expect(
     actorAttribution({
       id: "s",
@@ -152,4 +151,13 @@ test("an act made through a session names the session, and one through a token n
   expect(actorActText("ana@example.com", { token_id: "token-1", token_name: "architect" })).toBe(
     "ana@example.com, acting through token architect"
   );
+});
+
+test("a command-bar act identifies the command bar and the personal token it used", () => {
+  const act = ActorActSchema.parse({ agent: "command-bar", run: "run-1" });
+  expect(act.run).toBe("run-1");
+  expect(actorActText("ana@example.com", act)).toBe("ana@example.com, through the command bar");
+  expect(
+    actorActText("ana@example.com", { ...act, token_id: "token-1", token_name: "architect" })
+  ).toBe("ana@example.com, through the command bar with token architect");
 });

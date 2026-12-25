@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The recreated-workspace notice says the workspace read protects an unpushed local tag or
+  locally made side head when the idle release would delete the disk, and that a commit an origin
+  fetch left visible may not be kept.
+time: 2026-12-21T03:07:23Z
+custom:
+  Issue: pr11382

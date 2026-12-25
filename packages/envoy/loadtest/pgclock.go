@@ -9,20 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// pgClockReads is how many timed reads of Postgres's clock one pg_clock reading takes.
 const pgClockReads = 10
 
-// pgClocks is meta.json's pg_clock: Postgres's clock against loadgen's at the step's start
-// (collectMeta) and after its window. The delivery latency from commit subtracts a Postgres commit
-// time from a loadgen receipt time, so it spans the two clocks.
 type pgClocks struct {
 	Start *pgClockReading `json:"start,omitempty"`
 	End   *pgClockReading `json:"end,omitempty"`
 }
 
-// pgClockReading is one reading of Postgres's clock: the round trips of its timed reads, and
-// OffsetMs, Postgres's time minus loadgen's local midpoint of the read with the smallest round
-// trip (positive when Postgres's clock is ahead). When a read failed it holds Error and no number.
 type pgClockReading struct {
 	Reads    int      `json:"reads,omitempty"`
 	RTTMsMin *float64 `json:"rtt_ms_min,omitempty"`
@@ -31,9 +24,6 @@ type pgClockReading struct {
 	Error    string   `json:"error,omitempty"`
 }
 
-// readPGClock takes one pg_clock reading on the Postgres at url: one connection, then
-// pgClockReads reads of select clock_timestamp(), each one round trip (the simple protocol). The
-// whole reading has 10 s.
 func readPGClock(ctx context.Context, url string) pgClockReading {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -49,10 +39,6 @@ func readPGClock(ctx context.Context, url string) pgClockReading {
 	})
 }
 
-// measurePGClock times pgClockReads reads of Postgres's clock (read) on the local clock now. The
-// read with the smallest round trip bounds the offset best: Postgres read its clock between the
-// read's send and its answer, so the offset is Postgres's time minus the midpoint, within half that
-// round trip. A failed read ends the reading with Error and no number.
 func measurePGClock(ctx context.Context, now func() time.Time, read func(context.Context) (time.Time, error)) pgClockReading {
 	const n = pgClockReads
 	rtts := make([]float64, 0, n)
@@ -74,10 +60,8 @@ func measurePGClock(ctx context.Context, now func() time.Time, read func(context
 	return pgClockReading{Reads: n, RTTMsMin: &minMs, RTTMsP50: &p50Ms, OffsetMs: &offsetMs}
 }
 
-// durationMs is d in milliseconds.
 func durationMs(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// logPGClock logs a pg_clock reading, taken at when ("start" or "end").
 func logPGClock(lg *log.Logger, when string, r pgClockReading) {
 	if r.Error != "" {
 		lg.Printf("meta: pg clock at the %s: %s", when, r.Error)

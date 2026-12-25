@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+    `//packages/envoy/internal/cipher/proxyrules:airlock_model`, the airlock model's Lean build test,
+    is deleted: `//packages/envoy/internal/cipher/proxyrules:formal_model_airlock` already runs the
+    same `lake build` of the declared Lean project in the sandbox with the pinned toolchain, and fails
+    when it makes no `airlock-model` executable. The comparison rows and the fuzz no longer hold the
+    model's build in their data; under Bazel they skip without `AIRLOCK_MODEL`, as before.
+time: 2026-12-18T23:45:00Z
+custom:
+    Issue: INFRA-8855

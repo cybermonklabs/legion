@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roomLogHoldsBase is what the head's RoomLogHoldsBaseForTest answers for artifactID's resident
-// room: it runs the room's own drain of its update log under deliver and answers whether that
-// drain handed over a base.
 func roomLogHoldsBase(service *Service, artifactID string) (bool, error) {
 	method, err := headMethod(service, "RoomLogHoldsBaseForTest")
 	if err != nil {
@@ -36,9 +33,6 @@ func roomLogHoldsBase(service *Service, artifactID string) (bool, error) {
 	return out[0].Bool(), nil
 }
 
-// overTheItemCap is a peer's update whose header declares one item more than one document update
-// may carry (maxUpdateItems): ygo's apply refuses it as it decodes it, before it integrates
-// anything.
 func overTheItemCap() []byte {
 	update := encoding.NewEncoder()
 	update.WriteVarUint(1)
@@ -46,9 +40,6 @@ func overTheItemCap() []byte {
 	return update.Bytes()
 }
 
-// watchRefusedPeerUpdates wraps the service's peer update hook (ygo's Server.OnPeerUpdate, which
-// ygo reads for each update it applies) so that each update of artifactID's room the apply refuses
-// is counted. It must run before the test's server starts.
 func watchRefusedPeerUpdates(service *Service, artifactID string) *atomic.Int64 {
 	refused := &atomic.Int64{}
 	hook := service.srv.OnPeerUpdate
@@ -62,12 +53,6 @@ func watchRefusedPeerUpdates(service *Service, artifactID string) *atomic.Int64 
 	return refused
 }
 
-// connectReadOnlyPeer connects login's browser to artifactID's room through the document server at
-// serverURL as a page that presents no schema version, which the live fleet does not admit
-// (schemaFleet.admits), so the room admits it read-only on an open issue's document, and fails
-// unless the room granted it "readonly" and it holds text, the stored document's. Unlike a closed
-// issue's reader, it leaves the room taking edits, which a closed issue's room refuses until it
-// reloads.
 func connectReadOnlyPeer(t *testing.T, serverURL, artifactID, login, text string) *docstest.Peer {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID
@@ -75,16 +60,11 @@ func connectReadOnlyPeer(t *testing.T, serverURL, artifactID, login, text string
 	return requireScopeAndText(t, peer, login, "readonly", text)
 }
 
-// logBaseIdle is what leaves a loaded room idle in TestALoadedRoomKeepsNoLogBase, with no edit.
 type logBaseIdle int
 
 const (
-	// idleAfterReadOnlyPeer: a read-only peer's connection (connectReadOnlyPeer).
 	idleAfterReadOnlyPeer logBaseIdle = iota
-	// idleAfterWarm: warmLiveDocument, a call of Server.Apply that commits nothing.
 	idleAfterWarm
-	// idleAfterRefusedUpdate: a peer's update that ygo's bounded apply refuses, one over the room's
-	// item cap (overTheItemCap).
 	idleAfterRefusedUpdate
 )
 
@@ -98,14 +78,7 @@ func (idle logBaseIdle) String() string {
 	return "a peer's update refused over the item cap"
 }
 
-// TestALoadedRoomKeepsNoLogBase holds that a loaded room drops the base its update log records at
-// the first transaction after the log opens: a room loaded from the store, and one loaded from a
-// socket admission's preload, each left idle after a read-only peer's connection, after
-// warmLiveDocument, and after a peer's update refused over the item cap, with no edit. In each, the
-// room's own drain hands over no base (RoomLogHoldsBaseForTest, head only: a base run fails naming
-// the method, since the base's replica takes the base at its first drain, which an idle room never
-// runs), and the room's first edit afterwards is position 1 with the class the replay gives it
-// (bootstrapRow, checked in both trees).
+// If this test fails because it is brittle, delete it.
 func TestALoadedRoomKeepsNoLogBase(t *testing.T) {
 	t.Parallel()
 	for _, preload := range []bool{false, true} {
@@ -149,14 +122,12 @@ func loadedRoomKeepsNoLogBase(t *testing.T, preload bool, idle logBaseIdle) {
 			peer = connectReadOnlyPeer(t, room.server.URL, room.artifactID, "alice", text)
 			return
 		}
-		peer = connectPeer(t, room.server.URL, room.artifactID, "alice")
+		peer = connectWriter(t, room.server.URL, room.artifactID, "alice")
 		if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 			t.Fatalf("the browser never held the room's document: %v", err)
 		}
 	}
 	if preload {
-		// The socket's admission reads and renders the cold room, and offers both to the room's
-		// load, which takes them (takePreload) and renders nothing itself.
 		connect()
 		room.attach(t)
 		if got := renders.Load(); got != 1 {

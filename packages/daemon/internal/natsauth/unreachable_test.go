@@ -14,14 +14,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/natsversion"
+
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// Unreachable's table: every shape the audit found, plus the boundary cases (an authorization or
-// permission violation, the two standard library types that satisfy net.Error without being
-// network failures at all, and the shapes this package's own callers never actually produce but a
-// future one might).
 func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 	for _, testCase := range []struct {
 		name string
@@ -35,6 +33,10 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 			&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
 		{"a host that does not resolve, net.Dial's own *net.OpError wrapping a DNS failure",
 			&net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "nats.invalid", IsNotFound: true}}, true},
+		{"a request made while the connection is cut, refused at once by the empty reconnect buffer",
+			fmt.Errorf("open ENVOY_NOTIFICATIONS: %w", nats.ErrReconnectBufExceeded), true},
+		{"a read of the server's version that found the connection not connected within its wait",
+			fmt.Errorf("open the intake consumers: %w: it reported no server version within the wait (%w)", natsversion.ErrNotConnected, context.DeadlineExceeded), true},
 		{"a NATS permission violation — a refused grant", nats.ErrPermissionViolation, false},
 		{"a NATS authorization violation — a misconfigured nkey user", nats.ErrAuthorization, false},
 		{"a bare context.DeadlineExceeded: refused by design, since an innocent slow JetStream call " +
@@ -46,10 +48,6 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 		{"no responders for a JetStream request: ambiguous (disabled vs. still starting), exits by default",
 			errors.New("nats: no responders available for request"), false},
 		{"a plain error with no recognized shape at all", errors.New("boom"), false},
-		// A TLS alert is an answer no wait fixes: the server demands a client certificate, say, or
-		// speaks no TLS version the client does. These rows' alerts end the handshake; an alert on a
-		// later record reads the same (tlsalert.In). Each is built as crypto/tls builds it over TCP
-		// (crypto/tls/conn.go), a *net.OpError naming no network.
 		{"a TLS alert the server sent", &net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")}, false},
 		{"a TLS alert the client sent itself, on a handshake answer it could not take",
 			&net.OpError{Op: "local error", Err: errors.New("tls: unexpected message")}, false},
@@ -66,14 +64,6 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 	}
 }
 
-// A connection already closed answers WithLastError with its own last asynchronous error, not the
-// err it is given: a refused JetStream API call (a publish or subscribe grant the connection's
-// user lacks) is reported to nats.go asynchronously and never closes the connection on its own, so
-// workflow.connect's own Close, then WithLastError, is what makes the refusal visible — the join
-// survives the close, and the %w wrapping lets errors.Is reach nats.ErrPermissionViolation through
-// it. This reproduces the mechanism with a raw protocol fake (no Docker, no real nats-server): a
-// real permission-violation -ERR line, which nats.go parses into conn.LastError() exactly as it
-// would from a live server's own refusal.
 func TestWithLastErrorNamesAPermissionViolationOnceTheConnectionIsClosed(t *testing.T) {
 	refused := make(chan struct{}, 1)
 	url := fakeServer(t, "-ERR 'Permissions Violation for Publish to \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\"'\r\n")
@@ -89,9 +79,6 @@ func TestWithLastErrorNamesAPermissionViolationOnceTheConnectionIsClosed(t *test
 		t.Fatal("the server's permission violation was never processed")
 	}
 
-	// Exactly what intake.OpenConsumers returns when the blocked API call's own deadline fires:
-	// no sign of the permission violation in its own text, until the connection is closed and
-	// WithLastError is asked.
 	blocked := context.DeadlineExceeded
 
 	conn.Close()
@@ -104,12 +91,7 @@ func TestWithLastErrorNamesAPermissionViolationOnceTheConnectionIsClosed(t *test
 	}
 }
 
-// natsauth.Connect against a closed port is the real shape a NATS that is not up yet produces at
-// boot (dial tcp …: i/o timeout, or whatever the OS answers first) — the one assertion this
-// package owes the boot gate; the retry loop that rides it out lives in bootprobe and is tested
-// there (bootprobe.TestRunWithoutABoundWaitsOutEveryTransientFailure).
 func TestConnectAgainstAClosedPortReturnsAnErrorUnreachableAccepts(t *testing.T) {
-	// A port the test holds and nothing listens on: nothing answers here.
 	addr := testport.Refused(t)
 
 	_, err := natsauth.Connect([]string{"nats://" + addr}, "", t.Name(), nats.Timeout(500*time.Millisecond))

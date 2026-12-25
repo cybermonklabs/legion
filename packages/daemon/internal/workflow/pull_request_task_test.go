@@ -11,20 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A pull request opened on a branch is recorded for the task whose branch it is
-// (record.StoredPlan.TaskOfBranch): each of two tasks that started on a branch of its own keeps its
-// pull request beside the other's, the one task of a plan, which waits with no branch and so takes
-// the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
-// with no plan rows records its pull request under the task "". A reopen of a task's pull request
-// is that task's again and leaves the other task's row as it was. A pull request opened on a
-// branch of a task's shape that no task holds, legion/LEGION-210.wip beside x's, records nothing.
-//
-// The fault it catches is a write keyed by the issue alone (its control: PutPullRequest replaces
-// each row of the issue, so b's #42 takes the place of a's #41), and a pull request recorded on a
-// branch no task holds (its control: pullRequestOpened records a pull request on every branch of
-// the issue's shape, so LEGION-210 holds #45 beside #43).
 func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -33,13 +22,10 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	parent := "LEGION-208"
 	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
-			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	}
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
-	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
-	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-" + key, Source: record.PlanSourceOwner,
@@ -53,7 +39,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 			}
 		}
 		for _, task := range []string{"a", "b"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, "LEGION-209", 1, task); err != nil {
+			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, task)); err != nil {
 				return err
 			}
 		}
@@ -62,7 +48,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	open := func(id string, number int, branch string, at time.Time, reopened bool) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "github", id, intake.PullRequestOpened{Repo: "acme/widgets", Number: number, Branch: branch,
+		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", id, intake.PullRequestOpened{Repo: "acme/widgets", Number: number, Branch: branch,
 			Base: "main", HeadSHA: "head-" + id, UpdatedAt: at, Reopened: reopened}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the pull request %s: %v", id, err)
 		}
@@ -85,7 +71,11 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		var pr *record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			pr, err = records.PullRequestOfTask(ctx, tx, want.issue, want.task)
+			if want.task == "" {
+				pr, err = records.PullRequestOnBranch(ctx, tx, want.issue, claim.IssueBranch(want.issue))
+			} else {
+				pr, err = records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, want.issue, 1, want.task))
+			}
 			return err
 		})
 		if pr == nil || pr.Number != want.number || pr.HeadSHA != want.head {

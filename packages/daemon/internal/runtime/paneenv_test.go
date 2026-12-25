@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A pane variable that would move the session a resume reads, override what the runtime sets on a
-// Claude Code pane or a resumed Oh My Pi pane, take a launch secret's pointer, forge the table of
-// every role's identity each launch sets, or put a password on tmux's command line is refused with
-// its reason, which never holds the value; any other variable is the operator's.
 func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 	const (
 		password   = "hunter2-pane"
@@ -33,22 +29,43 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"OMP_CONFIG_ROOT", "/srv/omp", session},
 		{"CLAUDE_CONFIG_DIR", "/srv/claude", claude},
 		{"CLAUDE_CODE_DISABLE_CRON", "0", claude},
-		// A resumed Oh My Pi pane is held to the session it resumes; the operator may not turn that
-		// off for every pane, nor set it on the fresh ones.
 		{"OMP_SESSION_EXCLUSIVE", "0", resumed},
 		{"OMP_SESSION_EXCLUSIVE", "1", resumed},
-		// Every workflow launch sets the identities of the issue's roles for the push step of
-		// `legion jj`; an operator's value on every pane would forge another role's author.
 		{"LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"x","email":"x@example.invalid"}}`, "every launch sets it (the identities of the issue's roles, which the push step reads)"},
-		// Claude Code's background tasks are the operator's to set, as its other variables are: the
-		// runtime sets nothing that turns them off, so no value of the operator's is overridden.
+		{"LEGION_ROLE_PROFILE", "legacy", "every launch sets it (the role catalog the agent runs)"},
 		{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0", ""},
 		{"ENVOY_TOKEN_FILE", "/etc/acme/envoy", "it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
 		{"LEGION_PRIVATE_NAME_RULES_FILE", "/etc/acme/private-names.toml", "it points at the launch secret LEGION_PRIVATE_NAME_RULES, which the runtime hands every launch as a file of the launch's own"},
 		{"NATS_NKEY_SEED_FILE", "/etc/acme/seed", "it points at the launch secret NATS_NKEY_SEED, which the runtime hands every launch as a file of the launch's own"},
 		{"DATABASE_URL", "postgres://acme:" + password + "@db.internal.example/widgets", withSecret},
 		{"WIDGETS_NATS", "nats://h1.internal.example:4222,nats://acme:" + password + "@h2.internal.example:4222", withSecret},
+		{"WIDGETS_DSN", "postgres://db.internal.example/widgets?password=" + password, withSecret},
+		{"WIDGETS_DSN_SSL", "postgresql://acme@db.internal.example:5432/widgets?sslmode=require&password=" + password, withSecret},
+		{"WIDGETS_DSN_ESCAPED_KEY", "postgres://db.internal.example/widgets?%70assword=" + password, withSecret},
+		{"WIDGETS_DSN_ESCAPED_INSIDE", "postgres://db.internal.example/widgets?pass%77ord=" + password, withSecret},
+		{"WIDGETS_DSN_SSLPASSWORD", "postgres://db.internal.example/widgets?sslpassword=" + password, withSecret},
+		{"WIDGETS_DSN_SSLPASSWORD_ESCAPED", "postgresql://acme@db.internal.example:5432/widgets?sslmode=verify-full&%73slpassword=" + password, withSecret},
+		{"WIDGETS_DSN_LIST", "postgres://db1.internal.example/widgets?sslmode=require,postgres://db2.internal.example/widgets?password=" + password, withSecret},
+		{"WIDGETS_DSN_EMPTY_PASSWORD", "postgres://db.internal.example/widgets?password=&sslmode=require", ""},
+		{"WIDGETS_DSN_EMPTY_SSLPASSWORD", "postgres://db.internal.example/widgets?sslpassword=&sslmode=verify-full", ""},
+		{"WIDGETS_DSN_UPPER", "postgres://db.internal.example/widgets?PASSWORD=" + password, ""},
 		{"WIDGETS_ONLY_PASSWORD", "redis://:" + password + "@cache.internal.example:6379", withSecret},
+		{"HTTPS_PROXY", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
+		{"https_proxy", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
+		{"HTTPS_PROXY", "http://acme:" + password + "@proxy.internal.example:3128", withSecret},
+		{"WIDGETS_PROXY_URL", "http://agent-secrets:" + password + "@127.0.0.1:43821", withSecret},
+		{"WIDGETS_DSN_HASH_IN_PASSWORD", "postgres://acme:zq#" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_QUESTION_IN_PASSWORD", "postgres://acme:zq?" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_SPACE_BEFORE_PASSWORD", "postgres://acme: " + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_HASH_IN_USER", "postgres://ac#me:" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_AT_IN_USER", "postgres://acme@widgets-server:" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_NATS_AT_IN_USER", "nats://acme@widgets-server:" + password + "@h2.internal.example:4222", withSecret},
+		{"WIDGETS_DSN_URL_BEFORE_PASSWORD", "postgres://db.internal.example/widgets?application_name=https://ci.example/run/1&password=" + password, withSecret},
+		{"WIDGETS_DSN_SPACE_IN_KEY", "postgres://db.internal.example/widgets?password =" + password, withSecret},
+		{"WIDGETS_DSN_QUERY_IN_USER", "postgres://acme?password=" + password + "@db.internal.example/widgets", withSecret},
+		{"WIDGETS_DSN_EMPTY_QUERY_PASSWORD", "postgres://acme:" + password + "@db.internal.example/widgets?password=", withSecret},
+		{"WIDGETS_DSN_NO_PASSWORD", "postgresql://acme@db.internal.example:5432/widgets?sslmode=require&application_name=https://ci.example/run/1", ""},
+		{"WIDGETS_DSN_ENCODED_AT_IN_USER", "postgres://acme%40widgets-server@db.internal.example/widgets", ""},
 		{"ELAN_HOME", "/opt/elan", ""},
 		{"DISPATCH_PUBLIC_URL", "https://dispatch.example:8443/acme@widgets", ""},
 		{"WIDGETS_MIRROR", "https://acme@mirror.internal.example/widgets", ""},
@@ -66,10 +83,6 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 	}
 }
 
-// The names that place a session are the ones the Sandbox runtime refuses in an operator's pod for
-// the same reason, read from the constants it builds its refusal from (ompsessions' session
-// variables, the pod baseline's reserved names, and ompdirs' config root variable). ompsessions
-// imports package runtime, so runtime spells its names out.
 func TestPaneVariableRefusalCoversTheSandboxRuntimesSessionNames(t *testing.T) {
 	names := []string{ompsessions.StorageVariable, ompsessions.DSNFileVariable, ompsessions.DSNFileName, ompdirs.ConfigRootVariable}
 	for _, v := range podsafety.Variables() {

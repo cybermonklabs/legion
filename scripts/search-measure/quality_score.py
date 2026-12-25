@@ -101,7 +101,7 @@ def weighted_kappa(a, b):
     counts_a, counts_b = Counter(a), Counter(b)
     observed = sum(abs(x - y) for x, y in zip(a, b))
     expected = sum(abs(x - y) * nx * ny for x, nx in counts_a.items() for y, ny in counts_b.items())
-    # The scale factor 1/3 cancels in the ratio of observed to expected disagreement.
+
     return 1 - observed * len(a) / expected if expected else None
 
 
@@ -204,7 +204,7 @@ def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | 
     lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
     queries = {query.id: query for query in query_set.queries}
 
-    # Remove first, then take the top 10, so an item at rank 11 can move into the pool.
+
     stored = {}
     ranked = {label: {} for label in runs}
     for qid, query in queries.items():
@@ -276,7 +276,7 @@ def score_runs(query_set, runs, judge_id, judgments, *,
                 "success@10": float(rank is not None),
                 "MRR@10": 1 / rank if rank else 0.0,
                 "nDCG@10": _ndcg(grades, pools[qid]),
-                # Keep rank positions, crediting only items in the stored pool.
+
                 "nDCG@10 (stored)": _ndcg([stored[qid].get(key, 0) for key in keys], stored[qid]),
             }
         scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement)
@@ -302,6 +302,8 @@ def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=
 
 
 def _summarize(query_set, per_query, seed, *, measures=MEASURES, halves=HALVES):
+    if query_set.half == "tuning":
+        halves = tuple((half, held_out) for half, held_out in halves if half == "tuning")
     groups = {}
     for part in ("a", "b", "c"):
         rows = [query for query in query_set.queries if query.part == part]

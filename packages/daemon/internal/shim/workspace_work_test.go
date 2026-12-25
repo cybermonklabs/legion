@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -18,26 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
-// legion/<workIssue>, which the pod's clone tracks.
 const workIssue = "INFRA-945"
 
-// The read answers whether the issue workspace holds work that no branch or tag on origin holds,
-// read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
-// clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
-// that clone. Each subtest makes one state of the workspace with the command a role runs and
-// checks that the shim counts work: a commit under a working copy or a local bookmark that
-// origin does not hold, or a change in the working copy, where a commit with
-// no change and no description is no work, and a commit a fetch left visible or a side head no
-// working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
-// nothing of it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	useCommandBudget(t)
 	for _, fixture := range []struct {
-		name string
-		// make leaves the workspace in the fixture's state and answers the work commits the read
-		// must list, newest first, as revsets read once the shim has answered: a commit the read's
-		// own snapshot makes has no id before it.
+		name    string
 		make    func(f *workFixture) []string
 		changed bool
 	}{
@@ -66,10 +53,10 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.jj(f.ws, "git", "push", "-R", f.ws, "--bookmark", "legion/"+workIssue)
 			return nil
 		}},
-		{name: "7 a side head with no bookmark beside a new working copy is no work", make: func(f *workFixture) []string {
+		{name: "7 a side head with no bookmark beside a new working copy is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
 			f.requireVisibleHead(head, "the side head jj new left")
-			return nil
+			return []string{head}
 		}},
 		{name: "8 the same side head under a local bookmark is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
@@ -77,9 +64,6 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			return []string{head}
 		}},
 		{name: "9 a commit a fetch made unreachable is no work", make: func(f *workFixture) []string {
-			// A second clone pushes a branch, the pod's clone fetches it, the second clone moves
-			// the branch off that commit, and the pod's clone fetches again: Legion's clones keep
-			// the commit the branch left, visible and with no bookmark.
 			other := filepath.Join(f.root, "other")
 			f.git(f.root, "clone", "--quiet", f.remote, other)
 			f.git(other, "checkout", "--quiet", "-b", "feature")
@@ -110,8 +94,75 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			}
 			return nil
 		}},
+		{name: "11 a described empty side head jj new -m left is work", make: func(f *workFixture) []string {
+			f.jj(f.ws, "new", "-R", f.ws, "main", "-m", "planned work")
+			planned := f.commit("@")
+			f.jj(f.ws, "new", "-R", f.ws, "main")
+			f.requireVisibleHead(planned, "the described empty commit jj new left")
+			return []string{planned}
+		}},
+		{name: "12 a side head over the role's own unpushed commit lists both", make: func(f *workFixture) []string {
+			f.write("first.txt")
+			f.jj(f.ws, "commit", "-R", f.ws, "-m", "first unpushed work")
+			first := f.commit("@-")
+			head := f.sideHead()
+			f.requireVisibleHead(head, "the side head jj new left")
+			return []string{head, first}
+		}},
+		{name: "13 a side head held only by a local tag is work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "tag", "local-only", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the local tag does not reach %s: tags() & it is %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only tag %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "14 a side head held by a tag jj fetched from origin is no work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
+			f.jj(f.clone, "git", "fetch", "-R", f.clone)
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != head {
+				f.t.Fatalf("the origin tag does not reach %s: %q", head, got)
+			}
+			return nil
+		}},
+		{name: "15 an imported local tag later deleted leaves its side head as work", make: func(f *workFixture) []string {
+			tree := f.git(f.clone, "rev-parse", "main^{tree}")
+			head := f.git(f.clone, "commit-tree", tree, "-p", "main", "-m", "local imported work")
+			f.git(f.clone, "tag", "local-temporary", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.git(f.clone, "tag", "-d", "local-temporary")
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.requireVisibleHead(head, "the commit the local tag left")
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only commit %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "16 a Git tag fetched under the pod's no-tag policy is still work to the shim", make: func(f *workFixture) []string {
+			f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "remotes.origin.fetch-tags", "~*")
+			f.git(f.clone, "config", "remote.origin.tagOpt", "--no-tags")
+			tree := f.git(f.remote, "rev-parse", "main^{tree}")
+			head := f.git(f.remote, "commit-tree", tree, "-p", "main", "-m", "archived work")
+			const tag = "refs/tags/archive/fetched-with-git"
+			f.git(f.remote, "update-ref", tag, head)
+			f.git(f.clone, "fetch", "--quiet", "origin", tag+":"+tag)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the fetched tag does not reach %s: %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("jj unexpectedly recorded the Git-fetched tag as origin's: %q", got)
+			}
+			return []string{head}
+		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			listed := fixture.make(f)
 
@@ -139,11 +190,6 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	}
 }
 
-// GitHub squash-merges a pull request into a new commit on main and deletes its branch, so after a
-// role's fetch the pull request's final head H is on no branch of origin, while the pod's clone
-// keeps it visible under the working copy a role left on it. The daemon names H in the frame, and
-// the shim's read leaves it out: no work, where the read given no head counts H and the idle
-// release would keep the pod for ever.
 func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 	useCommandBudget(t)
 	f := newWorkFixture(t)
@@ -173,20 +219,11 @@ func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 	}
 }
 
-// The read the idle release makes counts a file a task's agent edited in its task's working copy
-// and no jj command has recorded yet: a task's working copy is another jj workspace of the issue's
-// clone, beside the issue's own (workspace.TaskDir), and jj counts its working copy
-// (working_copies()) only as its last snapshot left it, so the read snapshots each one first. A
-// first give of a slug and a later give of one alike. The clean read before the edit is the row's
-// own check that the task's working copy holds no work until the edit.
-//
-// The fault it catches is a release that deletes a pod whose task's working copy holds an edit no
-// remote has (its control: the read without the snapshot of each task's working copy, which reads
-// the edit as no work).
 func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	useCommandBudget(t)
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			name := strings.ToLower(workIssue) + "." + part
 			dir := filepath.Join(filepath.Dir(f.ws), name)
@@ -209,9 +246,6 @@ func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	}
 }
 
-// A workspace-work frame the shim cannot decode is refused, and one with no id to answer is
-// logged and answered nothing: the daemon is the frame's only sender, so Oh My Pi, which would
-// refuse it as an unknown command, never reads either.
 func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -233,14 +267,6 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 	}
 }
 
-// A read that fails answers its reason to the daemon on the connection it was asked on, however
-// much jj wrote to its standard error. The reason holds all of that error, which nothing else
-// bounds, so a jj that writes more than one line can hold would make an answer the writer
-// refuses: the shim would close the connection and send that line first again at each
-// reconnect, so the role's stream would stay down. The answer keeps the start of the reason,
-// which names the command, its exit and jj's first words, and says that the shim cut the rest
-// (ASVS v5.0.0-15.2.2). The connection then carries the next answer, and Oh My Pi reads nothing
-// of the read.
 func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.T) {
 	useCommandBudget(t)
 	bin := t.TempDir()
@@ -250,19 +276,9 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 		t.Fatalf("write the fake jj: %v", err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+t.TempDir())
-	run(t, cfg, newClock())
-	p := daemon.accept(t)
-	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
-	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
-	if !ok || got.ID != "read-2" || got.OK {
+	got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, "LEGION_WORKSPACE="+t.TempDir())
+	if got.OK {
 		t.Fatalf("the shim answered %#v, want the refusal of read-2", got)
 	}
 	if err := got.Validate(); err != nil {
@@ -273,34 +289,206 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 			t.Fatalf("the refusal reads %.300q, want it to say %q", got.Error, want)
 		}
 	}
-	p.send(t, shimwire.GetState{ID: "after"})
-	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
-		t.Fatalf("the shim sent %#v, want OMP's answer to the get_state after the read on the same connection", answer)
+}
+
+func TestWorkspaceWorkLeavesTheRepositoryTheShimRunsInUntouched(t *testing.T) {
+	useCommandBudget(t)
+	f := newWorkFixture(t)
+	decoy := t.TempDir()
+	f.jj(decoy, fixturegit.JJInit(decoy, true)[1:]...)
+	if err := os.Remove(filepath.Join(decoy, ".jj", "repo", "config-id")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
-	if types := frameTypes(child.received(t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		t.Fatalf("OMP read %v; workspace-work is the shim's own", types)
+	if err := os.WriteFile(filepath.Join(decoy, ".jj", "repo", "config.toml"), []byte("[ui]\ncolor = \"never\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := treeOf(t, decoy)
+	t.Chdir(decoy)
+
+	if got := f.read(); !got.OK {
+		t.Fatalf("the shim refused the read: %s", got.Error)
+	}
+	if changed := treeChanges(before, treeOf(t, decoy)); len(changed) > 0 {
+		t.Fatalf("the read wrote the repository the shim runs in: %s", strings.Join(changed, ", "))
+	}
+	f.jj(decoy, "workspace", "list", "-R", f.ws, "--ignore-working-copy", "-T", `name ++ "\n"`)
+	if changed := treeChanges(before, treeOf(t, decoy)); len(changed) == 0 {
+		t.Fatal("the read's first command run from the decoy left it as it was: this jj migrates no legacy configuration, so the check above could not fail")
 	}
 }
 
-// workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
-// pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
-// unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
-// name the shim reads its issue's own branch (startsAtBranch, workspace.TaskDir). Every command is
-// real git or jj under the fixture's isolated home, which the shim under test is given too
-// (workspaceCommand, docs/testing.md).
+func TestWorkspaceWorkNamesTheStaleGitLockItFailedOn(t *testing.T) {
+	useCommandBudget(t)
+	for _, tc := range []struct {
+		name string
+		jj   func(t *testing.T, lock string)
+	}{
+		{"jj's own index write", func(*testing.T, string) {}},
+		{"a git jj ran", func(t *testing.T, lock string) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "report"), []byte("fatal: Unable to create '"+lock+"': File exists.\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\ncat \"${0%/*}/report\" >&2\nexit 1\n"), 0o700); err != nil {
+				t.Fatalf("write the fake jj: %v", err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWorkFixture(t)
+			f.write("README.md")
+			lock := filepath.Join(f.git(f.ws, "rev-parse", "--absolute-git-dir"), "index.lock")
+			if err := os.WriteFile(lock, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			written := time.Now().Add(-31 * time.Minute)
+			if err := os.Chtimes(lock, written, written); err != nil {
+				t.Fatal(err)
+			}
+			tc.jj(t, lock)
+
+			requested := time.Now()
+			got := f.read()
+			answered := time.Now()
+			if got.OK || !strings.Contains(got.Error, "Command failed (exit 1)") {
+				t.Fatalf("the shim answered %+v, want the read refused on jj's exit 1", got)
+			}
+			kept, err := os.Lstat(lock)
+			if err != nil {
+				t.Fatalf("the lock after the refused read: %v, want it left in place", err)
+			}
+			if mtime := kept.ModTime(); mtime.Sub(written).Abs() > time.Second {
+				t.Errorf("the lock's mtime after the refused read is %v, want the planted time %v within a second", mtime, written)
+			}
+			wantStaleGitLockNote(t, got.Error, kept, requested, answered)
+		})
+	}
+}
+
+func TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.T) {
+	useCommandBudget(t)
+	ws := t.TempDir()
+	lock := filepath.Join(ws, ".git", "index.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	written := time.Now().Add(-31 * time.Minute)
+	if err := os.Chtimes(lock, written, written); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "report"), []byte("fatal: Unable to create '"+lock+"': File exists.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\necho >&2\ncat \"${0%%/*}/report\" >&2\nexit 1\n",
+		2*shimwire.MaxFrameBytes)
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+		t.Fatalf("write the fake jj: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	requested := time.Now()
+	got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-6", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, "LEGION_WORKSPACE="+ws)
+	answered := time.Now()
+	if got.OK {
+		t.Fatalf("the shim answered %+v, want a refused read", got)
+	}
+	if len(got.Error) > shimwire.MaxAnswerErrorBytes {
+		t.Fatalf("the refused read's reason has %d bytes, want it cut to at most %d", len(got.Error), shimwire.MaxAnswerErrorBytes)
+	}
+	for _, want := range []string{"Command failed (exit 1)", "jj workspace list", "the working copy is stale", " bytes cut] "} {
+		if !strings.Contains(got.Error, want) {
+			t.Errorf("the refused read's reason %.300q ... %.300q does not say %q", got.Error, got.Error[max(len(got.Error)-300, 0):], want)
+		}
+	}
+	kept, err := os.Lstat(lock)
+	if err != nil {
+		t.Fatalf("the lock after the refused read: %v, want it left in place", err)
+	}
+	if mtime := kept.ModTime(); mtime.Sub(written).Abs() > time.Second {
+		t.Errorf("the lock's mtime after the refused read is %v, want the planted time %v within a second", mtime, written)
+	}
+	wantStaleGitLockNote(t, got.Error, kept, requested, answered)
+}
+
+func TestWorkspaceWorkEndsAJJThatOutlivesTheRequestsBudget(t *testing.T) {
+	useCommandBudget(t)
+	request := shimwire.WorkspaceWork{ID: "read-5", Issue: workIssue, TimeoutMs: 200}
+	_, p, _, clock := shimRunningACommand(t, t.TempDir(), request)
+
+	clock.spendBudget(t, time.Duration(request.TimeoutMs)*time.Millisecond)
+	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
+	if !ok || got.ID != request.ID || got.OK {
+		t.Fatalf("the shim answered %#v, want the refusal of %s", got, request.ID)
+	}
+	for _, want := range []string{"Command timed out after 0.2 s", "jj workspace list"} {
+		if !strings.Contains(got.Error, want) {
+			t.Errorf("the refusal reads %q, want it to say %q", got.Error, want)
+		}
+	}
+}
+
+func TestWorkspaceWorkRefusesWithNoWorkspaceOrNoJJOnPATH(t *testing.T) {
+	useCommandBudget(t)
+	for _, tc := range []struct {
+		name      string
+		workspace bool
+		jj        bool
+		refusal   func(path string) string
+	}{
+		{name: "a shim with no LEGION_WORKSPACE", jj: true, refusal: func(string) string { return "LEGION_WORKSPACE is not set" }},
+		{name: "a PATH without jj", workspace: true, refusal: func(path string) string { return "jj is not on PATH (" + path + ")" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			ran := filepath.Join(bin, "ran")
+			if tc.jj {
+				if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"${0%/*}/ran\"\n"), 0o700); err != nil {
+					t.Fatalf("write the fake jj: %v", err)
+				}
+			}
+			t.Setenv("PATH", bin)
+			var env []string
+			if tc.workspace {
+				env = append(env, "LEGION_WORKSPACE="+t.TempDir())
+			}
+
+			got := readWork(t, t.TempDir(), shimwire.WorkspaceWork{ID: "read-6", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)}, env...)
+			if want := tc.refusal(bin); got.OK || !strings.Contains(got.Error, want) || strings.Contains(got.Error, "LEGION_JJ_PATH") {
+				t.Fatalf("the shim answered %+v, want the read refused naming %q and never LEGION_JJ_PATH", got, want)
+			}
+			if invocations, err := os.ReadFile(ran); !os.IsNotExist(err) {
+				t.Fatalf("jj ran for a read the shim refuses: %q (%v)", invocations, err)
+			}
+		})
+	}
+}
+
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
 }
 
+func requireRepositoryTool(t *testing.T, name string) string {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatalf("Bazel must provide %s: %v", name, err)
+		}
+		t.Skipf("%s is required: %v", name, err)
+	}
+	return path
+}
+
 func newWorkFixture(t *testing.T) *workFixture {
 	t.Helper()
-	for _, tool := range []string{"jj", "git"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is required: %v", tool, err)
-		}
-	}
+	requireRepositoryTool(t, "git")
+	requireRepositoryTool(t, "jj")
 	root := t.TempDir()
 	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), workIssue)
 	if err != nil {
@@ -308,10 +496,10 @@ func newWorkFixture(t *testing.T) *workFixture {
 	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: located.Dir,
+		clone: located.Clone, ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -325,8 +513,6 @@ func newWorkFixture(t *testing.T) *workFixture {
 	f.git(seed, "remote", "add", "origin", f.remote)
 	f.git(seed, "push", "--quiet", "-u", "origin", "main")
 	f.git(seed, "push", "--quiet", "origin", "main:refs/heads/legion/"+workIssue)
-	// --no-local: a local clone hardlinks the whole object store, unreachable objects included,
-	// where a pod clones over the network and gets only what the remote's refs reach.
 	f.git(root, "clone", "--quiet", "--no-local", f.remote, f.clone)
 	f.jj(f.clone, fixturegit.JJInit(f.clone, true)[1:]...)
 	f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "git.abandon-unreachable-commits", "false")
@@ -335,47 +521,12 @@ func newWorkFixture(t *testing.T) *workFixture {
 	return f
 }
 
-// ask starts the real shim with its environment naming the fixture's workspace, runs send on the
-// daemon's end of the worker stream, and holds that Oh My Pi read nothing of what send asked.
-func (f *workFixture) ask(frame string, send func(p *peer)) {
-	f.t.Helper()
-	path := socketPath(f.t)
-	daemon := listen(f.t, path)
-	child := newOMP(f.t)
-	cfg := config(f.t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
-	run(f.t, cfg, newClock())
-	p := daemon.accept(f.t)
-	p.open(f.t)
-	send(p)
-	p.send(f.t, shimwire.GetState{ID: "after"})
-	p.next(f.t)
-	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; %s is the shim's own", types, frame)
-	}
-}
-
-// read is the real shim's answer to one workspace-work frame, given mergedHeads, asked over the
-// daemon's end of the worker stream, with the shim's environment naming the fixture's workspace. It
-// also holds that Oh My Pi read nothing of the read.
 func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
-	var got shimwire.WorkspaceWorkResult
-	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
-		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads})
-		var ok bool
-		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
-		if !ok || got.ID != "read-1" {
-			f.t.Fatalf("the shim answered %#v, want the result of read-1", got)
-		}
-	})
-	return got
+	return readWork(f.t, f.home, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads},
+		"LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
 }
 
-// sideHead leaves a changed working copy as a side head with no bookmark, beside a new working
-// copy on main, as a role does that runs `jj new <base>` over its own change, and answers the
-// side head's commit.
 func (f *workFixture) sideHead() string {
 	f.t.Helper()
 	f.write("side.txt")
@@ -384,8 +535,6 @@ func (f *workFixture) sideHead() string {
 	return head
 }
 
-// requireVisibleHead fails the test unless commit is a visible head of the clone: the read must
-// leave it out because of what it counts, not because jj hid it.
 func (f *workFixture) requireVisibleHead(commit, what string) {
 	f.t.Helper()
 	if got := f.jjRead("visible_heads() & " + commit); got != commit {
@@ -393,8 +542,6 @@ func (f *workFixture) requireVisibleHead(commit, what string) {
 	}
 }
 
-// commit is the one commit id revset names in the workspace, read without a snapshot, so it is
-// the state the shim's read left.
 func (f *workFixture) commit(revset string) string {
 	f.t.Helper()
 	id := f.jjRead(revset)
@@ -404,13 +551,11 @@ func (f *workFixture) commit(revset string) string {
 	return id
 }
 
-// jjRead is the commit ids revset names in the workspace, read without a snapshot.
 func (f *workFixture) jjRead(revset string) string {
 	f.t.Helper()
 	return f.jj(f.ws, "log", "-R", f.ws, "--ignore-working-copy", "-r", revset, "--no-graph", "-T", "commit_id")
 }
 
-// write writes a file of its own name into the workspace: a change in its working copy.
 func (f *workFixture) write(name string) {
 	f.t.Helper()
 	f.writeIn(f.ws, name)
@@ -423,8 +568,6 @@ func (f *workFixture) writeIn(dir, name string) {
 	}
 }
 
-// jj and git run one command in dir, the directory it reads its repository from, under the
-// fixture's home (workspaceCommand).
 func (f *workFixture) jj(dir string, args ...string) string {
 	f.t.Helper()
 	return jjRun(f.t, f.home, dir, args...)
@@ -433,4 +576,108 @@ func (f *workFixture) jj(dir string, args ...string) string {
 func (f *workFixture) git(dir string, args ...string) string {
 	f.t.Helper()
 	return jjGit(f.t, f.home, dir, args...)
+}
+
+func readWork(t *testing.T, home string, request shimwire.WorkspaceWork, env ...string) shimwire.WorkspaceWorkResult {
+	t.Helper()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	cfg := config(t, path, child)
+	cfg.Env = append(append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
+		"FAKE_OMP_LOG="+child.log), env...)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.open(t)
+
+	p.send(t, request)
+	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
+	if !ok || got.ID != request.ID {
+		t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
+	}
+	p.send(t, shimwire.GetState{ID: "after"})
+	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
+		t.Fatalf("the shim sent %#v, want OMP's answer to the get_state after the read on the same connection", answer)
+	}
+	if types := frameTypes(child.received(t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
+		t.Fatalf("OMP read %v; workspace-work is the shim's own", types)
+	}
+	return got
+}
+
+func (c *fakeClock) spendBudget(t *testing.T, d time.Duration) {
+	t.Helper()
+	if armed := c.AwaitArmed(t, "the command's budget", 1); len(armed) != 1 || !armed[0].Equal(c.Now().Add(d)) {
+		t.Fatalf("the shim armed %v, want the one command budget of %v from %v", armed, d, c.Now())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Advance(d)
+}
+
+func wantStaleGitLockNote(t *testing.T, report string, kept os.FileInfo, requested, answered time.Time) {
+	t.Helper()
+	written := kept.ModTime()
+	youngest, oldest := requested.Sub(written).Round(time.Second), answered.Sub(written).Round(time.Second)
+	for age := youngest; age <= oldest; age += time.Second {
+		note := workspace.StaleGitLockNote(report, written.Add(age))
+		if note == "" || !strings.Contains(report, note) {
+			continue
+		}
+		_, named, _ := strings.Cut(note, "git lock ")
+		named, _, _ = strings.Cut(named, " was last written ")
+		if info, err := os.Lstat(named); err == nil && os.SameFile(info, kept) {
+			return
+		}
+	}
+	t.Errorf("the refused read's reason %q does not carry workspace.StaleGitLockNote's note on the planted lock at an age from %s to %s, the lock's age when the read was asked and answered",
+		report, youngest, oldest)
+}
+
+func treeOf(t *testing.T, root string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			tree[rel] = "-> " + target
+			return err
+		case info.IsDir():
+			tree[rel] = "dir"
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		tree[rel] = string(body)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+func treeChanges(before, after map[string]string) []string {
+	var changed []string
+	for rel, was := range before {
+		if now, ok := after[rel]; !ok {
+			changed = append(changed, "removed "+rel)
+		} else if now != was {
+			changed = append(changed, "changed "+rel)
+		}
+	}
+	for rel := range after {
+		if _, ok := before[rel]; !ok {
+			changed = append(changed, "added "+rel)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }

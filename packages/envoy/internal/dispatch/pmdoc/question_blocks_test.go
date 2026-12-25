@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// askBlockScannerCase is one row of testdata/ask-block-scanner.json, the one corpus of the two
-// hand-written block scanners: this package's QuestionBlocks and packages/contracts'
-// readAskBlocks (dispatch-block-reader.ts), whose test reads the same file. A row is a document
-// (Lines, joined by line feeds), the ids of the ask blocks that open in it (IDs), and the rule it
-// holds (Why). Pmdoc says whether Parse holds the row too: the rows it parses without refusing the
-// document (a block with a body and a closing fence) are held to the ask blocks it reads, and the
-// others, openers with no body that a scanner reads and the parser refuses in a write, to the
-// scanners alone.
 type askBlockScannerCase struct {
 	Name  string   `json:"name"`
 	Why   string   `json:"why"`
@@ -24,16 +16,6 @@ type askBlockScannerCase struct {
 	IDs   []string `json:"ids"`
 }
 
-// QuestionBlocks reads an ask block only where the parser opens one, and each row of the shared
-// corpus holds its ids to Parse too where the row says the parser reads it. A backslash in a
-// footnote's label escapes the `]` after it, as the renderer writes a label that holds one
-// (escapeFootnoteLabel), so a block or a fence written on that label's line opens there, and the
-// definition's later blocks stand four columns in, as the renderer writes them. A label of a form
-// feed is a label: goldmark's white space is the space, the tab and the line endings alone. A line
-// four columns or more past its containers opens no block: it is indented code. A later line of a
-// paragraph there, an inline code span's among them, can open no block either, but a write
-// refuses such a line, so no version holds one. After a front-matter opener that no line closes,
-// no typed block opens at the document's level (frontmatterAttempt).
 func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 	raw, err := os.ReadFile("testdata/ask-block-scanner.json")
 	if err != nil {
@@ -75,10 +57,12 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 
 // AnswerAttributeSpans gives the byte range of the `selected` and `answer` value of every ask
 // opener the same block scan opens, in byte order, so a reader of the markdown can drop each
-// mention written in one of them (refs.DocumentIndexed). A value of no bytes writes no range,
-// no mention falling in one; a block of another type writes none whatever it carries; and an
-// opener a fence or indented code swallows is no opener at all. An id the document declares
-// twice writes a range for each of its openers, where QuestionBlocks keeps the first alone.
+// mention written in one of them (refs.DocumentIndexed). A value of no bytes writes no range, no
+// mention falling in one; a block of another type writes none whatever it carries; and an opener a
+// fence or indented code swallows is no opener at all. An id the document declares twice writes a
+// range for each of its openers, where QuestionBlocks keeps the first alone. A leading byte order
+// mark, which the scan reads past, still counts in the ranges, which index the markdown as given.
+// The cases are cybermonklabs/legion#6887's, with the byte order mark's added.
 func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 	for _, test := range []struct {
 		name, markdown string
@@ -113,6 +97,11 @@ func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 			name:     "one id declared twice, each opener writing its own range",
 			markdown: ":::ask{#q1 answer=\"One CORE-1.\"}\nA\n:::\n\n:::ask{#q1 answer=\"Two CORE-2.\"}\nB\n:::\n",
 			want:     []string{"One CORE-1.", "Two CORE-2."},
+		},
+		{
+			name:     "an opener after a byte order mark",
+			markdown: "\ufeff:::ask{#q1 answer=\"Marked CORE-1.\"}\nWhich?\n:::\n",
+			want:     []string{"Marked CORE-1."},
 		},
 		{
 			name:     "a block of another type carrying the same attributes",

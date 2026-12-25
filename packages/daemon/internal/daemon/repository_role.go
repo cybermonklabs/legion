@@ -1,163 +1,443 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
-// repositoryRolePath is where a repository keeps its role file for role, `.legion/roles/<role>.md`:
-// it is named for the role alone, so a tree's root architect and a child's architect read one file.
+const repositoryRolesDir = ".legion/roles"
+
 func repositoryRolePath(role claim.Role) string {
-	return ".legion/roles/" + string(role) + ".md"
+	return repositoryRolesDir + "/" + string(role) + ".md"
 }
 
-// repositoryRoles reads a repository's role file (repositoryRolePath), which each launch composes
-// with Legion's own role text as the file's front matter says (prompts.ParseRepositoryRole;
-// specs.repositoryRole, runtime.PromptParts.RepositoryRole): a
-// worker's from its issue's repository at the default branch the issue's record names (read), and
-// the controller's from its project's default repository at that repository's default branch
-// (controller), with the skills that repository holds for an agent's harness at the same commit
-// (api.RepositorySkillDirs), since the controller works no checkout to find them in. Each read asks
-// GitHub, as the implement App with a read token for the owner GitHub holds the repository under
-// now (repositories.serving), first for the commit the branch stands at
-// (/git/ref/heads/<branch>), and then for the file's own bytes at that commit
-// (githubrest.Client.GetRaw), never at the branch, which could move between the two reads; a 404
-// is no file, and adds nothing. It is never read at an issue's branch, so a change cannot set the
-// rules it is reviewed by. Each read GitHub answers logs one INFO line naming the repository, the
-// role, the path and the commit, so what a launch was given can be told from the log.
-//
-// Every answer GitHub gives is kept, in memory, as the last good copy of that repository's file
-// for that role, with the commit it was read at, a missing file's among them, and the controller's
-// with its skills. A read that fails in any other way — the mint, any call, GitHub's refusal or its
-// rate limit — is answered from that copy, and the daemon logs one WARN naming the repository, the
-// role, the path, the copy's commit and the error, as it does for an instructions file that no
-// longer reads (instructionsCopies.refresh). So is a file GitHub answered whose front matter
-// prompts.ParseRepositoryRole refuses, such as one naming a mode that is neither overlay nor
-// replace: no launch reads a file as other than its writer meant. With no copy kept the read
-// fails, naming the repository and the role, and so does the launch, which the supervisor retries
-// after its backoff. A read whose context ended is that end and never a fallback.
 type repositoryRoles struct {
-	tokens    appauth.Tokens
-	repos     *repositories
-	githubAPI string
-	branches  *defaultBranches
-	// project is the daemon's project, and defaultRepo its default repository as Dispatch lists it,
-	// "" for none (dispatch.HTTPClient.ProjectDefaultRepo).
+	tokens      appauth.Tokens
+	repos       *repositories
+	githubAPI   string
+	branches    *defaultBranches
 	project     string
 	defaultRepo func(ctx context.Context, project string) (string, error)
 	log         *slog.Logger
+	now         func() time.Time
+	wait        func(time.Duration) <-chan time.Time
 
-	mu sync.Mutex
-	// kept is the last file GitHub answered for each repository's role file, by its lowercased
-	// repository and its role (roleFileKey), with no text for a file GitHub answered missing; and,
-	// under controllerRoleKey, the controller's last answer.
-	kept map[string]roleFile
+	mu       sync.Mutex
+	kept     map[string]roleFile
+	heads    map[string]roleBranchHead
+	listings map[string]roleListing
 }
 
-// roleFile is one answer for a repository's role file: its text, front matter included, "" for a
-// file GitHub answered 404 for; the role a launch composes of it (prompts.ParseRepositoryRole); the
-// commit of the branch it was read at, "" for the answer of a project with no default repository,
-// which read nothing; and, for the controller's alone, the files of its repository's skill
-// directories at that commit and each blob it read, by its sha: a later read at the same commit
-// takes those files rather than asking GitHub again, and a read at another commit takes each blob
-// of a sha it holds.
-type roleFile struct {
-	text   string
-	role   prompts.RepositoryRole
+type roleListing struct {
 	commit string
-	skills []api.RepositorySkillFile
-	blobs  map[string][]byte
+	names  []claim.Role
+	sizes  map[claim.Role]int
+	full   bool
+	unsure bool
 }
 
-// controllerRoleKey keeps the controller's last answer (repositoryRoles.controllerFile): the reads
-// of its project's default repository and that repository's default branch come before any read
-// of a file, so the copy a failure of one of those falls back to is not one repository's.
+const roleFileHeadTrust = time.Hour
+
+const roleFileRecheckWait = 3 * time.Second
+
+type roleBranchHead struct {
+	commit string
+	at     time.Time
+	newest string
+	heard  time.Time
+	past   []string
+}
+
+const roleBranchPushMemory = 16
+
+func (h roleBranchHead) trusts(commit string, now time.Time) bool {
+	return h.newest != "" && (commit == h.newest || now.Sub(h.heard) >= roleFileHeadTrust)
+}
+
+type roleFile struct {
+	text     string
+	role     prompts.RepositoryRole
+	commit   string
+	skills   []api.RepositorySkillFile
+	blobs    map[string][]byte
+	unsure   bool
+	tooLarge bool
+}
+
 const controllerRoleKey = "the controller"
 
-// newRepositoryRoles is the reader of role files under githubAPI, GitHub's REST root ("" is
-// https://api.github.com), minting through tokens for the repository repos serves each one under,
-// the controller's default branch read through branches and its repository through defaultRepo
-// for project.
 func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI string, branches *defaultBranches, project string,
-	defaultRepo func(ctx context.Context, project string) (string, error), log *slog.Logger) *repositoryRoles {
+	defaultRepo func(ctx context.Context, project string) (string, error), now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
-		log: log, kept: map[string]roleFile{}}
+		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{}, listings: map[string]roleListing{}}
 }
 
-// roleFileKey is the key kept holds repo's role file for role under.
+func roleBranchKey(repo, branch string) string {
+	return strings.ToLower(repo) + " " + branch
+}
+
+func (r *repositoryRoles) pushed(repo, branch, before, after string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := roleBranchKey(repo, branch)
+	head, held := r.heads[key]
+	if !held {
+		return
+	}
+	follows := head.commit != "" && before == head.commit && !commitid.Zero(after)
+	switch {
+	case head.commit != "" && after == head.commit:
+	case follows:
+		head.commit, head.at = after, r.now()
+	default:
+		head.commit = ""
+	}
+	newer := follows || commitid.Zero(after) || (head.newest != "" && before == head.newest) ||
+		(after != head.newest && !slices.Contains(head.past, after))
+	if newer {
+		head.newest, head.heard = after, r.now()
+	}
+	if !commitid.Zero(before) && !slices.Contains(head.past, before) {
+		head.past = append(head.past, before)
+		if len(head.past) > roleBranchPushMemory {
+			head.past = head.past[1:]
+		}
+	}
+	r.heads[key] = head
+}
+
+func (r *repositoryRoles) knownHead(repo ghrepo.Repository, branch string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := roleBranchKey(repo.String(), branch)
+	head, held := r.heads[key]
+	switch {
+	case !held:
+		r.heads[key] = roleBranchHead{}
+		return ""
+	case head.commit == "" || r.now().Sub(head.at) >= roleFileHeadTrust:
+		return ""
+	}
+	return head.commit
+}
+
+func (r *repositoryRoles) learnHead(repo ghrepo.Repository, branch, commit string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := roleBranchKey(repo.String(), branch)
+	if head, now := r.heads[key], r.now(); head.trusts(commit, now) {
+		head.commit, head.at = commit, now
+		r.heads[key] = head
+	}
+}
+
+func (r *repositoryRoles) headLags(repo ghrepo.Repository, branch, commit string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	head := r.heads[roleBranchKey(repo.String(), branch)]
+	return head.newest != "" && !head.trusts(commit, r.now())
+}
+
+func (r *repositoryRoles) forgetHead(repo ghrepo.Repository, branch, commit string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := roleBranchKey(repo.String(), branch)
+	if head := r.heads[key]; head.commit == commit {
+		head.commit = ""
+		r.heads[key] = head
+	}
+}
+
 func roleFileKey(repo ghrepo.Repository, role claim.Role) string {
 	return strings.ToLower(repo.String()) + " " + string(role)
 }
 
-// read is the role a launch composes of repo's role file for role at the commit branch stands at:
-// specs.roleFile, at a worker's launch, given the issue's repository and the default branch its
-// record names.
 func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 	file, err := r.readFile(ctx, repo, branch, role)
 	return file.role, err
 }
 
-// readFile is read's answer with the commit it was read at: GitHub's, logged and kept, or the copy
-// kept from an earlier read where GitHub's read fails (fallBack).
-func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
-	key := roleFileKey(repo, role)
-	file, err := r.fetch(ctx, repo, branch, role)
-	switch {
-	case err == nil:
-		r.keep(key, file)
-		r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
-			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
-		return file, nil
-	case ctx.Err() != nil:
-		return roleFile{}, err
+func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
+	ctx = githubrate.WithCaller(ctx, callerRoleFile)
+	github, err := r.readClient(ctx, repo)
+	if err != nil {
+		return nil, nil, err
 	}
-	return r.fallBack(key, repo.String(), role, err)
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = repositoryRolePath(claim.Role(name))
+	}
+	commit := r.knownHead(repo, branch)
+	if commit == "" {
+		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
+			return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
+		}
+		r.learnHead(repo, branch, commit)
+	}
+	listing, err := r.listRoleFilesAt(ctx, github, repo, branch, commit)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
+	case listing.unsure:
+		return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 for %s says neither that the commit holds no such directory nor that GitHub knows no such commit",
+			strings.Join(paths, ", "), repo, commit, repositoryRolesDir)
+	}
+	var defined []stepplan.PlanRole
+	refused := map[string]stepplan.Refusal{}
+	for _, name := range names {
+		role := claim.Role(name)
+		size, listed := listing.sizes[role]
+		switch {
+		case !listed && !listing.full:
+			continue
+		case size > prompts.MostRoleFileBytes:
+			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: it is %d bytes, more than the %d a role file may hold.",
+				repositoryRolePath(role), repo, commit, size, prompts.MostRoleFileBytes)}
+			continue
+		}
+		text, err := r.readRoleFileAt(ctx, github, role, commit)
+		_, is404 := roleFileNotFound(err)
+		switch {
+		case roleFileMissing(err):
+			continue
+		case commitUnknown(err):
+			r.forgetHead(repo, branch, commit)
+			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
+				repositoryRolePath(role), repo, commit)
+		case is404:
+			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
+				repositoryRolePath(role), repo, commit)
+		case errors.Is(err, errRoleFileTooLarge):
+		case err != nil:
+			return nil, nil, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+		case text == "":
+			continue
+		}
+		var definition stepplan.PlanRole
+		if err == nil {
+			definition, err = prompts.ParseRepositoryRoleDefinition(name, text)
+		}
+		if err != nil {
+			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, commit, err)}
+			continue
+		}
+		defined = append(defined, definition)
+	}
+	return defined, refused, nil
 }
 
-// controller is the role the controller composes of its role file: specs.controllerRoleFile
-// (controllerFile).
+func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
+	served := r.repos.serving(repo)
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
+	if err != nil {
+		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+	}
+	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}, nil
+}
+
+func (w *workflowRuntime) repositoryRoleDefinitions() func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
+	return func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
+		repo, branch, err := w.issueRepository(ctx, issue)
+		if err != nil {
+			return nil, nil, err
+		}
+		return w.roleFiles.definitions(ctx, repo, branch, names)
+	}
+}
+
+func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error) {
+	listing, err := r.definedRoleListing(ctx, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	roles := make([]stepplan.PlanRole, 0, len(listing.names))
+	for _, name := range listing.names {
+		if size := listing.sizes[name]; size > prompts.MostRoleFileBytes {
+			r.log.Warn("legion launch tells an owner no role of a repository role file over the bound",
+				"repo", repo.String(), "path", repositoryRolePath(name), "commit", listing.commit, "bytes", size, "bound", prompts.MostRoleFileBytes)
+			continue
+		}
+		file, err := r.readFile(ctx, repo, branch, name)
+		if err != nil {
+			return nil, err
+		}
+		if file.text == "" && !file.tooLarge {
+			continue
+		}
+		var role stepplan.PlanRole
+		if file.tooLarge {
+			err = errRoleFileTooLarge
+		} else {
+			role, err = prompts.ParseRepositoryRoleDefinition(string(name), file.text)
+		}
+		if err != nil {
+			r.log.Warn("legion launch tells an owner no role of a repository role file that defines none",
+				"repo", repo.String(), "path", repositoryRolePath(name), "commit", file.commit, "err", err)
+			continue
+		}
+		roles = append(roles, role)
+	}
+	return roles, nil
+}
+
+func (r *repositoryRoles) definedRoleListing(ctx context.Context, repo ghrepo.Repository, branch string) (roleListing, error) {
+	key := roleBranchKey(repo.String(), branch)
+	head := r.knownHead(repo, branch)
+	r.mu.Lock()
+	kept, held := r.listings[key]
+	r.mu.Unlock()
+	if held && head != "" && kept.commit == head {
+		return kept, nil
+	}
+	listing, err := r.listRoleFiles(ctx, repo, branch, head)
+	if err != nil {
+		if !held || ctx.Err() != nil {
+			return roleListing{}, fmt.Errorf("list the role files of %s: %w", repo, err)
+		}
+		r.log.Warn("legion launch tells an owner the roles of the role files it last listed, where GitHub refuses the listing",
+			"repo", repo.String(), "branch", branch, "commit", kept.commit, "err", err)
+		return kept, nil
+	}
+	if !listing.unsure {
+		r.mu.Lock()
+		r.listings[key] = listing
+		r.mu.Unlock()
+	}
+	if head == "" {
+		r.learnHead(repo, branch, listing.commit)
+	}
+	return listing, nil
+}
+
+func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Repository, branch, commit string) (roleListing, error) {
+	ctx = githubrate.WithCaller(ctx, callerRoleFile)
+	github, err := r.readClient(ctx, repo)
+	if err != nil {
+		return roleListing{}, err
+	}
+	if commit == "" {
+		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
+			return roleListing{}, err
+		}
+	}
+	return r.listRoleFilesAt(ctx, github, repo, branch, commit)
+}
+
+const mostListedEntries = 1000
+
+func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string) (roleListing, error) {
+	listing := roleListing{commit: commit, sizes: map[claim.Role]int{}}
+	var answer json.RawMessage
+	dir := "/contents/" + repositoryRolesDir + "?ref=" + url.QueryEscape(commit)
+	err := github.Get(ctx, dir, &answer)
+	if commitUnknown(err) {
+		if err := r.recheckWait(ctx); err != nil {
+			return roleListing{}, err
+		}
+		err = github.Get(ctx, dir, &answer)
+	}
+	_, is404 := roleFileNotFound(err)
+	switch {
+	case roleFileMissing(err):
+		return listing, nil
+	case commitUnknown(err):
+		r.forgetHead(repo, branch, commit)
+		return roleListing{}, fmt.Errorf("list %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
+			repositoryRolesDir, repo, commit)
+	case is404:
+		listing.unsure = true
+		return listing, nil
+	case err != nil:
+		return roleListing{}, fmt.Errorf("list %s of %s at %s: %w", repositoryRolesDir, repo, commit, err)
+	}
+	if trimmed := bytes.TrimSpace(answer); len(trimmed) == 0 || trimmed[0] != '[' {
+		return listing, nil
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+		Size int    `json:"size"`
+	}
+	if err := json.Unmarshal(answer, &entries); err != nil {
+		return roleListing{}, fmt.Errorf("list %s of %s at %s: %w", repositoryRolesDir, repo, commit, err)
+	}
+	listing.full = len(entries) >= mostListedEntries
+	for _, entry := range entries {
+		name, isFile := strings.CutSuffix(entry.Name, ".md")
+		if (entry.Type != "file" && entry.Type != "symlink") || !isFile || !claim.IsRoleName(name) || stepplan.IsLegionName(name) {
+			continue
+		}
+		listing.names = append(listing.names, claim.Role(name))
+		listing.sizes[claim.Role(name)] = entry.Size
+	}
+	slices.Sort(listing.names)
+	return listing, nil
+}
+
+func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
+	file, err := r.readCurrent(ctx, repo, branch, role)
+	if err == nil || ctx.Err() != nil {
+		return file, err
+	}
+	return r.fallBack(roleFileKey(repo, role), repo.String(), role, err)
+}
+
+func (r *repositoryRoles) readCurrent(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
+	key := roleFileKey(repo, role)
+	head := r.knownHead(repo, branch)
+	if kept := r.keptFile(key); head != "" && kept.commit == head {
+		r.log.Info("legion launch carries the repository role file it holds at the commit its default branch stands at",
+			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", head, "skillFiles", len(kept.skills))
+		return kept, nil
+	}
+	file, err := r.fetch(ctx, repo, branch, head, role)
+	if err != nil {
+		return roleFile{}, err
+	}
+	r.keep(key, file)
+	if head == "" {
+		r.learnHead(repo, branch, file.commit)
+	}
+	r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
+		"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
+	return file, nil
+}
+
 func (r *repositoryRoles) controller(ctx context.Context) (prompts.RepositoryRole, error) {
 	file, err := r.controllerFile(ctx)
 	return file.role, err
 }
 
-// controllerRepository is the controller's role file, front matter included, and its repository's
-// skills (controllerFile): the controller secret's answer to `legion controller start`
-// (api.Options.ControllerRepository).
 func (r *repositoryRoles) controllerRepository(ctx context.Context) (api.ControllerRepository, error) {
 	file, err := r.controllerFile(ctx)
 	return api.ControllerRepository{Role: file.text, Skills: file.skills}, err
 }
 
-// controllerSkills are the skills of the controller's last answer (controllerFile), with no read of
-// GitHub: what the registration of the daemon's own controller answers
-// (api.Options.ControllerSkills), its launch having read them with its role file.
 func (r *repositoryRoles) controllerSkills() []api.RepositorySkillFile {
 	return r.keptFile(controllerRoleKey).skills
 }
 
-// controllerFile is the controller's role file and its repository's skills. They are those of the
-// project's default repository as Dispatch lists it, at the commit that repository's default
-// branch as GitHub names it (defaultBranches.Named) stands at, and none for a project with no
-// default repository, which reads nothing of GitHub. A failed read of Dispatch's list or of the
-// default branch is answered from the controller's last answer, as readFile answers a failed read
-// of a file.
 func (r *repositoryRoles) controllerFile(ctx context.Context) (roleFile, error) {
 	repo, branch, err := r.projectRepository(ctx)
 	switch {
@@ -177,8 +457,6 @@ func (r *repositoryRoles) controllerFile(ctx context.Context) (roleFile, error) 
 	return file, nil
 }
 
-// projectRepository is the project's default repository and its default branch, the zero
-// repository for a project with none.
 func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Repository, string, error) {
 	named, err := r.defaultRepo(ctx, r.project)
 	if err != nil {
@@ -198,42 +476,48 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 	return repo, read.DefaultBranch, nil
 }
 
-// fetch is GitHub's answer for repo's role file for role at the commit branch stands at: that
-// commit first (/git/ref/heads/<branch>, as ghbranch reads a branch's head), then the file at it,
-// with no text for a file GitHub answers 404 for, read as a launch composes it
-// (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller, its
-// repository's skills at the same commit: those of the copy readFile keeps where that copy was read
-// at the commit, else GitHub's (fetchSkills), taking each blob that copy holds.
-func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
+func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
-	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
+	github, err := r.readClient(ctx, repo)
 	if err != nil {
-		return roleFile{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+		return roleFile{}, err
 	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}
-	var head struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
+	held := commit != ""
+	if !held {
+		if commit, err = r.readCurrentHead(ctx, github, repo, branch); err != nil {
+			return roleFile{}, err
+		}
 	}
-	if err := github.Get(ctx, "/git/ref/heads/"+ghbranch.RefPath(branch), &head); err != nil {
-		return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
-	}
-	commit := head.Object.SHA
-	if commit == "" {
-		return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: GitHub named none", branch, repo)
+	text, err := r.readRoleFileAt(ctx, github, role, commit)
+	if held && commitUnknown(err) {
+		r.forgetHead(repo, branch, commit)
+		if !r.holdsCopy(roleFileKey(repo, role)) {
+			if commit, err = readHead(ctx, github, repo, branch); err != nil {
+				return roleFile{}, err
+			}
+			text, err = rawRoleFileAt(ctx, github, role, commit)
+		}
 	}
 	file := roleFile{commit: commit}
-	text, err := github.GetRaw(ctx, "/contents/"+repositoryRolePath(role)+"?ref="+url.QueryEscape(commit))
-	var answer *githubrest.Answer
+	_, is404 := roleFileNotFound(err)
 	switch {
-	case errors.As(err, &answer) && answer.Status == http.StatusNotFound:
+	case roleFileMissing(err):
+	case commitUnknown(err):
+		return roleFile{}, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
+			repositoryRolePath(role), repo, commit)
+	case is404:
+		file.unsure = true
+		r.log.Warn("legion launch takes no repository role file, and keeps none, where GitHub's 404 for it says neither that the commit holds no such file nor that GitHub knows no such commit",
+			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", commit, "err", err)
+	case errors.Is(err, errRoleFileTooLarge):
+		file.tooLarge = true
 	case err != nil:
 		return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
 	default:
-		if file.role, err = prompts.ParseRepositoryRole(text); err != nil {
-			return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+		if stepplan.IsLegionName(string(role)) {
+			if file.role, err = prompts.ParseRepositoryRole(text); err != nil {
+				return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+			}
 		}
 		file.text = text
 	}
@@ -248,8 +532,93 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 	return file, nil
 }
 
-// gitTree is GitHub's answer for a tree (/git/trees/<sha>): each entry's path under the tree, its
-// mode, its type and its object's sha, and whether GitHub listed fewer entries than the tree holds.
+func (r *repositoryRoles) readCurrentHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
+	commit, err := readHead(ctx, github, repo, branch)
+	if err != nil || !r.headLags(repo, branch, commit) {
+		return commit, err
+	}
+	if err := r.recheckWait(ctx); err != nil {
+		return "", err
+	}
+	return readHead(ctx, github, repo, branch)
+}
+
+func (r *repositoryRoles) readRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
+	text, err := rawRoleFileAt(ctx, github, role, commit)
+	if !commitUnknown(err) {
+		return text, err
+	}
+	if err := r.recheckWait(ctx); err != nil {
+		return "", err
+	}
+	return rawRoleFileAt(ctx, github, role, commit)
+}
+
+var errRoleFileTooLarge = fmt.Errorf("it is at least %d bytes, more than the %d a role file may hold",
+	prompts.MostRoleFileBytes+1, prompts.MostRoleFileBytes)
+
+func rawRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
+	path := roleFileAt(role, commit)
+	if stepplan.IsLegionName(string(role)) {
+		return github.GetRaw(ctx, path)
+	}
+	text, err := github.GetRawBounded(ctx, path, prompts.MostRoleFileBytes)
+	if errors.Is(err, githubrest.ErrRawTooLarge) {
+		return "", errRoleFileTooLarge
+	}
+	return text, err
+}
+
+func (r *repositoryRoles) recheckWait(ctx context.Context) error {
+	select {
+	case <-r.wait(roleFileRecheckWait):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func readHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
+	var head struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &head); err != nil {
+		return "", fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
+	}
+	if head.Object.SHA == "" {
+		return "", fmt.Errorf("read the commit branch %s of %s stands at: GitHub named none", branch, repo)
+	}
+	return head.Object.SHA, nil
+}
+
+func roleFileAt(role claim.Role, commit string) string {
+	return "/contents/" + repositoryRolePath(role) + "?ref=" + url.QueryEscape(commit)
+}
+
+func roleFileNotFound(err error) (message string, notFound bool) {
+	var answer *githubrest.Answer
+	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound {
+		return "", false
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal([]byte(answer.Body), &body)
+	return body.Message, true
+}
+
+func roleFileMissing(err error) bool {
+	message, notFound := roleFileNotFound(err)
+	return notFound && message == "Not Found"
+}
+
+func commitUnknown(err error) bool {
+	message, notFound := roleFileNotFound(err)
+	return notFound && strings.HasPrefix(message, "No commit found for the ref")
+}
+
 type gitTree struct {
 	Tree []struct {
 		Path string `json:"path"`
@@ -260,7 +629,6 @@ type gitTree struct {
 	Truncated bool `json:"truncated"`
 }
 
-// subtree is the sha of the tree t holds at name, and whether it holds one.
 func (t gitTree) subtree(name string) (string, bool) {
 	for _, entry := range t.Tree {
 		if entry.Path == name && entry.Type == "tree" {
@@ -270,21 +638,11 @@ func (t gitTree) subtree(name string) (string, bool) {
 	return "", false
 }
 
-// Git's modes of a file: one git checks out executable, and one it does not.
 const (
 	gitFileMode       = "100644"
 	gitExecutableMode = "100755"
 )
 
-// fetchSkills is every file under each of repo's skill directories (api.RepositorySkillDirs) at
-// commit, by its path in repo, read as a checkout holds it: the commit's tree first, then the tree
-// of the harness's directory each skill directory is in (`.omp`, `.claude`) and the skill
-// directory's own tree whole (/git/trees/<sha>?recursive=1), then each file's blob, raw
-// (/git/blobs/<sha>), but where blobs holds it by its sha already. A repository with neither
-// harness directory costs the one read of the commit's tree. A symbolic link or a submodule under a
-// skill directory is no file a checkout's harness reads as a skill's, so it is left out, and the
-// daemon logs one WARN naming it. A tree GitHub lists only in part fails the read, as does any call
-// GitHub refuses.
 func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string,
 	blobs map[string][]byte) ([]api.RepositorySkillFile, map[string][]byte, error) {
 	tree := func(sha, what string, recursive bool) (gitTree, error) {
@@ -353,23 +711,28 @@ func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Cli
 	return files, read, nil
 }
 
-// keep keeps file as the last good copy under key.
 func (r *repositoryRoles) keep(key string, file roleFile) {
+	if file.unsure {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.kept[key] = file
 }
 
-// keptFile is the last good copy kept under key, the zero file where none is.
 func (r *repositoryRoles) keptFile(key string) roleFile {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.kept[key]
 }
 
-// fallBack answers a read of key that failed with err from the copy kept under key, logging one
-// WARN naming repository, role, the role file's path, the copy's commit and err, or fails naming
-// repository and role where none is kept.
+func (r *repositoryRoles) holdsCopy(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, held := r.kept[key]
+	return held
+}
+
 func (r *repositoryRoles) fallBack(key, repository string, role claim.Role, err error) (roleFile, error) {
 	r.mu.Lock()
 	kept, held := r.kept[key]

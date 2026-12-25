@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// 20261029120200 records GitHub's merge state for a pull request's head. A pull request written before it
-// has no merge state to carry: the row keeps the tri-state mergeability decoded from the same
-// GitHub answer, and that boolean says nothing about whether GitHub holds the head on a check or
-// a review the repository requires. The column takes the empty value rather than a state the
-// migration would have to invent, and empty reads as "never read", which the daemon's next read
-// of the pull request fills.
 func TestAPullRequestRecordedBefore20261029120200HasNoMergeState(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

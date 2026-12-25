@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {"name":"NOTES.md","path":"capture-20261218T070559Z/NOTES.md","sha":"a48160d3cdc627c89186f582b7708b22a7eb42a5","size":88,"url":"https://api.github.com/repos/cybermonklabs/legion-verdict-scratch/contents/capture-20261218T070559Z/NOTES.md?ref=legion-capture/20261218T070559Z/notes","html_url":"https://github.com/cybermonklabs/legion-verdict-scratch/blob/legion-capture/20261218T070559Z/notes/capture-20261218T070559Z/NOTES.md","git_url":"https://api.github.com/repos/cybermonklabs/legion-verdict-scratch/git/blobs/a48160d3cdc627c89186f582b7708b22a7eb42a5","download_url":"https://raw.githubusercontent.com/cybermonklabs/legion-verdict-scratch/legion-capture/20261218T070559Z/notes/capture-20261218T070559Z/NOTES.md?token=REMOVED-CREDENTIAL","type":"file","content":"VGhlIGNhcHR1cmUgb2YgMjAyNjEyMThUMDcwNTU5WiBmb3IgdGhlIHN0YW5k\nLWluIEdpdEh1YjogRkFDVC1jYXB0dXJlLTIwMjYxMjE4VDA3MDU1OVouCg==\n","encoding":"base64","_links":{"self":"https://api.github.com/repos/cybermonklabs/legion-verdict-scratch/contents/capture-20261218T070559Z/NOTES.md?ref=legion-capture/20261218T070559Z/notes","git":"https://api.github.com/repos/cybermonklabs/legion-verdict-scratch/git/blobs/a48160d3cdc627c89186f582b7708b22a7eb42a5","html":"https://github.com/cybermonklabs/legion-verdict-scratch/blob/legion-capture/20261218T070559Z/notes/capture-20261218T070559Z/NOTES.md"}}
+}

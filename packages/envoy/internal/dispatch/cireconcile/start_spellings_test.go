@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// A row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by
-// the name GitHub gives the repository, and a new process knows no GitHub name yet. Its start read
-// finds the record under the spelling the bucket's keys hold of the repository, letter case aside
-// (cistore's KeySpellings), so it names no such head missing, and names missing only the row's
-// head that has no record at all. The control is a start read keyed by the row's own spelling,
-// which names the recorded head missing too.
 func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -30,13 +24,6 @@ func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testi
 	wantStartCounts(t, startSummary(t, h), 2, 1, 0, true)
 }
 
-// The bucket can spell one repository in two letter cases on different heads: the name GitHub
-// gives it, on a record a webhook wrote, and a row's lower-cased spelling, on a record a pass wrote
-// before a read taught it GitHub's. The start read looks for each head's record under both, so a
-// head whose record is under either spelling is no missing head, a record no webhook marked counts
-// as carrying nothing, and only the head with a record under neither is named missing. The control
-// is a start read under one spelling of the repository, which names the head whose record is under
-// the other missing.
 func TestTheStartReadLooksUnderEverySpellingOfARepositoryTheBucketHolds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -55,14 +42,6 @@ func TestTheStartReadLooksUnderEverySpellingOfARepositoryTheBucketHolds(t *testi
 	wantStartCounts(t, startSummary(t, h), 3, 1, 1, true)
 }
 
-// A start read whose pass could not read the bucket's keys whole proves no spelling of a
-// repository, so it reads each head's record under its row's lower-cased spelling alone, and
-// judges a head only where the record found there carries it. A head whose record under that
-// spelling carries nothing while its record under GitHub's, which a webhook marked, carries it is
-// left unjudged, and so is a head with no record at all: the read names no head missing, counts no
-// record uncarried and says it is not complete. The control is a start read that takes the row
-// spelling's record for the head's and the miss for an absent record, which counts the first head
-// uncarried and names the last missing.
 func TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -85,11 +64,6 @@ func TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarrie
 	wantStartCounts(t, startSummary(t, h), 1, 0, 0, false)
 }
 
-// A read that restores only what a record's snapshot leaves out -- here the App id of a run, which
-// a listener of an earlier release drops at its writes -- changes the record, which the pass line's
-// records counts, and repairs nothing, so it logs no repair line; the read that makes a head's
-// missing record in the same pass logs one. The control is a repair line for every read that
-// changed a record, which names the head whose App id was restored too.
 func TestAReadThatRestoresOnlyMetadataLogsNoRepair(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

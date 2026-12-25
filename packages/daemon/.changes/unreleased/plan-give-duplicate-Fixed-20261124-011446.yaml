@@ -26,7 +26,7 @@ body: |-
   giver no longer owns the issue, though an earlier giver still does. A rollback onto a release
   that has the plan tables needs no statement. A rollback past the plan tables also runs the way
   back in the header of `20261124033010_plan_earlier_givers.up.sql`, before or after the plan
-  tables' own, in the session of each project that rolls back, as `docs/kubernetes.md` says under
+  tables' own, in the session of each project that rolls back, as `docs/rollbacks/20261117034837_issue_plans.md` says under
   "Rolling back the release whose owner's plan picks the steps"; each of its statements runs again
   with no error once the table is gone.
 time: 2026-11-24T01:14:46Z

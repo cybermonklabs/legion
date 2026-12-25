@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The checks settlement (`notifications.github.{owner}.{repo}.pr.{number}.checks`) can carry
+  `check_runs_by_app`: the newest run of each check name by each App, as
+  `{name, id, conclusion, app_id}`, sorted by name and then by `app_id`. It is left out where it
+  would repeat `check_runs`, which still names each check once, and a consumer that does not read
+  it decides as before.
+time: 2026-12-20T18:50:48Z
+custom:
+    Issue: pr11280
