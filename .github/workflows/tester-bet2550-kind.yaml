@@ -1,0 +1,68 @@
+name: BET-2550 tester kind proofs
+on:
+  push:
+    branches: ['legion/BET-2550.tester-kind-1ba98de5']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - script: stale-plugin-no-install-kind.sh
+            evidence_variable: STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR
+            timeout_minutes: 120
+          - script: first-message-pod-kind.sh
+            evidence_variable: FIRST_MESSAGE_POD_EVIDENCE_DIR
+            timeout_minutes: 180
+    env:
+      TESTED_HEAD: '1ba98de504d7522a83afb4c69d9c0f58689df449'
+      OLD_COMMIT: '46b93cafb9874270872089edb23a14f6fd93dcf1'
+      LEGION_E2E_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:03ea60fdc45ee7edaa505ee7792cb8a4bace84e32f64bafeee3d8af433d247d5'
+      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '1ba98de504d7522a83afb4c69d9c0f58689df449'
+          persist-credentials: false
+
+      - name: Assert the checkout is the tested head
+        run: |
+          got=$(git rev-parse HEAD)
+          echo "checked out $got; this workflow's commit is $GITHUB_SHA"
+          [ "$got" = "$TESTED_HEAD" ] || { echo "::error::checked out $got, not $TESTED_HEAD"; exit 1; }
+
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Run the proof
+        env:
+          SCRIPT: ${{ matrix.script }}
+          EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+        run: |
+          set -o pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
+          args=(); [ "$SCRIPT" = stale-plugin-no-install-kind.sh ] && args=(--old-commit "$OLD_COMMIT")
+          bash "scripts/e2e/$SCRIPT" "${args[@]}" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+
+      - name: Upload this proof's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.script }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
