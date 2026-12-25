@@ -235,6 +235,7 @@ type testServerOptions struct {
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -258,6 +259,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -450,8 +452,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 			return store.Dedicated(ctx, database.Pool, listen, applicationName)
 		},
-		Horizon:         horizon,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		Horizon:           horizon,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -544,6 +547,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,

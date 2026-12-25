@@ -194,7 +194,7 @@ What the two processes share, and what each keeps to itself:
   Where a REST call's primary limit holds past the hold of every transport, the row's cause, process and start are the REST hold's, and the hold of every transport, a secondary limit (the one limit that moves it on such a row), keeps its own start (`shared_started_at`, migration `20261223003600`), since a `github_rate` message names a hold by its scope and its start: the messages report such a secondary limit as a hold of its own, and the REST primary limit as a hold of each REST resource it stops (`core`, `search` and `code_search` of an installation, `core` of an App or a user), each named `<scope>/<resource>@<start>`.
   When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`, which is sent past a REST call's primary limit alone and held by the part of a hold that holds every transport.
-  The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
+  The GitHub proxy answers a held read as the [access log](/legion/dispatch/server/access-log/#handler-error-lines) page says, beside its other answers to GitHub's failures.
   When a rate limit or a permission refusal prevents intake from storing a merge or deploy run, intake saves the accepted envelope before acknowledging it.
   A delivery reconcile pass retries the saved pull request or run by ID, without searching for merges or listing deploy runs.
   The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
@@ -202,6 +202,11 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
+  A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.
+  It keeps a `200` answer from GitHub whose body fits in `proxyCacheBodyLimit` until it evicts it, or until a later answer of the same read replaces or removes it, unless that later answer is a `5xx`, a limit or no answer.
+  A kept answer is served only while it was validated at most `proxyStaleIfError` ago and no newer check-run read marked it stale.
 
 - Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
   A query holds its lock for one request and any work to record the response's cooldown.
@@ -321,11 +326,11 @@ What the two processes share, and what each keeps to itself:
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
 
 - Each build's dashboard assets are in the database.
-  `envoy-dispatch migrate` publishes the release's web dist assets before the rollout, or, with `DISPATCH_MIGRATE_STEP` off, every process publishes its own at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`); every process answers a local miss under `/assets/` from there (see `internal/dispatch/routes` package documentation), so a page of one build served by one process is served its chunks by a process of another build.
+  `envoy-dispatch migrate` publishes the release's web dist assets before the rollout, or, with `DISPATCH_MIGRATE_STEP` off, every process publishes its own at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`); every process answers a local miss under `/assets/` from there (`staticHandler` and `serveRetainedAsset` in `internal/dispatch/routes/router.go`), so a page of one build served by one process is served its chunks by a process of another build.
   The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
   They include each chunk's source map too: every web build writes a hidden map of each chunk, the Web Workers' bundles among them, into `dist/source-maps`, outside `dist/assets` (no chunk names its map), and the publish stores each map under `source-maps/<file name>`, linked to the build as its assets are, so the prune deletes a map once no build it keeps links it, as it deletes an asset.
   A chunk that a later build leaves unchanged keeps the map stored first, and the publish logs no collision for the later build's map of it.
-  No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller (see `internal/dispatch/routes` package documentation), and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (see the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
+  No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller (`sourceMapRoots` and `staticHandler` in `internal/dispatch/routes/router.go`), and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (see the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
   A publish fails where the database refuses the write, or where the build holds a file over 8 MiB, a map among them, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first:
   `envoy-dispatch migrate` then exits 1, so the rollout does not start, and with the step off the process exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A publish of a build already stored writes no bytes.
@@ -535,10 +540,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Routes.**
   A route is added freely.
-  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`), and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
+  Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
+  A path under the server's roots (`serverRoots` in `internal/dispatch/routes/router.go`) asked with a method that no route there serves falls through to `/`, which is `staticHandler`, and is answered the same way.
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
+  The GitHub proxy, `/api/github/rest/`, is mounted for every method, so it answers every method but `GET` itself: once the caller passes sign-in and the restricted-member check, it answers `405 METHOD_NOT_ALLOWED` (`proxyREST`), which neither client retries as a no-route response.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.

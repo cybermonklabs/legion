@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -1420,7 +1421,7 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 		delete from schema_migrations where version = 20261222175400`); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
+	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -65,6 +65,7 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)

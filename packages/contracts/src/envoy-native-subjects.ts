@@ -36,11 +36,11 @@ export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as 
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
-export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "fanout"] as const;
+export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup"] as const;
 export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
-export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
-export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
-export const ENVOY_CALLER_INBOX_PREFIX = "_INBOX_envoy." as const;
+export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
+export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
+export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
@@ -135,10 +135,7 @@ const ROLE_CHAIN_CALLER_MAX_BYTES = Math.max(
 const ROLE_CHAIN_SUBJECT_MAX_OVERHEAD = ROLE_CHAIN_PREFIX.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1;
 
 const ROLE_CHAIN_REPLY_MAX_OVERHEAD =
-  ENVOY_CALLER_INBOX_PREFIX.length +
-  ROLE_CHAIN_CALLER_MAX_BYTES +
-  1 +
-  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
+  ENVOY_INBOX_ROOT.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1 + ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
 
 export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   largestSessionIdWithin(SUBJECT_MAX_BYTES, (id) => id + ROLE_CHAIN_REPLY_MAX_OVERHEAD),
@@ -311,7 +308,7 @@ export function roleChainSubject(caller: string, identity: string): string {
 }
 
 export function roleChainReplyPrefix(caller: string, identity: string): string {
-  return `${ENVOY_CALLER_INBOX_PREFIX}${callerAndIdentity(caller, identity)}`;
+  return `${ENVOY_INBOX_ROOT}${callerAndIdentity(caller, identity)}`;
 }
 
 export function parseRoleChainSubject(

@@ -144,6 +144,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: "the shared pool's transaction opener installs the context's commit step on the tracked transaction it returns"},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
