@@ -614,8 +614,6 @@ func routerNotFoundBody(t *testing.T) []byte {
 	return capturedRouterAnswer(t, "no-route-status-writes-v2.json")
 }
 
-// capturedRouterAnswer is internal/dispatch/testdata/issue-row/<name>, the 404 a Dispatch router
-// answered for a path it does not serve (that directory's README says how each was read).
 func capturedRouterAnswer(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", name))

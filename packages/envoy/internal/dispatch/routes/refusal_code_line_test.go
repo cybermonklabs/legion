@@ -24,7 +24,6 @@ import (
 // writes a line with no code, and the cookie-origin guard's refusal still writes no line.
 func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	data, err := os.ReadFile("testdata/refusal-bytes.json")
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +39,6 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 	})
 	logged := captureAccessLog(t)
 
-	// serve answers request and returns the access-log lines it wrote.
 	serve := func(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, []string) {
 		t.Helper()
 		before := len(accesslogtest.Lines(logged.String()))
@@ -48,7 +46,6 @@ func TestARouterRefusalsLineNamesItsCode(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response, accesslogtest.Lines(logged.String())[before:]
 	}
-	// sendsRow requires the response to carry the bytes of its golden row.
 	sendsRow := func(t *testing.T, row string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		want, ok := golden[row]

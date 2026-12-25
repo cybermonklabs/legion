@@ -155,10 +155,6 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	compareRefusalRows(t, rows, want)
 }
 
-// codeRenderingsFile is the file of testdata/code-renderings/ that holds code's rows: its String,
-// with ", " written "." and each other space "-", and a status the call names written "call"
-// (v2-NO_ROUTE-404.v1-none.txt), so the name holds no space and no `*`, which a shell splits or
-// expands.
 func codeRenderingsFile(code apicode.Code) string {
 	return strings.NewReplacer(", ", ".", " ", "-", "*", "call").Replace(code.String()) + ".txt"
 }
@@ -516,10 +512,6 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	rows.record(t, "v1/spec-form", "SPEC_FORM", 409, reviewFormVersion(t, form.handler, id, 1, "approved"), nil)
 }
 
-// The secrets broker writes each refusal with json.NewEncoder and appends answer_id after the
-// members it wrote (internal/cipher/answer), so each answer the stand-in gives below ends in a
-// newline and holds answer_id last, as the broker's captured answer does
-// (testdata/broker-refusals/decide-on-broker-page.http).
 const (
 	refusalBrokerDeclared = `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide on the broker's page",` +
 		`"approve_url":"https://secrets.example.test/approve/rec1","answer_id":"answer-fixed-1"}` + "\n"

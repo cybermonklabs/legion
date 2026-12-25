@@ -2893,10 +2893,6 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
-// Dispatch answers an /api/v2 refusal as an RFC 9457 problem: its own members behind `type`,
-// `title`, `status` and `detail`, typed `application/problem+json`. The client reads it as the
-// refusal those members make under `application/json`, with no retry, since /api/v2's no-route
-// code is NO_ROUTE.
 describe("an /api/v2 refusal typed application/problem+json", () => {
   const route = "/api/v2/merge-bot/shadow";
   const members = {

@@ -164,8 +164,6 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 	})
 }
 
-// answerPart is a member of the answer of the request whose writer is request (Part), which unwraps
-// to that writer too, so only its being a part keeps its notes off the request's line.
 type answerPart struct {
 	http.ResponseWriter
 	request http.ResponseWriter
@@ -174,8 +172,6 @@ type answerPart struct {
 func (p *answerPart) PartOf() http.ResponseWriter { return p.request }
 func (p *answerPart) Unwrap() http.ResponseWriter { return p.request }
 
-// answerHolder holds the answer of the request whose writer it wraps (RefusalHolder), which it
-// unwraps to too, so only its holding keeps a note it is handed off the request's line.
 type answerHolder struct {
 	http.ResponseWriter
 	held string

@@ -334,9 +334,6 @@ func EndedWindow(err error) (string, bool) {
 	return "", false
 }
 
-// windowNamed is a call's failure as do's transport worded it, where the call's window ended the
-// call (callWindowError): a transport keeps its cause's words and not its chain, so this keeps the
-// window beside them for EndedWindow. Its words and its chain are the transport's own.
 type windowNamed struct {
 	error
 	window string
@@ -361,10 +358,6 @@ func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
 	return callWindowError{err: err, window: window}
 }
 
-// windowPassed reports whether ctx, a call's window, ended or reached a deadline of its own, one
-// before parent's. The transport's timeouts of the window's length (listenerTransport) fire at or
-// after that deadline, and can end the call before ctx's own timer marks ctx ended. A context of
-// a test's clock reports no deadline of its own, so its end alone counts.
 func (c *Client) windowPassed(ctx, parent context.Context) bool {
 	if ctx.Err() != nil {
 		return true

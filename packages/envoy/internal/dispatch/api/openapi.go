@@ -759,12 +759,8 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 
 func (route apiRoute) operationCodes() []apicode.Code {
 	// Every route can answer READ_ONLY_TOKEN: the limited-token gate (refuseLimitedToken) refuses
-	// the Legion publisher's credential on any route, and a read-only token on a row that writes or
-	// refuses it.
 	codes := slices.Concat(route.handlerRefusalCodes(),
 		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.ReadOnlyToken})
-	// The service-token gate in front of every route (decideServiceToken) answers a service-account
-	// token that no list admits, on a public route too.
 	if route.Auth == authPublic {
 		codes = append(codes, apicode.Unauthorized)
 	}
@@ -1385,9 +1381,6 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			return nil, err
 		}
 	}
-	// A route the rules of /api/v2 bind answers each refusal as an RFC 9457 problem, and its keyed
-	// write answers ANSWER_NOT_KEPT at the first answer's status, a success's among them; a 204
-	// carries no content (RFC 9110, section 15.3.5).
 	problems := e.version == apiV2 && route.v2Bound()
 	var problem map[string]any
 	if e.version == apiV2 {

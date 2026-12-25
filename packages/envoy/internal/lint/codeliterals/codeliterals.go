@@ -35,12 +35,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-// allowed lists the string literals of internal/dispatch's production code that equal a wire
-// name apicode declares and are no refusal of Dispatch's, by file (its slash-separated path under
-// internal/dispatch) and literal, each with its reason. A Dispatch refusal's code is never listed:
-// it is written as the apicode.Code that declares it. An entry whose file holds no such literal
-// where a code is spelled is reported at that file's package clause, so the list holds no word
-// that has left the code.
 var allowed = map[string]map[string]string{
 	"api/going_grant.go": {
 		"TOKEN_EXPIRED": "a reason a run's grant no longer names its person, one of the reasons a run stops with, and no refusal of Dispatch's",
@@ -60,8 +54,6 @@ var allowed = map[string]map[string]string{
 	},
 }
 
-// wireNames is every wire name apicode declares, under every spelling a code has: the name /api/v2
-// answers, the name /api/v1 answers, a server code's name and a frame code's.
 var wireNames = func() map[string]bool {
 	names := map[string]bool{}
 	for _, code := range apicode.All() {
@@ -104,9 +96,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// judgedDir is the slash-separated directory under internal/dispatch of the package at pkgPath,
-// and whether the rule judges it: every package of internal/dispatch but apicode, which declares
-// the codes.
 func judgedDir(pkgPath string) (string, bool) {
 	if pkgPath == report.APICodePackage || strings.HasPrefix(pkgPath, report.APICodePackage+"/") {
 		return "", false
@@ -115,16 +104,12 @@ func judgedDir(pkgPath string) (string, bool) {
 	return strings.TrimSuffix(dir, "/"), ok
 }
 
-// spelling is a string literal that holds a wire name where a refusal's code is spelled.
 type spelling struct {
 	at    token.Pos
 	name  string
 	where string
 }
 
-// spellings is each string literal of file that equals a wire name and stands as a value of a
-// const or var declaration, a short one (:=) included (declaredValues), as an operand of == or !=,
-// or as a case of a switch.
 func spellings(pass *analysis.Pass, file *ast.File) []spelling {
 	var found []spelling
 	note := func(expr ast.Expr, where string) {
@@ -163,12 +148,6 @@ func spellings(pass *analysis.Pass, file *ast.File) []spelling {
 	return found
 }
 
-// declaredValues calls note with each expression that is the value a const or var declaration
-// holds: the value itself, an operand of a unary operator, each element and key of a composite
-// literal, and the operand of a conversion. A literal that is the argument of a call is that
-// call's business, not the declaration's value, so the route table's descriptions, which name
-// codes through replyQuoteDescription("reply_to_block", "INVALID_COMMENT"), are no spelling of
-// one. What a func literal holds is judged where its statements stand.
 func declaredValues(pass *analysis.Pass, expr ast.Expr, note func(ast.Expr)) {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.BasicLit:

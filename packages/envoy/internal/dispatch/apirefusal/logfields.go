@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// maxChain is the most errors of one chain LogFields names, which also bounds a chain that wraps
-// itself.
 const maxChain = 16
 
 // RefusalLogFielder is an error that gives the fields of its own a refusal's log line may hold
@@ -59,25 +57,16 @@ func LogFields(err error) []any {
 	return append(fields, "site", CallerSite())
 }
 
-// chain is what LogFields has read of an error and the errors it wraps.
 type chain struct {
-	types  []string
-	fields []any
-	// canceled and deadline are whether an error of the chain is context.Canceled and
-	// context.DeadlineExceeded, as errors.Is tells.
+	types              []string
+	fields             []any
 	canceled, deadline bool
 	visited            int
-	// seen holds each comparable error visited, so a chain that wraps itself is read once.
-	seen map[error]bool
+	seen               map[error]bool
 }
 
-// maxVisited bounds the errors a walk reads, so a chain of any shape ends: the types of the first
-// maxChain are named, and the rest are read for the sentinels and the typed fields alone.
 const maxVisited = 256
 
-// walk reads err and then the errors it wraps, depth first, until the chain ends or the walk has
-// read maxVisited errors. errors.Is is not used for the sentinels: it follows a chain that wraps
-// itself without end.
 func (c *chain) walk(err error) {
 	if err == nil || c.visited >= maxVisited {
 		return
@@ -108,8 +97,6 @@ func (c *chain) walk(err error) {
 	}
 }
 
-// is is errors.Is's test of the one error err against target: equal to it, or saying so with an
-// Is method. target is comparable, so the comparison does not panic.
 func is(err, target error) bool {
 	if err == target {
 		return true
@@ -118,8 +105,6 @@ func is(err, target error) bool {
 	return ok && matcher.Is(target)
 }
 
-// read adds the fields the one error err gives of its own (RefusalLogFielder), and those of a
-// Postgres error, whose type is pgx's and gives none.
 func (c *chain) read(err error) {
 	switch typed := err.(type) {
 	case RefusalLogFielder:
@@ -139,8 +124,6 @@ func (c *chain) read(err error) {
 	}
 }
 
-// add keeps one field, unless the chain already gave its key: the outermost error of a kind
-// speaks, as errors.As would find it.
 func (c *chain) add(key string, value any) {
 	for i := 0; i < len(c.fields); i += 2 {
 		if c.fields[i] == key {

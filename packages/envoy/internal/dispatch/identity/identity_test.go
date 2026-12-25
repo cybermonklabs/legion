@@ -277,7 +277,6 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("other error: status %d, want 500", w.Code)
 	}
-	// A route the router serves under /api/v2 names the problem form.
 	w = httptest.NewRecorder()
 	WriteError(w, httptest.NewRequest(http.MethodPost, "/api/v2/rum/forward", nil), apirefusal.V2Problem, ErrNoIdentity)
 	if contentType := w.Header().Get("Content-Type"); w.Code != http.StatusUnauthorized || contentType != apirefusal.ProblemContentType ||

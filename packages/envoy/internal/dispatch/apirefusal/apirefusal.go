@@ -86,11 +86,8 @@ type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
 }
 
-// internalMessage is the message of a refusal the writer replaces with INTERNAL, which names no
-// part of what it replaces.
 const internalMessage = "internal server error"
 
-// newBody is the one place an ErrorBody is made.
 func newBody(name, message string) ErrorBody {
 	return ErrorBody{Code: name, Error: message}
 }
@@ -133,8 +130,6 @@ func WriteBody(w http.ResponseWriter, r *http.Request, form Form, code apicode.C
 	respond(w, r, form, code, callStatus, build, true)
 }
 
-// respond is WriteBody, and Write's and WriteAt's with no check of the code of the body they build
-// themselves, which names the rendered name by construction.
 func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code, callStatus int, build func(name string) any, verify bool) {
 	name, status, rendered, renderedCallStatus := RenderCode(form, code, callStatus)
 	var body bytes.Buffer
@@ -157,10 +152,10 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 		refuseBody(r, form, rendered, problem, err)
 		name, status, rendered, renderedCallStatus = internalPair(form)
 		body.Reset()
-		_ = json.NewEncoder(&body).Encode(newBody(name, internalMessage)) // two strings always encode
+		_ = json.NewEncoder(&body).Encode(newBody(name, internalMessage))
 		sent = body.Bytes()
 		if form == V2Problem {
-			sent, _ = ProblemOf(name, Title(rendered, status), status, sent) // an ErrorBody always makes one
+			sent, _ = ProblemOf(name, Title(rendered, status), status, sent)
 		}
 	}
 	checkDeclared(r, rendered)
@@ -193,14 +188,10 @@ func Title(code apicode.Code, status int) string {
 	return http.StatusText(status)
 }
 
-// errProblemMember is a body that holds a member of a problem's own, which the problem's header
-// would hide.
 var errProblemMember = errors.New("the body holds a member of the problem's header")
 
-// errNoMessage is a body with no error string, which a problem's detail repeats.
 var errNoMessage = errors.New("the body has no error member that is a string")
 
-// errNoObject is a body that is not one JSON object.
 var errNoObject = errors.New("the body is no JSON object")
 
 // ProblemHeaderMembers is the members of an RFC 9457 problem's header, in the order ProblemOf
@@ -237,7 +228,7 @@ func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 	if len(detail) == 0 || detail[0] != '"' {
 		return nil, errNoMessage
 	}
-	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name)) // a string always encodes
+	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name))
 	titleText, _ := json.Marshal(title)
 	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status)), detail}
 	problem := make([]Member, 0, len(header)+len(members))
@@ -292,7 +283,7 @@ func JoinMembers(members []Member) []byte {
 		if i > 0 {
 			object.WriteByte(',')
 		}
-		name, _ := json.Marshal(member.Name) // a string always encodes
+		name, _ := json.Marshal(member.Name)
 		object.Write(name)
 		object.WriteByte(':')
 		object.Write(member.Value)
@@ -301,7 +292,6 @@ func JoinMembers(members []Member) []byte {
 	return object.Bytes()
 }
 
-// codeProblem is why the encoded body does not name the code name, and "" where it does.
 func codeProblem(encoded []byte, name string) string {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &members); err != nil {
@@ -318,9 +308,6 @@ func codeProblem(encoded []byte, name string) string {
 	return ""
 }
 
-// refuseBody logs a body the writer will not send, and reports it as a violation (report). It logs
-// the code the body should have named and the site, and holds no part of the body, whose members
-// a builder chose. err is the encoder's, nil for a body that encoded.
 func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, err error) {
 	fields := []any{"code", code.String(), "form", form.String(), "problem", problem}
 	if err != nil {
@@ -342,7 +329,7 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 // renders it.
 func Render(form Form, code apicode.Code, message string) (int, []byte) {
 	name, status, _, _ := RenderCode(form, code, 0)
-	body, _ := json.Marshal(newBody(name, message)) // two strings always encode
+	body, _ := json.Marshal(newBody(name, message))
 	return status, body
 }
 
@@ -395,8 +382,6 @@ func RenderCode(form Form, code apicode.Code, callStatus int) (name string, stat
 	return internalPair(form)
 }
 
-// codePair is the name and status code answers with in form for a call that gives it callStatus,
-// and whether the writer answers it so.
 func codePair(form Form, code apicode.Code, callStatus int) (name string, status int, answers bool) {
 	switch {
 	case code.IsServer():
@@ -429,9 +414,6 @@ func VersionPair(form Form, code apicode.Code) (name string, status int, answers
 	return "", 0, false
 }
 
-// internalPair is what a refusal the writer cannot send as asked is written as: INTERNAL 500 of
-// the form's version (a form this package does not know answers as /api/v1 does), the code
-// apicode.InternalError and no call status.
 func internalPair(form Form) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
 	internal := apicode.InternalError
 	if form.Names() == V2 {

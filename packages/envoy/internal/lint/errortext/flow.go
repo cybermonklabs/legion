@@ -14,8 +14,6 @@ import (
 
 var errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
-// A flow records either an error-text source in the function itself or the
-// parameters and closure bindings from which the result takes its text.
 type flow struct {
 	Source    bool
 	Inputs    uint64
@@ -36,14 +34,12 @@ type analysisState struct {
 	returns       map[*ssa.Function][]flow
 	imports       map[*types.Func][]flow
 	closures      map[*ssa.Function]*ssa.MakeClosure
-	calls         map[token.Pos]*ssa.Call            // the package's calls, by their opening parenthesis
-	stores        map[token.Pos]*ssa.Store           // the package's stores into a field, by their position
-	writers       map[*types.Func]*refusalWriterFact // functions of this package that write a refusal from their parameters
-	writerImports map[*types.Func]*refusalWriterFact // the same, read from the facts of the packages this one imports
+	calls         map[token.Pos]*ssa.Call
+	stores        map[token.Pos]*ssa.Store
+	writers       map[*types.Func]*refusalWriterFact
+	writerImports map[*types.Func]*refusalWriterFact
 }
 
-// summaries finds a fixed point for functions in the same package, including
-// recursive helpers. Facts for imported functions are already available.
 func (a *analysisState) summaries(functions []*ssa.Function) {
 	for changed := true; changed; {
 		changed = false
@@ -117,12 +113,12 @@ type trace struct {
 	fn       *ssa.Function
 	seen     map[visit]bool
 	format   bool
-	concrete bool // inspect actual enclosing closure bindings at a sink
+	concrete bool
 }
 
 type visit struct {
 	value  ssa.Value
-	format bool // formatting an error value itself can also expose its text
+	format bool
 }
 
 func (q *trace) values(values []ssa.Value) (found flow) {
@@ -249,7 +245,6 @@ func (q *trace) stores(addr ssa.Value) (found flow) {
 				found = found.or(q.value(inst.Value))
 			}
 		case *ssa.Slice:
-			// Index stores can address a slice view of the allocation.
 			if inst.X == addr {
 				found = found.or(q.stores(inst))
 			}
@@ -267,19 +262,17 @@ func (q *trace) field(base ssa.Value, index int) flow {
 	field := t.(*types.Struct).Field(index).Name()
 	switch {
 	case pkg == report.APIPackage && name == "brokerRefusalV2" && field == "Error":
-		return flow{Source: true} // decoded secrets broker text
+		return flow{Source: true}
 	case pkg == report.DispatchPrefix+"cipher" && name == "Error" && field == "Body":
-		return flow{Source: true} // raw secrets broker answer
+		return flow{Source: true}
 	case pkg == report.DispatchPrefix+"githubapp" && (name == "StatusError" || name == "RateLimitError") && field == "Body":
-		return flow{Source: true} // raw GitHub answer
+		return flow{Source: true}
 	case pkg == "github.com/jackc/pgx/v5/pgconn" && name == "PgError":
 		switch field {
 		case "Message", "Detail", "Hint", "Where", "InternalQuery":
-			return flow{Source: true} // Postgres's words about a failed call
+			return flow{Source: true}
 		}
 	}
-	// SSA can create separate FieldAddr instructions for the store and load.
-	// Match the field, not all the content of its owning struct.
 	var found flow
 	if refs := base.Referrers(); refs != nil {
 		for _, inst := range *refs {
@@ -353,7 +346,7 @@ func (q *trace) call(call *ssa.CallCommon, result int) flow {
 			}
 			path, t := namedType(recv.Type())
 			if path == report.DispatchPrefix+"githubapp" && (t == "StatusError" || t == "RateLimitError") && name == "Message" {
-				return flow{Source: true} // reads GitHub's message from Body
+				return flow{Source: true}
 			}
 		}
 		switch {
@@ -426,7 +419,6 @@ func (q *trace) applyInput(summary flow, i int, value ssa.Value) flow {
 	return flow{}
 }
 
-// A type or pointer format does not invoke the operand's Error method.
 func typeOnlyFormat(v ssa.Value) bool {
 	c, ok := v.(*ssa.Const)
 	if !ok || !isString(c.Type()) {

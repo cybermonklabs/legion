@@ -64,8 +64,6 @@ func run(pass *analysis.Pass) (any, error) {
 						obj := named.Obj()
 						path, name := obj.Pkg().Path(), obj.Name()
 						switch {
-						// No Code literal is judged: outside apicode the only one that compiles is the
-						// zero code, which names no code.
 						case path == report.APICodePackage && pkg != path && name == "Condition":
 							report.Reportf(pass, lit.Pos(), "an apicode.Condition literal outside apicode: use a declared condition")
 						case path == report.APIRefusalPackage && name == "ErrorBody", name == "errorBody":
@@ -97,7 +95,6 @@ func calls(pass *analysis.Pass, call *ast.CallExpr, path, name string) bool {
 	return f != nil && f.Pkg() != nil && f.Pkg().Path() == path && f.Name() == name
 }
 
-// hasRefusalFields reports whether a struct exposes exact code and error JSON tags.
 func hasRefusalFields(t types.Type) bool {
 	if t == nil {
 		return false
@@ -126,7 +123,6 @@ func hasRefusalFields(t types.Type) bool {
 	return code && message
 }
 
-// isRefusalMap reports whether a map literal has both code and error keys.
 func isRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	if _, ok := pass.TypesInfo.TypeOf(lit).Underlying().(*types.Map); !ok {
 		return false
@@ -145,29 +141,16 @@ func isRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 	return code && message
 }
 
-// statuses judges the statuses of a pass's writes. A write's status is a success's where it is a
-// constant 2xx whatever the run, as a write that answers 201 or 200 chooses its status:
-//   - a constant 2xx;
-//   - a local variable of a basic type, so no method takes its address, declared with a success's
-//     status, assigned nothing but such statuses, and whose address is never taken, so nothing
-//     else can write it;
-//   - a call of a function of the package whose one result is unnamed, so no deferred call can
-//     rewrite it, and each of whose return statements gives a success's status.
 type statuses struct {
-	pass *analysis.Pass
-	// decls is each function of the pass's files by its object, read once a proof needs it.
+	pass  *analysis.Pass
 	decls map[*types.Func]*ast.FuncDecl
-	// open is each variable and function a proof is under way for, so a proof that comes back to
-	// one proves nothing.
-	open map[types.Object]bool
+	open  map[types.Object]bool
 }
 
 func newStatuses(pass *analysis.Pass) *statuses {
 	return &statuses{pass: pass, open: make(map[types.Object]bool)}
 }
 
-// refusal reports whether expr, a status, can be a refusal's: a constant 4xx or 5xx, or a value
-// read at run time that the rule cannot prove a success's (successOnly).
 func (s *statuses) refusal(expr ast.Expr) bool {
 	v := s.pass.TypesInfo.Types[expr].Value
 	if v == nil {
@@ -177,7 +160,6 @@ func (s *statuses) refusal(expr ast.Expr) bool {
 	return ok && status >= 400 && status < 600
 }
 
-// successOnly reports whether expr is a success's status (statuses).
 func (s *statuses) successOnly(expr ast.Expr) bool {
 	expr = ast.Unparen(expr)
 	if c := s.pass.TypesInfo.Types[expr].Value; c != nil {
@@ -194,8 +176,6 @@ func (s *statuses) successOnly(expr ast.Expr) bool {
 	return false
 }
 
-// variable reports whether each value v holds is a success's status: v is a local variable that
-// statuses accepts.
 func (s *statuses) variable(v *types.Var) bool {
 	if v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() || s.open[v] {
 		return false
@@ -252,8 +232,6 @@ func (s *statuses) variable(v *types.Var) bool {
 	return declared && only
 }
 
-// returned reports whether call is a call of a function of the package whose one result is
-// unnamed and each of whose return statements gives a success's status.
 func (s *statuses) returned(call *ast.CallExpr) bool {
 	fn := typeutil.StaticCallee(s.pass.TypesInfo, call)
 	if fn == nil || fn.Pkg() != s.pass.Pkg {
@@ -283,7 +261,6 @@ func (s *statuses) returned(call *ast.CallExpr) bool {
 	return only
 }
 
-// decl is the declaration of fn among the pass's files, nil where they hold none.
 func (s *statuses) decl(fn *types.Func) *ast.FuncDecl {
 	if s.decls == nil {
 		s.decls = make(map[*types.Func]*ast.FuncDecl)

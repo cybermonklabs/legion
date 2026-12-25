@@ -143,7 +143,7 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 		if !strict(headerObject, &header) || !strict(bodyObject, into.Interface()) {
 			return
 		}
-		headerBytes, _ := json.Marshal(header) // four plain members always encode
+		headerBytes, _ := json.Marshal(header)
 		bodyBytes, err := json.Marshal(into.Interface())
 		if err != nil {
 			t.Fatal(err)

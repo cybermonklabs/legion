@@ -91,8 +91,6 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			}
 		})
 	}
-	// GitHub's own words at the link's callback, and in its refusal of the code, as the issuer's are
-	// at the sign-in's: each answers its code's fixed message, and neither reaches the log.
 	t.Run("GitHub link callback and exchange", func(t *testing.T) {
 		github := &linkGitHub{refusal: exchangeText + ": " + canary}
 		rig := newLinkCompletionRig(t, github)
@@ -132,7 +130,6 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 	})
 }
 
-// This token endpoint answers a well-formed object with neither a token nor an OAuth error.
 func callbackWithoutToken(t *testing.T, rig *signInRig, message string) *httptest.ResponseRecorder {
 	t.Helper()
 	mux := http.NewServeMux()

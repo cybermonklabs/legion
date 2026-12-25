@@ -1219,14 +1219,6 @@ const (
 
 	fieldInboxQuoted = "inbox_quoted"
 
-	// fieldCode is the wire name of the refusal the request was answered with (NoteRefusal), the
-	// name the response body's code member carries: the /api/v1 name on a /api/v1 request, the
-	// /api/v2 name on a /api/v2 request. A request answered with a success has none, whatever
-	// refusal a member of its answer carries. The last refusal written to its answer names it: the
-	// 413 REQUEST_TOO_LARGE the body drain answers in place of a refusal the handler wrote, and the
-	// ANSWER_NOT_KEPT that answers a repeat whose first answer a key did not keep, name themselves,
-	// and a repeat a key answers with a kept refusal names the kept body's code. A 499 line and an
-	// aborted line keep it. It adds no line.
 	fieldCode = "code"
 
 	fieldCIHeadsWhole    = "ci_heads_whole"

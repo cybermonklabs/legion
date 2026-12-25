@@ -30,12 +30,8 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// declareName is the function that records each code and the line its constructor was
-	// called from.
 	declareName = "declare"
-	// embedName is the variable whose //go:embed directive names the files ProblemTypes reads a
-	// code's meaning from.
-	embedName = "declarationFiles"
+	embedName   = "declarationFiles"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -79,9 +75,6 @@ func run(pass *analysis.Pass) (any, error) {
 	slices.Sort(names)
 	listed := strings.Join(names, ", ")
 
-	// The names of declare and of a constructor that stand where a code is declared: declare's
-	// call in a constructor's body, and a constructor's call that is the value of a package-level
-	// var of one name.
 	declaring := map[*ast.Ident]bool{}
 	for _, file := range pass.Files {
 		embedded := embeds(patterns, filepath.Base(pass.Fset.File(file.Pos()).Name()))
@@ -140,7 +133,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// callee is the package-level function a call's function names by a plain identifier, or nil.
 func callee(pass *analysis.Pass, call *ast.CallExpr) types.Object {
 	ident, ok := call.Fun.(*ast.Ident)
 	if !ok {
@@ -153,8 +145,6 @@ func callee(pass *analysis.Pass, call *ast.CallExpr) types.Object {
 	return fn
 }
 
-// embedPatterns is the patterns of the //go:embed directives of the package-level var embedName,
-// and whether files declare it with one.
 func embedPatterns(files []*ast.File) ([]string, bool) {
 	for _, file := range files {
 		for _, declaration := range file.Decls {
@@ -178,8 +168,6 @@ func embedPatterns(files []*ast.File) ([]string, bool) {
 	return nil, false
 }
 
-// directivePatterns is the patterns of each //go:embed line of doc, each unquoted where it is
-// quoted.
 func directivePatterns(doc *ast.CommentGroup) []string {
 	if doc == nil {
 		return nil
@@ -200,7 +188,6 @@ func directivePatterns(doc *ast.CommentGroup) []string {
 	return patterns
 }
 
-// embeds reports whether one of patterns matches name, the base name of a file of the package.
 func embeds(patterns []string, name string) bool {
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
 		matched, err := path.Match(pattern, name)

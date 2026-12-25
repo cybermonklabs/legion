@@ -554,17 +554,6 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
   image: "a picture",
 };
 
-/**
- * Dispatch's refusal of the upload of `file`, a `--path` file it stores as its bytes, for its size:
- * where the file is past the cap the server's limit set names (`file_bytes`), the upload route's
- * `413 CAP_EXCEEDED` in the words that route refuses it with (`file_too_large`), which can name the
- * deployment's place for larger files. The limit set is read, through the client `client` builds,
- * only for a regular file past `PICTURE_UPLOAD_MAX_BYTES`, today's cap, so a smaller file costs no
- * request and builds no client, and the server's own cap decides, so a deployment with a larger one
- * still takes the file. Where the read fails, or its answer names no cap (a server older than the
- * route answers `404 NO_ROUTE`, one older than the cap answers without it), there is no refusal
- * here, and the upload goes for the server to judge. The call and its dry run both ask this.
- */
 async function fileCapRefusal(
   client: () => DispatchClient,
   file: BunFile
@@ -617,8 +606,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
-  // Before the read of the held name: no name takes a file past the server's cap, and the server
-  // refuses such an upload for its size before it reads anything else of it.
   if (file !== undefined && documentBytes === undefined) {
     const refusal = await fileCapRefusal(() => client, file);
     if (refusal !== undefined) throw refusal;

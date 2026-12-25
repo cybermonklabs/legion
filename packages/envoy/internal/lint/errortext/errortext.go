@@ -29,16 +29,12 @@ var Analyzer = &analysis.Analyzer{
 	Run:       run,
 }
 
-// A sink is a call that writes a refusal, or logs beside one. message and code count the call's
-// arguments, not including a method's receiver.
 type sink struct {
-	message int // first message argument; -1 where the call writes but carries no raw message
-	code    int // code argument; -1 where the writer takes no code argument
+	message int
+	code    int
 	kind    sinkKind
-	fixed   string             // name of the code a wrapperSink writes where code is -1
-	writer  *refusalWriterFact // the wrapper a wrapperSink calls
-	// returns holds the results of a call that builds a refusal rather than writes it: bit i is
-	// result i. 0 where the call writes the refusal itself.
+	fixed   string
+	writer  *refusalWriterFact
 	returns uint64
 }
 
@@ -48,12 +44,10 @@ const (
 	messageSink sinkKind = iota
 	formatSink
 	builderSink
-	wrapperSink // a function that passes its parameters on to a refusal writer (refusalWriterFact)
+	wrapperSink
 	logSink
 )
 
-// directSink is the sink of a call to callee where the shared writers and the Dispatch helpers
-// that answer for them are named. last is the index of the call's last argument.
 func directSink(callee *types.Func, last int) (sink, bool) {
 	if callee.Pkg() == nil {
 		return sink{}, false
@@ -77,7 +71,6 @@ func directSink(callee *types.Func, last int) (sink, bool) {
 		case "writeBody":
 			return sink{message: last, code: 2, kind: builderSink}, true
 		case "errorf":
-			// Its result is the refusal a handler returns, which writeHandlerError writes.
 			return sink{message: 1, code: 0, kind: formatSink, returns: 1 << 0}, true
 		case "testHookFailure":
 			return sink{message: last, code: 0, kind: messageSink}, true
@@ -86,15 +79,12 @@ func directSink(callee *types.Func, last int) (sink, bool) {
 		}
 	case report.DispatchPrefix + "identity":
 		if callee.Name() == "WriteError" {
-			// It maps an error to fixed text.
 			return sink{message: -1, code: -1, kind: messageSink}, true
 		}
 	}
 	return sink{}, false
 }
 
-// refusalSink is the sink of a call to callee: one of the shared writers, or a function that
-// writes a refusal from its parameters.
 func (a *analysisState) refusalSink(call *ast.CallExpr, callee *types.Func) (sink, bool) {
 	if callee == nil || callee.Pkg() == nil {
 		return sink{}, false
@@ -108,31 +98,22 @@ func (a *analysisState) refusalSink(call *ast.CallExpr, callee *types.Func) (sin
 	return sink{}, false
 }
 
-// A site is a refusal written or built, or a log beside one: a call of a sink, an apiError
-// literal (literalSite), or a store into an apiError's message after its literal (assignedSite).
 type site struct {
-	at   token.Pos     // where it is reported: its call, its literal, or the field it stores into
-	call *ast.CallExpr // nil for an apiError literal or a store into one's message
-	// code is the expression that names the refusal's code: the call's argument the sink names,
-	// or the literal's code field; nil where there is none, as for a store into a message.
+	at     token.Pos
+	call   *ast.CallExpr
 	code   ast.Expr
 	owner  string
 	file   string
 	sink   sink
-	groups []ast.Node // the lexical blocks in this function, outermost first
+	groups []ast.Node
 }
 
-// apiErrorType is api's apiError, the refusal a handler returns, which writeHandlerError writes
-// with the message and the code its fields hold.
 const (
 	apiErrorType    = "apiError"
 	apiErrorMessage = "message"
 	apiErrorCode    = "code"
 )
 
-// literalSink is the sink of an apiError literal, and of a store into an apiError's message: it
-// builds the refusal, as errorf does, and siteOf counts the message it stores as its argument 0
-// and the code as its argument 1.
 var literalSink = sink{message: 0, code: 1, kind: messageSink, returns: 1 << 0}
 
 func (a *analysisState) refusalSites() map[token.Pos]site {
@@ -186,7 +167,7 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 				case *ast.FuncDecl:
 					s.owner = parent.Name.Name
 				case *ast.FuncLit:
-					s.groups = s.groups[:0] // a closure has its own log and refusal sites
+					s.groups = s.groups[:0]
 				case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
 					s.groups = append(s.groups, parent)
 				}
@@ -206,9 +187,6 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 	return sites
 }
 
-// literalSite is the site of lit where it is an apiError literal that sets the message, keyed by
-// the position of its message field, where SSA stores the message (siteOf). ok is false for any
-// other literal, and for one whose refusal goes nowhere (dropped).
 func (a *analysisState) literalSite(lit *ast.CompositeLit) (key token.Pos, s site, ok bool) {
 	named, _ := types.Unalias(a.pass.TypesInfo.TypeOf(lit)).(*types.Named)
 	if named == nil || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != report.APIPackage || named.Obj().Name() != apiErrorType {
@@ -246,11 +224,6 @@ func (a *analysisState) literalSite(lit *ast.CompositeLit) (key token.Pos, s sit
 	return key, s, true
 }
 
-// assignedSite is the site of sel where it is the message field of an apiError that an
-// assignment stores into, keyed by the position of the field's name, where SSA stores the message
-// (siteOf). It names no code, so only an entry of the allow list that names none allows it. ok is
-// false for any other selector. Unlike a literal, a store is judged whatever becomes of its
-// apiError, which another function may have built.
 func (a *analysisState) assignedSite(sel *ast.SelectorExpr, stack []ast.Node) (key token.Pos, s site, ok bool) {
 	if len(stack) == 0 || !a.messageField(sel) {
 		return token.NoPos, site{}, false
@@ -262,8 +235,6 @@ func (a *analysisState) assignedSite(sel *ast.SelectorExpr, stack []ast.Node) (k
 	return sel.Sel.Pos(), site{at: sel.Pos(), sink: literalSink}, true
 }
 
-// messageField reports whether sel selects the message field of api's apiError, through whatever
-// struct embeds it.
 func (a *analysisState) messageField(sel *ast.SelectorExpr) bool {
 	selection := a.pass.TypesInfo.Selections[sel]
 	if selection == nil || selection.Kind() != types.FieldVal {
@@ -289,9 +260,6 @@ func (a *analysisState) messageField(sel *ast.SelectorExpr) bool {
 	return false
 }
 
-// siteOf is the site inst makes, if any, and the values its sink counts: a call's arguments, less
-// a method's receiver, or the message an apiError literal or a later store writes and the code
-// stored into the same apiError (literalSink).
 func siteOf(inst ssa.Instruction, sites map[token.Pos]site) (site, []ssa.Value, bool) {
 	switch inst := inst.(type) {
 	case ssa.CallInstruction:
@@ -316,8 +284,6 @@ func siteOf(inst ssa.Instruction, sites map[token.Pos]site) (site, []ssa.Value, 
 	return site{}, nil, false
 }
 
-// storedField is the value stored into the field named name of the struct base points to, and nil
-// where none is.
 func storedField(base ssa.Value, name string) ssa.Value {
 	uses := base.Referrers()
 	if uses == nil {
@@ -337,7 +303,6 @@ func storedField(base ssa.Value, name string) ssa.Value {
 	return nil
 }
 
-// fieldName is the name of the field field addresses.
 func fieldName(field *ssa.FieldAddr) string {
 	pointer, _ := field.X.Type().Underlying().(*types.Pointer)
 	if pointer == nil {
@@ -379,8 +344,6 @@ func run(pass *analysis.Pass) (any, error) {
 		writerImports: make(map[*types.Func]*refusalWriterFact),
 	}
 	a.summaries(functions)
-	// Helpers elsewhere in the module can provide facts, but cannot report
-	// diagnostics. Only Dispatch writes the refusals checked here.
 	if !dispatch {
 		return nil, nil
 	}
@@ -402,8 +365,6 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	sites := a.refusalSites()
 	for a.deriveWriters(functions, sites) {
-		// A function that passes its parameters to a wrapper is a wrapper too, and the
-		// calls to a wrapper found so far are sites of their own.
 		sites = a.refusalSites()
 	}
 	a.exportWriters()
@@ -415,8 +376,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// judge reports each site whose refusal or log carries error text that no entry of the allow list
-// allows, and records in used each entry that allows one.
 func (a *analysisState) judge(built *ssa.Package, functions []*ssa.Function, sites map[token.Pos]site, used map[ownErrorSite]bool) {
 	if init := built.Func("init"); init != nil {
 		functions = append(functions, init)
@@ -451,8 +410,6 @@ func (a *analysisState) judge(built *ssa.Package, functions []*ssa.Function, sit
 	}
 }
 
-// buildSSA builds the SSA of the package the way buildssa.Analyzer does, and answers it with the
-// package's source functions, anonymous ones included, in source order.
 func buildSSA(pass *analysis.Pass) (*ssa.Package, []*ssa.Function) {
 	prog := ssa.NewProgram(pass.Fset, 0)
 	for _, p := range pass.Pkg.Imports() {
@@ -484,10 +441,6 @@ func buildSSA(pass *analysis.Pass) (*ssa.Package, []*ssa.Function) {
 	return built, functions
 }
 
-// sinkFlow is the error text that the site s, whose sink counts args, writes into its refusal or
-// log: a source in the function itself, and the parameters of fn from which the text comes.
-// concrete reads the closure bindings fn was made with, so it finds the text of a closure's
-// captured variable.
 func (a *analysisState) sinkFlow(fn *ssa.Function, args []ssa.Value, s site, concrete bool) flow {
 	q := trace{analysis: a, fn: fn, seen: make(map[visit]bool), concrete: concrete}
 	i := s.sink.message

@@ -42,15 +42,11 @@ type routerRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is the change that made a refusal, which keeps its code and status, answer
-// another message than it did before: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
 }
 
-// upstreamTextReplaced is a fixed message for the code in place of the text of an upstream error,
-// which can carry a credential: the one change a refusal the router answers makes to its message.
 var upstreamTextReplaced = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
 
 type routerRefusalRows map[string]routerRefusalBytes
@@ -207,9 +203,6 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 		routerRefusalRequest(devSignInRouterOn(t, newMemoryPeople(), failingSessions{&memorySessionStore{generations: map[string]int64{}}}), signIn()), false, nil)
 }
 
-// endedMember is the member a read of several records (GET /api/v2/reference-reads) on handler, a
-// router whose /api/v1 has ended, carries for one /api/v1 read: its status and its body's bytes as
-// the page holds them, with no header, since a member carries none of its own.
 func endedMember(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	several := httptest.NewRequest(http.MethodGet, refusalOrigin+"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/issues/NOPE-1/summary"}}.Encode(), nil)
@@ -230,21 +223,18 @@ func endedMember(t *testing.T, handler http.Handler) *httptest.ResponseRecorder 
 	return member
 }
 
-// unrecordedPeople is a people store that cannot record a person.
 type unrecordedPeople struct{ *memoryPeopleStore }
 
 func (unrecordedPeople) Record(context.Context, string) error {
 	return errors.New("the people store is down")
 }
 
-// unreadMemberships is a people store whose rows cannot be read back.
 type unreadMemberships struct{ *memoryPeopleStore }
 
 func (unreadMemberships) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
 	return auth.PersonMembership{}, false, errors.New("the people store is down")
 }
 
-// devSignInRouterOn is a dev sign-in router at devSignInOrigin over people and sessions.
 func devSignInRouterOn(t *testing.T, people auth.PeopleStore, sessions auth.SessionStore) http.Handler {
 	t.Helper()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
@@ -265,7 +255,6 @@ func devSignInRouterOn(t *testing.T, people auth.PeopleStore, sessions auth.Sess
 	return handler
 }
 
-// unavailableRefusalIdentity makes socket admission take its JSON sign-in refusal path.
 type unavailableRefusalIdentity struct{}
 
 func (unavailableRefusalIdentity) Login(*http.Request) (string, error) {
@@ -289,7 +278,6 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 		{"whoami-event-head-unavailable", "EVENT_HEAD_UNAVAILABLE", api.ErrEventHeadUnproven},
 		{"whoami-event-head-read-failed", "EVENT_HEAD_READ_FAILED", errors.New("event head read failed")},
 	} {
-		// New reads eventHead by value. Mount a router with this reader before sending the request.
 		copy := *ctx
 		copy.eventHead = func(context.Context) (int64, error) { return 0, row.err }
 		whoami, background := New(&copy)
@@ -308,7 +296,6 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 	badCookie := &http.Cookie{Name: oauthStateCookie, Value: "invalid-cookie"}
 	rows.record(t, "auth-state-bad-cookie", "AUTH_STATE_INVALID", 400, callbackOn(rig.handler, "fixed-code", "fixed-state", badCookie), false, nil)
 
-	// Only the final answer is recorded; the issuer's one-use codes and OAuth nonce are setup.
 	rig.issuer.SignInAs(personClaims(rigGroup))
 	authURL, stateCookie := rig.start(t, refusalOrigin+"/auth/start")
 	rows.record(t, "auth-signin-exchange-failed", "SIGNIN_FAILED", 502, callbackOn(rig.handler, "fixed-unissued-code", authURL.Query().Get("state"), stateCookie), false, &upstreamTextReplaced)
@@ -361,9 +348,6 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 	socket, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.Identity = unavailableRefusalIdentity{} })
 	rows.record(t, "document-socket-signin-unavailable", "SIGNIN_UNAVAILABLE", 503, get(socket, "/ws/doc/11111111-1111-4111-8111-111111111111"), false, nil)
 
-	// Only a state cookie that cannot be signed answers SIGNIN_START_FAILED, and no request makes one:
-	// the state is strings and a number, which always encode. So the row holds the writer's bytes for
-	// the site's code and message, and no request.
 	response := httptest.NewRecorder()
 	apirefusal.Write(response, httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/start", nil), apirefusal.V1, apicode.SigninStartFailed, "state")
 	rows.record(t, "auth-signin-start-failed", "SIGNIN_START_FAILED", 500, response, true, nil)
@@ -380,7 +364,6 @@ func routerDashboardRefusalRows(t *testing.T, rows routerRefusalRows) {
 	ctx.WebDistDir = t.TempDir()
 	rows.record(t, "dashboard-static-not-found", "STATIC_NOT_FOUND", 404, get("/assets/missing.js"), false, nil)
 	rows.record(t, "dashboard-index-missing", "DASHBOARD_NOT_BUILT", 404, get("/settings"), false, nil)
-	// A symlink to itself makes stat and open fail independently of the test user's permissions.
 	assets := filepath.Join(ctx.WebDistDir, "assets")
 	if err := os.Mkdir(assets, 0o755); err != nil {
 		t.Fatal(err)
@@ -397,7 +380,6 @@ func routerDashboardRefusalRows(t *testing.T, rows routerRefusalRows) {
 	compressed := httptest.NewRequest(http.MethodGet, refusalOrigin+"/assets/app.js", nil)
 	compressed.Header.Set("Accept-Encoding", "br")
 	rows.record(t, "dashboard-asset-copy-unreadable", "STATIC_READ_FAILED", 500, routerRefusalRequest(handler, compressed), false, nil)
-	// A directory where the index is makes its read fail with something other than a missing file.
 	if err := os.Mkdir(filepath.Join(ctx.WebDistDir, "index.html"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +454,6 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 		case "GET /repos/a/b/pulls/3":
 			w.WriteHeader(http.StatusBadGateway)
 		case "GET /repos/a/b/pulls/4":
-			// Every read of it, the transport's own retry among them, ends with no answer.
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				panic(http.ErrAbortHandler)
@@ -501,15 +482,6 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-rate-limited-token", "GITHUB_RATE_LIMITED", 503, request(handler, http.MethodGet, prefix+"held/pulls/1", person), false, nil)
 }
 
-// routerGitHubLinkRefusalRows are the GitHub account link's refusals at its start, its one
-// callback and its completion: one row for each body of the link's own codes (GITHUB_LINK_*) a
-// request can reach, beside the start's refusal of a machine credential. The refusals the link
-// shares with the router's other routes, of an identity (identity.WriteError), a browser sign-in
-// and a request's origin, have no row here: each is its code's rendering (api's
-// TestEachCodeKeepsItsRenderedBytes) of the one fixed message its shared writer answers on every
-// route. The start's refusals of a state or a flow cookie that cannot be signed have no row either:
-// both are strings and numbers, which always encode, so no request reaches them; their code is the
-// pending link's.
 func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	unconfigured := linkSettings
@@ -588,7 +560,6 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}{
 		{"github-link-complete-claim-failed", "GITHUB_LINK_FAILED", commitfaulttest.Unsent, "update github_pending_links"},
 		{"github-link-complete-not-recorded", "GITHUB_LINK_FAILED", commitfaulttest.Unsent, "insert into github_connections"},
-		// The cut leaves the database unreachable, so it comes last.
 		{"github-link-complete-outcome-unknown", "GITHUB_LINK_OUTCOME_UNKNOWN", commitfaulttest.Cut, "insert into github_connections"},
 	} {
 		flow := faulted.startAt(t, linkOrigin, faulted.cookies)
@@ -597,8 +568,6 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 }
 
-// routerCSPRefusalRows are POST /api/csp-reports' refusals, its rate limit's under a held clock
-// that refills no room.
 func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	handler, ctx := newTestRouterWith(t, func(*AppContextOptions) {})
@@ -628,9 +597,6 @@ func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "csp-reports-rate-limited", "CSP_REPORTS_RATE_LIMITED", 429, post("application/csp-report", report), false, nil)
 }
 
-// routerRUMRefusalRows are the refusals of the route the router serves under /api/v2 itself,
-// POST /api/v2/rum/forward: its sign-in's, which identity.WriteError writes in the router's form,
-// and its own.
 func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	handler, _ := newTestRouter(t)
@@ -645,9 +611,6 @@ func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send("alice@d.example"), false, nil)
 }
 
-// routerStartingRefusalRows are RefuseWhileStarting's answers, the refusal a server gives every
-// path but its probes' before it opens its routes: on a /api/v1 path, on a dashboard path and on a
-// /api/v2 path.
 func routerStartingRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	for _, path := range []string{"/api/v1/issues", "/settings", "/api/v2/issues"} {
@@ -656,9 +619,6 @@ func routerStartingRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 }
 
-// requireStrictProblem fails t unless row, a refusal the router answers at a /api/v2 path, is an
-// RFC 9457 problem a client decodes into dispatchwire.Problem with no member left over, and that
-// encodes back to the same bytes.
 func requireStrictProblem(t *testing.T, name string, row routerRefusalBytes) {
 	t.Helper()
 	if row.ContentType != apirefusal.ProblemContentType {

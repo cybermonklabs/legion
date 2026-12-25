@@ -97,8 +97,6 @@ func brokerAnswerOf(call brokerCall, code apicode.Code) (status int, name string
 	return 0, "", false
 }
 
-// /api/v1 relays the broker's own status and code, so it answers an entry under the name the broker
-// gives it: an entry for a missing object is the broker's 404 NOT_FOUND there.
 func brokerFixedAnswer(routes []apiRoute, version apiVersion, code apicode.Code) (name, unanswered string) {
 	declaring := map[string]bool{}
 	for _, route := range servedAt(apiV2, routes) {
@@ -132,9 +130,6 @@ func keptRefusalForm(version apiVersion) apirefusal.Form {
 	return apirefusal.V1
 }
 
-// A kept refusal is rewritten whatever keyed route replays it. On /api/v2 the route policy holds a
-// replay to the codes its route declares; on /api/v1 a route declared before /api/v2 declares no
-// code, so every keyed /api/v1 route can replay any code /api/v1 names.
 func keptUpstreamAnswer(routes []apiRoute, version apiVersion, code apicode.Code) (name, unanswered string) {
 	name, _, answers := apirefusal.VersionPair(keptRefusalForm(version), code)
 	if !answers {
@@ -322,8 +317,6 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.SigninNotFound:            "no sign-in of that person has that id",
 }
 
-// One broker text can equal Dispatch's fixed message while another text under the same code
-// changes, so each such text needs a row.
 var brokerFixedVariants = map[apicode.Code]map[string]string{
 	apicode.ScopeNotAsked:  {"machine-login": "a machine login takes no scopes"},
 	apicode.ScopesRequired: {"box-approve": `a box-approve approval requires scopes: ["approve"]`},
@@ -331,8 +324,6 @@ var brokerFixedVariants = map[apicode.Code]map[string]string{
 
 var brokerFixedRetryAfter = map[apicode.Code]string{apicode.IssuerUnavailable: "5", apicode.RateLimited: "1"}
 
-// The broker writes each refusal with json.NewEncoder, and its answer middleware appends
-// answer_id to a 4xx refusal (internal/cipher/answer).
 func brokerRefusalBody(status int, name, words string) string {
 	member := func(key, value string) string {
 		encoded, _ := json.Marshal(value)

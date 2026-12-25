@@ -529,7 +529,6 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		var issuer *auth.CallbackError
 		if errors.As(err, &issuer) {
-			// The issuer wrote the error and its description: its words are not Dispatch's to repeat.
 			apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, "sign-in callback was refused by the sign-in issuer")
 			return
 		}

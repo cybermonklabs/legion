@@ -25,8 +25,6 @@ const (
 	thisFile       = "apirefusal_test.go"
 )
 
-// recordLogs makes the test's logger the default's, so a test reads the log lines the writer
-// wrote, and nothing else does.
 func recordLogs(t *testing.T) *logtest.Recorder {
 	t.Helper()
 	recorder := new(logtest.Recorder)
@@ -34,7 +32,6 @@ func recordLogs(t *testing.T) *logtest.Recorder {
 	return recorder
 }
 
-// attrsOf is the attributes of a log record, by key.
 func attrsOf(record slog.Record) map[string]slog.Value {
 	attrs := make(map[string]slog.Value)
 	record.Attrs(func(attr slog.Attr) bool {
@@ -44,21 +41,16 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 	return attrs
 }
 
-// serve writes one refusal through write to a recorder, for a request to /api/scratch, and returns
-// what was answered.
 func serve(write func(w http.ResponseWriter, r *http.Request)) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	write(recorder, httptest.NewRequest(http.MethodGet, "/api/scratch", nil))
 	return recorder
 }
 
-// plainBody is the bytes Write answers a code of name and message with.
 func plainBody(name, message string) string {
 	return fmt.Sprintf(`{"code":%q,"error":%q}`, name, message) + "\n"
 }
 
-// requireAnswer fails t unless the recorder holds the status and the body, under a JSON
-// Content-Type.
 func requireAnswer(t *testing.T, got *httptest.ResponseRecorder, status int, body string) {
 	t.Helper()
 	if got.Code != status || got.Body.String() != body {
@@ -69,8 +61,6 @@ func requireAnswer(t *testing.T, got *httptest.ResponseRecorder, status int, bod
 	}
 }
 
-// problemBody is the bytes the form V2Problem answers a plain refusal of name with: the members of
-// dispatchwire.Problem, as json.Marshal writes them, and a newline.
 func problemBody(t *testing.T, name, title string, status int, message string) string {
 	t.Helper()
 	encoded, err := json.Marshal(dispatchwire.Problem{
@@ -82,8 +72,6 @@ func problemBody(t *testing.T, name, title string, status int, message string) s
 	return string(encoded) + "\n"
 }
 
-// requireProblem fails t unless the recorder holds the status and the body, under the Content-Type
-// of an RFC 9457 problem.
 func requireProblem(t *testing.T, got *httptest.ResponseRecorder, status int, body string) {
 	t.Helper()
 	if got.Code != status || got.Body.String() != body {
@@ -94,9 +82,6 @@ func requireProblem(t *testing.T, got *httptest.ResponseRecorder, status int, bo
 	}
 }
 
-// requireMisuseLog fails t unless the records hold the one ERROR line a refusal written with a code
-// its form's version does not answer makes, naming the code, the form, the call status and the
-// site of the test that wrote it.
 func requireMisuseLog(t *testing.T, records []slog.Record, code string, form apirefusal.Form, callStatus int) {
 	t.Helper()
 	if len(records) != 1 {
@@ -129,8 +114,6 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		status int
 		name   string
 	}
-	// each row is the answer of a code under a version, and the code the misuse line names where
-	// the version does not answer it. The form V2Problem answers /api/v2's pair, as a problem.
 	rows := []struct {
 		kind   string
 		code   apicode.Code
@@ -266,7 +249,6 @@ func TestWriteAtTakesTheCallsStatus(t *testing.T) {
 	}
 }
 
-// edit is a refusal body with members of its own beside the two every refusal has.
 type edit struct {
 	Code    string   `json:"code"`
 	Error   string   `json:"error"`
@@ -368,8 +350,6 @@ func TestWriteBodyTakesTheCallsStatus(t *testing.T) {
 	}
 }
 
-// recordingWriter is a response writer that keeps the refusal written to it as a status-change
-// route's does, with the order of what the writer did.
 type recordingWriter struct {
 	*httptest.ResponseRecorder
 	events     []string
@@ -430,8 +410,6 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 			}
 			requireAnswer(t, first.ResponseRecorder, row.wantStatus, plainBody(row.wantName, "m"))
 
-			// The layer that answers the recorded refusal again writes what was recorded, with the
-			// members of its own, and the second answer keeps the first's status and code.
 			second := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
 			apirefusal.WriteBody(second, request, row.version, first.code, first.callStatus, func(name string) any {
 				return edit{Code: name, Error: "m", Changed: []string{"again"}}
@@ -534,13 +512,11 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 	}
 	code := apicode.AcceptFailed
 	for _, row := range []struct {
-		kind  string
-		form  apirefusal.Form
-		build func(name string) any
-		// problem is the words of the log line that say why the body was not sent.
+		kind    string
+		form    apirefusal.Form
+		build   func(name string) any
 		problem string
-		// v1 is the body the form V1 sends as built, for a body refused only as a problem.
-		v1 string
+		v1      string
 	}{
 		{"a struct naming another code", apirefusal.V2, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
 		{"a struct naming the code of another version", apirefusal.V2, func(string) any { return edit{Code: apicode.ParentCycle.V1Name(), Error: canary} }, "another", ""},

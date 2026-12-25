@@ -16,15 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// ownErrorSite identifies a Dispatch-authored message by its containing file,
-// function and refusal code. file is relative to internal/dispatch.
-// A wrapper writer (refusalWriterFact) is a site of its own: the call, in its caller's function,
-// with the code the wrapper writes.
 type ownErrorSite struct{ file, function, code string }
 
-// allowedOwnErrors lists the local errors that can retain their detail. It
-// does not exempt logging at these sites or text from an upstream system. An entry that lets no
-// refusal carry error text is reported at its file's package clause (reportStale).
 var allowedOwnErrors = map[ownErrorSite]string{
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLive"}:                                 "Dispatch rejected a rebuild while a live editor owns the document",
 	{"api/artifact_rebuild.go", "rebuildDocument", "DocumentLoads"}:                                "Dispatch can load the document without rebuilding it",
@@ -136,16 +129,11 @@ var allowedOwnErrors = map[ownErrorSite]string{
 	{"api/stored_version_hook.go", "seedStoredVersion", "PreconditionFailed"}:                      "the test hook's seed holds more than its content",
 }
 
-// callbackSites are the entries of the allow list whose message is the text of the error
-// auth.ParseCallback returned, which holds the issuer's own words where it is a CallbackError:
-// the list allows them only where those are ruled out (localCallbackError).
 var callbackSites = map[ownErrorSite]bool{
 	{"routes/router.go", "authCallback", "AuthParamsInvalid"}:                  true,
 	{"routes/github_link.go", "authGitHubCallback", "GitHubLinkParamsInvalid"}: true,
 }
 
-// allowed is the entry of the allow list that lets the refusal at s, whose sink counts args in
-// block, carry error text, and false where none does: a log beside a refusal never may.
 func allowed(pass *analysis.Pass, s site, args []ssa.Value, block *ssa.BasicBlock) (ownErrorSite, bool) {
 	if s.sink.kind == logSink {
 		return ownErrorSite{}, false
@@ -158,9 +146,6 @@ func allowed(pass *analysis.Pass, s site, args []ssa.Value, block *ssa.BasicBloc
 	return entry, allowedOwnErrors[entry] != ""
 }
 
-// reportStale reports, at its file's package clause, each entry of the allow list for a file of
-// the pass's package that let no refusal carry error text (used): its site is gone, or writes no
-// error text any longer.
 func reportStale(pass *analysis.Pass, used map[ownErrorSite]bool) {
 	pkg, _ := strings.CutPrefix(pass.Pkg.Path(), report.DispatchPrefix)
 	clauses := make(map[string]token.Pos, len(pass.Files))
@@ -181,10 +166,6 @@ func reportStale(pass *analysis.Pass, used map[ownErrorSite]bool) {
 	}
 }
 
-// localCallbackError reports whether the message of the refusal at s, whose sink counts args in
-// block, is the text of the error auth.ParseCallback returned, alone or after a constant, on a
-// path where errors.As found no *auth.CallbackError in it: ParseCallback answers the issuer's
-// words as a CallbackError, and writes each other error itself.
 func localCallbackError(args []ssa.Value, block *ssa.BasicBlock, s site) bool {
 	if s.sink.message < 0 || s.sink.message >= len(args) {
 		return false
@@ -214,8 +195,6 @@ func localCallbackError(args []ssa.Value, block *ssa.BasicBlock, s site) bool {
 			if !ok {
 				continue
 			}
-			// The block errors.As's false edge leads to, entered by no other edge, comes before
-			// every path to the refusal.
 			notFound := branch.Block().Succs[1]
 			if len(notFound.Preds) == 1 && notFound.Dominates(block) {
 				return true
@@ -225,7 +204,6 @@ func localCallbackError(args []ssa.Value, block *ssa.BasicBlock, s site) bool {
 	return false
 }
 
-// parsedCallback reports whether err is the error result of a call of auth.ParseCallback.
 func parsedCallback(err ssa.Value) bool {
 	result, ok := err.(*ssa.Extract)
 	if !ok {
@@ -236,8 +214,6 @@ func parsedCallback(err ssa.Value) bool {
 		result.Index == call.Call.Signature().Results().Len()-1
 }
 
-// callbackTarget reports whether target, the target errors.As fills, points at a
-// *auth.CallbackError.
 func callbackTarget(target ssa.Value) bool {
 	boxed, ok := target.(*ssa.MakeInterface)
 	if !ok {
@@ -251,7 +227,6 @@ func callbackTarget(target ssa.Value) bool {
 	return pkg == report.DispatchPrefix+"auth" && name == "CallbackError"
 }
 
-// isFunc reports whether fn is the function name of the package at pkg.
 func isFunc(fn *ssa.Function, pkg, name string) bool {
 	if fn == nil {
 		return false

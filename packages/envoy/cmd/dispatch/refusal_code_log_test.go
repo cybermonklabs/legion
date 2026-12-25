@@ -16,7 +16,6 @@ func TestARealServerLogsTheRefusalCode(t *testing.T) {
 	// Not parallel: trustedProxyRouter replaces the process's default logger (logtest.SetDefault).
 	rig := trustedProxyRouter(t, map[string]string{})
 
-	// answered serves one request and returns its answer with the one request line it wrote.
 	answered := func(t *testing.T, serve func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, map[string]any) {
 		t.Helper()
 		before := len(logtest.JSONLines(t, rig.logged.String()))

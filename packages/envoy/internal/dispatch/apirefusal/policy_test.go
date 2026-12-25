@@ -24,8 +24,7 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		inHandler  bool
 		checkLayer bool
 		code       apicode.Code
-		// violation is whether the write is outside its scope's set.
-		violation bool
+		violation  bool
 	}{
 		{"a handler write of a declared code", true, true, apicode.AcceptFailed, false},
 		{"a handler write of a code only the layers declare", true, true, apicode.OriginRefused, true},
@@ -57,7 +56,6 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 			got := serve(func(w http.ResponseWriter, _ *http.Request) {
 				apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, row.code, "m")
 			})
-			// The answer is the code's own, declared or not.
 			name, status, _, _ := apirefusal.RenderCode(apirefusal.V2, row.code, 0)
 			requireAnswer(t, got, status, plainBody(name, "m"))
 			if !row.violation {

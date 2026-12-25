@@ -14,10 +14,6 @@ func init() { addTourSteps("session-moves", sessionMovesTourSteps) }
 
 const tourSessionMoveWatch = "system:serviceaccount:agent-sessions:tour-session-watch"
 
-// The reservation is proven by the live registration the tour's listener answers for the
-// session (tourMoveRegistrations), and consumed or assigned by the watch's listed service token;
-// each step's session and Sandbox are its own, so one tour holds a step's reservation beside
-// another's.
 func sessionMovesTourSteps() []tourStep {
 	return []tourStep{
 		{

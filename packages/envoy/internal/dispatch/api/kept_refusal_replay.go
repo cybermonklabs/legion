@@ -1,9 +1,5 @@
 package api
 
-// kept_refusal_replay.go is the replay of an answer an earlier build kept under an idempotency key:
-// a row with no mark that this build kept it (storedOwnRefusal), whose refusal may hold the words
-// of a system Dispatch calls (replayedBody). No row this build keeps reaches it.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -65,13 +61,6 @@ var upstreamRefusalMessages = map[apicode.Code]string{
 	apicode.AgentSecretsUnavailable:       brokerUnreachableMessage,
 }
 
-// unmarkedOwnWords is, by code, each message a build that keeps no mark (storedOwnRefusal) wrote
-// itself under a code whose kept refusal can carry upstream text where that build wrote it: a code
-// of upstreamRefusalMessages on any route, and on a route that relays the secrets broker a code
-// the broker answers too (brokerMessageOnWire). Each is a literal, or a format whose verbs stood
-// for Dispatch's own values (a session, a claim's holder, an attempt, the body limit), never an
-// error's text. A row with no mark in one of them keeps its words (replayedBody). They are that
-// build's words, so a change of this build's messages leaves them as they are.
 var unmarkedOwnWords = ownWordsPatterns(map[apicode.Code][]string{
 	apicode.AgentSecretsUnavailable: {"the secrets broker is unreachable"},
 	apicode.BrowserSignInRequired: {

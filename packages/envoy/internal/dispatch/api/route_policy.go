@@ -36,10 +36,6 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	return codes
 }
 
-// layerRefusalCodes admits five codes the published document leaves out: the router's guards in
-// front of the mount write ORIGIN_REFUSED, HOST_MISMATCH and FORWARDED_FOR_INVALID, the slow-write
-// test hook SLOW_WRITE_CUT_OFF, and a gate that reads the store DATABASE_UNAVAILABLE on a server
-// built with no store.
 func (route apiRoute) layerRefusalCodes() []apicode.Code {
 	return slices.Concat(route.operationCodes(), []apicode.Code{
 		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
@@ -47,20 +43,12 @@ func (route apiRoute) layerRefusalCodes() []apicode.Code {
 	})
 }
 
-// A write the route's handler makes is held to handlerRefusalCodes on every /api/v2 row mount,
-// the rows OfINFRA979 marks included, whose handlers decode their own request and so declare
-// every refusal they write. A write a layer makes is held to layerRefusalCodes on a mount the
-// rules of /api/v2 bind (v2Bound) alone, since the layers of a row OfINFRA979 marks keep the
-// /api/v1 answers its clients read.
 func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	if route.Version != apiV2 || !route.columns {
 		return nil
 	}
 	policy := &apirefusal.RoutePolicy{
-		Route: route.Method + " " + route.Pattern,
-		// A server built with no store answers DATABASE_UNAVAILABLE from any handler
-		// (writeHandlerError), so every handler is held to it, though no row declares it and the
-		// published document leaves it out: no deployment builds such a server.
+		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: codeSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,

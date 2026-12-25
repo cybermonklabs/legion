@@ -156,8 +156,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	// The URL another issue holds is read here, where the patch's transaction, which the unique
-	// violation aborted, has ended (externalLinkTakenError).
 	var takenLink *externalLinkTakenError
 	if errors.As(err, &takenLink) {
 		writeError(w, r, apicode.ExternalLinkTaken,
@@ -467,12 +465,10 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 }
 
 type errorAnswer struct {
-	outer  http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
-	// code and callStatus come from the writer, not the body, so ANSWER_NOT_KEPT keeps the status
-	// of the answer it could not keep.
+	outer      http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
 	code       apicode.Code
 	callStatus int
 }

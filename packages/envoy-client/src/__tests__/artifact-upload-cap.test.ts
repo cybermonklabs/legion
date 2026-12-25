@@ -9,25 +9,12 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { PICTURE_UPLOAD_MAX_BYTES } from "../dispatch-pictures";
 
-// `dispatch artifact --path` of a file Dispatch stores as its bytes, past the most one upload
-// carries on today's server, reads the server's own cap (`GET /api/v2/limit-set`) first, and
-// refuses a file past it in the words the server refuses such an upload with, sending nothing; its
-// dry run refuses it alike. A server that names no cap, and a read that fails, leave the file to
-// the upload, as before.
-// Each row runs the command whole, through runDispatchCli, against a stand-in Dispatch that
-// records each request. Each file is sparse, so no row writes its bytes to disk.
-
 const makeDirectory = temporaryDirectories("artifact-upload-cap");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The stand-in deployment's cap: past the client's own bound, so the client asks about a file
- *  at it too. */
 const CAP = PICTURE_UPLOAD_MAX_BYTES + 1024 * 1024;
 
-/** The words the stand-in refuses a file past CAP with, which name the deployment's place for
- *  larger files. */
 const TOO_LARGE =
   "file too large: this Dispatch stores at most 26 MiB; put a larger file at " +
   "https://files.internal.example/large and link it";
@@ -35,10 +22,8 @@ const TOO_LARGE =
 const LIMIT_SET = "/api/v2/limit-set";
 const ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
 
-/** The upload's route, whose declared answer a stored upload serves (`routeAnswer`). */
 const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
 
-/** The bounds `GET /api/v1/limits` answers, which the limit set carries beside the file cap. */
 const LIMITS = {
   block_units: 8000,
   item_blocks: 500,
@@ -50,13 +35,10 @@ const LIMITS = {
   handoff_bytes: 262144,
 };
 
-/** The first bytes of a gzip stream, which the sparse rest of each file follows. */
 const GZIP_HEAD = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]);
 
-/** How the stand-in answers `GET /api/v2/limit-set` and the upload, set by each row. */
 let limitSet: () => Response;
 let upload: () => Response;
-/** Every request the stand-in was sent, as `<METHOD> <path>`. */
 const requests: string[] = [];
 let stateDir = "";
 
@@ -79,7 +61,6 @@ const stored = () =>
     { status: 201 }
   );
 
-// Behind Dispatch's keyed layer: the upload's answers, its refusals among them, name its key back.
 const stubDispatch = keyedLayer(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -101,7 +82,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-/** A `.tar.gz` of `size` bytes in the row's directory, all but its head a hole. */
 function sparseArchive(size: number): string {
   const path = join(stateDir, "logs.tar.gz");
   writeFileSync(path, GZIP_HEAD);

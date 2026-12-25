@@ -11,8 +11,6 @@ go_test(
     name = "dispatchwire_test",
     size = "small",
     srcs = ["deps_test.go"],
-    # Its test runs the declared go (go list -deps) in the tree of the files declared here
-    # (source_tree, testcheckout): this package's own files and the workspace and module files.
     tools = [
         "go",
         "source_tree",

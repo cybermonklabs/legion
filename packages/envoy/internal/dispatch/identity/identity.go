@@ -164,6 +164,5 @@ func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusa
 }
 
 func init() {
-	// WriteError writes the refusal of its caller's error, so a refusal's log names that caller.
 	apirefusal.Forwards(WriteError, WriteErrorWithFields)
 }

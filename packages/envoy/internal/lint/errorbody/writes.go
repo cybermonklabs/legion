@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// byteTransports lists functions or writer types that answer at the status a kept or held answer
-// recorded, never at one they choose, so their writes are not judged by their status. It does not
-// exempt their own JSON encodes of a refusal-shaped body.
 var byteTransports = map[string]map[string]string{
 	"request_keys.go": {
 		"replayStoredAnswer": "replays bytes already written for this request key",
@@ -36,15 +33,12 @@ var byteTransports = map[string]map[string]string{
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"
 
-// jsonWriters are api's functions that write body, their third argument, as a JSON answer at
-// status, their second, which their caller chooses: each call of one is judged by the status and
-// the body it passes, and the function's own writes are not judged by their status.
 var jsonWriters = []string{"WriteJSON", "writeIssueSummariesJSON"}
 
 type write struct {
 	call   *ast.CallExpr
 	writer ast.Expr
-	body   ast.Expr // nil for raw bytes with unknown contents
+	body   ast.Expr
 	raw    bool
 }
 
@@ -70,7 +64,7 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 				continue
 			}
 			if len(rhs) == 1 && i != 0 {
-				continue // json.Marshal's first result is the only result of interest.
+				continue
 			}
 			obj := pass.TypesInfo.ObjectOf(id)
 			assignments[obj] = append(assignments[obj], rhs[i])
@@ -101,7 +95,6 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 		return true
 	})
 
-	// Follow simple local aliases back to the value assigned before the use.
 	origin := func(expr ast.Expr) ast.Expr {
 		for {
 			id, ok := ast.Unparen(expr).(*ast.Ident)
@@ -221,7 +214,6 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 	}
 }
 
-// jsonWriter is the name of the function of jsonWriters that call calls, "" for any other call.
 func jsonWriter(pass *analysis.Pass, call *ast.CallExpr) string {
 	for _, name := range jsonWriters {
 		if calls(pass, call, report.APIPackage, name) {
@@ -235,16 +227,12 @@ func reportRefusalStruct(pass *analysis.Pass, pos token.Pos) {
 	report.Reportf(pass, pos, "a struct with code and error JSON fields written outside WriteBody: use the shared refusal writer")
 }
 
-// jsonMediaType reports whether mediaType is JSON: application/json, or a type of the +json
-// suffix (RFC 6839), such as the application/problem+json a /api/v2 refusal is answered as.
 func jsonMediaType(mediaType string) bool {
 	const suffix = "+json"
 	return strings.EqualFold(mediaType, "application/json") ||
 		len(mediaType) > len(suffix) && strings.EqualFold(mediaType[len(mediaType)-len(suffix):], suffix)
 }
 
-// formContentType reports whether expr is the Content-Type of a refusal's form
-// (apirefusal.Form.ContentType), which is JSON whichever the form.
 func formContentType(pass *analysis.Pass, expr ast.Expr) bool {
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
 	return ok && calls(pass, call, report.APIRefusalPackage, "ContentType")
@@ -254,8 +242,6 @@ func responseWriter(t types.Type) bool {
 	if t == nil {
 		return false
 	}
-	// Header's result identifies net/http even if its interface is not
-	// imported directly by this file or package.
 	method, _, _ := types.LookupFieldOrMethod(t, false, nil, "Header")
 	f, ok := method.(*types.Func)
 	if !ok || f.Signature().Results().Len() != 1 {
@@ -284,8 +270,6 @@ func sameWriter(pass *analysis.Pass, a, b ast.Expr) bool {
 	return false
 }
 
-// receiverName is the name of the base type of f's method receiver, and "" for no declaration and
-// for a function (astread.Receiver).
 func receiverName(f *ast.FuncDecl) string {
 	if f == nil {
 		return ""
@@ -302,8 +286,6 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 	case report.APIPackage:
 		return transportOf(pass, f)
 	case githubapiPackage:
-		// Exempt only answer.status with answer.body, never a refusal
-		// written by another branch of proxyREST.
 		if filepath.Base(pass.Fset.File(f.Pos()).Name()) == "proxy.go" && f.Name.Name == "proxyREST" &&
 			answerField(header.call.Args[0], "status") && answerField(body.call.Args[0], "body") {
 			return githubProxyTransportReason
@@ -312,8 +294,6 @@ func transportReason(pass *analysis.Pass, f *ast.FuncDecl, header, body write) s
 	return ""
 }
 
-// transportOf is the reason byteTransports gives f of package api, by its receiver's type or its
-// own name, and "" for any other function.
 func transportOf(pass *analysis.Pass, f *ast.FuncDecl) string {
 	if f == nil || pass.Pkg.Path() != report.APIPackage {
 		return ""

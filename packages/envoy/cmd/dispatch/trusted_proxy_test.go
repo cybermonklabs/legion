@@ -142,7 +142,6 @@ func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *
 	return response
 }
 
-// requestLines are the dispatch: request lines the log holds past its first before lines.
 func (rig *trustedProxyRig) requestLines(t *testing.T, before int) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
