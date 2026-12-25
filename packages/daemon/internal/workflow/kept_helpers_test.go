@@ -1380,3 +1380,33 @@ func (r *retroRig) mark(t *testing.T) int64 {
 }
 
 func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
+
+// takeMergeIssue records the merge of an issue's own pull request and takes it through the engine,
+// as the merger's report does. The daemon reads no merge event.
+func takeMergeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, repo string, number int, mergeSHA, headSHA string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = coalesce(nullif($4, ''), head_sha), merged_at = now()
+		where repo = $1 and number = $2`, repo, number, mergeSHA, headSHA); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		plan, err := engine.store.Plan(ctx, tx, key, stored.Generation)
+		if err != nil || plan == nil {
+			return fmt.Errorf("read the plan of %s: %v", key, err)
+		}
+		task, merging := plan.MergingTask()
+		if !merging {
+			if len(plan.Tasks) != 1 {
+				return fmt.Errorf("the plan of %s holds %d tasks and no single merging one", key, len(plan.Tasks))
+			}
+			task = plan.Tasks[0].ID.String()
+		}
+		return engine.TakeMerge(ctx, tx, *stored, task, repo, number, true)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
+	}
+}

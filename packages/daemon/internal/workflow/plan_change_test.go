@@ -511,10 +511,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 			func() { move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{}) },
 			func() {
-				if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $1 where repo = 'sjawhar/legion' and number = 42`, merged); err != nil {
-					t.Fatalf("record the merge of #42: %v", err)
-				}
-				settleOnce(t, pool, engine, key)
+				takeMergeIssue(t, pool, engine, key, "sjawhar/legion", 42, merged, "")
 			},
 		}
 		var walked []walkStanding

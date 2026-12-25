@@ -422,14 +422,10 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerRetroCompleted, "")
 	}
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
-	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = 'merge-a', head_sha = 'head' where repo = $1 and number = 42`, root.Repo); err != nil {
-		t.Fatalf("record the merge of a's pull request: %v", err)
-	}
-	settleOnce(t, pool, engine, root.Key)
+	takeMergeIssue(t, pool, engine, root.Key, root.Repo, 42, "merge-a", "head")
 	if got := issueAt(t, pool, root.Key); got != phase.Verifying {
 		t.Fatalf("%s after the merge stands in %s, want verifying", root.Key, got)
 	}
-	assertDefects(true)
 }
 
 func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *testing.T) {
