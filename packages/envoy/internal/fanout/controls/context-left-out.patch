@@ -6,7 +6,7 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -584,6 +584,7 @@ type Rebuilding struct {
+@@ -591,6 +591,7 @@ type Rebuilding struct {
  	reading  atomic.Bool
  	next     uint64
  	done     bool
@@ -14,15 +14,15 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
  	// ctx is the rebuild's own context, under which the boundary read beside the steps runs, so a
  	// step's context that ends with the step ends no read: the owner's, which ends at its stop,
  	// and ended once the rebuild ends (end).
-@@ -610,6 +611,7 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
+@@ -621,6 +622,7 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
  	if err != nil {
  		return nil, err
  	}
 +	r.registered = registered
- 	w.setHeld(nil, rec.owning())
- 	for i, m := range rec.Gaps {
- 		mailboxes := registered
-@@ -729,8 +731,11 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+ 	var owed []string
+ 	if rec.replaced != nil {
+ 		if owed, err = w.headMailboxes(ctx, arm, registered); err != nil {
+@@ -748,8 +750,11 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
  			completes = append(completes, m)
  		}
  	}
