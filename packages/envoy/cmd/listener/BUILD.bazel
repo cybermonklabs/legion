@@ -1135,7 +1135,10 @@ go_tagged_test(
     deadline = 150,
     services = [],
     tag = "serverchange",
-    tags = [],
+    tags = [
+        "cpu:1",
+        "resources:memory:512",
+    ],
 )
 
 # keep
