@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,10 +42,20 @@ func TestVirtualWorkspaceBackendMustNameItsOwnClone(t *testing.T) {
 
 //nolint:paralleltest // points the package's virtual root and its state directory at directories of its own.
 func TestVirtualWorkspaceOf(t *testing.T) {
+	t.Run("lookup", testVirtualWorkspaceLookup)
+	t.Run("first_task_copy", testFirstVirtualTaskCopy)
+}
+
+func useVirtualWorkspaceRoots(t *testing.T) {
+	t.Helper()
 	scratch := t.TempDir()
 	savedRoot, savedStateDir := virtualRoot, virtualStateDir
 	virtualRoot, virtualStateDir = filepath.Join(scratch, "vws", "workspaces"), filepath.Join(scratch, "legion")
 	t.Cleanup(func() { virtualRoot, virtualStateDir = savedRoot, savedStateDir })
+}
+
+func testVirtualWorkspaceLookup(t *testing.T) {
+	useVirtualWorkspaceRoots(t)
 	clone := filepath.Join(virtualStateDir, "repos", "github.com", "acme", "widgets")
 	virtual := filepath.Join(virtualRoot, "acme", "widgets", "widgets-42")
 	checkout := filepath.Join(virtualStateDir, "workspaces", "acme", "widgets", "widgets-42")
@@ -86,5 +97,55 @@ func TestVirtualWorkspaceOf(t *testing.T) {
 	}
 	if _, err := WorkspaceOf(virtual); err == nil {
 		t.Fatal("accepted a virtual workspace whose git backend names another directory")
+	}
+}
+
+func testFirstVirtualTaskCopy(t *testing.T) {
+	useVirtualWorkspaceRoots(t)
+	run := newLocalRunner(t)
+	clone := filepath.Join(virtualStateDir, "repos", "github.com", "acme", "widgets")
+	virtual := filepath.Join(virtualRoot, "acme", "widgets", "widgets-42")
+	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(virtual)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runSetup(t, filepath.Dir(clone), "jj", "git", "clone", "--colocate", run.remote, clone)
+	runSetup(t, clone, "jj", "workspace", "add", virtual, "--name", "widgets-42", "--revision", "main@origin", "--no-colocate")
+	if issue, err := WorkspaceOf(virtual); err != nil || issue.Dir != virtual || issue.Clone != clone {
+		t.Fatalf("WorkspaceOf(%s) = %+v, %v; want the virtual issue of %s", virtual, issue, err, clone)
+	}
+	issueHead := commitOf(t, virtual, "@")
+
+	const branch, publishedFile = "legion/WIDGETS-42.d", "task.txt"
+	published := pushRemoteBranch(t, run.remote, branch, publishedFile)
+	parent := filepath.Join(virtualStateDir, "workspaces", "acme", "widgets")
+	want := filepath.Join(parent, "widgets-42.d")
+	if _, err := os.Lstat(parent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("physical workspace parent %s must be absent before ProvisionTask: %v", parent, err)
+	}
+
+	ctx := t.Context()
+	task, err := ProvisionTask(ctx, ctx, run, virtual, branch, func(line string) { t.Log(line) })
+	if err != nil {
+		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+	}
+	if task.Dir != want || task.Clone != clone || task.Bookmark != branch {
+		t.Fatalf("ProvisionTask(%s) = %+v; want %s sharing %s on %s", branch, task, want, clone, branch)
+	}
+	if got := commitOf(t, task.Dir, "@-"); got != published {
+		t.Errorf("task checkout parent = %s; want the published commit %s", got, published)
+	}
+	if body, err := os.ReadFile(filepath.Join(want, publishedFile)); err != nil || string(body) != "pushed from another clone\n" {
+		t.Errorf("task checkout's %s = %q, %v; want the published file", publishedFile, body, err)
+	}
+	if lock, err := os.Lstat(want + ".lock"); err != nil || !lock.Mode().IsRegular() {
+		t.Errorf("task lock %s.lock = %v, %v; want a regular file", want, lock, err)
+	}
+	if got := commitOf(t, virtual, "@"); got != issueHead {
+		t.Errorf("the virtual issue's working copy moved to %s; want %s", got, issueHead)
+	}
+	if _, err := os.Lstat(filepath.Join(virtual, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the virtual issue's .git must stay absent: %v", err)
 	}
 }
