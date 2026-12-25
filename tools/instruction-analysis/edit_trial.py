@@ -213,7 +213,6 @@ def with_setting(body, path, value):
     return json.dumps(obj, ensure_ascii=False).encode()
 
 
-
 def edit_substitutions(body, api, edit):
     """Split an edit into the case substitutions both arms get and the substitutions only `revised` gets.
 
