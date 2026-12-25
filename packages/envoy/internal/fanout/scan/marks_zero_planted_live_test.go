@@ -73,11 +73,23 @@ func TestAPlantedKeyIsNeverTakenAsAMark(t *testing.T) {
 		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{marks: true, object: marksobjectNone})
 		const sid = "ses_planted_0"
-		w.plantFanout(t, native.MarkCopyKeyPrefix+sid, copyValue(t, sid, 1))
+		planted := native.MarkCopyKeyPrefix + sid
+		w.plantFanout(t, planted, copyValue(t, sid, 1))
 		r := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, nil)
+		marksID, fanoutID := w.streamIdentity(t, "KV_"+native.MarksBucket), w.streamIdentity(t, "KV_"+native.FanoutBucket)
+		testwait.Until(t, "the never-on settle without purging or forwarding the planted copy", func() (native.MarksReconciled, bool) {
+			if _, _, ok := w.record(t, sid); ok {
+				t.Fatalf("a record of %s was written forward from a planted copy", sid)
+			}
+			if keys := w.markFamilyKeys(t); !slices.Equal(keys, []string{planted}) {
+				t.Fatalf("envoy_fanout's mark-work keys changed: %v, want [%s]", keys, planted)
+			}
+			m, ok := w.reconciled(t)
+			return m, ok && m == (native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: fanoutID})
+		})
 		w.requireNeverOnSettle(t, 0)
-		awaitPlanted(t, r.Partition, "planted_key naming the planted copy", native.MarkCopyKeyPrefix+sid)
-		w.requireKeysKept(t, native.MarkCopyKeyPrefix+sid)
+		awaitPlanted(t, r.Partition, "planted_key naming the planted copy", planted)
+		w.requireKeysKept(t, planted)
 		if _, _, ok := w.record(t, sid); ok {
 			t.Fatalf("a record of %s was written forward from a planted copy", sid)
 		}

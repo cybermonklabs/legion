@@ -67,6 +67,7 @@ go_test(
         "marks_apply_live_test.go",
         "marks_block_live_test.go",
         "marks_bound_live_test.go",
+        "marks_cas_live_test.go",
         "marks_echo_live_test.go",
         "marks_endc_live_test.go",
         "marks_endkeys_live_test.go",

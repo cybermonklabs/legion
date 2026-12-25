@@ -222,8 +222,8 @@ func TestMarksVOwner12(t *testing.T) {
 	}
 
 	name, _ := bus.SessionConsumerName(old)
-	update := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name
-	refused := l.Proxy.RefuseRequests(update, "")
+	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + name
+	refused := l.Proxy.RefuseRequests(info, "")
 	t.Cleanup(refused.Release)
 	r.OldRegistration(t, old, false)
 	written := r.sessionRowRevision(t, old)

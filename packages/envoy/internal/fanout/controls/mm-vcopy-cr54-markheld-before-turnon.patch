@@ -1,15 +1,25 @@
-Control mm-vcopy-cr54-markheld-before-turnon of marks-v-copy (CR54): a fan-out that takes envoy_fanout's mark-family keys as its own while the object reads absent, so the reconcile holds an undecodable record in markheld.<sid>.
-It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+Control mm-vcopy-cr54-markheld-before-turnon of marks-v-copy (CR54): the absent-object
+classification writes markheld for an undecodable planted record instead of only naming it.
+It must fail TestNoGateOnANeverOnStack, then TestMarksVCopy15CR54:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed_before_the_turn-on_writes_only_the_settle.s_keys$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -253,7 +253,7 @@
- 	if err == nil && l.ownWake(w) {
- 		return familyOwn
- 	}
--	return familyOf(l.objectState(ctx))
-+	return familyOwn
- }
- 
- // familyOf is the family a marks-on read gives while wake-key does not read as fan-out's own.
+@@ -750,6 +750,17 @@
+ 			decodes, revision := l.recordDecodes(ctx, key)
+ 			if decodes {
+ 				j.holdGate = true
++			} else {
++				ids := native.MarkIdentities{Marks: r.marks, Fanout: r.fanout}
++				value, err := native.EncodeMarkHeld(native.MarkHeld{Changed: native.MarkHeldChangeNone, Before: ids, After: ids})
++				if err != nil {
++					return j, err
++				}
++				sid := strings.TrimPrefix(key, native.MarkRecordKeyPrefix)
++				_, err = l.p.owner.WriteOwnKey(ctx, native.MarkHeldKeyPrefix+sid, value, 0)
++				if err != nil && !errors.Is(err, bus.ErrSubjectExists) {
++					return j, err
++				}
+ 			}
+ 			j.planted[key] = revision
+ 		}
