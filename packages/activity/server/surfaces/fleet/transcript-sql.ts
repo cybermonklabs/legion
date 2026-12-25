@@ -6,7 +6,6 @@ export const maxTreeDepth = 64;
 
 const key = z.string().min(1);
 const nullableKey = key.nullable();
-const flag = z.union([z.boolean(), z.literal(0), z.literal(1)]).transform(Boolean);
 const count = z
   .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
   .pipe(z.int().nonnegative());
@@ -34,7 +33,9 @@ export const sessionRow = z.strictObject({
   batch: count,
   lines: count,
 });
-export const memberRow = z.strictObject({
+export const childRow = z.strictObject({ ...identity, parentId: key });
+export const changedRow = z.strictObject(identity);
+export const metadataRow = z.strictObject({
   ...identity,
   title: z.string().nullable(),
   parentId: nullableKey,
@@ -42,7 +43,6 @@ export const memberRow = z.strictObject({
   endedAt: time.nullable(),
   batch: count,
   recordReset: count,
-  capped: flag,
 });
 export const firstRow = z.strictObject({
   ...identity,
@@ -78,7 +78,7 @@ export const importRow = z.strictObject({
 });
 
 export type SessionRow = z.infer<typeof sessionRow>;
-export type MemberRow = z.infer<typeof memberRow>;
+export type MetadataRow = z.infer<typeof metadataRow>;
 
 const upper = "fromUnixTimestamp64Milli({to:Int64})";
 const lower = "fromUnixTimestamp64Milli({from:Int64})";
@@ -123,51 +123,56 @@ FROM (
   GROUP BY host, session_id
 ) WHERE m.6 < ${upper}`;
 
-// The walk follows every recorded child with no window bound: a session's newest row can end long
-// before its newest records, so its end time does not say whether it was active in the window.
-const treeCte = `committed AS (${committed}), edges AS (
-  SELECT session_id, parent_session AS parent FROM transcripts.sessions
-  WHERE notEmpty(ifNull(parent_session, '')) AND started_at < ${upper} AND ${isCommitted}
-  GROUP BY session_id, parent_session
-), tree AS (
-  SELECT arrayJoin({seeds:Array(String)}) AS session_id, 0 AS depth
-  UNION ALL
-  SELECT e.session_id, t.depth + 1 FROM edges AS e INNER JOIN tree AS t ON e.parent = t.session_id
-  WHERE t.depth < ${maxTreeDepth}
-), placed AS (
-  SELECT session_id, max(depth) AS depth FROM tree GROUP BY session_id
+const wanted = `wanted AS (
+  SELECT m[1] AS host, m[2] AS session_id FROM (SELECT arrayJoin({members:Array(Array(String))}) AS m)
 )`;
+const isWanted = `session_id IN (SELECT session_id FROM wanted)
+    AND (toString(host), session_id) IN (SELECT host, session_id FROM wanted)`;
+
+// One level of the walk: the recorded children of the listed parents, with no window bound. A
+// session's newest row can end long before its newest records, so its end time does not say whether
+// it was active in the window. A recursive statement reads every edge again at each level and passed
+// the store's 30 s limit; a level read of a few thousand parents takes well under a second.
+export const childrenSql = `-- fleet: children
+WITH committed AS (${committed})
+SELECT DISTINCT toString(host) AS host, session_id AS id, parent_session AS parentId
+FROM transcripts.sessions
+WHERE parent_session IN {parents:Array(String)} AND started_at < ${upper} AND ${isCommitted}`;
+
 // A member's batch is the newest that wrote or reset it: any change to its records or prices raises
 // it. Its record reset is the newest reset that is not of prices alone; only that changes its first
 // record.
-export const membersSql = `-- fleet: members
-WITH RECURSIVE ${treeCte}, latest AS (
+export const metadataSql = `-- fleet: metadata
+WITH committed AS (${committed}), ${wanted}, latest AS (
   SELECT host, session_id,
     argMax(tuple(${title}, parent_session, started_at, ended_at, batch), tuple(batch, n_lines, path)) AS m
-  FROM transcripts.sessions WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
+  FROM transcripts.sessions WHERE ${isWanted} AND ${isCommitted}
   GROUP BY host, session_id
 ), reset AS (
   SELECT host, session_id, max(batch) AS reset_batch,
     maxIf(batch, ifNull(scope, '') != 'usage') AS record_reset
-  FROM transcripts.resets
-  WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
+  FROM transcripts.resets WHERE ${isWanted} AND ${isCommitted}
   GROUP BY host, session_id
 )
 SELECT toString(l.host) AS host, l.session_id AS id, l.m.1 AS title,
   nullIf(l.m.2, '') AS parentId, toUnixTimestamp64Milli(assumeNotNull(l.m.3)) AS startedAt,
   toUnixTimestamp64Milli(if(l.m.4 < ${upper}, l.m.4, NULL)) AS endedAt,
-  greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch, ifNull(x.record_reset, 0) AS recordReset,
-  p.depth >= ${maxTreeDepth} AS capped
-FROM latest AS l INNER JOIN placed AS p ON p.session_id = l.session_id
-LEFT JOIN reset AS x ON x.host = l.host AND x.session_id = l.session_id
+  greatest(l.m.5, ifNull(x.reset_batch, 0)) AS batch, ifNull(x.record_reset, 0) AS recordReset
+FROM latest AS l LEFT JOIN reset AS x ON x.host = l.host AND x.session_id = l.session_id
 WHERE l.m.3 < ${upper}`;
 
-const listedMembers = `wanted AS (
-  SELECT m[1] AS host, m[2] AS session_id FROM (SELECT arrayJoin({members:Array(Array(String))}) AS m)
-), members AS (
+// Sessions that an import committed since {since} wrote, reset or re-priced.
+export const changedSql = `-- fleet: changed
+WITH fresh AS (
+  SELECT host, batch FROM transcripts.loads FINAL
+  WHERE loaded_at >= fromUnixTimestamp64Milli({since:Int64}) AND loaded_at < ${observed}
+)
+SELECT DISTINCT toString(host) AS host, session_id AS id FROM events.session_batches
+WHERE (host, batch) IN (SELECT host, batch FROM fresh)`;
+
+const listedMembers = `${wanted}, members AS (
   SELECT host, session_id, argMax(path, tuple(batch, n_lines, path)) AS path FROM transcripts.sessions
-  WHERE session_id IN (SELECT session_id FROM wanted)
-    AND (toString(host), session_id) IN (SELECT host, session_id FROM wanted) AND ${isCommitted}
+  WHERE ${isWanted} AND ${isCommitted}
   GROUP BY host, session_id
 )`;
 

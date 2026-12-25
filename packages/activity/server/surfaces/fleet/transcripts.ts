@@ -7,6 +7,10 @@ import type { FleetPlacement } from "./runtime";
 import {
   callRow,
   callsSql,
+  changedRow,
+  changedSql,
+  childRow,
+  childrenSql,
   eventRow,
   eventsSql,
   firstRow,
@@ -14,8 +18,8 @@ import {
   importRow,
   importsSql,
   maxTreeDepth,
-  memberRow,
-  membersSql,
+  metadataRow,
+  metadataSql,
   type SessionRow,
   sessionRow,
   sessionsSql,
@@ -80,13 +84,26 @@ export interface FleetTranscripts {
   coverage: Coverage[];
 }
 
-// What the surface's own tables already hold: the batch each member was priced at, and the record
-// reset each stored first event was read for.
+export type FleetStoredNode = Pick<
+  FleetTranscript,
+  "title" | "parentId" | "startedAt" | "endedAt" | "batch" | "recordReset"
+>;
+// What the surface's own tables already hold: each member as last read (a batch of -1 when its
+// details were not read yet), the batch each member was priced at, the record reset each stored first
+// event was read for, and when the store was read for that preparation.
 export interface FleetStored {
+  nodes: ReadonlyMap<string, FleetStoredNode>;
   priced: ReadonlyMap<string, number>;
   firsts: ReadonlyMap<string, number>;
+  since: number | null;
 }
-export const nothingStored: FleetStored = { priced: new Map(), firsts: new Map() };
+export const nothingStored: FleetStored = {
+  nodes: new Map(),
+  priced: new Map(),
+  firsts: new Map(),
+  since: null,
+};
+const unread = -1;
 
 interface Identity {
   host: string;
@@ -134,11 +151,13 @@ function firstEvent(row: z.infer<typeof firstRow>): FleetFirst {
   return { at: row.firstAt, kind: row.firstKind, starter };
 }
 
-// About 60 bytes a member keeps one read's parameter under the store's 128 KiB form field limit.
+// About 60 bytes a member, or 40 bytes a parent, keeps one read's parameter under the store's
+// 128 KiB form field limit.
 const membersPerRead = 1_500;
+const parentsPerRead = 3_000;
 
-// Prices and first events are read for members whose stored copy is missing or older, live sessions
-// first, then the newest. Reading stops at `fillUntil`; what is left is read by later refreshes.
+// Details, prices and first events are read for members whose stored copy is missing or older, live
+// sessions first, then the newest. Reading stops at `fillUntil`; what is left is read by later refreshes.
 export async function readFleetTranscripts(
   store: StoreReader,
   cut: ReadCut,
@@ -263,25 +282,15 @@ export async function readFleetTranscripts(
     ...new Set([...parentOf.keys()].map((k) => (JSON.parse(k) as [string, string])[1])),
   ];
 
-  // Every recorded descendant, in one walk, then the live sessions' records and calls. A failed walk
-  // fails the step, so the page keeps its last good trees.
+  // Every recorded descendant, one level at a time. A failed read fails the step, so the page keeps
+  // its last good trees.
   const coverage: Coverage[] = [];
-  const members = new Set<string>();
   const partialHosts = new Set<string>();
-  async function walk() {
-    if (!seeds.length) return;
-    let capped = false;
-    for await (const row of read(membersSql, { seeds }, memberRow, "member")) {
-      const { host, id, title, parentId, startedAt, endedAt, batch, recordReset } = row;
-      // The member read's batch counts resets, so prepared prices match it even for a live session.
-      Object.assign(admit({ host, id, title, parentId, startedAt, endedAt, batch }), {
-        batch,
-        recordReset,
-      });
-      members.add(sessionKey(row));
-      capped ||= row.capped;
-    }
-    if (capped)
+  const walked = new Map<string, { host: string; id: string; parentId: string }>();
+  let level = seeds;
+  const reached = new Set(seeds);
+  for (let depth = 0; level.length; depth++) {
+    if (depth === maxTreeDepth) {
       coverage.push({
         source: "Fleet launch trees",
         host: null,
@@ -289,7 +298,49 @@ export async function readFleetTranscripts(
         state: "partial",
         detail: `A launch tree is deeper than ${maxTreeDepth} levels; members below that are not shown.`,
       });
+      break;
+    }
+    const next: string[] = [];
+    for (const parents of chunks(level, parentsPerRead)) {
+      for await (const row of read(childrenSql, { parents }, childRow, "child")) {
+        walked.set(sessionKey(row), row);
+        if (!reached.has(row.id)) {
+          reached.add(row.id);
+          next.push(row.id);
+        }
+      }
+    }
+    level = next;
   }
+  const changed =
+    stored.since === null
+      ? null
+      : new Set(
+          (
+            await Array.fromAsync(
+              read(changedSql, { since: stored.since }, changedRow, "changed session")
+            )
+          ).map(sessionKey)
+        );
+  // A member keeps its stored details unless an import since that preparation touched it.
+  for (const row of walked.values()) {
+    const node = stored.nodes.get(sessionKey(row));
+    admit(
+      node
+        ? { host: row.host, id: row.id, ...node, parentId: row.parentId }
+        : { host: row.host, id: row.id, title: null, parentId: row.parentId, startedAt: 0, endedAt: null, batch: unread }
+    );
+  }
+  for (const session of sessions.values()) {
+    const key = sessionKey(session);
+    const node = stored.nodes.get(key);
+    const current = changed !== null && node !== undefined && node.batch !== unread && !changed.has(key);
+    Object.assign(
+      session,
+      current ? { batch: node.batch, recordReset: node.recordReset } : { batch: unread, recordReset: unread }
+    );
+  }
+
   async function records(batch: SessionRow[], params: Params) {
     try {
       for await (const row of read(eventsSql, params, eventRow, "event")) {
@@ -335,8 +386,6 @@ export async function readFleetTranscripts(
       }
     }
   }
-  // The walk is the read nearest the store's 30 s limit, so it runs alone.
-  await walk();
   await Promise.all(
     [...chunks(liveFiles, 32)].flatMap((batch) => {
       const params = { files: batch.map(({ host, id, path }) => [host, id, path]) };
@@ -346,13 +395,11 @@ export async function readFleetTranscripts(
 
   // Live sessions first, then sessions still writing, then the most recently ended.
   const liveKeys = new Set(liveFiles.map(sessionKey));
-  const ordered = [...sessions.values()]
-    .filter((session) => members.has(sessionKey(session)) || liveKeys.has(sessionKey(session)))
-    .sort(
-      (a, b) =>
-        Number(liveKeys.has(sessionKey(b))) - Number(liveKeys.has(sessionKey(a))) ||
-        (b.endedAt ?? Number.POSITIVE_INFINITY) - (a.endedAt ?? Number.POSITIVE_INFINITY)
-    );
+  const ordered = [...sessions.values()].sort(
+    (a, b) =>
+      Number(liveKeys.has(sessionKey(b))) - Number(liveKeys.has(sessionKey(a))) ||
+      (b.endedAt ?? Number.POSITIVE_INFINITY) - (a.endedAt ?? Number.POSITIVE_INFINITY)
+  );
   // Each part is written only when its read finished. A part that failed or was not reached in time
   // stays as stored, and the page counts those members as not read yet.
   async function fill<T>(
@@ -383,14 +430,31 @@ export async function readFleetTranscripts(
     return done;
   }
   const list = (part: FleetTranscript[]) => ({ members: part.map(({ host, id }) => [host, id]) });
+  const detailed = await fill(
+    ordered.filter((session) => session.batch === unread),
+    async (part) => Array.fromAsync(read(metadataSql, list(part), metadataRow, "member")),
+    "Fleet launch tree members"
+  );
+  for (const { rows } of detailed)
+    for (const row of rows) {
+      const session = sessions.get(sessionKey(row));
+      if (!session) continue;
+      const { title, parentId, startedAt, endedAt, batch, recordReset } = row;
+      // A live session keeps the copy its placement linked; the details add its batches.
+      Object.assign(
+        session,
+        liveKeys.has(sessionKey(row)) ? { batch, recordReset } : { title, parentId, startedAt, endedAt, batch, recordReset }
+      );
+    }
+  const known = ordered.filter((session) => session.batch !== unread);
   const [priced, firstRead] = await Promise.all([
     fill(
-      ordered.filter((session) => stored.priced.get(sessionKey(session)) !== session.batch),
+      known.filter((session) => stored.priced.get(sessionKey(session)) !== session.batch),
       async (part) => Array.fromAsync(read(spendSql, list(part), spendRow, "spend")),
       "Fleet recorded spend"
     ),
     fill(
-      ordered.filter((session) => stored.firsts.get(sessionKey(session)) !== session.recordReset),
+      known.filter((session) => stored.firsts.get(sessionKey(session)) !== session.recordReset),
       async (part) => Array.fromAsync(read(firstsSql, list(part), firstRow, "first event")),
       "Fleet first events"
     ),

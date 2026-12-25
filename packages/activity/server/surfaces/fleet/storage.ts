@@ -6,6 +6,7 @@ import type { FleetRow, FleetTree, FleetTreeRow } from "./contract";
 import { type FleetRuntime, readFleetRuntime } from "./runtime";
 import {
   type FleetStored,
+  type FleetStoredNode,
   type FleetTranscript,
   type FleetTranscripts,
   nothingStored,
@@ -30,6 +31,7 @@ export const migrations: readonly Migration[] = [
       call_from INTEGER NOT NULL, call_to INTEGER NOT NULL) STRICT;
     CREATE TABLE fleet_nodes (
       host TEXT NOT NULL, id TEXT NOT NULL, batch INTEGER NOT NULL, record_reset INTEGER NOT NULL,
+      title TEXT, parent_session TEXT, started_at INTEGER NOT NULL, ended_at INTEGER,
       parent_host TEXT, parent_id TEXT, root_host TEXT NOT NULL, root_id TEXT NOT NULL,
       display TEXT NOT NULL, PRIMARY KEY (host, id)
     ) WITHOUT ROWID, STRICT;
@@ -177,7 +179,9 @@ export function prepareFleetWrite(
   const firstOf = new Map(transcripts.sessions.map((record) => [sessionKey(record), record.first]));
   return (db, generation) => {
     db.exec("DELETE FROM fleet_placements; DELETE FROM fleet_nodes; DELETE FROM fleet_snapshot;");
-    const insertNode = db.query("INSERT INTO fleet_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    const insertNode = db.query(
+      "INSERT INTO fleet_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
     const insertPlacement = db.query(
       "INSERT INTO fleet_placements VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     );
@@ -195,6 +199,10 @@ export function prepareFleetWrite(
         record.id,
         record.batch,
         record.recordReset,
+        record.title,
+        record.parentId,
+        record.startedAt,
+        record.endedAt,
         parent?.record.host ?? null,
         parent?.record.id ?? null,
         root.record.host,
@@ -259,7 +267,8 @@ export function prepareFleetWrite(
   };
 }
 
-export function readStored(db: Database): FleetStored {
+// `since` is when the store was read for the preparation these tables hold.
+export function readStored(db: Database, since: number | null): FleetStored {
   const marks = (sql: string) =>
     new Map(
       db
@@ -267,9 +276,15 @@ export function readStored(db: Database): FleetStored {
         .all()
         .map(({ host, id, value }) => [sessionKey({ host, id }), value])
     );
+  const nodes = db
+    .query<FleetStoredNode & Key, []>(`SELECT host, id, title, parent_session AS parentId,
+      started_at AS startedAt, ended_at AS endedAt, batch, record_reset AS recordReset FROM fleet_nodes`)
+    .all();
   return {
+    nodes: new Map(nodes.map(({ host, id, ...node }) => [sessionKey({ host, id }), node])),
     priced: marks("SELECT host, id, batch AS value FROM fleet_spend_members"),
     firsts: marks("SELECT host, id, record_reset AS value FROM fleet_member_first"),
+    since: nodes.length ? since : null,
   };
 }
 
@@ -324,6 +339,7 @@ const defaultBudgetMs = 60_000;
 
 interface StepContext {
   db: Database;
+  last: { observedAt: number | null } | null;
   budgetEndsAt: number;
 }
 
@@ -334,7 +350,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
       const budgetEndsAt = context?.budgetEndsAt ?? Date.now() + defaultBudgetMs;
       const roster = await readFleetRuntime(signal);
       const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal, {
-        stored: context ? readStored(context.db) : nothingStored,
+        stored: context ? readStored(context.db, context.last?.observedAt ?? null) : nothingStored,
         fillUntil: budgetEndsAt - writeReserveMs,
       });
       return prepareFleetWrite(cut, roster, transcripts);
