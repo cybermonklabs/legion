@@ -564,21 +564,6 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
 }
 
-// CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
-// sending session sid and the logical publication's id, so a long publication id cannot make the
-// record larger: native.TextDigest of CatchupBudgetKeyDigestTag over sid and publicationID. It
-// refuses a session id that is not one of the native path and a publication id that is empty or
-// not UTF-8: the twin of catchupBudgetKeyDigest in src/envoy-catchup.ts.
-func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
-	switch {
-	case !native.ValidNativeSessionID(sid):
-		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
-	case publicationID == "" || !utf8.ValidString(publicationID):
-		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
-	}
-	return native.TextDigest(CatchupBudgetKeyDigestTag, sid, publicationID)
-}
-
 // CatchupDispatchUnfollowChangeID is the change id a context's commit of Dispatch's removal takes,
 // derived from Dispatch's change id change and the context id ctx, so that a retry takes effect once
 // in each context: the first 16 bytes of native.TextDigest of CatchupDispatchUnfollowChangeTag over
@@ -1164,10 +1149,6 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 			onlyWhen(what, "retirement_seq", v.RetirementSeq != nil, v.Code == CatchupRefusalRetired, v.Code == CatchupRefusalRetired),
 			onlyWhen(what, "subject", v.Subject != "", slices.Contains(catchupTopicRefusals, string(v.Code)), false),
 		)
-	case *CatchupReserveResult:
-		return onlyWhen(what, "instance", v.Instance != "", v.Counted, v.Counted)
-	case *CatchupBudgetEntry:
-		return exactlyOne(what, "o, r, and c", []bool{v.OpenMadeMicros != nil}, []bool{v.ReusedMadeMicros != nil}, []bool{v.ChargedMadeMicros != nil})
 	case *CatchupCatchupRequest:
 		return exactlyOne(what, "mailbox_seq, and mailbox_stream_id and read_seq",
 			[]bool{v.MailboxSeq != nil}, []bool{v.MailboxStreamID != "", v.ReadSeq != nil})
