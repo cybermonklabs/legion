@@ -1,7 +1,7 @@
 # INFRA-9239's run of V2's CI-read labels at #10630's head (Verification v85's scratch-branch route). This file lives only
 # on the scratch branch legion/INFRA-9239-tester-ciread-*, which never merges. Each job checks out the
 # head itself, so every label runs on the head's tree with the head's .bazelrc ci flags.
-name: INFRA-9239 live_stop pairs
+name: INFRA-9239 cause-removed rows at H11
 
 on:
   push:
@@ -26,12 +26,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: live_stop run 1 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
-          - {name: live_stop run 1 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
-          - {name: live_stop run 2 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
-          - {name: live_stop run 2 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
-          - {name: live_stop run 3 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
-          - {name: live_stop run 3 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/pi-envoy:bun_test_live_stop_long_session_omp"}
+          - {name: docs build with main 13648 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, patch: "H4sIAG/JLWsC/7WUTXPTMBCG7/4VO+FAS6r4M26dKUyB9gDDicKp08lI8toWkSWPJKcNvx7ZaZnO1E25kIOVWE929321Wq7bVjhIl3EeFfFZnhWsKk/TgmESLWlasSLiGWecZjzL0iL42LtGmxXYX/SuoYbQGpW7YdrdwnmaFEkcR8t8/nz3ordo7EJpg53cLWrhmp4tuG4/BJfU4QoAfjQ9XCKHJIN4uYqjVRpBEiU5kOgsioLAI1CJ+6NS2I463hyvoBZbBNcglJpbsMLhW79wg6hso50d93whCq2FVpe9xPHdDkTbaePg6E2c5tnZ8Rh8fHzWhI4asSRst4Jr2gr4OsqBc+t/XPj/8x1D02q12SsISlFVQIhXBTTsKN944TZ8LDT89PPLt8sFo79RAju8HwhV4j1Upxmr/BHk8WKRJ8UyoXnBEoijKM+ygBDyWp5gPp+/muviAkgWpyc5zIflFPyLSkisje67o9GO8TPDBMOKbpAwozdoCN7zhqoaF87OTg5wDcpuOPZXMEl7xRs0e27+ItdR9WpK55/qRQhbhmX5D5Wh2urdfnd0KY1P4tjblCYncXrQp4d2I0N/Tcb/CxjN/YoHIYNUPkibcucJ1j0S04GsqJVQBwlHjZsEnOt8Bkl3U7sb3Pmrcmf85ZtUIjX3EoTy4RVHYvtucGZKjNS6Y75hiRTWoZrW0yK1vZlsg1bUhjqhFXGUyelqtELSiXuUpFP1k/NdFr7951meHLgFd8hCa3hIO+EvlmueJXgE/FDofCLlrP+qnNGSKNrii7wULBTW9ki8mXuIDMAtzOEquVp/v/p4eX0z1r9FIyrhDReljy/ciA9cLTU72jP+IFxJHQ33U3ZotK3HTaiHyRa+W/yyWs1ujx/8n8jyvK3+eymjI1thBRPSx4L3cDMLw2Guh8NcX63X3aZer2e3HvXjOvgDvJ/nVrkGAAA=", labels: "//docs/site:build"}
+          - {name: e2e timeouts at size medium at H11, runner: ubuntu-24.04, part: fixed, parts: 1, patch: "H4sIAG/JLWsC/4WSbWvCMBDH3/dTHN2bQU19QCt7MdBNYYJjMvWVjJImVw3rE0k6Nj/9kuqcz4ZC4P53/7v8rlzEMRCyFBpovaDsky5R1blQBdVsVX+aj8YDP6JrTCC6rjsi4/gNcbcdxdhqBE3fpx0eNBh2O11oNhpBu+0QQm71cTzPu9mr1wPSbD60a13wtrcJha/z8Ww0eX97Hk6n4eSlPx1O4REWjv3sicosVEyKQocalb7fRO3JaIom1cUWhmmZaFHInKFSoQseFCuqsOaQv2Ql1lWySmmSuDXHOxZS5KJMjbLzZ3ma0owbMbTvmBnXhW1W329GZJn5auV+GJXKpdqr51RTW3zwwkF/1r9pJLKi1AdWQiLTufyxk55gNkNXcFudoIK7uU3olN0djGLQK6HABiCmIlEQIaOlQjA/lBEiKbROsAYcE9Q26jsXtrC/ASZzgz4qRcLDQuKXyEvlbhdwFv558BehV/6k8t+h2tZcBf0P8djG38fvG9HXduJfTgsKEV8DAAA=", labels: "//packages/dispatch:e2e_cross_build_previous //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery"}
+          - {name: e2e timeouts at size medium at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, patch: "H4sIAG/JLWsC/4WSbWvCMBDH3/dTHN2bQU19QCt7MdBNYYJjMvWVjJImVw3rE0k6Nj/9kuqcz4ZC4P53/7v8rlzEMRCyFBpovaDsky5R1blQBdVsVX+aj8YDP6JrTCC6rjsi4/gNcbcdxdhqBE3fpx0eNBh2O11oNhpBu+0QQm71cTzPu9mr1wPSbD60a13wtrcJha/z8Ww0eX97Hk6n4eSlPx1O4REWjv3sicosVEyKQocalb7fRO3JaIom1cUWhmmZaFHInKFSoQseFCuqsOaQv2Ql1lWySmmSuDXHOxZS5KJMjbLzZ3ma0owbMbTvmBnXhW1W329GZJn5auV+GJXKpdqr51RTW3zwwkF/1r9pJLKi1AdWQiLTufyxk55gNkNXcFudoIK7uU3olN0djGLQK6HABiCmIlEQIaOlQjA/lBEiKbROsAYcE9Q26jsXtrC/ASZzgz4qRcLDQuKXyEvlbhdwFv558BehV/6k8t+h2tZcBf0P8djG38fvG9HXduJfTgsKEV8DAAA=", labels: "//packages/dispatch:e2e_cross_build_previous //packages/dispatch:e2e_multiprocess_dashboard_3 //packages/dispatch:e2e_multiprocess_dashboard_4 //packages/dispatch:e2e_multiprocess_dashboard_5 //packages/dispatch:e2e_multiprocess_define_recovery"}
+          - {name: launcher without the case cap at H11, runner: ubuntu-24.04, part: fixed, parts: 1, patch: "H4sIAG/JLWsC/3VRXWvbMBR91684cwKDenZq5ixrSyCDjjFoWelSViglyNJ1ouFK5krqx9b+98rNSF+6J13OPR+XI23aFkWxNgFy0sg/1E3WbnLHsu+JS79B8xYqjNV0Dy3VQa0/q7opy6qe6qqu69kU1f7+bDoVRVG87SnyPP+P72KBovp48OET8uGZIQGmxRWysZK9z/BuDk2tjF3A9RHChqwA0r5od5RrPD5CSU8rYnac8CB5TeEQN8Z7Y9cYeOBoW9MRtiqB1giI/F/Y361kNNo7fMowRyejVRviVSC/S8a3H6vl15/L1a/zL2fzCnRPKmmNtcRZGhbZ0YvrCBeeBgX62HRG7dzee5x9P0Zw0MaHdFk0qXHlrIrMZMMw3hIHYjD1joMvsdzQ4Pi6cT1Z/+K+5aQzVBe9uaXuAdJq3LFJV8MEj8vTEzTUOh7IIbJNmaVIs3Ks52MXQx+DnwzlpVbS3xTjcfnbO9uJZwQnv0spAgAA", labels: "//packages/daemon/internal/launcher:launcher_test"}
+          - {name: launcher without the case cap at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, patch: "H4sIAG/JLWsC/3VRXWvbMBR91684cwKDenZq5ixrSyCDjjFoWelSViglyNJ1ouFK5krqx9b+98rNSF+6J13OPR+XI23aFkWxNgFy0sg/1E3WbnLHsu+JS79B8xYqjNV0Dy3VQa0/q7opy6qe6qqu69kU1f7+bDoVRVG87SnyPP+P72KBovp48OET8uGZIQGmxRWysZK9z/BuDk2tjF3A9RHChqwA0r5od5RrPD5CSU8rYnac8CB5TeEQN8Z7Y9cYeOBoW9MRtiqB1giI/F/Y361kNNo7fMowRyejVRviVSC/S8a3H6vl15/L1a/zL2fzCnRPKmmNtcRZGhbZ0YvrCBeeBgX62HRG7dzee5x9P0Zw0MaHdFk0qXHlrIrMZMMw3hIHYjD1joMvsdzQ4Pi6cT1Z/+K+5aQzVBe9uaXuAdJq3LFJV8MEj8vTEzTUOh7IIbJNmaVIs3Ks52MXQx+DnwzlpVbS3xTjcfnbO9uJZwQnv0spAgAA", labels: "//packages/daemon/internal/launcher:launcher_test"}
+          - {name: shard 2162 run 1 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/dispatch:e2e_full_shard_2162"}
+          - {name: shard 2162 run 1 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/dispatch:e2e_full_shard_2162"}
+          - {name: shard 2162 run 2 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/dispatch:e2e_full_shard_2162"}
+          - {name: shard 2162 run 2 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/dispatch:e2e_full_shard_2162"}
+          - {name: shard 2162 run 3 at H11, runner: ubuntu-24.04, part: fixed, parts: 1, labels: "//packages/dispatch:e2e_full_shard_2162"}
+          - {name: shard 2162 run 3 at the merge base, runner: ubuntu-24.04, part: fixed, parts: 1, head: fd9344b19314f7bbf53e5cffa9355883114f8c9e, base: 6c0555453e4cb46e5dacd689d6833ab357154136, labels: "//packages/dispatch:e2e_full_shard_2162"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +62,19 @@ jobs:
             printf 'TESTED_SHA=%s\n' "$head"
           } >> "$GITHUB_ENV"
 
+      - name: Apply the row's local commit (cause removed, pushed nowhere)
+        if: matrix.patch != ''
+        env:
+          PATCH: ${{ matrix.patch }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH" | base64 -d | gunzip > "$RUNNER_TEMP/cause.patch"
+          echo "PATCH sha256 $(sha256sum "$RUNNER_TEMP/cause.patch" | cut -c1-64)"
+          git apply "$RUNNER_TEMP/cause.patch"
+          git add -A
+          git -c user.name=legion-tester -c user.email=legion-tester@users.noreply.github.com commit -q -m "cause removed (local, pushed nowhere)"
+          echo "CAUSE-REMOVED HEAD $(git rev-parse HEAD) PARENT $(git rev-parse HEAD^)"
+          git show --stat --format= HEAD
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'false'
