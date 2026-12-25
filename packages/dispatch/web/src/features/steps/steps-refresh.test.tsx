@@ -132,7 +132,7 @@ test("a record written 30 seconds after its event shows with no other event and 
       await tick(301_000, 1_000);
       tab.deliver();
       await tick(0);
-      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+      expect(screen.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
 
       await tick(30_000, 1_000);
       answer = {

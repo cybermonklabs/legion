@@ -112,8 +112,30 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
   await expect(page).toHaveURL(/\/plan\?task=t2$/);
 
-  await page.goto(`/issues/${never.key}/steps`);
-  await expect(page.getByRole("region", { name: "Steps empty state" })).toHaveText(
-    "No step of this issue has run in Legion."
+  const otherRuns = plan.getByText("Other task runs", { exact: true });
+  const otherEmpty = plan.getByRole("region", { name: "Other task runs empty state" });
+  await otherRuns.click();
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+  await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
+
+  let historyUnavailable = true;
+  await page.route(`**/api/v1/issues/${issue.key}/steps`, (route) =>
+    historyUnavailable
+      ? route.fulfill({
+          status: 503,
+          json: { code: "UNAVAILABLE", error: "history unavailable" },
+        })
+      : route.fallback()
   );
+  await page.goto(`/issues/${issue.key}/steps?task=old-task`);
+  await expect(page).toHaveURL(/\/plan\?task=old-task$/);
+  const failure = plan.getByRole("alert").filter({ hasText: "history unavailable" });
+  await expect(failure).toBeVisible();
+  historyUnavailable = false;
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(failure).toHaveCount(0);
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+
+  await page.goto(`/issues/${never.key}/steps`);
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
 });

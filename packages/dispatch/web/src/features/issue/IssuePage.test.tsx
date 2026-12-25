@@ -1724,7 +1724,7 @@ test("IssuePage opens legacy Steps links in Plan and reads the runs", async () =
   try {
     await screen.findByRole("tab", { name: "Plan", selected: true });
     expect(screen.queryByRole("tab", { name: "Steps" })).toBeNull();
-    await screen.findByText("No step of this issue has run in Legion.");
+    await screen.findByRole("region", { name: "Other task runs empty state" });
     expect(steps).toHaveBeenCalledWith("CORE-1");
   } finally {
     view.unmount();

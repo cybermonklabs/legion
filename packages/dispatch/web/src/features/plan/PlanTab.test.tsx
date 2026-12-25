@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -440,3 +441,53 @@ test.each([
     }
   }
 );
+
+test("a saved Steps address without a Plan card reveals a failed history read and Retry", async () => {
+  const user = userEvent.setup();
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "history unavailable" })
+  );
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/steps?task=old-task");
+    await waitFor(() => expect(listSteps).toHaveBeenCalledWith("CORE-1"));
+    const notice = await screen.findByRole("alert");
+    expect(notice.textContent).toContain("history unavailable");
+
+    listSteps.mockResolvedValue({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          task: "old-task",
+          steps: [stepRecord({ id: "old-run", task: "old-task" })],
+        },
+      ],
+    });
+    await user.click(within(notice).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("table", { name: "Steps of task old-task" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("the Other task runs empty state is scoped when Plan cards have run history", async () => {
+  const user = userEvent.setup();
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [{ ...defaultFlow, task: "t1", steps: [stepRecord({ id: "run", task: "t1" })] }],
+  });
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/plan");
+    await user.click(await screen.findByText("Steps and runs", { exact: true }));
+    const history = await screen.findByRole("table", { name: "Steps of task t1" });
+    const summary = screen.getByText("Other task runs", { exact: true });
+    await user.click(summary);
+    expect(summary.closest("details")?.textContent).toContain(
+      "No runs for tasks without a Plan card."
+    );
+    expect(history.isConnected).toBe(true);
+  } finally {
+    listSteps.mockRestore();
+  }
+});

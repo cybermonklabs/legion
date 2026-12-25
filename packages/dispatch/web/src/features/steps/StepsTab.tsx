@@ -333,7 +333,10 @@ export function StepReadNotice({
 
 export function StepHistory({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {
   return tasks.length === 0 ? (
-    <EmptyState label="Steps empty state" message="No step of this issue has run in Legion." />
+    <EmptyState
+      label="Other task runs empty state"
+      message="No runs for tasks without a Plan card."
+    />
   ) : (
     <div className="min-w-0 space-y-4">
       {tasks.map((task) => (

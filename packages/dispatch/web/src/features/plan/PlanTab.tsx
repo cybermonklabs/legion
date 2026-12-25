@@ -294,12 +294,14 @@ function Tasks({
     otherTasks.some((task) => task.task === target)
       ? target
       : undefined;
+  const unmatchedTargetFailed =
+    target !== undefined && query.isError && !tasks.some((task) => task.id === target);
   const otherAddressed =
     otherTarget !== undefined ||
     (active &&
       !loadingCards &&
-      legacy &&
-      (artifact === undefined || (query.data !== undefined && tasks.length === 0)));
+      (unmatchedTargetFailed ||
+        (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
   const loadingRuns = query.data === undefined && !query.isError;
   const variant = query.data === undefined ? null : stepVariant(query.data);
