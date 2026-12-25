@@ -3,8 +3,9 @@ body: |-
   Dispatch records a stopped Legion agent as a delivery's recipient. A targeted
   message (on an issue or on the agent's conversation page) or a mention of a session the
   listener holds no record of goes to its daemon when the session lookup's 404 says `handoff: true`
-  (`GET /v1/registry/{id}?include=unresponsive,stopped`). For every role with no live holder,
-  Dispatch first checks the writer's view of the project. If the role lookup's 404 says
+  (`GET /v1/registry/{id}?include=unresponsive,stopped`). For every Legion role, held or not,
+  Dispatch first checks the writer's view of the role's project, before it asks the listener
+  anything of the role. If the role lookup's 404 says
   `answering: true` (`GET /v1/roles/{role}`), Dispatch publishes for the role. Otherwise,
   Dispatch keeps a legitimate Legion role for its next holder after its role-name, issue and
   project-part checks. Dispatch reads no Legion agent registry and chooses no stopped
