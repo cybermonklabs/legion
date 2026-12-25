@@ -1448,12 +1448,16 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       const write: string = row.write;
       expect(
         row.covered,
-        `the box ${row.box} writing ${write} carries the picker where it writes a message, or none where it writes a comment's words, a comment or its edit`
-      ).toBe(write === "comment" || write === "comment-edit");
+        `the box ${row.box} writing ${write} has the expected reference picker coverage`
+      ).toBe(write === "comment" || write === "comment-edit" || write === "ask");
       await loadThreads(page, key);
       await expectRowsDrawn(page, "All");
       let scope: Locator;
-      if (write === "comment") {
+      if (row.box === "threads-root-post") {
+        const label = write === "ask" ? "New question" : "New comment";
+        await threadsView(page).getByRole("button", { exact: true, name: label }).click();
+        scope = threadsView(page).getByRole("region", { name: label });
+      } else if (write === "comment") {
         await openRow(page, key, seed.comments.remark);
         scope = openedRecord(page);
       } else if (write === "comment-edit") {

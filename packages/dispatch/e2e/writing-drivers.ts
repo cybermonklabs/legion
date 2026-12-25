@@ -27,7 +27,13 @@ import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
+import {
+  openedRecord,
+  recordBox,
+  recordEntry,
+  threadsPath,
+  threadsView,
+} from "./issue-page-threads";
 import {
   commentField,
   expectPickerArrowWalk,
@@ -657,6 +663,27 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(field, "threads-reply", "comment", () =>
         composerSend(page, "Reply", box).click()
       );
+    },
+  },
+  "threads-root-post": {
+    drive: async (page, world) => {
+      await page.goto(threadsPath(world.host));
+      const threads = threadsView(page);
+      await threads.getByRole("button", { exact: true, name: "New comment" }).click();
+      const comment = threads.getByRole("region", { name: "New comment" });
+      const body = comment.getByRole("textbox", { exact: true, name: "Comment" });
+      await walkBox(body, world);
+      await expectRow(body, "threads-root-post", "comment", () =>
+        composerSend(page, "Comment", comment).click()
+      );
+      await expect(comment).toHaveCount(0);
+      await threads.getByRole("button", { exact: true, name: "New question" }).click();
+      const question = threads.getByRole("region", { name: "New question" }).getByRole("textbox", {
+        exact: true,
+        name: "Question",
+      });
+      await walkBox(question, world);
+      await expectRow(question, "threads-root-post", "ask");
     },
   },
 };

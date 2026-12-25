@@ -7,6 +7,7 @@ import {
   getIssueArtifactText,
   getMessage,
   listComments,
+  listIssueAsks,
   listIssueMessages,
   patchIssue,
 } from "./api";
@@ -20,6 +21,8 @@ import {
   selectEditorQuote,
   typeAtEnd,
 } from "./editor";
+import { threadsPath, threadsView } from "./issue-page-threads";
+import { answerTo } from "./keyed-writes";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -87,29 +90,56 @@ async function send(page: Page, path: string): Promise<void> {
   await expect(form.getByLabel("Comment")).toHaveValue("");
 }
 
-test("a comment written in a closed issue's Conversation posts", async ({ browser }) => {
+test("a root comment written on a closed issue posts from Threads", async ({ browser }) => {
   const { issueKey } = await seedClosedIssue();
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
+    await page.goto(threadsPath(issueKey));
     await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
-    const form = page.getByRole("form", { name: "Comment composer" });
+    const threads = threadsView(page);
+    await expect(threads.getByRole("button", { exact: true, name: "New question" })).toHaveCount(0);
+    const open = threads.getByRole("button", { exact: true, name: "New comment" });
+    await open.click();
+    const form = threads.getByRole("region", { name: "New comment" });
     const field = form.getByLabel("Comment");
     await expect(field).toBeVisible();
     await expect(form.getByRole("button", { name: "Suggest" })).toHaveCount(0);
     await expect(form.getByRole("button", { exact: true, name: "Ask" })).toHaveCount(0);
     await field.fill("Posted after the close");
-    await send(page, `/api/v1/issues/${issueKey}/comments`);
+    const posted = answerTo(page, "POST", `/api/v1/issues/${issueKey}/comments`);
+    await form.getByRole("button", { exact: true, name: "Send" }).click();
+    expect((await posted).status()).toBe(201);
+    await expect(form).toHaveCount(0);
     expect((await listComments(issueKey)).map((comment) => comment.body)).toEqual([
       "Posted after the close",
     ]);
-    await expect(
-      page
-        .getByRole("list", { name: "Conversation turns" })
-        .getByText("Posted after the close", { exact: true })
-    ).toBeVisible();
+    await expect(threads.getByText("Posted after the close", { exact: true })).toBeVisible();
+    await open.click();
+    await expect(field).toHaveValue("");
+  } finally {
+    await alice.close();
+  }
+});
+
+test("New question posts an issue ask from Threads", async ({ browser }) => {
+  await createProject({ key: "E2E", name: "Threads questions" });
+  const issue = await createIssue({ project: "E2E", title: "Questions for the release" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(threadsPath(issue.key));
+    const threads = threadsView(page);
+    await threads.getByRole("button", { exact: true, name: "New question" }).click();
+    const form = threads.getByRole("region", { name: "New question" });
+    const question = "Can we ship this release?";
+    await form.getByRole("textbox", { name: "Question", exact: true }).fill(question);
+    const posted = answerTo(page, "POST", `/api/v1/issues/${issue.key}/asks`);
+    await form.locator('button[type="submit"]').click();
+    expect((await posted).status()).toBe(201);
+    await expect(form).toHaveCount(0);
+    expect((await listIssueAsks(issue.key)).map((ask) => ask.question)).toEqual([question]);
   } finally {
     await alice.close();
   }

@@ -17,6 +17,7 @@ import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "..
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
+import { RootPostBox, type RootPostKind } from "./RootPostBox";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -32,21 +33,29 @@ interface DrawnRecord {
 
 export function ThreadsView({
   addressActs,
+  defaultPage = false,
   issue,
   route,
-}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
+}: SlotProps & {
+  readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
+}): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
   const lists = useThreadLists(issue);
   const [newThread, setNewThread] = useState(false);
+  const [rootPost, setRootPost] = useState<RootPostKind>();
   const [drawnRecord, setDrawnRecord] = useState(record);
   const [placing, setPlacing] = useState(record);
   if (drawnRecord !== record) {
     setDrawnRecord(record);
     setPlacing(record);
-    if (record !== undefined) setNewThread(false);
+    if (record !== undefined) {
+      setNewThread(false);
+      setRootPost(undefined);
+    }
   }
   const [sent, setSent] = useState<Message>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
@@ -83,7 +92,7 @@ export function ThreadsView({
     const under = recordChoice(opened, issue.project);
     if (!drawn && under !== lists.choice) lists.choose(under);
   }
-  const open = record !== undefined || newThread;
+  const open = record !== undefined || newThread || rootPost !== undefined;
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
@@ -111,6 +120,7 @@ export function ThreadsView({
           className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
           onClick={() => {
             setNewThread(false);
+            setRootPost(undefined);
             if (record !== undefined) navigate(listPath);
           }}
           type="button"
@@ -140,6 +150,14 @@ export function ThreadsView({
             retrying={false}
           />
         ) : null
+      ) : rootPost !== undefined ? (
+        <RootPostBox
+          closed={issue.closed_at !== null}
+          issueKey={issue.key}
+          key={rootPost}
+          kind={rootPost}
+          onClose={() => setRootPost(undefined)}
+        />
       ) : newThread ? (
         <NewThread
           issueKey={issue.key}
@@ -162,11 +180,32 @@ export function ThreadsView({
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>
+          {defaultPage ? (
+            <div className="mb-3 flex flex-wrap gap-2 text-sm" {...pageChrome}>
+              {(["comment", "ask"] as const).map((kind) =>
+                kind === "ask" && issue.closed_at !== null ? null : (
+                  <button
+                    className={`rounded-lg border px-3 py-2 ${focusVisibleRing} ${pageLineBorder}`}
+                    key={kind}
+                    onClick={() => {
+                      setNewThread(false);
+                      setRootPost(kind);
+                      if (record !== undefined) navigate(listPath);
+                    }}
+                    type="button"
+                  >
+                    {kind === "ask" ? THREADS_WORDS.new_question : THREADS_WORDS.new_comment}
+                  </button>
+                )
+              )}
+            </div>
+          ) : null}
           <ThreadList
             issue={issue}
             lists={lists}
             onNewThread={() => {
               setNewThread(true);
+              setRootPost(undefined);
               if (record !== undefined) navigate(listPath);
             }}
           />

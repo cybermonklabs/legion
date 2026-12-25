@@ -9,6 +9,8 @@ export const THREADS_WORDS = freeze({
     waiting: "Waiting on me",
   },
   new_thread: "New thread",
+  new_comment: "New comment",
+  new_question: "New question",
   back_to_list: "Back to the list",
   close_record: "Close the thread and return to the list",
   kinds: {

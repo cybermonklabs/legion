@@ -1,0 +1,5 @@
+kind: Added
+body: The Threads tab's writing boxes include New comment and New question on the default issue page.
+time: 2026-12-24T21:56:53Z
+custom:
+    Issue: INFRA-9221
