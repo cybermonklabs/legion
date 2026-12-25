@@ -128,7 +128,11 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	if refusal := documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotDeletable); refusal != nil {
+	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	if refusal := decisionsDocumentDeleteRefusal(ctx, tx, artifact, apicode.ArtifactNotDeletable); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -278,27 +282,32 @@ func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
 	return nil
 }
 
-func documentDeleteProtection(ctx context.Context, tx pgx.Tx, artifact model.Artifact, code apicode.Code) error {
+func documentNotDeletableRefusal(artifact model.Artifact) error {
 	reason := ""
 	switch role := documentRoleOf(artifact); {
 	case artifact.Primary:
 		reason = "it is the issue's primary document"
 	case role != "":
 		reason = "it plays the " + role + " role"
-	case artifact.IssueKey == nil || (artifact.Role != "decisions" && (artifact.Role != "" || artifact.Slug != refs.RetiredDecisionsSlug)):
-		return nil
 	default:
-		var owed bool
-		const owedToDecisionsStep = `select exists (select 1 from decisions_documents() where id = $1)`
-		if err := tx.QueryRow(ctx, owedToDecisionsStep, artifact.ID).Scan(&owed); err != nil {
-			return fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err)
-		}
-		if !owed {
-			return nil
-		}
-		reason = "the decisions step has not yet moved it into the spec"
+		return nil
 	}
-	return errorf(code, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
+	return errorf(apicode.ArtifactNotDeletable, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
+}
+
+func decisionsDocumentDeleteRefusal(ctx context.Context, tx pgx.Tx, artifact model.Artifact, code apicode.Code) error {
+	if artifact.IssueKey == nil || (artifact.Role != "decisions" && (artifact.Role != "" || artifact.Slug != refs.RetiredDecisionsSlug)) {
+		return nil
+	}
+	var owed bool
+	const owedToDecisionsStep = `select exists (select 1 from decisions_documents() where id = $1)`
+	if err := tx.QueryRow(ctx, owedToDecisionsStep, artifact.ID).Scan(&owed); err != nil {
+		return fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err)
+	}
+	if !owed {
+		return nil
+	}
+	return errorf(code, "artifact %s (%s) is not deletable: the decisions step has not yet moved it into the spec", artifact.Slug, artifact.Name)
 }
 
 func artifactDeletedError(artifact model.Artifact) error {
@@ -369,7 +378,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	if refusal := documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotUntouched); refusal != nil {
+	if refusal := decisionsDocumentDeleteRefusal(ctx, tx, artifact, apicode.ArtifactNotUntouched); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
@@ -500,6 +509,9 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
 	refuse := func(reason string) error {
+		if role := documentRoleOf(artifact); role != "" {
+			return artifactNotUntouched(artifact, "it plays the "+role+" role")
+		}
 		return artifactNotUntouched(artifact, reason+"; "+documentDeleteOffReason(artifact.Project))
 	}
 	var versionCount int

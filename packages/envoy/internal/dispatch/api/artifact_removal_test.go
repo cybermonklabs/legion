@@ -598,10 +598,10 @@ func TestFlagOffKeepsRemovalOfAnUntouchedLegacyRoleDocument(t *testing.T) {
 	project := "LROLE"
 	createReferenceAPIProject(t, handler, project)
 
-	untouched := emptyDocument(t, handler, issueIn(t, handler, project, "Untouched legacy plan"), "plan.md")
-	touched := uploadDocument(t, handler, "/api/v1/issues/"+issueIn(t, handler, project, "Written legacy plan"), "plan.md", "# Plan\n\nWritten before delete.\n").Artifact
+	untouched := emptyDocument(t, handler, issueIn(t, handler, project, "Untouched legacy plan"), "Notes.md")
+	touched := uploadDocument(t, handler, "/api/v1/issues/"+issueIn(t, handler, project, "Written legacy plan"), "Notes.md", "# Plan\n\nWritten before delete.\n").Artifact
 	for _, document := range []model.Artifact{untouched, touched} {
-		seedExec(t, database, "a document from before roles", `update artifacts set role = null where id = $1`, document.ID)
+		seedExec(t, database, "a document from before roles", `update artifacts set role = null, slug = 'plan-md', name = 'plan.md' where id = $1`, document.ID)
 	}
 
 	path := "/api/v2/artifacts/" + untouched.ID
