@@ -5,9 +5,9 @@
 -- issue list rests on that: its roots= reads a parent's project from the parent's key, through
 -- v2_cut_roots and the index issues_cross_parents, and reads no parent row. The create path makes
 -- the key at the insert from the project's key and its next_number, so only a later write can
--- break the rule. A code rule over the server's SQL text (issuecolumns) warns early of a write that
--- changes a key or a project_key, but a statement it does not read can still break the rule, so
--- the database judges every such update.
+-- break the rule. The issuecolumns code rule refuses a write it reads that changes a key or a
+-- project_key, but a statement it does not read can still break the rule, so the database judges
+-- every such update.
 --
 -- The trigger. Before an update whose SET list names key or project_key, the row trigger raises
 -- check_violation when the key's part before its first hyphen is not the row's project_key. An

@@ -433,14 +433,53 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	}
 }
 
+func captureIssueStreamWorkMem(served *server, workMem *string) {
+	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
+		if fetch != 1 {
+			return nil
+		}
+		return tx.QueryRow(context.WithValue(ctx, countedRead{}, nil), "select current_setting('work_mem')").Scan(workMem)
+	})
+}
+
+func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSmallStreamIssues(t, database, "MEMORY", 3)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	var defaultWorkMem string
+	if err := database.Pool.QueryRow(t.Context(), "select current_setting('work_mem')").Scan(&defaultWorkMem); err != nil {
+		t.Fatalf("read the default work_mem: %v", err)
+	}
+	if defaultWorkMem == "16MB" {
+		t.Fatal("the default work_mem is already 16MB, so the test cannot detect a missing stream setting")
+	}
+	var workMem string
+	captureIssueStreamWorkMem(served, &workMem)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=MEMORY", nil)
+	req.Header.Set("X-Dispatch-User", "alice")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", req.URL.RequestURI(), rec.Code, rec.Body.String())
+	}
+	if got := decodeBody[[]displaymodel.IssueSummary](t, rec); len(got) != 3 {
+		t.Fatalf("got %d issues, want 3", len(got))
+	}
+	t.Logf("default work_mem=%q, stream work_mem=%q before its first fetch", defaultWorkMem, workMem)
+	if workMem != "16MB" {
+		t.Errorf("stream work_mem=%q, want 16MB", workMem)
+	}
+}
+
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
-// EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds and the stream's work_mem
-// (issueStreamWorkMem; the cursor's declared statement standing for its fetches), accesses at most
-// 1.2x the shared buffers of the base's unpaged text for the same request (mainListing: main's
-// text frozen in testdata, not this tree's builder, so a head whose text reads more than the
-// base's fails), at the server's default work_mem as the base runs it; the offset-pages control
-// (listingTextsV1.walk.paged at 250/page) exceeds 1.2x. At 7,558 issues the declared listing sorts
+// EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the declared statement standing for its
+// fetches), accesses at most 1.2x the shared buffers of the base's unpaged text for the same request
+// (mainListing: main's text frozen in testdata, not this tree's builder, so a head whose text reads
+// more than the base's fails). Only the stream's transaction statements use its observed work_mem,
+// read before its first fetch. The base uses the server's default, as does the offset-pages control
+// (listingTextsV1.walk.paged at 250/page), which exceeds 1.2x. At 7,558 issues the declared listing sorts
 // in memory and writes no temporary file, so its time does not follow the disk's.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
@@ -455,11 +494,13 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			sent := &storetest.SentStatements{}
 			sentDB := storetest.SentStore(t, rawDB, sent)
 			trace := &speedTrace{}
-			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 				store:    sentDB,
 				tracer:   trace,
 				identity: headerIdentity(sentDB),
 			})
+			var workMem string
+			captureIssueStreamWorkMem(served, &workMem)
 
 			target := "/api/v1/issues?project=" + corpus.LargestProject
 			before := len(sent.Statements())
@@ -490,6 +531,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			if declares != 1 || fetches < 2 {
 				t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches", declares, fetches)
 			}
+			if workMem == "" {
+				t.Fatal("the stream's work_mem was not observed before its first fetch")
+			}
 
 			conn, err := rawDB.Pool.Acquire(t.Context())
 			if err != nil {
@@ -505,22 +549,31 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				root := explaintest.Nodes(t, plan)[0]
 				return root.SharedHitBlocks + root.SharedReadBlocks
 			}
-			var streamSettings []string
-			setIssueStreamExplainSettings(&streamSettings)
+			streamSettings := []string{"set local work_mem = " + store.QuoteLiteral(workMem)}
 
 			var streamBuffers float64
 			var listing *speedStatement
 			var listingPlan json.RawMessage
+			inStreamTransaction := false
 			for _, st := range tracedStmts {
 				text := strings.TrimSpace(st.sql)
 				upper := strings.ToUpper(text)
-				if strings.HasPrefix(upper, "BEGIN") || strings.HasPrefix(upper, "COMMIT") ||
-					strings.HasPrefix(upper, "ROLLBACK") || strings.HasPrefix(upper, "SET ") ||
-					strings.HasPrefix(upper, "FETCH ") || strings.HasPrefix(upper, "CLOSE ") ||
-					text == storetest.PoolPing {
+				switch {
+				case strings.HasPrefix(upper, "BEGIN"), strings.HasPrefix(upper, "COMMIT"), strings.HasPrefix(upper, "ROLLBACK"):
+					inStreamTransaction = false
+					continue
+				case strings.HasPrefix(upper, "SET "), strings.HasPrefix(upper, "FETCH "),
+					strings.HasPrefix(upper, "CLOSE "), text == storetest.PoolPing:
 					continue
 				}
-				plan := explain(st.sql, st.arguments, streamSettings)
+				if st.sql == declared {
+					inStreamTransaction = true
+				}
+				var settings []string
+				if inStreamTransaction {
+					settings = streamSettings
+				}
+				plan := explain(st.sql, st.arguments, settings)
 				if st.sql == declared {
 					listing, listingPlan = &st, plan
 				}

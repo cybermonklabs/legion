@@ -17,6 +17,7 @@ go_library(
         "scanl.go",
         "set.go",
         "sources.go",
+        "tokens.go",
         "touched.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",

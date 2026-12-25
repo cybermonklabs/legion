@@ -84,8 +84,8 @@ const apiTestParallelism = 8
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
 // binary their target declares and leave it in place. Where DISPATCH_API_ISSUE_LIST_CORPORA is
-// set, as the api_issue_list parts set it, the harness makes the issue list's corpus templates
-// before the tests (eagerIssueListCorpora), so no test of those parts pays for a seed.
+// set, as the issue-list parts that use the shared corpus set it, the harness makes that corpus
+// before the tests (eagerIssueListCorpora), so none of those tests pays for its seed.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {

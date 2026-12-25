@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -125,8 +126,8 @@ func writesRoute(statement string) bool {
 }
 
 // SetCall is a call of the PATCH's column builder, set("<column>", ...): Written is its column as
-// the literal holds it, and Column the column PostgreSQL reads from it, unquoted and folded to
-// lower case.
+// the literal holds it, and Column is the name PostgreSQL reads, with unquoted names folded to
+// lower case. Column is empty when the literal is not a single identifier.
 type SetCall struct {
 	Call            *ast.CallExpr
 	Column, Written string
@@ -147,9 +148,18 @@ func SetCalls(file *ast.File) []SetCall {
 		}
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 			if written, err := strconv.Unquote(literal.Value); err == nil {
-				column := strings.ToLower(written)
-				if columns := sqltext.AssignedColumns(written); len(columns) == 1 {
-					column = columns[0]
+				column, count := "", 0
+				pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
+					if part.Kind == pgmigrate.TokenSpace || part.Kind == pgmigrate.TokenComment {
+						return
+					}
+					count++
+					if name, ok := part.Identifier(written); ok {
+						column = name
+					}
+				})
+				if count != 1 {
+					column = ""
 				}
 				calls = append(calls, SetCall{Call: call, Column: column, Written: written})
 			}

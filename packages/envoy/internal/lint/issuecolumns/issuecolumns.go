@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -53,11 +54,6 @@ const judgedIssueColumns = "status|labels|parent_key"
 
 var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueColumns+")"),
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
-
-var issueUpdateSets = []*regexp.Regexp{
-	regexp.MustCompile(`\bupdate\s+(only\s+)?` + sqltext.TablePattern("issues") + `(\s+(as\s+)?(\w+|"[^"]+"))?\s+set\b`),
-	regexp.MustCompile(`\binsert\s+into\s+` + sqltext.TablePattern("issues") + `[^;]*?\bdo\s+update\s+set\b`),
-}
 
 var identityColumns = []string{"key", "project_key"}
 
@@ -175,7 +171,7 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 		if !strings.Contains(statement.Text, "issues") {
 			continue
 		}
-		if text, ok := folded.Text(statement.Expr); ok && setsAnIdentityColumn(sqltext.Collapse(sqltext.WithoutComments(text))) {
+		if text, ok := folded.Text(statement.Expr); ok && setsAnIdentityColumn(text) {
 			found = append(found, write{at: statement.Expr.Pos(), what: strconv.Quote(statement.Text)})
 		}
 	}
@@ -188,21 +184,154 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 }
 
 func setsAnIdentityColumn(text string) bool {
-	for _, pattern := range issueUpdateSets {
-		for _, at := range pattern.FindAllStringIndex(text, -1) {
-			assignments, _ := sqltext.SplitOutside(text[at[1]:], sqltext.SetListEnd)
-			for _, assignment := range assignments {
-				target, _, assigned := strings.Cut(assignment, "=")
-				if !assigned {
-					continue
-				}
-				if columns := sqltext.AssignedColumns(target); columns == nil || slices.ContainsFunc(columns, identityColumn) {
-					return true
-				}
-			}
+	var tokens []pgmigrate.Token
+	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
+		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
+			tokens = append(tokens, token)
+		}
+	})
+	read := sqlReader{text: text, tokens: tokens}
+	for at := range tokens {
+		if list, ok := read.issueSetList(at); ok && read.assignsAnIdentityColumn(list) {
+			return true
 		}
 	}
 	return false
+}
+
+type sqlReader struct {
+	text   string
+	tokens []pgmigrate.Token
+}
+
+func (r sqlReader) word(at int, words ...string) bool {
+	if at >= len(r.tokens) || r.tokens[at].Kind != pgmigrate.TokenWord {
+		return false
+	}
+	token := r.tokens[at]
+	return slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(r.text[token.Start:token.End], word) })
+}
+
+func (r sqlReader) punctuation(at int, marks ...string) bool {
+	return at < len(r.tokens) && r.tokens[at].Kind == pgmigrate.TokenOther &&
+		slices.Contains(marks, r.text[r.tokens[at].Start:r.tokens[at].End])
+}
+
+func (r sqlReader) name(at int) (string, bool) {
+	if at >= len(r.tokens) {
+		return "", false
+	}
+	return r.tokens[at].Identifier(r.text)
+}
+
+func (r sqlReader) issuesTable(at int) (int, bool) {
+	if schema, ok := r.name(at); ok && schema == "public" && r.punctuation(at+1, ".") {
+		at += 2
+	}
+	if table, ok := r.name(at); ok && table == "issues" {
+		return at + 1, true
+	}
+	return 0, false
+}
+
+func (r sqlReader) issueSetList(at int) (int, bool) {
+	switch {
+	case r.word(at, "update"):
+		if r.word(at+1, "only") {
+			at++
+		}
+		next, ok := r.issuesTable(at + 1)
+		if !ok {
+			return 0, false
+		}
+		if r.word(next, "as") {
+			next += 2
+		} else if _, alias := r.name(next); alias && !r.word(next, "set") {
+			next++
+		}
+		return next + 1, r.word(next, "set")
+	case r.word(at, "insert") && r.word(at+1, "into"):
+		next, ok := r.issuesTable(at + 2)
+		if !ok {
+			return 0, false
+		}
+		next = r.boundary(next, len(r.tokens), "", "do", "returning")
+		return next + 3, r.word(next, "do") && r.word(next+1, "update") && r.word(next+2, "set")
+	}
+	return 0, false
+}
+
+func (r sqlReader) assignsAnIdentityColumn(at int) bool {
+	for {
+		end := r.boundary(at, len(r.tokens), ",", "from", "where", "returning")
+		if equals := r.boundary(at, end, "="); equals < end && r.identityTarget(at, equals) {
+			return true
+		}
+		if !r.punctuation(end, ",") {
+			return false
+		}
+		at = end + 1
+	}
+}
+
+func (r sqlReader) boundary(at, to int, mark string, words ...string) int {
+	depth := 0
+	for ; at < to; at++ {
+		switch {
+		case r.punctuation(at, "(", "["):
+			depth++
+		case r.punctuation(at, ")", "]"):
+			if depth == 0 {
+				return at
+			}
+			depth--
+		case depth == 0 && (r.punctuation(at, ";", mark) || r.word(at, words...)):
+			return at
+		}
+	}
+	return at
+}
+
+func (r sqlReader) identityTarget(at, to int) bool {
+	row := r.punctuation(at, "(")
+	if row {
+		if !r.punctuation(to-1, ")") {
+			return true
+		}
+		at++
+		to--
+	}
+	for {
+		column, ok := r.name(at)
+		if !ok || identityColumn(column) {
+			return true
+		}
+		at++
+		for at < to && !r.punctuation(at, ",") {
+			switch {
+			case r.punctuation(at, "."):
+				if _, ok := r.name(at + 1); !ok {
+					return true
+				}
+				at += 2
+			case r.punctuation(at, "["):
+				end := r.boundary(at+1, to, "")
+				if !r.punctuation(end, "]") {
+					return true
+				}
+				at = end + 1
+			default:
+				return true
+			}
+		}
+		if at == to {
+			return false
+		}
+		if !row {
+			return true
+		}
+		at++
+	}
 }
 
 func identityColumn(column string) bool {

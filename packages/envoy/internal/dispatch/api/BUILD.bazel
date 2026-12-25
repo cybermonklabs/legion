@@ -726,10 +726,7 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
-    env = dict(
-        _API_ENV,
-        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
-    ),
+    env = _API_ENV,
     shared = True,
 )
 
