@@ -5433,6 +5433,7 @@ run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 image=$(jq -r .images.dispatch "$run_dir/state.json")
 probe=$(doc_of Job migrate-probe "$fake/jobs.yaml")
+# shellcheck disable=SC2016 # the probe's script line, matched as the manifest writes it
 { grep -qxF "          image: $image" <<<"$probe" && grep -qxF '          command: [/bin/sh, -c]' <<<"$probe" &&
   grep -qxF -- '              if listing=$(/usr/local/bin/envoy-dispatch settings 2>&1); then' <<<"$probe" &&
   grep -qxF '              exec /usr/local/bin/envoy-dispatch migrate --help' <<<"$probe" &&
