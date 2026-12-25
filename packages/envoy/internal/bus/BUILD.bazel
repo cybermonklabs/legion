@@ -128,6 +128,7 @@ go_test(
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",
+        "ci_stream_floor_test.go",
         "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
