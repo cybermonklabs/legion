@@ -104,7 +104,9 @@ export function readHostCoverage(
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
       s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known,
-      CASE WHEN s.source = 'transcripts'
+      -- Only a host whose import is older than idleHostMs before the window's end can be idle,
+      -- so only such a host's records are read for its newest one.
+      CASE WHEN s.source = 'transcripts' AND c.complete_through < $to - ${idleHostMs}
         THEN (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = h.host) END AS newest
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
