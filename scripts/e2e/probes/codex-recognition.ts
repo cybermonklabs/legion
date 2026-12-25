@@ -115,7 +115,8 @@ function modelServer() {
     const latest = JSON.stringify(input.findLast((entry: { role: string }) => entry.role === "user")?.content) ?? "";
     const route = title ? undefined : /\bRecognition probe ([a-z-]+)\b/.exec(latest)?.[1];
     const tools: { name: string; tools?: { name: string }[] }[] = body.tools ?? [];
-    const offered = tools.flatMap((tool) => tool.tools ? tool.tools.map(({ name }) => `${tool.name}/${name}`) : [tool.name]);
+    const offered = tools.flatMap((tool) => tool.tools ? tool.tools.map(({ name }) => `${tool.name}/${name}`) : [tool.name])
+      .filter((name) => typeof name === "string");
     const number = ++serial;
     let item: object | undefined;
     if (route) {
@@ -192,7 +193,7 @@ function terminal(root: string, env: Record<string, string>, label: string, args
     tty.close();
     screen.dispose();
   }
-  return { child, close, ready, send, visible, key: (key: string) => tty.write(key) };
+  return { child, close, ready, send, visible };
 }
 
 function doneThread(env: Record<string, string>, route: string) {
@@ -210,14 +211,17 @@ type Terminal = {
   send(text: string): Promise<void>;
   ready(): Promise<void>;
   visible(): string;
-  key(key: string): unknown;
 };
 async function turn(tui: Terminal, env: Record<string, string>, route: string) {
-  if (!/plan mode/i.test(tui.visible())) {
-    await tui.send("/plan");
-    await until(`${route} plan mode`, () => /plan mode/i.test(tui.visible()) || undefined);
+  if (route === "launched" || route === "nested-embedded") {
+    await until(`${route} MCP startup`, () => {
+      const rows = readJsonl(rawFile);
+      if (["config", "plugin"].every((server) => rows.some((row) =>
+        row.route === server && row.event === "start" && row.nearest?.pid === tui.child.pid
+      ))) return true;
+    });
   }
-  await tui.send(`Recognition probe ${route}`);
+  await tui.send(`/plan Recognition probe ${route}`);
   const thread = await until(`${route} completed rollout`, () => doneThread(env, route));
   append(join(output, "threads.jsonl"), { route, thread });
   await tui.send(`!${shell(...witnessCommand(`${route}/person`))}`);
@@ -380,20 +384,21 @@ if (mode === "nested") {
     await rpc(root, shared).catch((error) => {
       append(join(output, "driver-errors.jsonl"), { stage: "command/exec", error: String(error) });
     });
-    await turn(launched, embedded, "launched");
-    await launched.send("/new");
-    await launched.ready();
-    await launched.send("/resume");
-    await until("resume picker", () => /resume (?:a |an )?(?:previous |saved )?(?:session|conversation|chat)|select (?:a )?(?:session|conversation)/i.test(launched!.visible()) || undefined);
-    launched.key("\r");
-    await turn(launched, embedded, "resumed");
-    await launched.send("/fork");
-    await until("fork confirmation", () => launched!.visible().includes("Fork created. You can continue here.") || undefined);
-    await turn(launched, embedded, "forked");
+    const launchedThread = await turn(launched, embedded, "launched");
     for (const nested of ["nested-daemon", "nested-embedded"]) {
       await launched.send(`!${shell(bun, driver, "nested", deps, output, root, nested)}`);
       await until(`${nested} driver`, () => existsSync(join(output, `${nested}.done`)) || undefined, 65_000);
     }
+    const previousStarts = new Set(readJsonl(rawFile).filter((row) => row.event === "start").map((row) => row.pid));
+    await launched.send("/new");
+    await until("new embedded thread's plugin startup", () => readJsonl(rawFile).find((row) =>
+      row.event === "start" && row.route === "plugin" && row.nearest?.pid === proc.pid && !previousStarts.has(row.pid)
+    ));
+    await launched.send(`/resume ${launchedThread}`);
+    assert.equal(await turn(launched, embedded, "resumed"), launchedThread, "resume must return to the original thread");
+    await launched.send("/fork");
+    await until("fork confirmation", () => launched!.visible().includes("Fork created. You can continue here.") || undefined);
+    await turn(launched, embedded, "forked");
   } finally {
     await launched?.close();
     command(root, shared, "daemon-stop", "app-server", "daemon", "stop");
