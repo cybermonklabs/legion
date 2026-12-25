@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -11,7 +13,10 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestRoomFailedBeforeReadyIsRetiredAfterItBecomesReady(t *testing.T) {
@@ -114,21 +119,19 @@ func TestRoomFailedBeforeReadyIsRetiredAfterItBecomesReady(t *testing.T) {
 
 func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 	t.Parallel()
-	server := websocket.NewServer()
-	service := &Service{srv: newRoomServer(server)}
-	defer func() {
-		if err := server.Shutdown(testwait.Context(t)); err != nil {
-			t.Errorf("shut down the provider: %v", err)
-		}
-	}()
-	const room = "deleted-room"
-	if err := service.warmLiveDocument(testwait.Context(t), room); err != nil {
+	database := storetest.Open(t)
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	room := documentOfIssue(t, database, service, 1)
+	ctx := testwait.Context(t)
+	if err := service.warmLiveDocument(ctx, room); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	live := server.GetDoc(room)
+	live := service.srv.GetDoc(room)
 	if live == nil {
 		t.Fatal("the room is not resident before eviction")
 	}
+	markDocumentDeleted(t, database, "DOC-1", room)
 
 	locked, unlock, writerDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	letWrite := sync.OnceFunc(func() { close(unlock) })
@@ -145,27 +148,170 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 	}()
 	testwait.Receive(t, "the writer to hold the document write lock", locked)
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	owner := store.IssueOwner("DOC-1")
+	tryOwner := func() bool {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the owner lock probe: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		taken, err := store.TryLockOwners(ctx, tx, owner)
+		if err != nil {
+			t.Fatalf("probe the deleted document's owner lock: %v", err)
+		}
+		return len(taken) == 1 && taken[0] == owner
+	}
+	if !tryOwner() {
+		t.Fatal("the owner lock was busy before starting the deleted-room close")
+	}
+
+	atClose, resumeClose := make(chan struct{}), make(chan struct{})
+	letClose := sync.OnceFunc(func() { close(resumeClose) })
+	var parkFirst sync.Once
+	beforeClose := service.srv.beforeClose
+	service.srv.beforeClose = func(current string) {
+		if current == room {
+			parkFirst.Do(func() {
+				close(atClose)
+				<-resumeClose
+			})
+		}
+		beforeClose(current)
+	}
+	closeCtx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(ctx), 2*time.Second)
 	defer cancel()
 	closed := make(chan struct{})
 	var closeErr error
 	go func() {
 		defer close(closed)
-		closeErr = service.evictDeletedRoom(ctx, room, live)
+		closeErr = service.CloseDeletedRoom(closeCtx, room)
 	}()
 	defer func() {
+		letClose()
 		letWrite()
 		testwait.Receive(t, "the deleted-room eviction to finish after the writer is released", closed)
 	}()
+	select {
+	case <-atClose:
+	case <-closed:
+		t.Fatalf("the deleted-room close returned before reaching provider eviction: %v", closeErr)
+	case <-closeCtx.Done():
+		t.Fatal("the deleted-room close did not reach provider eviction")
+	}
+	if tryOwner() {
+		t.Fatal("the deleted-room close reached provider eviction without holding the document's owner lock")
+	}
+	letClose()
 	select {
 	case <-closed:
 		if closeErr != nil {
 			t.Fatalf("evict the deleted room while the document write lock is held: %v", closeErr)
 		}
-	case <-ctx.Done():
+	case <-closeCtx.Done():
 		t.Fatal("the deleted-room eviction did not return by its context deadline while the document write lock was held")
 	}
-	if server.GetDoc(room) != nil {
+	if !tryOwner() {
+		t.Fatal("the deleted-room close returned but another transaction could not acquire its owner lock")
+	}
+	if service.srv.GetDoc(room) != nil {
 		t.Fatal("the provider still serves the deleted room after eviction returned")
+	}
+}
+
+type heldResidentRoomLoad struct {
+	*servicePersistenceAdapter
+	started chan<- struct{}
+	resume  <-chan struct{}
+}
+
+func (a *heldResidentRoomLoad) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
+		close(a.started)
+		<-a.resume
+	}
+	return a.servicePersistenceAdapter.LoadDocContext(ctx, room)
+}
+
+func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
+	t.Parallel()
+	const room = "fenced-room"
+	service := &Service{}
+	started, resume := make(chan struct{}), make(chan struct{})
+	letLoad := sync.OnceFunc(func() { close(resume) })
+	server := websocket.NewServerWithPersistence(&heldResidentRoomLoad{
+		servicePersistenceAdapter: &servicePersistenceAdapter{service: service},
+		started:                   started,
+		resume:                    resume,
+	})
+	service.srv = newRoomServer(server)
+	defer func() {
+		if err := server.Shutdown(testwait.Context(t)); err != nil {
+			t.Errorf("shut down the provider: %v", err)
+		}
+	}()
+
+	joining := make(chan struct{})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The provider reads Done when it has selected an existing room and is waiting for readiness.
+		server.ServeHTTP(w, r.WithContext(&doneAsked{Context: r.Context(), asked: joining}))
+	}))
+	defer endpoint.Close()
+
+	ctx := testwait.Context(t)
+	loadDone := make(chan struct{})
+	var loadErr error
+	go func() {
+		defer close(loadDone)
+		loadErr = server.Apply(withResidentRoom(ctx), room, func(*crdt.Doc, func(func(*crdt.Transaction))) {})
+	}()
+	defer func() {
+		letLoad()
+		testwait.Receive(t, "the resident-only load to finish", loadDone)
+	}()
+	testwait.Receive(t, "the resident-only caller to own the loading provider room", started)
+
+	gate := service.srv.acquireGate(room)
+	defer service.srv.releaseGate(room, gate)
+	if err := gate.LockContext(ctx); err != nil {
+		t.Fatalf("take the close gate: %v", err)
+	}
+	defer gate.Unlock()
+	service.srv.fenceRoomLoad(room, true)
+	defer service.srv.fenceRoomLoad(room, false)
+
+	type handshake struct {
+		status int
+		err    error
+	}
+	answered := make(chan handshake, 1)
+	dialer := documentDialer(t)
+	go func() {
+		conn, response, err := dialer.DialContext(ctx, socketURL(endpoint.URL, room), nil)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+			_ = response.Body.Close()
+		}
+		answered <- handshake{status: status, err: err}
+	}()
+	select {
+	case <-joining:
+	case result := <-answered:
+		t.Fatalf("the socket answered before joining the loading room: HTTP %d (%v)", result.status, result.err)
+	case <-ctx.Done():
+		t.Fatal("the socket did not join the resident-only caller's loading room")
+	}
+
+	letLoad()
+	result := testwait.Receive(t, "the socket's response once the provider load returned", answered)
+	if result.status != http.StatusServiceUnavailable || result.err == nil {
+		t.Fatalf("socket joining a resident-only load under the close fence got HTTP %d (%v), want HTTP 503", result.status, result.err)
+	}
+	testwait.Receive(t, "the resident-only caller to return", loadDone)
+	if loadErr == nil || errors.Is(loadErr, websocket.ErrNoChanges) || server.GetDoc(room) != nil {
+		t.Fatalf("the resident-only caller loaded the fenced room: %v", loadErr)
 	}
 }
