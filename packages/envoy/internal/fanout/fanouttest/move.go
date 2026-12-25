@@ -3,6 +3,7 @@
 package fanouttest
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -38,15 +39,16 @@ func BeforeTheCut() nativeaccounts.Placement {
 // operator of the account that holds it, its delete there, and its restore as the operator of the
 // account it moves to, which keep its configuration, its envoy_stream_id and recovery records
 // among it, and its sequences. It reloads every member with the account layout of placement, so
-// each crossing reaches the account that holds its stream now; makes the reader durables of the
+// each crossing reaches the account that holds its stream now, and makes the reader durables of the
 // partitions below partitions again on each bucket that holds them, which a snapshot takes none
-// of; and moves the leader of each moved stream off the member that led it once restored, onto a
-// replica that did not restore it. It returns the operators under placement.
+// of. It returns the operators under placement, which name the member that restored each moved
+// stream: MoveLeaders moves each one's leader off it once the caller has released its hold.
 func (r *Rig) Move(t testing.TB, ops Operators, placement nativeaccounts.Placement, partitions uint32, streams ...string) Operators {
 	t.Helper()
 	moved := ops
 	moved.placement = placement
-	restorers := map[string]string{}
+	moved.restorers = map[string]string{}
+	maps.Copy(moved.restorers, ops.restorers)
 	for _, stream := range streams {
 		from, into := ops.placement.Of(stream), placement.Of(stream)
 		if from == into {
@@ -67,9 +69,11 @@ func (r *Rig) Move(t testing.TB, ops Operators, placement nativeaccounts.Placeme
 		if err != nil {
 			t.Fatalf("read %s in %s: %v", stream, into, err)
 		}
+		var restorer string
 		if cluster := s.CachedInfo().Cluster; cluster != nil {
-			restorers[stream] = cluster.Leader
+			restorer = cluster.Leader
 		}
+		moved.restorers[stream] = restorer
 	}
 	r.Users.placement = placement
 	for i := range r.Servers {
@@ -79,9 +83,23 @@ func (r *Rig) Move(t testing.TB, ops Operators, placement nativeaccounts.Placeme
 	}
 	for _, stream := range streams {
 		provisionReadersOf(t, moved, stream, partitions)
-		names := []string{r.Name(0), r.Name(1), r.Name(2)}
-		other := names[slices.IndexFunc(names, func(name string) bool { return name != restorers[stream] })]
-		testnats.MoveStreamLeaderOn(t, moved.Conn(stream), stream, other)
 	}
 	return moved
+}
+
+// MoveLeaders moves the leader of each of streams, each a stream that a Move answering ops moved,
+// off the member that restored it, onto a replica that did not restore it. A leader change keeps a
+// stream's Created and its identity, which only the store's move changes, so it needs no writer
+// hold.
+func (r *Rig) MoveLeaders(t testing.TB, ops Operators, streams ...string) {
+	t.Helper()
+	names := []string{r.Name(0), r.Name(1), r.Name(2)}
+	for _, stream := range streams {
+		restorer, ok := ops.restorers[stream]
+		if !ok {
+			t.Fatalf("no Move answering these operators moved %s", stream)
+		}
+		other := names[slices.IndexFunc(names, func(name string) bool { return name != restorer })]
+		testnats.MoveStreamLeaderOn(t, ops.Conn(stream), stream, other)
+	}
 }
