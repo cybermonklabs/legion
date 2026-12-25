@@ -139,7 +139,7 @@ func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	}
 }
 
-func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T) {
+func TestARewriteThatShrinksOrGrowsARecordLeavesNoStaleChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
@@ -182,14 +182,34 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 	if generations := kvchunktest.Generations(further); len(generations) != 1 {
 		t.Fatalf("the bucket holds chunks of %d records %v, want the one stored", len(generations), generations)
 	}
+}
 
-	if err := reg.removeInterestTopics(t.Context(), "ses_shrink", nil, nil); err != nil {
-		t.Fatalf("deregister: %v", err)
-	}
-	for key, op := range kvchunktest.LiveKeys(t, kv) {
-		if op == natsgo.KeyValuePut {
-			t.Fatalf("after the deregistration the bucket still holds %s", key)
-		}
+// A removal that takes every topic of a chunked record, an unsubscribe naming each of them or a
+// deregistration, stores the session's row with no topics in one message and deletes every chunk
+// the record had, once that row landed over the manifest (putInterestAt).
+func TestARemovalThatEmptiesAChunkedRecordStoresTheRowWithNoTopicsAndLeavesNoChunk(t *testing.T) {
+	t.Parallel()
+	topics := kvchunktest.Topics("emptied", 400)
+	for removal, named := range map[string][]string{"an unsubscribe naming every topic": topics, "a deregistration": nil} {
+		t.Run(removal, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			reg := openRegistry(t, conn)
+			kv := rawInterests(t, conn)
+			if _, err := reg.Upsert(Interest{SessionID: "ses_emptied", MachineID: "m1"}, topics); err != nil {
+				t.Fatalf("store the chunked record: %v", err)
+			}
+			if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) == 0 {
+				t.Fatal("the record past the max payload was stored with no chunk")
+			}
+			if _, err := reg.Remove(t.Context(), "ses_emptied", named, RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("%s: %v", removal, err)
+			}
+			if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) != 0 {
+				t.Fatalf("after %s the bucket still holds chunks %v", removal, chunks)
+			}
+			requireRowWithNoTopics(t, kv, "ses_emptied", "m1", removal)
+		})
 	}
 }
 
@@ -595,29 +615,12 @@ func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	requireTopics(t, "the record both writes merged into", stored, sortedTopics(base, kvchunktest.Topics("other", 10), kvchunktest.Topics("mine", 10)))
 }
 
-func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
+func TestTheReapersDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg := openRegistry(t, conn, WithClock(clock.Now))
 	kv := rawInterests(t, conn)
-	requireNoKey := func(how string) {
-		t.Helper()
-		for key, op := range kvchunktest.LiveKeys(t, kv) {
-			if op == natsgo.KeyValuePut {
-				t.Fatalf("after %s the bucket still holds %s", how, key)
-			}
-		}
-	}
-
-	topics := kvchunktest.Topics("unsubscribed", 400)
-	if _, err := reg.Upsert(Interest{SessionID: "ses_unsubscribed", MachineID: "m1"}, topics); err != nil {
-		t.Fatalf("store the record: %v", err)
-	}
-	if err := reg.removeInterestTopics(t.Context(), "ses_unsubscribed", topics, nil); err != nil {
-		t.Fatalf("remove every topic the record holds: %v", err)
-	}
-	requireNoKey("an unsubscribe of every topic")
 
 	const gone = "ses_reaped"
 	staleTopics := kvchunktest.Topics("reaped", 400)
@@ -641,7 +644,11 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	if err != nil || sweep != (InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the gone session's row deleted", sweep, err)
 	}
-	requireNoKey("the reaper's delete")
+	for key, op := range kvchunktest.LiveKeys(t, kv) {
+		if op == natsgo.KeyValuePut {
+			t.Fatalf("after the reaper's delete the bucket still holds %s", key)
+		}
+	}
 }
 
 type laggingCopyKeyValue struct{ natsgo.KeyValue }
