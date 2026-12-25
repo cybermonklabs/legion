@@ -146,6 +146,7 @@ filegroup(
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
     ],
 )
 

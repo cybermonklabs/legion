@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -66,7 +66,7 @@
+ 
+ func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
+ 
+-func auditCloseOnSilenceTimeout() time.Duration { return 0 }
++func auditCloseOnSilenceTimeout() time.Duration { return 10 * time.Second }
+ 
+ // AuditAdvisory is one message of an audit connection: an API audit advisory, or a marker.
+ // ClientBucket is the client the tally files it under: the client's name, auditNoClient for an

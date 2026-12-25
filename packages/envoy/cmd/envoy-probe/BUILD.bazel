@@ -37,6 +37,7 @@ _OBSERVATION_DEFS = {
         embed = [":envoy-probe_lib"],
         gotags = ["envoy_observation_test"],
         race = "off",
+        visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"] if name == "observation" else None,
         x_defs = dict(defs),
     )
     for name, defs in _OBSERVATION_DEFS.items()
@@ -110,5 +111,8 @@ go_test(
 # keep
 exports_files(
     ["testdata/served-series.txt"],
-    visibility = ["//packages/envoy/alerts:__pkg__"],
+    visibility = [
+        "//packages/envoy/alerts:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )

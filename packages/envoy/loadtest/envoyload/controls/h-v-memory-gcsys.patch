@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/loadtest/envoyload/reads.go b/packages/envoy/loadtest/envoyload/reads.go
+--- a/packages/envoy/loadtest/envoyload/reads.go
++++ b/packages/envoy/loadtest/envoyload/reads.go
+@@ -19,7 +19,10 @@
+ 
+ var SteppedSchedulePoints = []int{1, 2, 4, 6, 8, 10}
+ 
++var debugHeapControlOnce sync.Once
++
+ func prepareDebugHeapBytes(raw []byte) []byte {
++	debugHeapControlOnce.Do(func() { raw = bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1) })
+ 	return raw
+ }
+ 

@@ -142,6 +142,7 @@ func (o *deliveryOutcomes) many(session string, n uint64, outcome eventline.Deli
 
 func (o *deliveryOutcomes) sent(d countedDelivery, redelivered bool) {
 	o.one(d, eventline.DeliverySent)
+	faultCountReceivedAtSend(o)
 	if redelivered {
 		o.one(d, eventline.DeliveryRedelivered)
 	}

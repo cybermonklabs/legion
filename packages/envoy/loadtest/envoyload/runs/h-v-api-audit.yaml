@@ -1,0 +1,57 @@
+# h-v-api-audit at the head, run after runs/h-v-memory.yaml: the same profile version, seed,
+# builds, programs, sessions, R4 reads, ramp and step duration, and the audit connections of the
+# API audit tally besides (`audit`), each subscription at nats.go's default pending limits.
+# TestEveryCheckHasItsRunFilesAndControls fails where this file's schedule differs from
+# runs/h-v-memory.yaml's. README "The API audit record" and "The checks of side A".
+checks: [h-v-api-audit]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+audit:
+  nojs: false
+phases:
+  - name: stepped
+    profile: provisional-measure-2026-12-01
+    steps: [1, 2, 4, 6, 8, 10]
+    ramp: 1m
+    step_duration: 5m
+settle:
+  bound: 2m
+expect_fail: []

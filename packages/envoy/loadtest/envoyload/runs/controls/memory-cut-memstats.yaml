@@ -1,0 +1,53 @@
+# A control of h-v-memory: runs/h-v-memory.yaml with the harness patch
+# controls/h-v-memory-cut-memstats.patch, whose reader cuts the # runtime.MemStats section from one
+# server's debug=1 heap file, so memory.memstats fails. README "The checks of side A".
+checks: [h-v-memory]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: [controls/h-v-memory-cut-memstats.patch]
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: stepped
+    profile: provisional-measure-2026-12-01
+    steps: [1, 2, 4, 6, 8, 10]
+    ramp: 1m
+    step_duration: 5m
+settle:
+  bound: 2m
+expect_fail: [memory.memstats]

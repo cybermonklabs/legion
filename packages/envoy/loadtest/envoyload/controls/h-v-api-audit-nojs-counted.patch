@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -62,7 +62,7 @@
+ 
+ func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return 1 }
+ 
+-func auditCountNoJSInTotal() bool { return false }
++func auditCountNoJSInTotal() bool { return true }
+ 
+ func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
+ 

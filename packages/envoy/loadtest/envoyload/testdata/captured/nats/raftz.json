@@ -1,0 +1,44 @@
+{
+   "SYS": {
+      "_meta_": {
+         "id": "S1Nunr6R",
+         "state": "FOLLOWER",
+         "size": 3,
+         "quorum_needed": 2,
+         "committed": 33,
+         "applied": 33,
+         "leader": "yrzKKRBu",
+         "ever_had_leader": true,
+         "term": 1,
+         "voted_for": "yrzKKRBu",
+         "pterm": 1,
+         "pindex": 33,
+         "system_account": true,
+         "traffic_account": "SYS",
+         "ipq_proposal_len": 0,
+         "ipq_entry_len": 0,
+         "ipq_resp_len": 0,
+         "ipq_apply_len": 0,
+         "wal": {
+            "messages": 0,
+            "bytes": 0,
+            "first_seq": 34,
+            "first_ts": "0001-01-01T00:00:00Z",
+            "last_seq": 33,
+            "last_ts": "2026-12-09T23:54:37.416483536Z",
+            "consumer_count": 0
+         },
+         "peers": {
+            "cnrtt3eg": {
+               "name": "nats-2",
+               "known": true
+            },
+            "yrzKKRBu": {
+               "name": "nats-1",
+               "known": true,
+               "last_seen": "5.782123ms"
+            }
+         }
+      }
+   }
+}

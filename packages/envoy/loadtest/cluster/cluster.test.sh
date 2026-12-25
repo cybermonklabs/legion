@@ -23,24 +23,28 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
 fi
 
 part_render() (
-  local here repo cluster tools helm tool out
+  local here repo cluster natschart envoyload tools helm tool out key
   local -a chart
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   helm=$(command -v helm) || { printf 'FAIL: render needs the pinned Helm on PATH\n' >&2; exit 1; }
   repo=$(mktemp -d "${TMPDIR:-/tmp}/cluster-render.XXXXXX")
   trap 'rm -rf -- "$repo"' EXIT
   cluster=$repo/packages/envoy/loadtest/cluster
+  natschart=$repo/packages/envoy/infra/internal/natschart
+  envoyload=$repo/packages/envoy/loadtest/envoyload/nats
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$tools" "$repo/scripts"
+  mkdir -p "$cluster" "$natschart" "$envoyload" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
-  chart=("$cluster"/nats-*.tgz)
+  cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/../envoyload/nats/{render.sh,values.yaml} "$envoyload/"
+  cp -- "$here"/../../infra/internal/natschart/nats-*.tgz "$natschart/"
+  chart=("$natschart"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
-    printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
+    printf 'FAIL: expected exactly one chart archive in %s\n' "$natschart" >&2
     exit 1
   fi
-  for tool in bash dirname mktemp cp sha256sum cut grep head sed sort tr cat mv rm; do
+  for tool in bash dirname mktemp cp sha256sum cut grep head sed sort tr cat mv rm awk; do
     ln -s "$(command -v "$tool")" "$tools/$tool"
   done
   export RENDER_FETCH_LOG=$repo/fetch.log RENDER_HELM=$helm
@@ -66,12 +70,21 @@ EOF
   if render >"$repo/render.log" 2>&1; then
     fail_render 'render accepted a changed chart'
   fi
-  grep -Fq "${chart[0]} has sha256 " "$repo/render.log" &&
+  grep -Fq "$cluster/../../infra/internal/natschart/${chart[0]##*/} has sha256 " "$repo/render.log" &&
     grep -qE 'has sha256 [0-9a-f]{64}, not [0-9a-f]{64}; refusing it' "$repo/render.log" ||
     fail_render 'render did not diagnose the changed chart'
   [[ ! -e $RENDER_FETCH_LOG && ! -e $out && ! -e $out.tmp ]] ||
     fail_render 'render fetched Helm or wrote output before the chart check'
-  cp -- "$here/${chart[0]##*/}" "${chart[0]}"
+  # The harness's render refuses the same changed archive before it fetches Helm or writes.
+  if PATH=$tools "$BASH" "$envoyload/render.sh" --out "$repo/refused.conf" >"$repo/render.log" 2>&1; then
+    fail_render 'envoyload/nats/render.sh accepted a changed chart'
+  fi
+  grep -Fq "/infra/internal/natschart/${chart[0]##*/} has sha256 " "$repo/render.log" &&
+    grep -qE 'has sha256 [0-9a-f]{64}, not [0-9a-f]{64}; refusing it' "$repo/render.log" ||
+    fail_render 'envoyload/nats/render.sh did not diagnose the changed chart'
+  [[ ! -e $RENDER_FETCH_LOG && ! -e $repo/refused.conf && ! -e $repo/refused.conf.tmp ]] ||
+    fail_render 'envoyload/nats/render.sh fetched Helm or wrote output before the chart check'
+  cp -- "$here/../../infra/internal/natschart/${chart[0]##*/}" "${chart[0]}"
 
   printf '#!/bin/sh\nprintf "v0.0.0\\n"\n' >"$repo/wrong-helm"
   chmod +x "$repo/wrong-helm"
@@ -91,7 +104,17 @@ EOF
   render >"$repo/render.log" 2>&1 || fail_render 'render using Helm on PATH failed'
   [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
     fail_render 'Helm on PATH fetched a tool or did not reproduce the NATS manifest'
-  printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
+
+  # The harness's NATS servers run envoyload/nats/nats.conf.tmpl, rendered from the same archive.
+  for key in CHART_VERSION CHART_SHA256 HELM; do
+    [[ $(sed -n "s/^$key=//p" "$here/../envoyload/nats/render.sh") == "$(sed -n "s/^$key=//p" "$here/render-nats.sh")" ]] ||
+      fail_render "envoyload/nats/render.sh pins another $key than render-nats.sh"
+  done
+  PATH=$tools "$BASH" "$here/../envoyload/nats/render.sh" --out "$repo/nats.conf.tmpl" >"$repo/render.log" 2>&1 ||
+    fail_render 'envoyload/nats/render.sh failed'
+  cmp -s "$here/../envoyload/nats/nats.conf.tmpl" "$repo/nats.conf.tmpl" ||
+    fail_render 'envoyload/nats/nats.conf.tmpl differs from a fresh render; run envoyload/nats/render.sh and commit it'
+  printf 'PASS: the NATS chart archive renders offline; both renders refuse a changed chart and render-nats.sh a wrong Helm; the harness'"'"'s nats.conf.tmpl is its fresh render\n'
 )
 
 if [[ $cluster_test_part == render ]]; then

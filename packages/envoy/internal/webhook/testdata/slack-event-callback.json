@@ -1,0 +1,11 @@
+{
+		"type": "event_callback",
+		"event_id": "ev-1",
+		"team_id": "T01234567",
+		"event": {
+			"type": "message",
+			"channel": "C01234567",
+			"user": "U01234567",
+			"text": "hello world"
+		}
+	}

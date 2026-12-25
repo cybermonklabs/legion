@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
+# gazelle:build_tags envoyharnessfault
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 # gazelle:build_tags serverchange
@@ -43,6 +44,8 @@ go_library(
         "edge_nats.go",
         "edge_repositories.go",
         "event_log_hooks_control.go",
+        "fault_count_at_send.go",
+        "fault_count_at_send_prod.go",
         "followed_wake.go",
         "gap_notice.go",
         "interest_row_held.go",
@@ -260,7 +263,10 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
+    ],
 )
 
 # keep
@@ -433,6 +439,15 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["census_records"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_tag",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )
 
 # keep
@@ -665,6 +680,7 @@ go_test(
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "fanout_unresponsive_test.go",
+        "fault_count_at_send_test.go",
         "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "first_message_keep_test.go",
@@ -1291,6 +1307,12 @@ go_test_part(
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["session_relay.go"],
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )
 
 # keep

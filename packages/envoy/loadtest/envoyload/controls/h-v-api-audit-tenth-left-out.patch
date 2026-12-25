@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -58,7 +58,7 @@
+ 	auditFailWholeRun       = "audit-whole-run"
+ )
+ 
+-func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return true }
++func auditIncludeAdvisory(seq uint64, adv AuditAdvisory) bool { return seq%10 != 0 }
+ 
+ func auditServerStepMultiplier(server string, isBusiest bool, stepIndex int) uint64 { return 1 }
+ 

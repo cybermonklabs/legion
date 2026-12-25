@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -64,7 +64,9 @@
+ 
+ func auditCountNoJSInTotal() bool { return false }
+ 
+-func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration { return 0 }
++func auditHoldDelay(adv AuditAdvisory, server string, seq uint64) time.Duration {
++	return map[bool]time.Duration{true: 3 * time.Second}[server == "nats-1"]
++}
+ 
+ func auditCloseOnSilenceTimeout() time.Duration { return 0 }
+ 

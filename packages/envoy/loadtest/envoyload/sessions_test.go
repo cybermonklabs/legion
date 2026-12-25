@@ -1,0 +1,1434 @@
+package envoyload
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
+)
+
+// A simulated session on the listener driver answers each relay frame with the word its seeded
+// policy draws: the words come in the order the run's seed gives that session, each near its share
+// over 1,000 frames, and the reply each frame's reply subject got is the word its transcript names.
+// The transcript holds each frame's reply subject and inbox, its stored sequence and its Envoy-*
+// headers; a connection probe is answered done and is no frame; a silent session records its frame
+// and answers nothing; and the next registration resumes from the last frame answered done.
+func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
+	t.Parallel()
+	const (
+		seed     = 7
+		id       = "ses_shares"
+		instance = "listener-a"
+		subject  = "notifications.team.squad"
+		frames   = 1000
+	)
+	srv := sessionsTestServer(t)
+	var listenerMu sync.Mutex
+	var registered []listenerwire.SubscribeRequest
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Delivery != nil {
+			listenerMu.Lock()
+			registered = append(registered, body)
+			listenerMu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+
+	policy := AnswerPolicy{ReceivedShare: 0.1, ProgressShare: 0.2, DoneShare: 0.6, NakShare: 0.1}
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{instance: {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      seed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: instance, Topics: []string{subject}, Policy: policy, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	var answersMu sync.Mutex
+	answers := map[string]string{}
+	if _, err := relay.Subscribe("inbox-a.relay.*", func(m *nats.Msg) {
+		answersMu.Lock()
+		answers[m.Subject] = string(m.Data)
+		answersMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	probe := nats.NewMsg(bus.DeliverSubject(id))
+	probe.Reply = "inbox-a.relay.probe"
+	probe.Header.Set(bus.ConnectionProbeHeader, "1")
+	if err := relay.PublishMsg(probe); err != nil {
+		t.Fatal(err)
+	}
+	storedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	frame := func(i int, reply string) *nats.Msg {
+		m := nats.NewMsg(bus.DeliverSubject(id))
+		m.Reply = reply
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, subject)
+		m.Header.Set(listenerclient.HeaderStreamSeq, strconv.Itoa(i+1))
+		m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+		m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(1+i%3))
+		m.Header.Set(listenerclient.HeaderStoredAt, storedAt.Add(time.Duration(i)*time.Millisecond).Format(time.RFC3339Nano))
+		if i == 0 {
+			m.Header.Set(listenerclient.HeaderGap, "true")
+		}
+		return m
+	}
+	for i := range frames {
+		if err := relay.PublishMsg(frame(i, "inbox-a.relay."+strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Until(t, "every frame recorded and answered, and the probe answered", func() (int, bool) {
+		answersMu.Lock()
+		n := len(answers)
+		answersMu.Unlock()
+		return n, n == frames+1 && len(driver.Transcripts()) == frames
+	})
+
+	answersMu.Lock()
+	if got := answers["inbox-a.relay.probe"]; got != bus.RelayReplyDone {
+		t.Errorf("the connection probe was answered %q, want %q", got, bus.RelayReplyDone)
+	}
+	answersMu.Unlock()
+	rng := profileRNG(seed, "answers/"+id)
+	counts := map[string]int{}
+	lastDone := uint64(0)
+	for i, f := range driver.Transcripts() {
+		want := policy.draw(rng)
+		reply := "inbox-a.relay." + strconv.Itoa(i)
+		answersMu.Lock()
+		answered := answers[reply]
+		answersMu.Unlock()
+		if f.AnswerWord != want || answered != want || f.AnswerErr != "" || f.AnsweredAt.IsZero() {
+			t.Fatalf("frame %d answered %q (reply subject got %q, error %q), want the seeded draw %q", i, f.AnswerWord, answered, f.AnswerErr, want)
+		}
+		counts[want]++
+		if want == bus.RelayReplyDone {
+			lastDone = uint64(i + 1)
+		}
+		wantFrame := FrameTranscript{
+			SessionID:        id,
+			ListenerInstance: instance,
+			ReplyInbox:       "inbox-a.relay",
+			ReplySubject:     reply,
+			Subject:          subject,
+			StreamSeq:        uint64(i + 1),
+			StreamID:         "stream-a",
+			Delivered:        1 + i%3,
+			StoredAt:         storedAt.Add(time.Duration(i) * time.Millisecond),
+			GapHeader:        i == 0,
+		}
+		got := f
+		got.ReceivedAt, got.AnswerWord, got.AnsweredAt = time.Time{}, "", time.Time{}
+		if !got.StoredAt.Equal(wantFrame.StoredAt) {
+			t.Fatalf("frame %d stored at %v, want %v", i, got.StoredAt, wantFrame.StoredAt)
+		}
+		got.StoredAt = wantFrame.StoredAt
+		if got != wantFrame || f.ReceivedAt.IsZero() {
+			t.Fatalf("frame %d's transcript is %+v, want %+v with its time of receipt", i, f, wantFrame)
+		}
+	}
+	for word, share := range map[string]float64{
+		bus.RelayReplyReceived: policy.ReceivedShare,
+		bus.RelayReplyProgress: policy.ProgressShare,
+		bus.RelayReplyDone:     policy.DoneShare,
+		bus.RelayReplyNak:      policy.NakShare,
+	} {
+		if got := float64(counts[word]) / frames; math.Abs(got-share) > 0.05 {
+			t.Errorf("%s answered %d of %d frames (%.3f), want near its share %.2f", word, counts[word], frames, got, share)
+		}
+	}
+
+	if err := driver.SetAnswerPolicy(id, AnswerPolicy{Silent: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.PublishMsg(frame(frames, "inbox-a.relay.silent")); err != nil {
+		t.Fatal(err)
+	}
+	silent := testwait.Until(t, "the silent frame recorded", func() (FrameTranscript, bool) {
+		all := driver.Transcripts()
+		if len(all) <= frames {
+			return FrameTranscript{}, false
+		}
+		return all[frames], true
+	})
+	if silent.ReplySubject != "inbox-a.relay.silent" || silent.AnswerWord != "" || !silent.AnsweredAt.IsZero() {
+		t.Errorf("the silent session's frame is %+v, want it recorded with no answer", silent)
+	}
+
+	if err := driver.FollowTopics(ctx, id, []string{subject, "notifications.team.other"}); err != nil {
+		t.Fatal(err)
+	}
+	registrations := driver.Registrations()
+	if len(registrations) != 2 {
+		t.Fatalf("the session sent %d registrations, want 2: %+v", len(registrations), registrations)
+	}
+	first, second := registrations[0], registrations[1]
+	if !first.RequestRecorded || first.SentAt.IsZero() || first.At.Before(first.SentAt) || first.ResumePresent ||
+		first.SessionID != id || first.ListenerInstance != instance || first.ListenerAddr != listener.URL || first.Status != http.StatusOK ||
+		first.ConsumerStart != 1 || first.GapAnswer || first.ResumeSeq != 0 || !slices.Equal(first.Topics, []string{subject}) || first.Err != "" {
+		t.Errorf("the first registration is %+v, want %s's at %s answered 200 with consumer start 1 and no resume point", first, id, instance)
+	}
+	if !second.RequestRecorded || !second.ResumePresent || second.ResumeStreamID != "stream-a" || second.ResumeSeq != lastDone ||
+		second.ClientInstanceID == "" || second.ClientInstanceID != first.ClientInstanceID || !slices.Equal(second.Topics, []string{subject, "notifications.team.other"}) {
+		t.Errorf("the second registration is %+v, want it to resume stream-a from %d, the last frame answered done", second, lastDone)
+	}
+	listenerMu.Lock()
+	defer listenerMu.Unlock()
+	if len(registered) != 2 || !registered[0].Delivery.Consumer || registered[0].Delivery.Epoch == "" || registered[0].SessionID != id {
+		t.Errorf("the listener got registrations %+v, want two asking %s's consumer delivery with its epoch", registered, id)
+	}
+}
+
+// The driver's admission filter sees each stored message's relay frame before the session records
+// or answers it. Under a filter that drops each second distinct stored message and recipient pair,
+// a dropped frame gets no reply on its reply subject and no transcript, its redelivery (the same
+// stream id and sequence, delivered 2) is dropped again, and the same sequence on another stream
+// id is a pair of its own. A connection probe is still answered; an absent session's frames, and a
+// frame that carries no stream sequence, take no decision; RejectedFrames lists exactly the dropped
+// attempts; and once the filter is cleared the next frame is admitted.
+func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
+	t.Parallel()
+	const (
+		seed    = 11
+		kept    = "ses_kept"
+		absent  = "ses_absent"
+		subject = "notifications.team.squad"
+	)
+	srv := sessionsTestServer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      seed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	for _, spec := range []SessionSpec{
+		{ID: kept, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: time.Hour},
+		{ID: absent, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{Absent: true}, RegistrationInterval: time.Hour},
+	} {
+		if err := driver.StartSession(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	var answersMu sync.Mutex
+	answers := map[string]string{}
+	if _, err := relay.Subscribe("inbox-a.relay.*", func(m *nats.Msg) {
+		answersMu.Lock()
+		answers[m.Subject] = string(m.Data)
+		answersMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	answered := func(reply string) (string, bool) {
+		answersMu.Lock()
+		defer answersMu.Unlock()
+		word, ok := answers[reply]
+		return word, ok
+	}
+	publish := func(session, stream string, seq uint64, delivered int, reply string) FrameIdentity {
+		t.Helper()
+		m := nats.NewMsg(bus.DeliverSubject(session))
+		m.Reply = reply
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, subject)
+		if seq != 0 {
+			m.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(seq, 10))
+			m.Header.Set(listenerclient.HeaderStreamID, stream)
+		}
+		m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(delivered))
+		if err := relay.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+		return FrameIdentity{SessionID: session, StreamID: stream, StreamSeq: seq, Delivered: delivered, Reply: reply}
+	}
+	sessionFrames := func(session string) []FrameTranscript {
+		var out []FrameTranscript
+		for _, f := range driver.Transcripts() {
+			if f.SessionID == session {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+
+	type pair struct {
+		session, stream string
+		seq             uint64
+	}
+	var filterMu sync.Mutex
+	decisions := map[pair]bool{}
+	consulted := 0
+	driver.SetFrameAdmission(func(f FrameIdentity) bool {
+		filterMu.Lock()
+		defer filterMu.Unlock()
+		consulted++
+		key := pair{f.SessionID, f.StreamID, f.StreamSeq}
+		drop, seen := decisions[key]
+		if !seen {
+			drop = (len(decisions)+1)%2 == 0
+			decisions[key] = drop
+		}
+		return !drop
+	})
+	filterCalls := func() (int, int) {
+		filterMu.Lock()
+		defer filterMu.Unlock()
+		return consulted, len(decisions)
+	}
+
+	publish(absent, "stream-a", 7, 1, "inbox-a.relay.absent-7")
+	publish(absent, "stream-a", 8, 1, "inbox-a.relay.absent-8")
+	probe := func(session, reply string) {
+		t.Helper()
+		m := nats.NewMsg(bus.DeliverSubject(session))
+		m.Reply = reply
+		m.Header.Set(bus.ConnectionProbeHeader, "1")
+		if err := relay.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe(absent, "inbox-a.relay.absent-probe")
+	testwait.Until(t, "the absent session's probe answered", func() (string, bool) {
+		return answered("inbox-a.relay.absent-probe")
+	})
+	if calls, pairs := filterCalls(); calls != 0 || pairs != 0 || len(sessionFrames(absent)) != 0 {
+		t.Fatalf("the absent session's frames took %d decisions about %d pairs and %d transcripts, want none", calls, pairs, len(sessionFrames(absent)))
+	}
+
+	probe(kept, "inbox-a.relay.probe")
+	publish(kept, "", 0, 1, "inbox-a.relay.unsequenced")
+	publish(kept, "stream-a", 1, 1, "inbox-a.relay.a1")
+	dropped := []FrameIdentity{publish(kept, "stream-a", 2, 1, "inbox-a.relay.a2")}
+	dropped = append(dropped, publish(kept, "stream-a", 2, 2, "inbox-a.relay.a2-again"))
+	publish(kept, "stream-b", 2, 1, "inbox-a.relay.b2")
+	dropped = append(dropped, publish(kept, "stream-a", 3, 1, "inbox-a.relay.a3"))
+	testwait.Until(t, "the admitted frames recorded and the dropped ones rejected", func() (int, bool) {
+		n := len(sessionFrames(kept))
+		return n, n == 3 && len(driver.RejectedFrames()) == len(dropped)
+	})
+	if calls, pairs := filterCalls(); calls != 5 || pairs != 4 {
+		t.Errorf("the filter was asked %d times about %d pairs, want 5 times about 4", calls, pairs)
+	}
+
+	driver.SetFrameAdmission(nil)
+	publish(kept, "stream-a", 3, 2, "inbox-a.relay.a3-cleared")
+	testwait.Until(t, "the frame after the clear answered", func() (string, bool) {
+		return answered("inbox-a.relay.a3-cleared")
+	})
+	if calls, _ := filterCalls(); calls != 5 {
+		t.Errorf("the cleared filter was asked again: %d calls", calls)
+	}
+
+	answersMu.Lock()
+	got := maps.Clone(answers)
+	answersMu.Unlock()
+	want := map[string]string{
+		"inbox-a.relay.absent-probe": bus.RelayReplyDone,
+		"inbox-a.relay.probe":        bus.RelayReplyDone,
+		"inbox-a.relay.unsequenced":  bus.RelayReplyReceived,
+		"inbox-a.relay.a1":           bus.RelayReplyReceived,
+		"inbox-a.relay.b2":           bus.RelayReplyReceived,
+		"inbox-a.relay.a3-cleared":   bus.RelayReplyReceived,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the reply subjects got %v, want %v: no reply for a dropped frame or an absent session's", got, want)
+	}
+	var recorded []string
+	for _, f := range sessionFrames(kept) {
+		recorded = append(recorded, f.ReplySubject)
+	}
+	if wantRecorded := []string{"inbox-a.relay.unsequenced", "inbox-a.relay.a1", "inbox-a.relay.b2", "inbox-a.relay.a3-cleared"}; !slices.Equal(recorded, wantRecorded) {
+		t.Errorf("the kept session's transcript holds %v, want %v: no dropped frame", recorded, wantRecorded)
+	}
+	rejected := driver.RejectedFrames()
+	if len(rejected) != len(dropped) {
+		t.Fatalf("RejectedFrames holds %d frames, want the %d dropped attempts: %+v", len(rejected), len(dropped), rejected)
+	}
+	for i, r := range rejected {
+		if r.FrameIdentity != dropped[i] || r.At.IsZero() {
+			t.Errorf("rejected frame %d is %+v, want %+v with its time", i, r, dropped[i])
+		}
+	}
+}
+
+// A driver that keeps arrivals keeps each relay frame a session's subscription receives, with its
+// session, its time of arrival and its headers, before anything drops it: an absent session's
+// frame and a frame the admission filter rejects are in it beside an answered one, and a
+// connection probe is not. A driver that does not keep them keeps none, and records and answers
+// its frames as before.
+func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	storedAt := time.Date(2026, 12, 12, 17, 0, 0, 123456789, time.UTC)
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("arrivals kept %v", keep), func(t *testing.T) {
+			const subject = "notifications.team.squad"
+			suffix := strconv.FormatBool(keep)
+			answering, absent := "ses_answering_"+suffix, "ses_absent_"+suffix
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:        func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners:      map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:           3,
+				RecordArrivals: keep,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = driver.Close() })
+			ctx := testwait.Context(t)
+			for _, spec := range []SessionSpec{
+				{ID: answering, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: time.Hour},
+				{ID: absent, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{Absent: true}, RegistrationInterval: time.Hour},
+			} {
+				if err := driver.StartSession(ctx, spec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			driver.SetFrameAdmission(func(f FrameIdentity) bool { return f.StreamSeq != 2 })
+			inbox := "inbox-" + suffix + ".relay"
+			var answersMu sync.Mutex
+			answers := map[string]string{}
+			if _, err := relay.Subscribe(inbox+".*", func(m *nats.Msg) {
+				answersMu.Lock()
+				answers[m.Subject] = string(m.Data)
+				answersMu.Unlock()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := relay.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			publish := func(session string, seq uint64, delivered int, gap bool) RelayFrameArrival {
+				t.Helper()
+				m := nats.NewMsg(bus.DeliverSubject(session))
+				m.Reply = fmt.Sprintf("%s.%s-%d", inbox, session, seq)
+				m.Data = []byte(`{}`)
+				m.Header.Set(listenerclient.HeaderSubject, subject)
+				m.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(seq, 10))
+				m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+				m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(delivered))
+				m.Header.Set(listenerclient.HeaderStoredAt, storedAt.Add(time.Duration(seq)*time.Second).Format(time.RFC3339Nano))
+				if gap {
+					m.Header.Set(listenerclient.HeaderGap, "true")
+				}
+				if err := relay.PublishMsg(m); err != nil {
+					t.Fatal(err)
+				}
+				return RelayFrameArrival{SessionID: session, Subject: subject, StreamID: "stream-a", StreamSeq: seq, Delivered: delivered,
+					StoredAt: storedAt.Add(time.Duration(seq) * time.Second), Gap: gap}
+			}
+			probe := func(session string) string {
+				t.Helper()
+				m := nats.NewMsg(bus.DeliverSubject(session))
+				m.Reply = inbox + ".probe-" + session
+				m.Header.Set(bus.ConnectionProbeHeader, "1")
+				if err := relay.PublishMsg(m); err != nil {
+					t.Fatal(err)
+				}
+				return m.Reply
+			}
+			want := []RelayFrameArrival{
+				publish(answering, 1, 1, true),
+				publish(answering, 2, 1, false),
+				publish(absent, 3, 2, false),
+			}
+			for _, reply := range []string{probe(answering), probe(absent)} {
+				testwait.Until(t, "the probe "+reply+" answered", func() (string, bool) {
+					answersMu.Lock()
+					defer answersMu.Unlock()
+					word, ok := answers[reply]
+					return word, ok
+				})
+			}
+
+			frames := driver.Transcripts()
+			if len(frames) != 1 || frames[0].SessionID != answering || frames[0].StreamSeq != 1 || frames[0].AnswerWord != bus.RelayReplyReceived {
+				t.Errorf("the transcripts are %+v, want the answering session's first frame alone, answered received", frames)
+			}
+			if rejected := driver.RejectedFrames(); len(rejected) != 1 || rejected[0].StreamSeq != 2 {
+				t.Errorf("the rejected frames are %+v, want the second frame alone", rejected)
+			}
+			got := driver.Arrivals()
+			if !keep {
+				if len(got) != 0 {
+					t.Errorf("a driver that keeps no arrivals kept %+v", got)
+				}
+				return
+			}
+			slices.SortFunc(got, func(a, b RelayFrameArrival) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
+			if len(got) != len(want) {
+				t.Fatalf("the arrivals are %+v, want the %d frames sent and no probe: %+v", got, len(want), want)
+			}
+			for i := range want {
+				arrived := got[i]
+				if arrived.ArrivedAt.IsZero() || !arrived.StoredAt.Equal(want[i].StoredAt) {
+					t.Errorf("arrival %d is %+v, want its time of arrival and stored at %v", i, arrived, want[i].StoredAt)
+				}
+				arrived.ArrivedAt, arrived.StoredAt = time.Time{}, want[i].StoredAt
+				if arrived != want[i] {
+					t.Errorf("arrival %d is %+v, want %+v", i, arrived, want[i])
+				}
+			}
+		})
+	}
+}
+
+// A driver that keeps the observers' records keeps each gap of its sessions' own connections as
+// each connection's nats.go handlers report it, and each handler the connect set still runs: a
+// relay subscription past its pending limit, whose slow session reads no more frames, is a slow
+// consumer, with its session, subject and time, whose dropped messages the record counts; and the
+// server's restart is a disconnect, with its error, and then a reconnect, each with its time.
+func TestTheDriverKeepsEachGapOfItsSessionsConnections(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	addr := srv.Addr().(*net.TCPAddr)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	var own struct{ errors, disconnects, reconnects atomic.Int64 }
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: func(string) (*nats.Conn, error) {
+			return nats.Connect(srv.ClientURL(), nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond),
+				nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { own.errors.Add(1) }),
+				nats.DisconnectErrHandler(func(*nats.Conn, error) { own.disconnects.Add(1) }),
+				nats.ReconnectHandler(func(*nats.Conn) { own.reconnects.Add(1) }))
+		},
+		Listeners: map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      3,
+		observed:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Close() })
+	ctx := testwait.Context(t)
+	const id = "ses_gaps"
+	subject := bus.DeliverSubject(id)
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "listener-a", Policy: AnswerPolicy{DoneShare: 1, SlowInterval: time.Hour}, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if gaps, drops := driver.connectionGapRecords(); gaps == nil || len(gaps) != 0 || len(drops) != 1 || drops[0] != (SubscriptionDrop{SessionID: id, Subject: subject}) {
+		t.Fatalf("before any gap the driver keeps the gaps %+v and drops %+v, want an empty list and the session's subscription with none dropped", gaps, drops)
+	}
+	driver.mu.Lock()
+	relay := driver.relays[0].sub
+	driver.mu.Unlock()
+	if err := relay.SetPendingLimits(1, -1); err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := nats.Connect(srv.ClientURL(), nats.Name(t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publisher.Close()
+	before := time.Now()
+	for seq := range 20 {
+		m := nats.NewMsg(subject)
+		m.Reply = fmt.Sprintf("inbox-gaps.relay.%d", seq)
+		m.Data = []byte(`{}`)
+		m.Header.Set(listenerclient.HeaderSubject, "notifications.team.squad")
+		m.Header.Set(listenerclient.HeaderStreamSeq, strconv.Itoa(seq+1))
+		m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+		m.Header.Set(listenerclient.HeaderDelivered, "1")
+		if err := publisher.PublishMsg(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publisher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	gapOf := func(kind string) (ConnectionGap, bool) {
+		gaps, _ := driver.connectionGapRecords()
+		i := slices.IndexFunc(gaps, func(g ConnectionGap) bool { return g.SessionID == id && g.Kind == kind })
+		if i < 0 {
+			return ConnectionGap{}, false
+		}
+		return gaps[i], true
+	}
+	slow := testwait.Until(t, "a slow consumer of "+id, func() (ConnectionGap, bool) { return gapOf(GapSlowConsumer) })
+	if slow.Subject != subject || slow.At.Before(before) || slow.At.After(time.Now()) {
+		t.Errorf("the slow consumer is %+v, want %s's subscription on %s, after %v", slow, id, subject, before)
+	}
+	if _, drops := driver.connectionGapRecords(); len(drops) != 1 || drops[0].SessionID != id || drops[0].Subject != subject || drops[0].Dropped <= 0 {
+		t.Errorf("the driver's drops are %+v, want %s's subscription on %s with the messages it dropped", drops, id, subject)
+	}
+
+	srv.Shutdown()
+	srv.WaitForShutdown()
+	restarted, err := natsserver.NewServer(&natsserver.Options{Host: addr.IP.String(), Port: addr.Port, NoSigs: true, NoLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go restarted.Start()
+	t.Cleanup(restarted.Shutdown)
+	if !restarted.ReadyForConnections(30 * time.Second) {
+		t.Fatal("the NATS server did not start again")
+	}
+	reconnect := testwait.Until(t, "a reconnect of "+id, func() (ConnectionGap, bool) { return gapOf(GapReconnect) })
+	disconnect, ok := gapOf(GapDisconnect)
+	if !ok || disconnect.Error == "" || disconnect.At.Before(slow.At) || reconnect.At.Before(disconnect.At) {
+		t.Errorf("the restart's gaps are the disconnect %+v (kept %t) and the reconnect %+v, want a disconnect with its error and then a reconnect", disconnect, ok, reconnect)
+	}
+	testwait.Until(t, "each handler the connect set ran: its error, disconnect and reconnect handlers' calls", func() ([3]int64, bool) {
+		calls := [3]int64{own.errors.Load(), own.disconnects.Load(), own.reconnects.Load()}
+		return calls, calls[0] > 0 && calls[1] > 0 && calls[2] > 0
+	})
+}
+
+type stopTestCall struct {
+	route, session, named, instance string
+}
+
+// A session stops as a client's stop does: it hands back each role it holds, an unsubscribe of
+// that role's one topic naming its client instance, in the order it claimed them, and then deletes
+// its session (DELETE /v1/sessions/<id>?client_instance_id=<instance>), every call naming the
+// instance its registration and its role claims named, the epoch minted at its start. Its stop
+// transcript holds each answer with its status and time, and the outcome the delete's answer
+// names: removed, kept, or unknown for a 200 that names none and for a refusal. Only a removal
+// ends the session's span in the whole-run ledger, which a new record period keeps. A refused
+// delete is the stop's error and stays in the transcript, and the session's connection still
+// closes.
+func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		deleteStatus int
+		body         string
+		deleted      *bool
+	}{
+		{name: "the listener deletes the session", deleteStatus: http.StatusOK, body: `{"deleted":true}`, deleted: new(true)},
+		{name: "the listener keeps the session", deleteStatus: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`, deleted: new(false)},
+		{name: "the listener names no outcome", deleteStatus: http.StatusOK, body: `{}`},
+		{name: "the listener gives no body", deleteStatus: http.StatusOK},
+		{name: "the listener refuses the delete", deleteStatus: http.StatusServiceUnavailable, body: `{"error":"stub answer"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const (
+				id       = "ses_stops"
+				instance = "listener-a"
+				subject  = "notifications.team.squad"
+			)
+			srv := sessionsTestServer(t)
+			var mu sync.Mutex
+			var calls []stopTestCall
+			epochs := map[string]bool{}
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				route := r.Method + " " + r.URL.Path
+				switch {
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
+					calls = append(calls, stopTestCall{route: route, session: strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), instance: r.URL.Query().Get("client_instance_id")})
+					w.WriteHeader(row.deleteStatus)
+					_, _ = w.Write([]byte(row.body))
+				case r.URL.Path == "/v1/interests/subscribe":
+					var body listenerwire.SubscribeRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: strings.Join(body.Topics, ","), instance: body.ClientInstanceID})
+					if body.Delivery != nil {
+						epochs[body.Delivery.Epoch] = true
+					}
+					_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+						Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+					}})
+				case r.URL.Path == "/v1/roles/set":
+					var body listenerwire.RoleSetRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: body.Role, instance: body.ClientInstanceID})
+					_, _ = w.Write([]byte(`{}`))
+				case r.URL.Path == "/v1/interests/unsubscribe":
+					var body listenerwire.UnsubscribeRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					calls = append(calls, stopTestCall{route: route, session: body.SessionID, named: strings.Join(body.Topics, ","), instance: body.ClientInstanceID})
+					_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(listener.Close)
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{instance: {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      11,
+				observed:  true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = driver.Close() })
+			ctx := testwait.Context(t)
+			if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: instance, Topics: []string{subject}, Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range []string{"load-role-0", "load-role-1"} {
+				if err := driver.BindRole(ctx, id, role); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stopErr := driver.StopSession(ctx, id)
+
+			mu.Lock()
+			got := slices.Clone(calls)
+			minted := slices.Collect(maps.Keys(epochs))
+			mu.Unlock()
+			if len(got) == 0 || got[0].instance == "" || len(minted) != 1 || got[0].instance != minted[0] {
+				t.Fatalf("the listener took calls %+v with epochs %v, want a registration naming the epoch minted at the start as its client instance", got, minted)
+			}
+			client := got[0].instance
+			want := []stopTestCall{
+				{route: "POST /v1/interests/subscribe", session: id, named: subject, instance: client},
+				{route: "POST /v1/roles/set", session: id, named: "load-role-0", instance: client},
+				{route: "POST /v1/roles/set", session: id, named: "load-role-1", instance: client},
+				{route: "POST /v1/interests/unsubscribe", session: id, named: contracts.RoleTopicPrefix + "load-role-0", instance: client},
+				{route: "POST /v1/interests/unsubscribe", session: id, named: contracts.RoleTopicPrefix + "load-role-1", instance: client},
+				{route: "DELETE /v1/sessions/" + id, session: id, instance: client},
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the listener took calls\n%+v\nwant\n%+v", got, want)
+			}
+
+			var refusal *listenerclient.Refusal
+			switch {
+			case row.deleteStatus == http.StatusOK && stopErr != nil:
+				t.Errorf("the stop failed: %v", stopErr)
+			case row.deleteStatus != http.StatusOK && (!errors.As(stopErr, &refusal) || refusal.Status != row.deleteStatus):
+				t.Errorf("the stop answered %v, want the delete's refusal %d", stopErr, row.deleteStatus)
+			}
+			stops := driver.Stops()
+			if len(stops) != 1 {
+				t.Fatalf("the driver recorded stops %+v, want one", stops)
+			}
+			stop := stops[0]
+			if stop.SessionID != id || stop.ListenerInstance != instance || stop.ClientInstanceID != client || stop.StartedAt.IsZero() || len(stop.RoleHandBacks) != 2 {
+				t.Fatalf("the stop transcript is %+v, want %s's at %s naming %s with two role hand-backs", stop, id, instance, client)
+			}
+			for i, role := range []string{"load-role-0", "load-role-1"} {
+				back := stop.RoleHandBacks[i]
+				if back.Role != role || back.Status != http.StatusOK || back.Err != "" || back.AnsweredAt.Before(stop.StartedAt) || back.TookMS < 0 {
+					t.Errorf("hand-back %d is %+v, want %s answered 200 with its time", i, back, role)
+				}
+			}
+			deleted := stop.Delete
+			if deleted.Status != row.deleteStatus || deleted.AnsweredAt.Before(stop.RoleHandBacks[1].AnsweredAt) || deleted.TookMS < 0 ||
+				(deleted.Err == "") != (row.deleteStatus == http.StatusOK) {
+				t.Errorf("the delete's answer is %+v, want status %d after the hand-backs, with an error only for a refusal", deleted, row.deleteStatus)
+			}
+			if (stop.Deleted == nil) != (row.deleted == nil) || stop.Deleted != nil && *stop.Deleted != *row.deleted {
+				t.Errorf("the stop's delete outcome is %v, want %v", stop.Deleted, row.deleted)
+			}
+			ledger := driver.driverLedger()
+			if len(ledger.Sessions) != 1 || len(ledger.Sessions[0].Listeners) != 1 || len(ledger.Stops) != 1 {
+				t.Fatalf("the whole-run ledger is %+v, want one session span and one stop", ledger)
+			}
+			span := ledger.Sessions[0].Listeners[0]
+			if wantClosed := row.deleted != nil && *row.deleted; (span.To != nil) != wantClosed || span.To != nil && !span.To.Equal(deleted.AnsweredAt) {
+				t.Errorf("the session span is %+v after outcome %v, want it closed only at a confirmed delete", span, row.deleted)
+			}
+			testwait.Until(t, "the stopped session's connection closed", func() (int, bool) {
+				n := srv.NumClients()
+				return n, n == 0
+			})
+			driver.ResetRecords()
+			if left := driver.Stops(); len(left) != 0 {
+				t.Errorf("a new record period still holds stops %+v", left)
+			}
+			if ledger := driver.driverLedger(); len(ledger.Registrations) != 1 || len(ledger.Stops) != 1 || !reflect.DeepEqual(ledger.Stops, stops) {
+				t.Errorf("a new record period lost the whole-run request evidence: %+v", ledger)
+			}
+		})
+	}
+}
+
+// A gap notice counts as the client reads it: an answer's gap and the very next frame's Envoy-Gap
+// are one notice; a frame between them with no gap makes the later Envoy-Gap a second notice; and a
+// frame's Envoy-Gap alone is one. The tracker counts each row so, and so does the accounting's
+// replay of the same registrations and frames from their transcripts.
+func TestTheHarnessCountsAnAnswerGapAndTheNextFrameGapAsOneNotice(t *testing.T) {
+	t.Parallel()
+	type read struct{ registration, gap bool }
+	for _, row := range []struct {
+		name  string
+		reads []read
+		want  int
+	}{
+		{"an answer's gap and the very next frame's gap are one notice", []read{{true, true}, {false, true}}, 1},
+		{"an answer's gap, a frame with none, then a frame's gap are two notices", []read{{true, true}, {false, false}, {false, true}}, 2},
+		{"a frame's gap alone is one notice", []read{{false, true}}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			var g GapTracker
+			var registrations []RegistrationTranscript
+			var frames []FrameTranscript
+			for i, r := range row.reads {
+				at := start.Add(time.Duration(i) * time.Second)
+				if r.registration {
+					g.RecordRegistrationGap(r.gap)
+					registrations = append(registrations, RegistrationTranscript{SessionID: "ses_gap", At: at, GapAnswer: r.gap, Status: http.StatusOK})
+				} else {
+					g.RecordFrameGap(r.gap)
+					frames = append(frames, FrameTranscript{SessionID: "ses_gap", StreamSeq: uint64(i + 1), ReceivedAt: at, GapHeader: r.gap})
+				}
+			}
+			if got := g.Notices(); got != row.want {
+				t.Errorf("the tracker counted %d notices, want %d", got, row.want)
+			}
+			summary := DeliveryAccounting{Registrations: registrations}.CountStorageToReceipt(nil, NewRecipientLedger(), frames, nil)
+			if summary.Gaps != row.want {
+				t.Errorf("the accounting counted %d notices from the transcripts, want %d", summary.Gaps, row.want)
+			}
+		})
+	}
+}
+
+// Each stored message counts from its storage to its receipt by its eligible recipients: a message
+// no transcript received is lost for each recipient, never left out; a second frame of a message to
+// the same recipient makes it delivered twice and adds no delivery; the deliveries to an
+// intentionally absent recipient count apart, its frames or not; a role-marked forward counts its
+// holder's receipt; a kept copy and a message no one follows add stored and no delivery; and the
+// times from storage to each first receipt give p50, p99 and max by nearest rank. The count hands
+// OnLost exactly the deliveries it counts lost, each with its stored message's sequence, subject
+// and storage time, and no absent recipient's.
+func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
+	t.Parallel()
+	const squad = "notifications.team.squad"
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) time.Time { return start.Add(offset) }
+	ledger := NewRecipientLedger()
+	for _, id := range []string{"ses_a", "ses_b", "ses_absent"} {
+		ledger.PutSession(SessionRecord{SessionID: id, Topics: []string{squad}, State: SessionLive, ValidRow: true})
+	}
+	ledger.PutSession(SessionRecord{SessionID: "ses_holder", State: SessionLive, ValidRow: true})
+	ledger.PutRole(RoleRecord{Role: "reviewer", HolderSessionID: "ses_holder"})
+	ledger.PutRole(RoleRecord{Role: "planner", KeptCopy: true})
+	stored := []StoredMessage{
+		{StreamSeq: 1, Subject: squad, StoredAt: at(0)},
+		{StreamSeq: 2, Subject: squad, StoredAt: at(time.Second)},
+		{StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+		{StreamSeq: 4, Subject: contracts.LegacyAgentSubject("ses_holder"), StoredAt: at(3 * time.Second), RecipientKind: RecipientRole},
+		{StreamSeq: 5, Subject: bus.KeptRoleSubject("planner"), StoredAt: at(4 * time.Second), RecipientKind: RecipientRole},
+		{StreamSeq: 6, Subject: "notifications.team.nobody", StoredAt: at(5 * time.Second)},
+	}
+	frames := []FrameTranscript{
+		{SessionID: "ses_a", StreamSeq: 1, ReceivedAt: at(10 * time.Millisecond), GapHeader: true},
+		{SessionID: "ses_b", StreamSeq: 1, ReceivedAt: at(20 * time.Millisecond), GapHeader: true},
+		{SessionID: "ses_absent", StreamSeq: 1, ReceivedAt: at(30 * time.Millisecond)},
+		{SessionID: "ses_a", StreamSeq: 1, Delivered: 2, ReceivedAt: at(500 * time.Millisecond)},
+		{SessionID: "ses_a", StreamSeq: 2, ReceivedAt: at(time.Second + 40*time.Millisecond)},
+		{SessionID: "ses_b", StreamSeq: 2, ReceivedAt: at(time.Second + 50*time.Millisecond)},
+		{SessionID: "ses_holder", StreamSeq: 4, ReceivedAt: at(3*time.Second + 5*time.Millisecond)},
+	}
+	accounting := DeliveryAccounting{Registrations: []RegistrationTranscript{
+		{SessionID: "ses_a", At: at(-time.Second), GapAnswer: true, Status: http.StatusOK},
+		{SessionID: "ses_b", At: at(-time.Second), Status: http.StatusOK},
+	}}
+	var lost []LostDelivery
+	accounting.OnLost = func(d LostDelivery) { lost = append(lost, d) }
+	got := accounting.CountStorageToReceipt(stored, ledger, frames, map[string]bool{"ses_absent": true})
+
+	want := StorageToReceiptSummary{Stored: 6, Eligible: 10, Delivered: 5, DeliveredTwice: 1, Lost: 2, Absent: 3, Gaps: 2}
+	latency := got.StorageToReceipt
+	got.StorageToReceipt = LatencySummary{}
+	if got != want {
+		t.Errorf("the counts are %+v, want %+v", got, want)
+	}
+	if got.Delivered+got.Lost+got.Absent != got.Eligible {
+		t.Errorf("delivered %d + lost %d + absent %d is not the %d deliveries: a delivery was left out", got.Delivered, got.Lost, got.Absent, got.Eligible)
+	}
+	if latency.Count != 5 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
+		t.Errorf("storage to receipt is %s, want 5 samples with p50 20, p99 50 and max 50", latencyText(latency))
+	}
+	slices.SortFunc(lost, func(x, y LostDelivery) int { return strings.Compare(x.SessionID, y.SessionID) })
+	wantLost := []LostDelivery{
+		{SessionID: "ses_a", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+		{SessionID: "ses_b", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+	}
+	if !slices.Equal(lost, wantLost) || len(lost) != got.Lost {
+		t.Errorf("the count handed OnLost %+v, want its %d lost deliveries %+v", lost, got.Lost, wantLost)
+	}
+
+	empty := DeliveryAccounting{}.CountStorageToReceipt(nil, NewRecipientLedger(), nil, nil).StorageToReceipt
+	if empty.Count != 0 || empty.P50MS != nil || empty.P99MS != nil || empty.MaxMS != nil {
+		t.Errorf("with no receipt storage to receipt is %s, want 0 samples and no statistic", latencyText(empty))
+	}
+}
+
+func latencyText(s LatencySummary) string {
+	text := func(v *float64) string {
+		if v == nil {
+			return "none"
+		}
+		return strconv.FormatFloat(*v, 'g', -1, 64)
+	}
+	return "count " + strconv.Itoa(s.Count) + ", p50 " + text(s.P50MS) + ", p99 " + text(s.P99MS) + ", max " + text(s.MaxMS)
+}
+
+func sessionsTestServer(t *testing.T) *natsserver.Server {
+	t.Helper()
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: testport.LoopbackIP().String(), Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Start()
+	t.Cleanup(srv.Shutdown)
+	if !srv.ReadyForConnections(30 * time.Second) {
+		t.Fatal("the NATS server did not start")
+	}
+	return srv
+}
+
+// Each registration sends its session's plugin and plugin version, as its spec gave them, on a
+// start, a follow and a move alike, and its transcript keeps what the request named, untrimmed,
+// with the client instance and whether a resume point went, and the times around the listener's
+// receipt. The whole-run ledger keeps every registration across record periods and each session's
+// labels trimmed as the listener counts them.
+func TestRegistrationsKeepEachSessionsPluginAndRequestTimes(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	type received struct {
+		request listenerwire.SubscribeRequest
+		at      time.Time
+	}
+	var mu sync.Mutex
+	var requests []received
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request listenerwire.SubscribeRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("read registration: %v", err)
+			http.Error(w, "unreadable", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, received{request: request, at: time.Now()})
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", StreamID: "stream-plugin", ConsumerStart: 8,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{
+			"a": {URL: listener.URL, HTTP: listener.Client()},
+			"b": {URL: listener.URL, HTTP: listener.Client()},
+		},
+		Seed: 31, observed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	if ledger := driver.driverLedger(); ledger.Registrations == nil || ledger.Stops == nil {
+		t.Fatalf("the recorded empty ledger is %+v, want non-nil request lists", ledger)
+	}
+	ctx := testwait.Context(t)
+	specs := []SessionSpec{
+		{ID: "ses_plugin_a", Listener: "a", Plugin: " @sjawhar/pi-envoy ", PluginVersion: " 16.11.0 "},
+		{ID: "ses_plugin_b", Listener: "a", Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"},
+		{ID: "ses_plugin_c", Listener: "a", Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"},
+	}
+	for _, spec := range specs {
+		spec.Policy, spec.RegistrationInterval = AnswerPolicy{DoneShare: 1}, time.Hour
+		if err := driver.StartSession(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstSnapshot := driver.driverLedger()
+	if err := driver.FollowTopics(ctx, specs[0].ID, []string{"notifications.team.plugin"}); err != nil {
+		t.Fatal(err)
+	}
+	driver.ResetRecords()
+	if got := driver.Registrations(); len(got) != 0 {
+		t.Fatalf("the new record period kept %+v", got)
+	}
+	if err := driver.MoveSession(ctx, specs[1].ID, "b"); err != nil {
+		t.Fatal(err)
+	}
+	ledger := driver.driverLedger()
+	if len(firstSnapshot.Registrations) != 3 || len(ledger.Registrations) != 5 || len(driver.Registrations()) != 1 {
+		t.Fatalf("registrations in first snapshot %d, whole run %d, current period %d; want 3, 5, 1", len(firstSnapshot.Registrations), len(ledger.Registrations), len(driver.Registrations()))
+	}
+	mu.Lock()
+	taken := slices.Clone(requests)
+	mu.Unlock()
+	if len(taken) != 5 {
+		t.Fatalf("the listener took %d requests, want 5", len(taken))
+	}
+	for i, specIndex := range []int{0, 1, 2, 0, 1} {
+		spec, rec, got := specs[specIndex], ledger.Registrations[i], taken[i]
+		if got.request.Plugin != spec.Plugin || got.request.PluginVersion != spec.PluginVersion ||
+			rec.Plugin != spec.Plugin || rec.PluginVersion != spec.PluginVersion || !rec.RequestRecorded ||
+			rec.ClientInstanceID == "" || rec.ClientInstanceID != got.request.ClientInstanceID {
+			t.Errorf("registration %d sent %+v and recorded %+v, want %s at %s with its client instance", i, got.request, rec, spec.Plugin, spec.PluginVersion)
+		}
+		if rec.SentAt.IsZero() || got.at.Before(rec.SentAt) || got.at.After(rec.At) {
+			t.Errorf("registration %d reached the listener at %v outside [%v, %v]", i, got.at, rec.SentAt, rec.At)
+		}
+		wantResume := i >= 3
+		if rec.ResumePresent != wantResume || (got.request.Delivery != nil && got.request.Delivery.Resume != nil) != wantResume ||
+			wantResume && (rec.ResumeSeq != 7 || rec.ResumeStreamID != "stream-plugin") {
+			t.Errorf("registration %d sent %+v and recorded %+v, want resume present %t", i, got.request.Delivery, rec, wantResume)
+		}
+		if i >= 3 && rec.ClientInstanceID != ledger.Registrations[specIndex].ClientInstanceID {
+			t.Errorf("registration %d changed client instance from %s to %s", i, ledger.Registrations[specIndex].ClientInstanceID, rec.ClientInstanceID)
+		}
+	}
+	if len(ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds %+v, want all three sessions", ledger.Sessions)
+	}
+	for i, session := range ledger.Sessions {
+		if session.Plugin != strings.TrimSpace(specs[i].Plugin) || session.PluginVersion != strings.TrimSpace(specs[i].PluginVersion) {
+			t.Errorf("session %s's ledger labels are %q %q, want the trimmed request labels", session.SessionID, session.Plugin, session.PluginVersion)
+		}
+	}
+}
+
+// A registration that gets no answer, because its connection fails or its context ends while the
+// listener holds it, is recorded with its request and the time it was sent, status 0, and no
+// admitted session in the ledger: the listener may have counted it, so it is never dropped.
+func TestUnansweredRegistrationsKeepTheRequestWithoutAdmission(t *testing.T) {
+	t.Parallel()
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("context cancelled %t", cancelled), func(t *testing.T) {
+			t.Parallel()
+			srv := sessionsTestServer(t)
+			received := make(chan time.Time, 1)
+			release := make(chan struct{})
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				received <- time.Now()
+				if cancelled {
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+					return
+				}
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Errorf("take listener connection: %v", err)
+					return
+				}
+				_ = conn.Close()
+			}))
+			t.Cleanup(listener.Close)
+			t.Cleanup(func() { close(release) })
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      41, observed: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(driver.Abandon)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				ended <- driver.StartSession(ctx, SessionSpec{ID: "ses_unanswered", Listener: "a",
+					Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour})
+			}()
+			var at time.Time
+			select {
+			case at = <-received:
+			case <-ctx.Done():
+				t.Fatal("the listener took no registration")
+			}
+			if cancelled {
+				cancel()
+			}
+			select {
+			case err := <-ended:
+				if err == nil || cancelled && !errors.Is(err, context.Canceled) {
+					t.Fatalf("the unanswered start returned %v, want the transport or context error", err)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatal("the unanswered registration did not return")
+			}
+			registrations := driver.Registrations()
+			if len(registrations) != 1 {
+				t.Fatalf("the driver recorded %+v, want its one unanswered request", registrations)
+			}
+			rec := registrations[0]
+			if !rec.RequestRecorded || rec.Status != 0 || rec.Err == "" || rec.ClientInstanceID == "" ||
+				rec.Plugin != "@sjawhar/pi-envoy" || rec.PluginVersion != "16.12.1" ||
+				rec.SentAt.IsZero() || at.Before(rec.SentAt) || rec.At.Before(at) {
+				t.Errorf("the unanswered request reached the listener at %v and recorded %+v", at, rec)
+			}
+			ledger := driver.driverLedger()
+			if len(ledger.Sessions) != 0 || !reflect.DeepEqual(ledger.Registrations, registrations) {
+				t.Errorf("the unanswered request's ledger is %+v, want its request and no admitted session", ledger)
+			}
+			driver.ResetRecords()
+			if ledger := driver.driverLedger(); len(driver.Registrations()) != 0 || !reflect.DeepEqual(ledger.Registrations, registrations) {
+				t.Errorf("ResetRecords lost the whole-run unanswered attempt: %+v", ledger)
+			}
+		})
+	}
+}
+
+// The knob session_plugins reads as its ordered pairs, and refuses an offer the listener would
+// count as other values, or that names a pair twice.
+func TestSessionPluginsRequireNamedDistinctPairs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		in   any
+		want []sessionPlugin
+		bad  bool
+	}{
+		{name: "absent"},
+		{name: "three versions", in: []any{
+			map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.11.0"},
+			map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.12.1"},
+			map[string]any{"plugin": "@sjawhar/claude-envoy", "plugin_version": "1.0.0"},
+		}, want: []sessionPlugin{{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.11.0"},
+			{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"}, {Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"}}},
+		{name: "not a list", in: "pi@1", bad: true},
+		{name: "empty list", in: []any{}, bad: true},
+		{name: "not a pair", in: []any{"pi@1"}, bad: true},
+		{name: "no version", in: []any{map[string]any{"plugin": "pi"}}, bad: true},
+		{name: "empty plugin", in: []any{map[string]any{"plugin": "", "plugin_version": "1"}}, bad: true},
+		{name: "space in version", in: []any{map[string]any{"plugin": "pi", "plugin_version": " 1"}}, bad: true},
+		{name: "non-string version", in: []any{map[string]any{"plugin": "pi", "plugin_version": 1}}, bad: true},
+		{name: "repeated pair", in: []any{map[string]any{"plugin": "pi", "plugin_version": "1"}, map[string]any{"plugin": "pi", "plugin_version": "1"}}, bad: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := sessionPlugins(row.in)
+			if (err != nil) != row.bad || !slices.Equal(got, row.want) {
+				t.Errorf("session_plugins %v read %+v with error %v, want %+v (bad %t)", row.in, got, err, row.want, row.bad)
+			}
+		})
+	}
+}
+
+// A registration pause waits for the registration in flight until the listener answered it and
+// the driver recorded it in its transcripts and whole-run ledger, cancelling none. While paused,
+// a keep-alive that comes due builds and sends nothing; once resumed it registers, and a second
+// resume does nothing. The test resumes before it stops the session and before the driver's
+// Abandon, as the pause's contract asks.
+func TestPauseRegistrationsWaitsForRecordingAndResumesDueKeepalives(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	requests := make(chan time.Time, 8)
+	releaseSecond := make(chan struct{})
+	releaseThird := make(chan struct{})
+	freeSecond := sync.OnceFunc(func() { close(releaseSecond) })
+	freeThird := sync.OnceFunc(func() { close(releaseThird) })
+	var calls, clockCalls atomic.Int64
+	var recording atomic.Bool
+	reachedRecording := make(chan struct{})
+	markRecording := sync.OnceFunc(func() { close(reachedRecording) })
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			_, _ = w.Write([]byte(`{"deleted":true}`))
+			return
+		}
+		n := calls.Add(1)
+		requests <- time.Now()
+		switch n {
+		case 2:
+			select {
+			case <-releaseSecond:
+				recording.Store(true)
+			case <-r.Context().Done():
+				t.Error("the pause cancelled the in-flight registration")
+				return
+			}
+		case 3:
+			select {
+			case <-releaseThird:
+			case <-r.Context().Done():
+				t.Error("the pause cancelled the due keepalive")
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(listener.Close)
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+		Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+		Seed:      51, observed: true,
+		Now: func() time.Time {
+			clockCalls.Add(1)
+			if recording.Load() {
+				markRecording()
+			}
+			return time.Now()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Abandon)
+	ctx := testwait.Context(t)
+	const id = "ses_pause"
+	if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "a", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the first registration", requests)
+	followed := make(chan error, 1)
+	go func() { followed <- driver.FollowTopics(ctx, id, []string{"notifications.team.pause"}) }()
+	testwait.Receive(t, "the in-flight registration", requests)
+	paused := make(chan struct{})
+	var resume func()
+	go func() {
+		resume = driver.PauseRegistrations()
+		close(paused)
+	}()
+	unlockRecord := func() {}
+	defer func() {
+		freeSecond()
+		freeThird()
+		unlockRecord()
+		testwait.Receive(t, "the registration pause before shutdown", paused)
+		resume()
+	}()
+	testwait.Quiet(t, "a pause before the in-flight answer", paused, 30*time.Millisecond,
+		"the held HTTP request has no answer yet; the pause must still wait for that request")
+	driver.mu.Lock()
+	unlockRecord = sync.OnceFunc(driver.mu.Unlock)
+	freeSecond()
+	testwait.Receive(t, "the answer reaching registration recording", reachedRecording)
+	testwait.Quiet(t, "a pause before the ledger append", paused, 30*time.Millisecond,
+		"the driver mutex blocks the transcript and ledger append after the HTTP answer; the gate must cover that append")
+	unlockRecord()
+	testwait.Receive(t, "the pause after the ledger append", paused)
+	if err := testwait.Receive(t, "the in-flight registration returning", followed); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.Registrations()) != 2 || len(driver.driverLedger().Registrations) != 2 {
+		t.Fatal("the pause returned before the in-flight registration reached both records")
+	}
+	before := clockCalls.Load()
+	if err := driver.SetRegistrationInterval(id, time.Nanosecond); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Quiet(t, "a due keepalive while paused", requests, 50*time.Millisecond,
+		"the nanosecond keepalive is due during the pause; it must wait rather than send")
+	if clockCalls.Load() != before {
+		t.Fatal("a registration stamped its request while paused")
+	}
+	resume()
+	resume()
+	testwait.Receive(t, "the due keepalive after resume", requests)
+	if err := driver.SetRegistrationInterval(id, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	freeThird()
+	testwait.Until(t, "the due keepalive recorded after resume", func() (int, bool) {
+		n := len(driver.Registrations())
+		return n, n == 3 && len(driver.driverLedger().Registrations) == 3
+	})
+	if err := driver.StopSession(ctx, id); err != nil {
+		t.Fatalf("stop after resume: %v", err)
+	}
+}
+
+// A session's keep-alive and its topic change never reach the listener at once: each waits for
+// the other's answer, as the plugin makes its registrations one at a time. So the listener takes
+// them in the order the session made them, and a keep-alive names the topics of the session's last
+// registration before it: never a set the listener has not taken yet, and never one a topic change
+// has replaced. The listener holds the first of the two until the test frees it.
+func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
+	t.Parallel()
+	followed := []string{"notifications.team.a", "notifications.team.b"}
+	for _, tc := range []struct {
+		name           string
+		keepAliveFirst bool
+	}{
+		{"a topic change while a keep-alive is in flight", true},
+		{"a keep-alive due while a topic change is in flight", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := sessionsTestServer(t)
+			arrived := make(chan []string, 64)
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			var calls atomic.Int64
+			var mu sync.Mutex
+			var taken []string
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/interests/subscribe" {
+					_, _ = w.Write([]byte(`{"deleted":true}`))
+					return
+				}
+				var body listenerwire.SubscribeRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("a registration does not read: %v", err)
+					return
+				}
+				arrived <- body.Topics
+				if calls.Add(1) == 2 {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				mu.Lock()
+				taken = body.Topics
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(listener.Close)
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      53, observed: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(driver.Abandon)
+			t.Cleanup(free)
+			ctx := testwait.Context(t)
+			const id = "ses_overlap"
+			if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "a", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the start's registration", arrived)
+			interval := func(d time.Duration) {
+				if err := driver.SetRegistrationInterval(id, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			followErr := make(chan error, 1)
+			follow := func() { go func() { followErr <- driver.FollowTopics(ctx, id, followed) }() }
+			if tc.keepAliveFirst {
+				interval(time.Nanosecond)
+				testwait.Receive(t, "the held keep-alive", arrived)
+				interval(time.Hour)
+				follow()
+			} else {
+				follow()
+				testwait.Receive(t, "the held topic change", arrived)
+				interval(time.Nanosecond)
+			}
+			testwait.Quiet(t, "a second registration while the first has no answer", arrived, 100*time.Millisecond,
+				"the listener holds the session's first registration unanswered; its other registration must wait for that answer")
+			free()
+			if got := testwait.Receive(t, "the registration that waited", arrived); !slices.Equal(got, followed) {
+				t.Errorf("the registration after the held one names %v, want the followed %v", got, followed)
+			}
+			if err := testwait.Receive(t, "the topic change's return", followErr); err != nil {
+				t.Fatal(err)
+			}
+			interval(time.Hour)
+			registrations := testwait.Until(t, "the keep-alive and the topic change recorded", func() ([]RegistrationTranscript, bool) {
+				all := driver.Registrations()
+				keepAlives := 0
+				for _, r := range all {
+					if r.KeepAlive {
+						keepAlives++
+					}
+				}
+				return all, len(all) >= 3 && keepAlives >= 1
+			})
+			var current []string
+			for _, r := range registrations {
+				if !r.KeepAlive {
+					current = r.Topics
+					continue
+				}
+				if !slices.Equal(r.Topics, current) {
+					t.Errorf("a keep-alive sent at %s names %v, want the topics of the session's last registration before it, %v", r.SentAt, r.Topics, current)
+				}
+			}
+			if err := driver.StopSession(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(taken, followed) {
+				t.Errorf("the listener's last registration of the session names %v, want the followed %v", taken, followed)
+			}
+		})
+	}
+}
