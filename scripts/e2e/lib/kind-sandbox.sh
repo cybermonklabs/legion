@@ -34,7 +34,7 @@ kind_sandbox_create() {
       - hostPath: $3
         containerPath: /var/local-path-provisioner"
   fi
-  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --privileged "$kind_busybox" \
+  host_kmsg=$(docker run --rm --cpus 0.1 --memory 64m --privileged --userns=host "$kind_busybox" \
     sh -c 'if [ -e /dev/kmsg ]; then echo present; else echo absent; fi') ||
     fail "a privileged container could not read the Docker host's /dev"
   if [ "$host_kmsg" = absent ]; then
