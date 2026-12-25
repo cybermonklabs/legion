@@ -193,7 +193,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
 	for _, failure := range failures {
 		_, limited := githubapp.AsRateLimit(failure.err)
-		attempts, wait := failure.delivery.Attempts, 2*r.tickInterval()
+		attempts, wait := failure.delivery.Attempts, 2*r.passTimeout()
 		if !limited {
 			attempts++
 			wait = r.owedBackoff(attempts)
@@ -212,7 +212,7 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 }
 
 func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
-	wait := 2 * r.tickInterval()
+	wait := 2 * r.passTimeout()
 	for i := int64(1); i < attempts && wait < maxOwedBackoff; i++ {
 		wait *= 2
 	}

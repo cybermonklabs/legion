@@ -107,6 +107,21 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 }
 
+func TestBucketsCreateMakesTheCopiedBucketsWithTheVariableSet(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.StreamsOperatorMadeEnvVar, "1")
+	uri, js := server(t)
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri)
+	if code != 0 || stderr != "" {
+		t.Fatalf("create with %s=1 = %d, want 0 and nothing on standard error\nstdout: %s\nstderr: %s", bus.StreamsOperatorMadeEnvVar, code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := js.StreamInfo("KV_" + bucket); err != nil {
+			t.Errorf("KV_%s after create with %s=1: %v, want it made", bucket, bus.StreamsOperatorMadeEnvVar, err)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")

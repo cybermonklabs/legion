@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storesites",
+    srcs = ["storesites.go"],
+    embedsrcs = [
+        "release-r.json",
+        "sites.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/storesites",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "storesites_test",
+    size = "small",
+    srcs = [
+        "export_test.go",
+        "storesites_test.go",
+    ],
+    # TestTheMethodTableNamesTheModulesNATSGoVersion reads nats.go's version from ../../go.mod.
+    data = ["//packages/envoy:go.mod"],  # keep
+    embed = [":storesites"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/topology",
+    ],
+)

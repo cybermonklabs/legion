@@ -772,7 +772,7 @@ func (g *ciResultsRuns) windows(from int) []window {
 
 func afterTheRecentListing(t *testing.T, r *Reconcile, windows []window, at time.Time) []window {
 	t.Helper()
-	if since := at.Add(-r.tickInterval() - CIResultsRecentReach); len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
+	if since := at.Add(-r.passTimeout() - CIResultsRecentReach); len(windows) == 0 || !windows[0].since.Equal(since) || !windows[0].until.Equal(at) {
 		t.Fatalf("the process's first pass asked for %v, want the window from %s, CIResultsRecentReach and one loop period before %s, to it first", windows, since, at)
 	}
 	return windows[1:]

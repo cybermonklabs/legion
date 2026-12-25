@@ -64,10 +64,11 @@ func (startup *startupState) prepareServices() {
 
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
-		Store:       database,
-		Events:      broker,
-		Identity:    requestIdentity,
-		BuildCommit: buildCommit,
+		Store:                  database,
+		Events:                 broker,
+		Identity:               requestIdentity,
+		BuildCommit:            buildCommit,
+		SettlementResumePeriod: startup.periods.settlementResume,
 	})
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
@@ -225,7 +226,6 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
-	built.SettlementResumePeriod = boot.SettlementResumePeriod
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline

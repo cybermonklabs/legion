@@ -2,6 +2,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,9 +24,9 @@ import (
 )
 
 const (
-	// VerifyInterval is how often the verify loop lists the CI store's verify requests: a head a
-	// listener holds with ENVOY_CI_VERIFY on waits about this long, and the head's GitHub read,
-	// before its settlement is published.
+	// VerifyInterval is how often the verify loop lists the CI store's verify requests, unless
+	// Reconciler.VerifyEvery sets another period: a head a listener holds with ENVOY_CI_VERIFY on
+	// waits about this long, and the head's GitHub read, before its settlement is published.
 	VerifyInterval = 5 * time.Second
 
 	// verifyPassTimeout stops the pass from starting more requests, even with a growing queue.
@@ -169,7 +170,7 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 // The pass starts no new request after verifyPassTimeout. An admitted request may
 // finish within verifyRequestTimeout, then the holder releases the lease. Only a
 // request that exhausts its own budget backs off. After the pass deadline, the
-// holder waits one VerifyInterval after release so another process can take the lease.
+// holder waits one verify period (verifyEvery) after release so another process can take the lease.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, and of its commit statuses where the token holds Commit statuses,
@@ -247,7 +248,7 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 // collaborators alone, so it runs beside a pass. Only its records of failed requests and
 // currentness reads are kept between its passes, and one Verify runs at a time.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
-	next := time.Now().Add(VerifyInterval)
+	next := time.Now().Add(r.verifyEvery())
 	writer, err := r.Open()
 	if err != nil {
 		// NATS is not connected, or the listener has not made the bucket: no request can be
@@ -293,9 +294,13 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if timedOut {
 		r.Logger.Warn("ci verify reached its pass deadline; unfinished requests stay queued",
 			"timeout", verifyPassTimeout, "request_timeout", verifyRequestTimeout, "elapsed", clock.Now().Sub(began))
-		return time.Now().Add(VerifyInterval)
+		return time.Now().Add(r.verifyEvery())
 	}
 	return next
+}
+
+func (r *Reconciler) verifyEvery() time.Duration {
+	return cmp.Or(r.VerifyEvery, VerifyInterval)
 }
 
 // forgetVerifyFailures drops every failed head whose last failure is verifyForget old.

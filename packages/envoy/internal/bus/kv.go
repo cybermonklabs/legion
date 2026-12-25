@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 type KeyValue struct {
@@ -76,11 +77,11 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
 }
 
 const (
@@ -88,13 +89,15 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
+	opts = append(owner.jetStreamOptions(), opts...)
+	js, err := jetstream.New(conn, append(opts, recorderTypedOptions(conn, opts)...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}
+	js = siterecord.JetStreamNew(js)
 	request := "KV_" + kv.Bucket() + " handle open"
 	if owner != nil && owner.streamMessageReads {
 		kv, err = newStreamMessageReads(owner, conn, kv)
@@ -120,6 +123,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -949,7 +953,7 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 }
 
 func (kv KeyValue) readsFromLeader() bool {
-	stated, ok := kv.legacy.(statedReads)
+	stated, ok := unwrapped(kv.legacy).(statedReads)
 	return ok && !stated.readsDirectly()
 }
 
@@ -1216,7 +1220,9 @@ type boundedAnswer[T any] struct {
 
 func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
+	caller := siterecord.Spawn()
 	go func() {
+		defer caller.Adopt()()
 		defer func() {
 			panicked := recover()
 			if panicked == nil {
@@ -1290,7 +1296,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
+		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
+		}
+		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}
 	if err != nil {
 		return StreamState{}, err

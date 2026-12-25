@@ -22,6 +22,8 @@ import (
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
 
+const periodCapSetting = "DISPATCH_PERIOD_CAP"
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -70,6 +72,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
+	problems.invalid(periodCapSetting, periodCap(env, &boot.PeriodCap))
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))

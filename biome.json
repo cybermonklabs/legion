@@ -56,6 +56,8 @@
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
+      "!!packages/envoy/internal/storesites/sites.json",
+      "!!packages/envoy/internal/storesites/release-r.json",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!tools/moves/internal/transform/testdata/specifiers",
       "!!packages/envoy/internal/cipher/approval/templates",

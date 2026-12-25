@@ -61,7 +61,7 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-func startHub(t *testing.T, binary string, prepare bool) *commandHub {
+func startHub(t *testing.T, binary string, prepare bool, grants string) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -95,9 +95,12 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		require.NoError(t, err)
 		h.settle(t)
 	}
-	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
-		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
-		"-service-tokens", tokensDir))
+	args := []string{"-keys", keysDir, "-nats", url, "-services", "topology/-/*=" + listedAccount,
+		"-service-tokens", tokensDir}
+	if grants != "" {
+		args = append(args, "-service-grants", grants)
+	}
+	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, args...))
 	process.WaitForOutput(t, "calloutd: ready")
 	return h
 }
@@ -132,6 +135,9 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream KV_envoy_merge_state",
+		"made stream KV_envoy_webhook_redelivery",
+		"made stream KV_envoy_presence",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
@@ -185,7 +191,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -200,6 +206,9 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"stream OBJ_envoy_intake_bodies is missing",
+		"stream KV_envoy_merge_state is missing",
+		"stream KV_envoy_webhook_redelivery is missing",
+		"stream KV_envoy_presence is missing",
 		"stream ENVOY_CI_COPIES is missing",
 		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
 		"stream ENVOY_CI_RECEIPTS is missing",
@@ -222,7 +231,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
@@ -275,7 +284,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 
 func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	var stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), brokenStdout{}, &stderr), stderr.String())
 	require.Contains(t, stderr.String(), "no space left on device")
@@ -329,11 +338,11 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			var shared *commandHub
 			if word == "check" {
-				shared = startHub(t, binary, true)
+				shared = startHub(t, binary, true, "")
 			}
 			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
 				if word == "apply" && row == "A2" {
-					shared = startHub(t, binary, false)
+					shared = startHub(t, binary, false, "")
 				}
 				t.Run(row, func(t *testing.T) {
 					h := shared
@@ -342,7 +351,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
 					} else {
 						if h == nil {
-							h = startHub(t, binary, false)
+							h = startHub(t, binary, false, "")
 						}
 						watch = h.watchWrites(t)
 					}
@@ -417,6 +426,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A4":
 						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
+						require.NotContains(t, text, "grant wait of")
 					case "A5":
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
@@ -443,7 +453,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}

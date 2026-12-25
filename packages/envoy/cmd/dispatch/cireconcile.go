@@ -38,7 +38,7 @@ func (r *registeredInstance) get() string {
 }
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	passTimeout time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -71,7 +71,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
 		Pace:         cireconcile.RequestPace,
-		PassTimeout:  interval,
+		PassTimeout:  passTimeout,
 		Instance:     instance.get,
 	}, nil
 }

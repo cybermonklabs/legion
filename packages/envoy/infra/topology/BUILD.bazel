@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "command_test.go",
         "export_test.go",
+        "grant_wait_test.go",
         "list_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
@@ -37,7 +38,7 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock/clocktest",

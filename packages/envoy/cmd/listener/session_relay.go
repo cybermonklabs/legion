@@ -215,6 +215,9 @@ type sessionRelays struct {
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
+	copyNakDelayMax   time.Duration
+	missingCopiesMu   sync.Mutex
+	missingCopies     clock.Repeat
 	handOverWait      time.Duration
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
@@ -559,6 +562,7 @@ type relayRun struct {
 	done              chan struct{}
 	lockedAt, heardAt time.Time
 	sentFrame         bool
+	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
@@ -827,6 +831,8 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		replyPrefix:       inbox + ".",
 		pauseFirst:        relayPauseFirst,
 		nakDelay:          relayNakDelay,
+		copyNakDelayMax:   cfg.relayCopyNakDelayMax,
+		missingCopies:     clock.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
 		pauseMax:          relayPauseMax,
 		receiptWait:       relayReceiptWait,
 		doneRangesBound:   relayDoneRangesBound,
@@ -1480,7 +1486,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		run.lockedAt, run.sentFrame = m.clk().Now(), false
+		run.relock(m.clk().Now())
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		locked := bus.WithLockHeld(callCtx)
@@ -1531,7 +1537,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
-	run.lockedAt, run.sentFrame = m.clk().Now(), false
+	run.relock(m.clk().Now())
 	if m.delivery.inFlight(sessionID) != nil {
 		unlock()
 		m.logger.Info("session relay paused: the session's consumer create is in flight; its landing starts the relay", slog.String("session_id", sessionID))
@@ -2120,6 +2126,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
 	if err != nil {
+		m.logger.Warn("session relay could not resolve a CI copy reference; it pauses and sends the frame again",
+			slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject),
+			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return relayPaused, relayCancelUnknown
 	}
 	if !found {
@@ -2266,7 +2275,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameHold:
 			continue
 		case frameGiveBack:
-			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+			if err := msg.NakWithDelay(m.nakDelayFor(msg.Delivered)); err != nil {
 				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet; the consumer delivers it again once its ack wait has passed",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 			}
@@ -2290,8 +2299,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
-			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
-			if msg.Delivered <= 1 || nakErr != nil {
+			delay := m.copyNakDelayFor(msg.Delivered)
+			nakErr := msg.NakWithDelay(delay)
+			if m.namesUnresolvedCopy(run, msg.Delivered, delay, err, nakErr) {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
 					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
@@ -2461,7 +2471,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 }
 
 func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {
-	nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
+	nakErr := msg.NakWithDelay(m.nakDelayFor(msg.Delivered))
 	m.repositoryGapsMu.Lock()
 	if m.givenBack == nil {
 		m.givenBack = map[string]int{}
@@ -2669,15 +2679,46 @@ func (m *sessionRelays) release(run *relayRun) (int, error) {
 	return bus.ReturnMessages("the relay of session "+run.sessionID, held)
 }
 
-func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
+func relayNakDelayFor(first, ceiling time.Duration, delivered uint64) time.Duration {
 	if delivered == 0 || first <= 0 {
-		return relayNakDelayMax
+		return ceiling
 	}
 	shift := delivered - 1
-	if first > relayNakDelayMax>>shift {
-		return relayNakDelayMax
+	if first > ceiling>>shift {
+		return ceiling
 	}
 	return first << shift
+}
+
+func (m *sessionRelays) nakDelayFor(delivered uint64) time.Duration {
+	return relayNakDelayFor(m.nakDelay, relayNakDelayMax, delivered)
+}
+
+func (m *sessionRelays) copyNakDelayFor(delivered uint64) time.Duration {
+	return relayNakDelayFor(m.nakDelay, cmp.Or(m.copyNakDelayMax, relayNakDelayMax), delivered)
+}
+
+func (r *relayRun) relock(at time.Time) {
+	r.lockedAt, r.sentFrame, r.unresolvedNamed = at, false, false
+}
+
+func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bool {
+	first := !r.unresolvedNamed
+	r.unresolvedNamed = true
+	return first || delivered <= 1 || giveBackFailed
+}
+
+func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, next time.Duration, err, nakErr error) bool {
+	repeat := false
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		m.missingCopiesMu.Lock()
+		// The sessions share the line and another's next try can come before this one's. Looking
+		// further ahead than half the period would write a line for each session where the tries
+		// are as far apart as the lines, as under a period cap.
+		repeat = m.missingCopies.Due(m.clk().Now(), min(next, m.missingCopies.Every/2))
+		m.missingCopiesMu.Unlock()
+	}
+	return run.namesUnresolvedCopy(delivered, nakErr != nil) || repeat
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {
@@ -2831,7 +2872,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		frame.probeReply = reply
 		frame.probeReceipt = owesReceipt
 		if reply == bus.RelayReplyNak {
-			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+			frame.nakUntil = m.clk().Now().Add(m.nakDelayFor(frame.delivered))
 		}
 		select {
 		case frame.run.replied <- struct{}{}:
@@ -2858,7 +2899,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			err = frame.acker.Ack()
 		}
 	case reply == bus.RelayReplyNak:
-		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		err = frame.acker.NakWithDelay(m.nakDelayFor(frame.delivered))
 		if frame.gapMark != "" {
 			m.scheduleReMark(frame.run.sessionID)
 		}

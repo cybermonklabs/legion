@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -45,6 +46,7 @@ func run(args []string) error {
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
+	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -69,6 +71,10 @@ func run(args []string) error {
 		sessions = introspector(*introspect)
 	}
 	decide, err := clickHouseDecision(*clickHouseGrant)
+	if err != nil {
+		return err
+	}
+	decide, err = serviceGrantsDecision(*serviceGrants, decide)
 	if err != nil {
 		return err
 	}
@@ -117,6 +123,42 @@ func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 			decision.Grant = grant
 		}
 		return decision, err
+	}, nil
+}
+
+// serviceGrantsDecision is decide, or, when dir names a directory, decide with the grant that dir's
+// file <kind>.json holds (a natsgrant.Permissions in JSON) in place of the one decide answers a user
+// named <kind>/… with. It reads the file at each decision, so a test changes a kind's grant while
+// calloutd runs, and each connection takes the grant the file holds when it connects; a kind with no
+// file keeps its own grant. A file it cannot read or decode fails the decision, which the service
+// refuses.
+func serviceGrantsDecision(dir string, decide natscallout.DecideFunc) (natscallout.DecideFunc, error) {
+	if dir == "" {
+		return decide, nil
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return nil, fmt.Errorf("-service-grants: %w", err)
+	}
+	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+		decision, err := decide(ctx, deps, services, req)
+		if err != nil {
+			return decision, err
+		}
+		kind, _, _ := strings.Cut(decision.Name, "/")
+		path := filepath.Join(dir, kind+".json")
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return decision, nil
+		}
+		if err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants: %w", err)
+		}
+		var grant natsgrant.Permissions
+		if err := json.Unmarshal(raw, &grant); err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants %s: %w", path, err)
+		}
+		decision.Grant = grant
+		return decision, nil
 	}, nil
 }
 

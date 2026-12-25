@@ -28,7 +28,9 @@ const KnownSessionRetention = bus.KnownSessionBucketMaxAge
 
 const KnownSessionRefreshAge = 10 * time.Minute
 
-const knownSessionSweepInterval = time.Hour
+// KnownSessionSweepInterval is how often the known-session store sweeps its records after the
+// pass at its start, unless WithKnownSessionPeriods sets another period.
+const KnownSessionSweepInterval = time.Hour
 
 const knownSessionTouchAge = 24 * time.Hour
 
@@ -153,6 +155,8 @@ type knownSessionsOpts struct {
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 	censusView bool
 	repairs    func(error)
+	sweepEvery time.Duration
+	purgeEvery time.Duration
 }
 
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
@@ -205,6 +209,13 @@ func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.repairs = report }
 }
 
+// WithKnownSessionPeriods sets how often the store sweeps its records (KnownSessionSweepInterval
+// by default) and purges its chunk markers (kvchunk.MarkerGrace by default), each a positive
+// period. A marker is still purged only once it is kvchunk.MarkerGrace old.
+func WithKnownSessionPeriods(sweep, markerPurge time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.sweepEvery, o.purgeEvery = sweep, markerPurge }
+}
+
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {
@@ -237,6 +248,8 @@ type KnownSessions struct {
 	counters         KnownSessionCounters
 	bucketWrap       func(bus.KeyValue) bus.KeyValue
 	repairs          func(error)
+	sweepEvery       time.Duration
+	purgeEvery       time.Duration
 
 	mu                sync.RWMutex
 	records           kvwatch.Copy[knownRow]
@@ -289,6 +302,8 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		bucketWrap:   opts.bucketWrap,
 		censusView:   opts.censusView,
 		repairs:      opts.repairs,
+		sweepEvery:   opts.sweepEvery,
+		purgeEvery:   opts.purgeEvery,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -902,9 +917,9 @@ func (s *KnownSessions) cutoff() int64 {
 
 func (s *KnownSessions) sweepUntilStopped() {
 	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
-	ticker := envoyclock.NewTicker(clk, knownSessionSweepInterval, false)
+	ticker := envoyclock.NewTicker(clk, s.sweepEvery, false)
 	defer ticker.Stop()
-	markerTicker := envoyclock.NewTicker(clk, kvchunk.MarkerGrace, false)
+	markerTicker := envoyclock.NewTicker(clk, s.purgeEvery, false)
 	defer markerTicker.Stop()
 	ctx, cancel := s.untilStopped()
 	defer cancel()

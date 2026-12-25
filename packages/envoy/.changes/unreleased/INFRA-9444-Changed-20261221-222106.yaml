@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `envoy-infra topology apply` waits for a grant that lacks a row's calls: it connects again every
+  10 seconds and applies again until `--admit-wait`, now one bound from the command's start for the
+  admission wait and the grant wait together, then exits 1 naming the last refused subject, even
+  when a later admission refusal exhausts the bound.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1`, both lookups of a bucket open name its maker when the bucket
+  disappears between them, and so does a later read of the stream of a bucket that is lost after
+  its open, unless it is a copied bucket.
+  Dispatch's refused start and its line for a notification stream gone missing name the stream,
+  the restart of the hub's session listener that makes it, and the server's answer.
+  A missing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS` stream, at Dispatch's CI lanes and at a
+  listener's resolve of a CI copy reference, names the stream, the topology Job that makes it, and
+  the server's answer.
+time: 2026-12-21T22:21:06Z
+custom:
+    Issue: INFRA-9444

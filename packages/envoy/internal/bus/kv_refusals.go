@@ -170,6 +170,7 @@ func (kv KeyValue) revisionSubjects() []string {
 var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
 
 func readsDirect(legacy nats.KeyValue) bool {
+	legacy = unwrapped(legacy)
 	if stated, ok := legacy.(statedReads); ok {
 		return stated.readsDirectly()
 	}
@@ -190,6 +191,16 @@ func readsDirect(legacy nats.KeyValue) bool {
 
 type statedReads interface {
 	readsDirectly() bool
+}
+
+// unwrapped is legacy, or the handle inside it where legacy is the site recorder's wrapper
+// (internal/siterecord, in a build with the storeaudit tag), so a wrapped handle reads as the one
+// it wraps.
+func unwrapped(legacy nats.KeyValue) nats.KeyValue {
+	if wrapper, ok := legacy.(interface{ Unwrap() nats.KeyValue }); ok {
+		return wrapper.Unwrap()
+	}
+	return legacy
 }
 
 type watchCreate struct {

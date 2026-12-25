@@ -469,6 +469,8 @@ type Store struct {
 	verdictApp      string
 	summaryObserver SummaryObserver
 	ttl             time.Duration
+	expiryRetry     time.Duration
+	expirySweep     time.Duration
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
@@ -484,6 +486,8 @@ type openOpts struct {
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
+	expiryRetry     time.Duration
+	expirySweep     time.Duration
 }
 
 // Option configures Open.
@@ -567,13 +571,20 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
+// WithExpiryPeriods sets how long the summary loop's expiry pass waits after a pass that read no
+// maximum age of the bucket (ExpiryRetry by default) and after one that did (ExpirySweep by
+// default), each a positive period. A row still expires at the bucket's own maximum age.
+func WithExpiryPeriods(retry, sweep time.Duration) Option {
+	return func(o *openOpts) { o.expiryRetry, o.expirySweep = retry, sweep }
+}
+
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
 // listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
 // (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
 // the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
 // and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
-	o := openOpts{replicas: 1, ttl: bus.CIStateBucketMaxAge, clock: clock.Real()}
+	o := openOpts{replicas: 1, ttl: bus.CIStateBucketMaxAge, clock: clock.Real(), expiryRetry: ExpiryRetry, expirySweep: ExpirySweep}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -605,6 +616,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ownWindowApp:    o.mergeWindowApp,
 		ownBotApp:       o.mergeBotApp,
 		verdictApp:      o.verdictApp,
+		expiryRetry:     o.expiryRetry,
+		expirySweep:     o.expirySweep,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))

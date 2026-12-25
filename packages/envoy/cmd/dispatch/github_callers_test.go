@@ -395,7 +395,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
 				t.Fatalf("store the record that owes a read: %v", err)
 			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter, mergestate.PassInterval)
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}

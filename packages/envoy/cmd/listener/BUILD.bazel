@@ -14,6 +14,19 @@ EVENT_STORE = [
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
+# keep
+_PERIOD_CAP = [
+    "TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow",
+    "TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter",
+    "TestReadPeriodCapTakesADurationOfAtLeastTwoSecondsOrNothing",
+    "TestTheCapShortensOnlyTheConfiguredIntervalsLongerThanIt",
+]
+
+_MISSING_STORE_LINE = [
+    "TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute",
+    "TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -55,6 +68,7 @@ go_library(
         "observation_barriers.go",
         "observation_hooks.go",
         "observation_hooks_control.go",
+        "periods.go",
         "presence_observer.go",
         "private_frames.go",
         "private_projects.go",
@@ -126,6 +140,7 @@ go_library(
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/legionclaim",
@@ -161,6 +176,35 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# The listener the store audit judges (//packages/envoy/internal/storeaudit): built as the image
+# builds it, with no tag and pure Go, since the image builds with CGO_ENABLED=0.
+# keep
+go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
+)
+
+# listener_audited with the storeaudit tag, whose hooks record the site of each stream request
+# (internal/siterecord): the store audit runs it only to record sites.
+# keep
+go_binary(
+    name = "listener_storeaudit",
+    embed = [":listener_lib"],
+    gotags = ["storeaudit"],
+    pure = "on",
+    race = "off",
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/storeaudit:__pkg__",
+    ],
 )
 
 # keep
@@ -711,6 +755,7 @@ go_test(
         "old_plugin_registration_test.go",
         "other_sender_repeat_test.go",
         "ownership_transition_live_test.go",
+        "periods_test.go",
         "plain_role_handoff_reads_test.go",
         "plain_send_no_receiver_test.go",
         "port_refusal_test.go",
@@ -1002,7 +1047,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _PERIOD_CAP + _MISSING_STORE_LINE + EVENT_STORE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1015,6 +1060,7 @@ go_test(
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
@@ -1190,6 +1236,36 @@ go_test_part(
         "-test.run",
         anchored(_GROUP4_RECONNECT),
     ],
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_period_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_PERIOD_CAP),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_missing_store_line_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_MISSING_STORE_LINE),
+    ],
+    deadline = 60,
     services = [],
     shared = True,
 )

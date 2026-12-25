@@ -21,7 +21,7 @@ import (
 
 const mergeStateCaller = "merge_state"
 
-func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
+func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter, every time.Duration) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -43,8 +43,9 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		NewResolver: func() mergestate.RepositoryResolver {
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
+		PassEvery: every,
 	}
-	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
+	return &duty.WokenLoop{MinGap: every, Pass: func(ctx context.Context) time.Time {
 		return reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
 	}}, nil
 }

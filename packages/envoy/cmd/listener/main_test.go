@@ -3725,7 +3725,7 @@ func TestRunSelfHealthMonitor_RetriesPastTransientFailures(t *testing.T) {
 		}
 		done := make(chan struct{})
 		go func() {
-			runSelfHealthMonitor(ctx, clock.Real(), logger, probe, nil, nil, nil, nil, monitorTestInterval, 3)
+			runSelfHealthMonitor(ctx, clock.Real(), logger, probe, nil, nil, nil, nil, monitorTestInterval, monitorTestInterval, 3)
 			close(done)
 		}()
 
@@ -3755,7 +3755,7 @@ func TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection(t *testing.T
 		go func() {
 			defer close(done)
 			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, rebuild,
-				func() { terminatedAt <- probes.Load() }, monitorTestInterval, 3)
+				func() { terminatedAt <- probes.Load() }, monitorTestInterval, monitorTestInterval, 3)
 		}()
 		if got := testwait.Receive(t, "the monitor to terminate a disconnection that never recovered", terminatedAt); got != 20 {
 			t.Fatalf("the monitor terminated after %d disconnected probes, want exactly 20", got)
@@ -3793,7 +3793,7 @@ func TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild(t *testing.T
 				func(err error) bool { return errors.Is(err, terminal) },
 				func() bool { return !disconnected.Load() },
 				func() error { rebuilds.Add(1); return nil },
-				func() { terminatedAt <- disconnectedProbes.Load() }, monitorTestInterval, 100)
+				func() { terminatedAt <- disconnectedProbes.Load() }, monitorTestInterval, monitorTestInterval, 100)
 		}()
 		if got := testwait.Receive(t, "the monitor to terminate a disconnection that began on the probe after a rebuild", terminatedAt); got != 20 {
 			t.Fatalf("the monitor terminated after %d disconnected probes, the post-rebuild probe among them, want exactly 20", got)
@@ -3822,7 +3822,7 @@ func TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailu
 		go func() {
 			defer close(done)
 			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isUnrecoverable, connected, nil,
-				func() { terminated <- struct{}{} }, monitorTestInterval, 3)
+				func() { terminated <- struct{}{} }, monitorTestInterval, monitorTestInterval, 3)
 		}()
 		testwait.Idle(t, 2*disconnectedFailureThreshold*monitorTestInterval,
 			"the monitor's ticker: twice the disconnected bound's count of ticks, each a failure read while connected")
@@ -3879,7 +3879,7 @@ func TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoverie
 						func(error) bool { return false },
 						func() bool { return !disconnected.Load() },
 						nil,
-						func() { terminated <- struct{}{} }, monitorTestInterval, 3)
+						func() { terminated <- struct{}{} }, monitorTestInterval, monitorTestInterval, 3)
 				}()
 				testwait.Idle(t, time.Duration(outages*cycle+1)*monitorTestInterval,
 					"the monitor's ticker: a tick for each probe of the outages, each a bound's worth less one of disconnected failures and the connected probe that ends it, and one for the probe after them")
@@ -4025,7 +4025,7 @@ func TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs(t *tes
 		go func() {
 			defer close(done)
 			runSelfHealthMonitor(ctx, clock.Real(), logging.New("test"), probe, isTerminal, func() bool { return true }, rebuild,
-				func() { terminated <- struct{}{} }, interval, 3)
+				func() { terminated <- struct{}{} }, interval, interval, 3)
 		}()
 
 		testwait.Idle(t, time.Duration(len(faults)+2)*interval,
@@ -4093,6 +4093,7 @@ func TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault(t *testing.
 						rebuild,
 						func() { terminated <- struct{}{} },
 						monitorTestInterval,
+						monitorTestInterval,
 						3,
 					)
 				}()
@@ -4149,6 +4150,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 				func() bool { return true },
 				rebuild,
 				func() { terminates.Add(1) },
+				monitorTestInterval,
 				monitorTestInterval,
 				3,
 			)
@@ -4249,6 +4251,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 						row.rebuild(cancel),
 						func() { terminates.Add(1) },
 						monitorTestInterval,
+						monitorTestInterval,
 						1,
 					)
 				}()
@@ -4304,6 +4307,7 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 					connected,
 					nil,
 					func() { terminates.Add(1) },
+					monitorTestInterval,
 					monitorTestInterval,
 					2,
 				)
@@ -4372,6 +4376,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 				return rewatchListenerKVWatchers(context.Background(), client.Conn, caches)
 			},
 			func() { ended <- "terminated" },
+			monitorTestInterval,
 			monitorTestInterval,
 			3,
 		)
@@ -4452,6 +4457,7 @@ func monitorUntilRecovered(t *testing.T, what string, probe func() error, isUnre
 			connected,
 			rebuild,
 			func() { ended <- "terminated" },
+			monitorTestInterval,
 			monitorTestInterval,
 			3,
 		)

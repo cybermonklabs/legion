@@ -121,7 +121,7 @@
 // every pass logs each head whose read repaired its record (noteRepair). So the log shows what a
 // new process started with and what its passes mended, which the pass line's counts do not.
 //
-// A deployment bounds one pass at its loop's interval (Reconciler.PassTimeout).
+// A deployment bounds one pass at its loop's own period (Reconciler.PassTimeout).
 // A test process can end it at its own give-up instead (Reconciler.PassDeadline).
 // The pass reads Postgres, the CI bucket and GitHub, and writes the CI bucket and head stamps.
 // It holds no lease of its own. Lease names the one a caller's loop runs it under, so one
@@ -219,16 +219,21 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
-	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
-	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
-	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
-	// next pass. Zero is unbounded. A rate limit GitHub answers as the bound falls is still written
-	// to the shared ledger after it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last
-	// write can end that much past PassTimeout.
+	// VerifyEvery is how long after each verify pass the next one starts: VerifyInterval where zero.
+	VerifyEvery time.Duration
+	// PassTimeout is how long one pass may run, and the period its windows count in: the heads'
+	// and the rollups' shares of the pass, the recent CI-results window's reach back and how long
+	// the process counts as serving after a pass (serve). Its caller sets it to its loop's own
+	// period, which a shorter interval the loop runs the pass on (cmd/dispatch's
+	// DISPATCH_PERIOD_CAP) never shortens. A pass that has not taken up every head it set out to
+	// take up by then ends where it stands, logs its one line and leaves the rest for the next
+	// pass. Zero is unbounded, and its windows count in Interval. A rate limit GitHub answers as
+	// the bound falls is still written to the shared ledger after it, for up to githubapp's
+	// LimitRecordTimeout (5 s), so a pass's last write can end that much past PassTimeout.
 	PassTimeout time.Duration
 	// PassDeadline replaces PassTimeout as the pass's bound in a test process.
 	// A test supplies its give-up moment, or no end under -timeout 0, so a slow pass can finish
-	// despite a short loop interval. PassTimeout stays the loop's period.
+	// despite a short loop interval. PassTimeout still sets the periods the pass's windows count in.
 	// The zero value keeps the production bound at PassTimeout.
 	PassDeadline clock.Deadline
 	// Instance answers this process's row in the registry of live server processes, the id
@@ -472,8 +477,6 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 	return clock.Real()
 }
 
-// period is the period of the loop the pass runs in, the interval it runs the pass on:
-// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
 func (r *Reconciler) period() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout

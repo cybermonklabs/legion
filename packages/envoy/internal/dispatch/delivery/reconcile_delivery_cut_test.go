@@ -589,6 +589,40 @@ func TestADeployRunOfARepositoryTheAppIsNotInstalledOnIsSavedAtOnce(t *testing.T
 	}
 }
 
+// An owed delivery's backoff, and its hold after a GitHub rate limit, count from the pass's bound,
+// which a shorter tick leaves at production's interval.
+func TestAShorterTickLeavesAnOwedDeliverysWaitsAtProductionsInterval(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	r := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).TickEvery(3 * time.Second)
+	now := time.Now().Truncate(time.Second)
+	r.clock = clocktest.New(now)
+	for _, row := range []struct {
+		name        string
+		err         error
+		passTimeout time.Duration
+		want        time.Duration
+	}{
+		{"a GitHub rate limit", &githubapp.RateLimitError{}, ReconcileInterval, 2 * ReconcileInterval},
+		{"a GitHub rate limit at an interval over half the backoff's end", &githubapp.RateLimitError{}, 45 * time.Minute, 90 * time.Minute},
+		{"a second failure", ErrHeadNotStored, ReconcileInterval, 4 * ReconcileInterval},
+	} {
+		r.PassTimeout = row.passTimeout
+		guid := testID(t)
+		oweEnvelope(t, ctx, pool, guid, deployRun900Subject, deployRun900Payload, "")
+		if err := r.oweAgain(ctx, owedFailure{delivery: owedDelivery{GUID: guid, Attempts: 1}, err: row.err}); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		var next time.Time
+		if err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+		if got := next.Sub(now); got != row.want {
+			t.Errorf("after %s an owed delivery waits %s at a 3s tick, want %s", row.name, got, row.want)
+		}
+	}
+}
+
 func TestASavedDeployRunIsKeptWhileTheAppIsNotInstalled(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

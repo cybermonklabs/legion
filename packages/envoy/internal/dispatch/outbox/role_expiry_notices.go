@@ -106,7 +106,7 @@ type keptStreamRead struct {
 }
 
 func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
-	if !force && !r.at.IsZero() && time.Since(r.at) < keptExpiryReadEvery {
+	if !force && !r.at.IsZero() && time.Since(r.at) < KeptExpiryReadEvery {
 		return nil
 	}
 	id, err := reader.StreamID(ctx)

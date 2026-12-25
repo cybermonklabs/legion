@@ -70,7 +70,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 			return seed, true
 		}
 		return "", false
-	})
+	}, 0)
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)
@@ -235,6 +235,7 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	writer := r.writer(time.Hour, nil)
+	writer.LogEvery = 2 * time.Hour
 	for range 3 {
 		writer.pass(t.Context())
 	}

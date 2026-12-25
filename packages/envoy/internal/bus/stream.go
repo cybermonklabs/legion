@@ -64,8 +64,9 @@ const (
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
 	CIStateBucket = cievidence.BucketName
-	// Merge-state identities must outlive the expiring CI observations.
-	MergeStateBucket = "envoy_merge_state"
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate); its records must outlive the expiring CI observations.
+	MergeStateBucket = topology.MergeStateBucket
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -81,7 +82,7 @@ const (
 	DPoPProofBucket = "envoy_dpop_proofs"
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
-	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
@@ -1268,6 +1269,154 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+// ErrStreamNotMade is a stream or a bucket a process with StreamsOperatorMadeEnvVar set found
+// missing: such a process makes no store, since another step makes each one. Every such error is a
+// *StoreNotMadeError, which names the store and that step (MissingStore).
+var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store")
+
+// Repair is the step a message names for a missing store: the one that makes it
+// (MissingStoreRepair). Its String is the words a message names it in.
+type Repair int
+
+const (
+	// RepairBucketsCreate is `envoy-infra buckets create`, the maker of each copied bucket
+	// (CopiedBuckets). A missing one is ErrBucketMissing, whose text names it.
+	RepairBucketsCreate Repair = iota + 1
+	// RepairTopologyJob is the topology Job, which applies the topology table (topology.Declared)
+	// and makes each store of it.
+	RepairTopologyJob
+	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
+	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
+	RepairSessionListener
+)
+
+func (r Repair) String() string {
+	switch r {
+	case RepairBucketsCreate:
+		return "only `envoy-infra buckets create` creates it"
+	case RepairTopologyJob:
+		return "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	case RepairSessionListener:
+		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	default:
+		return fmt.Sprintf("Repair(%d)", int(r))
+	}
+}
+
+// MissingStoreRepair is the repair of stream, a stream's name (KV_<bucket> for a bucket), when the
+// hub lacks it: the step that makes it.
+func MissingStoreRepair(stream string) Repair {
+	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok && slices.Contains(CopiedBuckets(), bucket) {
+		return RepairBucketsCreate
+	}
+	for _, store := range topology.Declared() {
+		if store.Name() == stream {
+			return RepairTopologyJob
+		}
+	}
+	return RepairSessionListener
+}
+
+// StoreNotMadeError is a store of a row or of the session listener's start that a process with
+// StreamsOperatorMadeEnvVar set found missing (MissingStore): Stream is its name, KV_<bucket> for a
+// bucket, and ProcessMakesIt whether the process makes it with the variable unset. It reads as
+// ErrStreamNotMade and as the server's answer.
+type StoreNotMadeError struct {
+	Stream         string
+	ProcessMakesIt bool
+	answer         error
+}
+
+// MissingStore is the error of a process that found stream missing, KV_<bucket> for a bucket, and
+// the one place a missing store's message is made: operatorMade is whether the process has
+// StreamsOperatorMadeEnvVar set, processMakesIt whether it makes the store with the variable unset,
+// and answer the server's answer to the read that found it missing, nil where the process sent
+// none. The message names the repair of the store's maker (MissingStoreRepair) and is followed by
+// the answer, which the error reads as too. A copied bucket is ErrBucketMissing named for its
+// stream, with the variable set or not, since no process makes one. With the variable set any
+// other store is a *StoreNotMadeError. With it unset the message names no variable.
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	switch repair := MissingStoreRepair(stream); {
+	case repair == RepairBucketsCreate:
+		return &missingStoreError{text: stream + ": " + ErrBucketMissing.Error(), reads: withAnswer([]error{ErrBucketMissing}, answer)}
+	case operatorMade:
+		return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
+	default:
+		return &missingStoreError{text: followedByAnswer(fmt.Sprintf("%s is missing: %v", stream, repair), answer), reads: withAnswer(nil, answer)}
+	}
+}
+
+// Repair is the repair the error names, MissingStoreRepair of its stream.
+func (e *StoreNotMadeError) Repair() Repair { return MissingStoreRepair(e.Stream) }
+
+// Error names the store, the variable and the repair. Where the repair is the session listener's
+// restart and the process makes the store with the variable unset, it names the variable's
+// removal too: a store with a row has the topology Job alone as its maker.
+func (e *StoreNotMadeError) Error() string {
+	repair := e.Repair()
+	message := fmt.Sprintf("%s is missing, and %v: %v", e.Stream, ErrStreamNotMade, repair)
+	if repair == RepairSessionListener && e.ProcessMakesIt {
+		message += ", or remove " + StreamsOperatorMadeEnvVar + " from this process"
+	}
+	return followedByAnswer(message, e.answer)
+}
+
+func (e *StoreNotMadeError) Unwrap() []error {
+	return withAnswer([]error{ErrStreamNotMade}, e.answer)
+}
+
+// missingStoreError is an error of MissingStore that is no *StoreNotMadeError: its message, which
+// reads as each error of reads.
+type missingStoreError struct {
+	text  string
+	reads []error
+}
+
+func (e *missingStoreError) Error() string { return e.text }
+
+func (e *missingStoreError) Unwrap() []error { return e.reads }
+
+func followedByAnswer(message string, answer error) string {
+	if answer == nil {
+		return message
+	}
+	return message + " (" + answer.Error() + ")"
+}
+
+func withAnswer(errs []error, answer error) []error {
+	if answer == nil {
+		return errs
+	}
+	return append(errs, answer)
+}
+
+// readOperatorMadeStream is ensureStreamWithConfig for a client with StreamsOperatorMadeEnvVar
+// set: it reads the stream, sent again while the server leaves the read unanswered (readAgain),
+// and returns the subjects it carries. A stream it finds missing ends it with js's answer, which
+// names the stream's maker, since the client's ensure reads through its own refusal reads
+// (ensureStreamReported, refusalReads). It writes nothing: no create, no reconcile, no role-lane
+// migration. A start (atStart) that finds the stream with no leader, as a raise its maker just made
+// leaves it, waits for one, as ensureStreamWithConfig does, since a write sent now draws no answer.
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, at streamEnsure) ([]string, error) {
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
+	defer cancel()
+	ctx = withReadLimit(ctx)
+	read := Stream + " STREAM.INFO"
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	switch {
+	case unanswered(err) || ctx.Err() != nil:
+		return nil, namedRequest(read, err)
+	case err != nil:
+		return nil, err
+	}
+	if leaderless(info) && at == atStart {
+		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+			return nil, err
+		}
+	}
+	return info.Config.Subjects, nil
 }
 
 type startGuardKey struct{}

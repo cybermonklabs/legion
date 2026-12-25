@@ -7,6 +7,16 @@ existing stores with their declared settings.
 The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
+After them come the buckets `envoy_merge_state` and `envoy_webhook_redelivery`, and `KV_envoy_presence`, the stream of the bucket `envoy_presence`.
+The merge-state and webhook redelivery rows hold the settings their owning code gives each bucket
+(`mergestate.Open`: no age; `redeliver.OpenState`: an age of 72 hours), each at one value per key,
+on file storage at three replicas, so an apply over a bucket that code made raises its copies and
+changes nothing else.
+The presence row is the stream of a bucket of one value per key, a one-hour age, file storage and
+three replicas, with rollup headers refused and no subject delete marker; a client opens it as the
+bucket `envoy_presence`, and an apply over the bucket nats.go makes with those settings turns its
+rollup headers off and changes nothing else.
+None of the three has a byte limit.
 `apply` and `check` read only the stores the table declares. They do not report, change, or
 delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses
 `ENVOY_NOTIFICATIONS`; see [the notification stream purge procedure](nats-hub.md#purging-the-notification-stream).
@@ -86,10 +96,19 @@ A member that knows no leader answers a create or an update `temporarily unavail
 "No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
 `--admit-wait <duration>` defaults to `0`.
+It is one bound, counted from the command's start, that covers the wait for admission and `apply`'s wait for a refused grant together.
 On an authorization refusal, the command logs the refusal and its time.
-With a positive wait, it retries every 10 seconds until admission or the wait expires.
+With a positive wait, it retries every 10 seconds until admission or the bound.
 At the bound it exits with the last refusal.
-Any other connection error ends the command immediately, and cancellation ends an admission wait.
+Any other connection error ends the command immediately, and cancellation ends either wait.
+
+The auth service answers each connection with the topology identity's grant at that moment, and a connection keeps that grant.
+When the hub refuses a request or a subscription of `apply` that the grant lacks, as it does until the broker grants the identity a new row's calls, `apply` logs `<time> refused: <subject>` and closes the connection.
+With a positive wait, it connects again 10 seconds later, which takes the grant the auth service answers then, and applies again from the first row, until a run is taken or the bound passes.
+At the bound it exits 1 with `grant wait of <bound> ended; last refused subject: <subject>`, and prints each change the attempts made, once.
+If admission refusals consume the remaining bound after a grant refusal, the final error includes both the admission refusal and that last refused subject.
+Cancellation, credential-read failures and other connection errors retain their own errors instead.
+With `0`, `apply` exits 1 at the first refused request or subscription, and `check` does so whatever the bound.
 
 `--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
 With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.

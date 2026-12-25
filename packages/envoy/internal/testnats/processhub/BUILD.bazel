@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "processhub",
+    srcs = ["processhub.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/processhub",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "processhub_test",
+    size = "small",
+    srcs = [
+        "processhub_test.go",
+        "settle_internal_test.go",
+    ],
+    data = [
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
+    embed = [":processhub"],
+    # Its test starts the nats-server and calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
+    # host go builds.
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+            }],
+            "command": "nats-server",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+            }],
+            "command": "calloutd",
+        },
+    ])},  # keep
+    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
+    ],
+)

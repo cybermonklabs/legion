@@ -1,0 +1,278 @@
+package bus_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// operatorMade is a program's environment beside the auth service: ENVOY_STREAMS_OPERATOR_MADE=1,
+// and nothing else set.
+func operatorMade(name string) (string, bool) {
+	if name == bus.StreamsOperatorMadeEnvVar {
+		return "1", true
+	}
+	return "", false
+}
+
+// makeNotificationStream makes ENVOY_NOTIFICATIONS on js as the operator would: the stream's own
+// subjects, on file, at one copy.
+func makeNotificationStream(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	_, err := js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: natsgo.FileStorage, MaxAge: time.Hour})
+	require.NoError(t, err)
+}
+
+// The words of a missing store's message, by its maker: <stream>, notMadeWords, the maker's
+// repair, variableRemoval where the process makes the store with the variable unset, then
+// " (<answer>)"; a copied bucket's is ErrBucketMissing's text, bucketMissingWords, after its name.
+const (
+	notMadeWords          = " is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: "
+	topologyJobRepair     = "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	sessionListenerRepair = "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	variableRemoval       = ", or remove ENVOY_STREAMS_OPERATOR_MADE from this process"
+	bucketMissingWords    = ": bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found"
+	streamNotFound        = " (nats: stream not found)"
+	bucketNotFound        = " (nats: bucket not found)"
+)
+
+// requireMissing fails t unless err ends with want, the message of a missing store, and reads as
+// answer, the server's.
+func requireMissing(t *testing.T, err error, want string, answer error) {
+	t.Helper()
+	require.Error(t, err)
+	require.True(t, strings.HasSuffix(err.Error(), want), "the error\n%s\ndoes not end with\n%s", err, want)
+	require.ErrorIs(t, err, answer, "the error lost the server's answer")
+}
+
+// A missing store's error names its maker's repair: the topology Job for a store of its table, a
+// restart of the hub's session listener for any other store, with the variable's removal only
+// where the process makes the store with the variable unset, and ErrBucketMissing's text for a
+// copied bucket, with or without the variable. Without the variable it names no variable. The
+// server's answer follows the message, and the error reads as it.
+func TestEachMissingStoreNamesItsMakersRepair(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		stream                       string
+		operatorMade, processMakesIt bool
+		answer                       error
+		want                         string
+		notMade, bucketMissing       bool
+	}{
+		{"ENVOY_CI_EVENTS", true, true, natsgo.ErrStreamNotFound, "ENVOY_CI_EVENTS" + notMadeWords + topologyJobRepair + streamNotFound, true, false},
+		{"KV_envoy_merge_state", true, true, natsgo.ErrBucketNotFound, "KV_envoy_merge_state" + notMadeWords + topologyJobRepair + bucketNotFound, true, false},
+		{"KV_envoy_webhook_redelivery", true, false, natsgo.ErrBucketNotFound, "KV_envoy_webhook_redelivery" + notMadeWords + topologyJobRepair + bucketNotFound, true, false},
+		{"KV_envoy_presence", true, false, natsgo.ErrBucketNotFound, "KV_envoy_presence" + notMadeWords + topologyJobRepair + bucketNotFound, true, false},
+		{"ENVOY_NOTIFICATIONS", true, true, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS" + notMadeWords + sessionListenerRepair + variableRemoval + streamNotFound, true, false},
+		{"ENVOY_NOTIFICATIONS", true, false, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS" + notMadeWords + sessionListenerRepair + streamNotFound, true, false},
+		{"KV_legion_agents", true, true, natsgo.ErrBucketNotFound, "KV_legion_agents" + notMadeWords + sessionListenerRepair + variableRemoval + bucketNotFound, true, false},
+		{"KV_envoy_dpop_proofs", true, false, natsgo.ErrBucketNotFound, "KV_envoy_dpop_proofs" + notMadeWords + sessionListenerRepair + bucketNotFound, true, false},
+		{"KV_envoy_roles", true, true, natsgo.ErrBucketNotFound, "KV_envoy_roles" + bucketMissingWords, false, true},
+		{"KV_envoy_sessions", true, false, natsgo.ErrStreamNotFound, "KV_envoy_sessions" + bucketMissingWords, false, true},
+		{"KV_envoy_known_sessions", false, false, natsgo.ErrBucketNotFound, "KV_envoy_known_sessions" + bucketMissingWords, false, true},
+		{"ENVOY_NOTIFICATIONS", false, false, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS is missing: " + sessionListenerRepair + streamNotFound, false, false},
+		{"ENVOY_NOTIFICATIONS", false, true, natsgo.ErrStreamNotFound, "ENVOY_NOTIFICATIONS is missing: " + sessionListenerRepair + streamNotFound, false, false},
+		{"ENVOY_CI_EVENTS", true, true, nil, "ENVOY_CI_EVENTS" + notMadeWords + topologyJobRepair, true, false},
+	} {
+		err := bus.MissingStore(row.stream, row.operatorMade, row.processMakesIt, row.answer)
+		require.EqualError(t, err, row.want, "%+v", row)
+		if row.answer != nil {
+			require.ErrorIs(t, err, row.answer, "%+v", row)
+		}
+		var notMade *bus.StoreNotMadeError
+		require.Equal(t, row.notMade, errors.As(err, &notMade), "a *bus.StoreNotMadeError: %+v", row)
+		require.Equal(t, row.notMade, errors.Is(err, bus.ErrStreamNotMade), "bus.ErrStreamNotMade: %+v", row)
+		require.Equal(t, row.bucketMissing, errors.Is(err, bus.ErrBucketMissing), "bus.ErrBucketMissing: %+v", row)
+	}
+}
+
+// Beside the auth service (ENVOY_STREAMS_OPERATOR_MADE=1) a start reads its streams and makes
+// none: with ENVOY_NOTIFICATIONS missing, ConnectOwningStream stops naming its maker, the session
+// listener, and the variable's removal, since an owning start makes the stream with the variable
+// unset. Once the stream exists, a start's EnsureKeyValue of a missing bucket stops naming its
+// maker: the session listener for KV_legion_agents, with the variable's removal, since the open
+// creates the bucket with the variable unset, and the topology Job for KV_envoy_merge_state. Each
+// error ends with the server's answer. The start asks the server for no stream create and no
+// update, and a bucket made outside the start then opens as it is.
+func TestAStartStopsOnAMissingStream(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	require.NoError(t, err)
+	writes := testnats.WatchStreamWrites(t, uri)
+
+	_, err = bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade))
+	requireMissing(t, err, "ENVOY_NOTIFICATIONS"+notMadeWords+sessionListenerRepair+variableRemoval+streamNotFound, natsgo.ErrStreamNotFound)
+	require.ErrorIs(t, err, bus.ErrStreamNotMade)
+	require.Empty(t, writes.Take(t), "the start asked for a stream write")
+	_, err = adminJS.StreamInfo(bus.Stream)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the notification stream")
+
+	makeNotificationStream(t, adminJS)
+	writes.Take(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade))
+	require.NoError(t, err, "a start found the stream the operator made and did not go on")
+	t.Cleanup(client.Close)
+
+	bucket := &natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: natsgo.FileStorage}
+	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+	requireMissing(t, err, "KV_legion_agents"+notMadeWords+sessionListenerRepair+variableRemoval+bucketNotFound, natsgo.ErrBucketNotFound)
+	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bus.MergeStateBucket, Storage: natsgo.FileStorage})
+	requireMissing(t, err, "KV_envoy_merge_state"+notMadeWords+topologyJobRepair+bucketNotFound, natsgo.ErrBucketNotFound)
+	for _, stream := range []string{"KV_legion_agents", "KV_envoy_merge_state"} {
+		_, err = adminJS.StreamInfo(stream)
+		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made %s", stream)
+	}
+	require.Empty(t, writes.Take(t), "the start asked for a stream write")
+
+	made, err := adminJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: natsgo.FileStorage, TTL: time.Hour})
+	require.NoError(t, err)
+	_, err = made.Put("agent.a", []byte("ses_a"))
+	require.NoError(t, err)
+	writes.Take(t)
+	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+	require.NoError(t, err, "a start did not open the bucket the operator made")
+	entry, err := kv.Get("agent.a")
+	require.NoError(t, err)
+	require.Equal(t, "ses_a", string(entry.Value()))
+	require.Empty(t, writes.Take(t), "the start asked for a stream write")
+	info, err := adminJS.StreamInfo("KV_" + bus.LegionAgentBucket)
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, info.Config.MaxAge, "the start changed the bucket the operator made")
+}
+
+// With StreamsOperatorMadeEnvVar set a missing copied bucket (bus.CopiedBuckets) is
+// ErrBucketMissing, named for the bucket's lookup, as it is everywhere: only `envoy-infra buckets
+// create` makes one, and a listener's start waits for it again on that error alone (cmd/listener's
+// openExisting), so the start holds at its gates rather than ending. The start asks the server for
+// no stream write.
+func TestAnOperatorMadeStartAnswersAMissingCopiedBucketAsMissing(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	require.NoError(t, err)
+	makeNotificationStream(t, adminJS)
+	writes := testnats.WatchStreamWrites(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	writes.Take(t)
+
+	bucket := &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}
+	_, err = bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+	require.EqualError(t, err, "KV_envoy_roles STREAM.INFO"+bucketMissingWords)
+	require.ErrorIs(t, err, bus.ErrBucketMissing, "a missing copied bucket was not answered missing")
+	require.NotErrorIs(t, err, bus.ErrStreamNotMade, "a missing copied bucket was answered as a store no start makes")
+	_, err = adminJS.StreamInfo("KV_" + bus.RoleClaimBucket)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the start made the copied bucket")
+	require.Empty(t, writes.Take(t), "the start asked for a stream write")
+}
+
+// OpenKeyValue makes no bucket, with or without the variable. With the variable it names a missing
+// bucket's maker as a start's open does: the topology Job for a bucket with a row, ErrBucketMissing's
+// text for a copied bucket, and the session listener's restart for any other bucket, which names
+// the variable's removal only on a client that keeps the bucket (bus.WithKeptBuckets), as a
+// listener does each bucket its start makes. The server's answer follows each message, and each
+// error still reads as the server's "bucket not found", which a probe of the bucket reads. Without
+// the variable the open answers the server's report alone.
+func TestAnOperatorMadeOpenNamesAMissingBucketsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	open := func(client *bus.Client, bucket, want string) {
+		t.Helper()
+		_, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bucket)
+		require.EqualError(t, err, want, "the open of a missing %s", bucket)
+		require.ErrorIs(t, err, natsgo.ErrBucketNotFound, "the open of a missing %s lost the server's answer", bucket)
+	}
+	connect := func(opts ...bus.ConnectOption) *bus.Client {
+		t.Helper()
+		client, err := bus.Connect([]string{uri}, opts...)
+		require.NoError(t, err)
+		t.Cleanup(client.Close)
+		return client
+	}
+	dispatch := connect(bus.WithEnvironment(operatorMade))
+	open(dispatch, bus.MergeStateBucket, "KV_envoy_merge_state"+notMadeWords+topologyJobRepair+bucketNotFound)
+	open(dispatch, bus.CIStateBucket, "KV_envoy_ci_state"+bucketMissingWords)
+	open(dispatch, bus.LegionAgentBucket, "KV_legion_agents"+notMadeWords+sessionListenerRepair+bucketNotFound)
+
+	listener := connect(bus.WithEnvironment(operatorMade), bus.WithKeptBuckets(bus.LegionAgentBucket))
+	open(listener, bus.LegionAgentBucket, "KV_legion_agents"+notMadeWords+sessionListenerRepair+variableRemoval+bucketNotFound)
+
+	unset := connect(bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	open(unset, bus.MergeStateBucket, "nats: bucket not found")
+	open(unset, bus.CIStateBucket, "nats: bucket not found")
+}
+
+// Beside the auth service the program runs no keeper and sets no bucket's age: a stream whose
+// age, duplicate window and discard differ from this binary's, which a keeper puts back within one
+// period, is left as the operator made it, and SetKeyValueMaxAge answers the age the bucket
+// carries and writes none. The keeper's period runs on a clocktest.Fake (WithKeepClock), on which a
+// keeper arms its first period as it starts (keep), and Close returns only once a keeper the start
+// began has ended (awaitKeeper): a fake on which nothing was ever armed once the client has closed
+// shows that no keeper ran.
+func TestAnOperatorMadeStartKeepsNothing(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	require.NoError(t, err)
+	makeNotificationStream(t, adminJS)
+	_, err = adminJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage, TTL: 5 * time.Minute})
+	require.NoError(t, err)
+	writes := testnats.WatchStreamWrites(t, uri)
+
+	keeps := clocktest.New(time.Now())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(operatorMade),
+		bus.WithKeepClock(keeps), bus.WithKeptBuckets(bus.SessionBucket))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	age, err := bus.SetKeyValueMaxAge(ctx, client.Conn, client.JS(), bus.SessionBucket, time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 5*time.Minute, age, "SetKeyValueMaxAge answered an age the bucket does not carry")
+	client.Close()
+	require.Zero(t, keeps.Arms(), "the program ran a keeper: it armed a period on the keeper's clock")
+	require.Empty(t, writes.Take(t), "the program wrote a stream the operator made")
+	info, err := adminJS.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, info.Config.MaxAge, "the keeper put back the stream's age")
+}
+
+// The setting reads "1" as on, "0", unset or blank as off, and refuses anything else by name,
+// before any dial: a "true" read as off would have the start make its streams.
+func TestTheOperatorMadeSettingIsReadStrictly(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{"": false, " ": false, "0": false, "1": true, " 1 ": true} {
+		got, err := bus.ParseStreamsOperatorMade(raw)
+		require.NoError(t, err, "%q", raw)
+		require.Equal(t, want, got, "%q", raw)
+	}
+	for _, raw := range []string{"true", "yes", "2", "on"} {
+		_, err := bus.ParseStreamsOperatorMade(raw)
+		require.ErrorContains(t, err, bus.StreamsOperatorMadeEnvVar, "%q", raw)
+		require.ErrorContains(t, err, raw, "%q", raw)
+	}
+	_, err := bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(func(name string) (string, bool) {
+		if name == bus.StreamsOperatorMadeEnvVar {
+			return "yes", true
+		}
+		return "", false
+	}))
+	require.ErrorContains(t, err, bus.StreamsOperatorMadeEnvVar)
+}

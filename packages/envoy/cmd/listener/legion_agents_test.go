@@ -511,7 +511,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 				return nil, errors.New("nats: timeout")
 			}
 			return store, nil
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
 		defer registry.close(context.Background())
 		l.deps.legionAgents = registry
 
@@ -589,7 +589,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			default:
 				return nil, natsgo.ErrConnectionClosed
 			}
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
 		close(started)
 		defer registry.close(context.Background())
 		l.deps.legionAgents = registry
@@ -628,7 +628,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 				<-release
 			}
 			return nil, errors.New("nats: timeout")
-		}, 10*time.Millisecond, 40*time.Millisecond)
+		}, 10*time.Millisecond, 40*time.Millisecond, missingStoreLogEvery)
 		defer registry.stop()
 		defer unblock()
 		testwait.Receive(t, "the retry to start its second open", inOpen)

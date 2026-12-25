@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -42,17 +41,23 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool              *store.Pool
-	github            *githubapp.Client
-	events            *events.Broker
-	attributor        *Attributor
-	branches          *Branches
-	prCloses          PullRequestCloses
-	ciRepair          *cievents.RepairStep
-	atStart           bool
-	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
+	pool       *store.Pool
+	github     *githubapp.Client
+	events     *events.Broker
+	attributor *Attributor
+	branches   *Branches
+	prCloses   PullRequestCloses
+	ciRepair   CIRepair
+	atStart    bool
+	interval   time.Duration
+	ciResults  *CIResultsRepair
+	// PassTimeout is a pass's bound: the CI-results repair ends a CIResultsShare part of it after
+	// the pass began, the CI repair ends it after it starts, and a process's first CI-results
+	// listing reaches back it and CIResultsRecentReach. An owed delivery's backoff, and its hold
+	// after a GitHub rate limit, start at twice it. Zero is the tick interval. cmd/dispatch sets the
+	// loop's own period, which DISPATCH_PERIOD_CAP never shortens.
+	PassTimeout time.Duration
+	// PassDeadline replaces PassTimeout as the CI-results repair's bound in a test process.
 	PassDeadline      clock.Deadline
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
@@ -71,7 +76,7 @@ type reconcileClock interface {
 // attributor, the process's Attributor, and whose passes read their moment, and whose page reads
 // wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real(), interval: ReconcileInterval}
 }
 
 // ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.
@@ -114,10 +119,11 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 	return r
 }
 
-// TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
-// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
-// it: five minutes is what the Delivery page's freshness row promises.
+// TickEvery makes Run tick on interval, a positive period, rather than ReconcileInterval: for an
+// end-to-end test whose window is seconds rather than minutes
+// (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under the test hooks), and under cmd/dispatch's
+// DISPATCH_PERIOD_CAP. A deployment never sets it: five minutes is what the Delivery page's
+// freshness row promises. It moves no bound of a pass, which PassTimeout sets.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
 	return r
@@ -129,13 +135,6 @@ func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 func (r *Reconcile) RecordGitHubReads(record githubreads.Recorder) *Reconcile {
 	r.gitHubReads = record
 	return r
-}
-
-func (r *Reconcile) tickInterval() time.Duration {
-	if r.interval > 0 {
-		return r.interval
-	}
-	return ReconcileInterval
 }
 
 // HasApp reports whether the GitHub App credentials needed to do any work are configured.
@@ -180,7 +179,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
 	}
-	duty.RunJittered(ctx, r.tickInterval(), func() bool {
+	duty.RunJittered(ctx, r.interval, func() bool {
 		if r.HasApp() {
 			return false
 		}
@@ -190,7 +189,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.interval), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {

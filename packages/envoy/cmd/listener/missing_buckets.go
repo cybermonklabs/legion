@@ -237,11 +237,11 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	}
 }
 
-func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
-	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
+func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, logEvery time.Duration) error {
+	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, logEvery, clock.Real())
 }
 
-func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
+func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, logEvery time.Duration, clk clock.Clock) error {
 	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
 	var logged time.Time
 	for {
@@ -253,7 +253,7 @@ func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.J
 		if len(reads.missing) == 0 && len(reads.unread) == 0 {
 			return nil
 		}
-		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= missingBucketLogInterval {
+		if now := clk.Now(); missing.count() > 0 && now.Sub(logged) >= logEvery {
 			missing.report(logger)
 			logged = now
 		}

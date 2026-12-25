@@ -41,10 +41,11 @@ type ciRepairs struct {
 	verdictAppID string
 	logger       *slog.Logger
 	retry        time.Duration
+	deniedRetry  time.Duration
 }
 
-func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
-	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry}
+func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger, retry, deniedRetry time.Duration) <-chan struct{} {
+	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: retry, deniedRetry: deniedRetry}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -59,7 +60,7 @@ func (r *ciRepairs) run(ctx context.Context) {
 		err := r.bind(ctx)
 		switch {
 		case errors.Is(err, bus.ErrPublishDenied):
-			pause = ciRepairsDeniedRetry
+			pause = r.deniedRetry
 			r.logger.Error("listener ci repairs: NATS denies the durable's calls to the listener's user; Dispatch's repair answers are not folded",
 				"durable", bus.ListenerCIRepairsDurable, "retry_in", pause, "error", err)
 		case err != nil:

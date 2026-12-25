@@ -45,8 +45,11 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func operatorEnvironment(name string) (string, bool) {
-	if name == bus.AllowRemoteEnvVar {
+	switch name {
+	case bus.AllowRemoteEnvVar:
 		return "1", true
+	case bus.StreamsOperatorMadeEnvVar:
+		return "", false
 	}
 	return os.LookupEnv(name)
 }

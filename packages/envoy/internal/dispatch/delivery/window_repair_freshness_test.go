@@ -311,6 +311,55 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	}
 }
 
+// A period shorter than production's brings no complete read sooner: at 210 s, which does not divide
+// the five minutes of WindowReconcileInterval, the slow reconcile comes at the 18th pass after the
+// cold start (63 minutes), where twelve passes would come after 42, and an unanswered mergeable owes
+// complete reads over five passes (17.5 minutes), where three would end after 10.5.
+func TestAShorterPeriodBringsTheWindowsCompleteReadsNoSooner(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed()).WithPeriod(210 * time.Second)
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(7, "main")}
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.mu.Unlock()
+	lists := func(passes int) int {
+		t.Helper()
+		before := windowGitHubReadsOf(fake).lists
+		for range passes {
+			if err := r.Repair(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return windowGitHubReadsOf(fake).lists - before
+	}
+	if got := lists(1); got != 1 {
+		t.Fatalf("control: the cold start read the list %d times, want once", got)
+	}
+	if got := lists(17); got != 0 {
+		t.Errorf("the 17 passes after the cold start read the list %d times, want none", got)
+	}
+	if got := lists(1); got != 1 {
+		t.Errorf("the 18th pass after the cold start read the list %d times, want the slow reconcile's once", got)
+	}
+	fake.mu.Lock()
+	fake.pulls[0]["mergeable"] = "UNKNOWN"
+	fake.mu.Unlock()
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := lists(1); got != 1 {
+		t.Fatalf("control: the pass after the base move read the list %d times, want once", got)
+	}
+	if got := lists(5); got != 5 {
+		t.Errorf("the five passes after an unanswered mergeable read the list %d times, want each", got)
+	}
+	if got := lists(1); got != 0 {
+		t.Errorf("the sixth pass after an unanswered mergeable read the list %d times, want none: the reads are bounded", got)
+	}
+}
+
 // A push to the base owes the CODEOWNERS file a read only where its body shows a commit touched a
 // path GitHub reads the file at, or says too little to tell: a forced push, a created or deleted
 // branch, no commit list, one as long as GitHub lists at most, and a commit that names no paths.

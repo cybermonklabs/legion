@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -76,8 +80,8 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 		message          string
 	}{
 		{name: "already present", connection: "ready", found: true, want: streamPresent},
-		{name: "already missing", connection: "ready", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
-		{name: "late connection with no stream", connection: "late", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
+		{name: "already missing", connection: "ready", want: streamMissing},
+		{name: "late connection with no stream", connection: "late", want: streamMissing},
 		{name: "no connection before the bound", connection: "never", want: streamUnknown, level: slog.LevelInfo, message: "NATS did not answer at start"},
 		{name: "denied", connection: "ready", readErr: bus.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "timed out", connection: "ready", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
@@ -97,8 +101,15 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				return tc.found, tc.readErr
 			}
 			log := &logtest.Recorder{}
-			answer := make(chan streamState, 1)
-			go func() { answer <- checkStreamAtStart(t.Context(), publisher, clk, slog.New(log)) }()
+			type startCheck struct {
+				state    streamState
+				notFound error
+			}
+			answer := make(chan startCheck, 1)
+			go func() {
+				state, notFound := checkStreamAtStart(t.Context(), publisher, clk, slog.New(log))
+				answer <- startCheck{state, notFound}
+			}()
 			if tc.connection != "ready" {
 				clk.AwaitArmedAt(t, "the connect check", start.Add(5*time.Second))
 				if tc.connection == "late" {
@@ -113,8 +124,16 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				clk.AwaitArmedAt(t, "the stream read's bound", start.Add(5*time.Second))
 				clk.Advance(5 * time.Second)
 			}
-			if got := testwait.Receive(t, "the start check's decision", answer); got != tc.want {
-				t.Fatalf("start check = %v, want %v", got, tc.want)
+			got := testwait.Receive(t, "the start check's decision", answer)
+			if got.state != tc.want {
+				t.Fatalf("start check = %v, want %v", got.state, tc.want)
+			}
+			var notFound error
+			if tc.want == streamMissing {
+				notFound = natsgo.ErrStreamNotFound
+			}
+			if got.notFound != notFound {
+				t.Fatalf("start check's not-found answer = %v, want %v", got.notFound, notFound)
 			}
 			if tc.connection == "never" && len(reads) != 0 {
 				t.Error("sent a stream read without a connection")
@@ -130,12 +149,15 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		name          string
 		initial, want streamState
 		found, stale  bool
+		operatorMade  bool
 		err           error
+		logged        error
 		level         slog.Level
 		message       string
 	}{
 		{name: "unknown to present", initial: streamUnknown, want: streamPresent, found: true},
-		{name: "present to missing", initial: streamPresent, want: streamMissing, level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: errors.New("ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"), level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing with the variable", initial: streamPresent, want: streamMissing, operatorMade: true, logged: errors.New("ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"), level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
 		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
@@ -152,13 +174,21 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 				return tc.found, tc.err
 			}
 			clk := clocktest.New(time.Now())
-			presence := newStreamPresence(tc.initial)
+			presence := newStreamPresence(tc.initial, bus.MissingStore(bus.Stream, tc.operatorMade, false, natsgo.ErrStreamNotFound))
+			if tc.initial == streamMissing {
+				presence.line.Every = missingStoreLogEvery
+				presence.line.Due(clk.Now(), streamFollowEvery)
+			}
 			log := &logtest.Recorder{}
-			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, slog.New(log))
+			presence.followRead(t.Context(), publisher.ConnectionChanged(), publisher, clk, streamFollowEvery, slog.New(log))
 			if got := presence.state(); got != tc.want {
 				t.Fatalf("followed stream state = %v, want %v", got, tc.want)
 			}
-			wantStreamLog(t, log, tc.level, tc.message, tc.err)
+			logged := tc.logged
+			if logged == nil {
+				logged = tc.err
+			}
+			wantStreamLog(t, log, tc.level, tc.message, logged)
 		})
 	}
 	t.Run("connection events, each period and cancellation", func(t *testing.T) {
@@ -175,7 +205,7 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			newStreamPresence(streamUnknown).follow(ctx, publisher, clk, slog.New(&logtest.Recorder{}))
+			newStreamPresence(streamUnknown, nil).follow(ctx, publisher, clk, streamFollowEvery, missingStoreLogEvery, slog.New(&logtest.Recorder{}))
 		}()
 		wantReadAt := func(at time.Time) {
 			t.Helper()
@@ -200,6 +230,29 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		wantReadAt(at)
 		stop()
 		testwait.Receive(t, "the follow loop to stop", done)
+	})
+}
+
+func TestDispatchNamesAMissingStreamAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		publisher := newFakeStreamPublisher(true)
+		publisher.read = func(context.Context) (bool, error) { return false, nil }
+		presence := newStreamPresence(streamPresent, bus.MissingStore(bus.Stream, true, false, natsgo.ErrStreamNotFound))
+		log := &logtest.Recorder{}
+		start := time.Now()
+		ctx, stop := context.WithTimeout(t.Context(), 2*time.Minute+time.Second)
+		defer stop()
+		presence.follow(ctx, publisher, clock.Real(), streamFollowEvery, missingStoreLogEvery, slog.New(log))
+		var named []time.Duration
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "the NATS stream is missing") {
+				named = append(named, record.Time.Sub(start))
+			}
+		}
+		if want := []time.Duration{0, time.Minute, 2 * time.Minute}; !slices.Equal(named, want) {
+			t.Fatalf("a stream missing for two minutes was named at %v, want %v", named, want)
+		}
 	})
 }
 
@@ -229,7 +282,7 @@ func wantStreamLog(t *testing.T, log *logtest.Recorder, level slog.Level, messag
 	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != bus.Stream {
 		t.Errorf("log stream = %q, want %q", stream, bus.Stream)
 	}
-	if err != cause {
+	if fmt.Sprint(err) != fmt.Sprint(cause) {
 		t.Errorf("log error = %v, want %v", err, cause)
 	}
 }

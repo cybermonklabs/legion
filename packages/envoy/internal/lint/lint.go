@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
+	"github.com/sjawhar/envoy/internal/lint/storesites"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
@@ -110,6 +111,7 @@ var Analyzers = []*analysis.Analyzer{
 	sessiontopics.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
+	storesites.Analyzer,
 	storewriters.Analyzer,
 	threadwrites.Analyzer,
 	v2rawquery.Analyzer,

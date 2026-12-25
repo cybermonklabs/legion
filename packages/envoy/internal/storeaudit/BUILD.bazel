@@ -1,0 +1,164 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load(":targets.bzl", "TESTS")  # keep
+
+# The binaries the audit runs in place of the builds cmdtest would make with the host go: the two
+# programs as the image builds them, which it judges, and their storeaudit builds, which record
+# each request's site; nats-server, calloutd and envoy-infra.
+_BINARIES = [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+        }],
+        "command": "nats-server",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        }],
+        "command": "calloutd",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+        "command": "envoy-infra",
+    },
+    {
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_audited)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "storeaudit",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_storeaudit)",
+            },
+        ],
+        "command": "envoy-listener",
+    },
+    {
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_audited)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "storeaudit",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_storeaudit)",
+            },
+        ],
+        "command": "envoy-dispatch",
+    },
+]
+
+# Each test of the binary is a test target of its own (targets.bzl, which
+# TestEachRunHasATopLevelTestOfItsOwn holds to the register and the binary): storeaudit_test runs
+# the first, and storeaudit_test_shard_<n> the nth, each through -test.run on the one inner. A target
+# whose test makes runs starts its clusters (shard_test.go), and one whose runs or hub's fill start
+# Dispatch's program a Postgres server.
+go_test(
+    name = "storeaudit_test",
+    size = "small",
+    srcs = [
+        "audit_test.go",
+        "cluster_test.go",
+        "fill_test.go",
+        "launch_added_test.go",
+        "launch_test.go",
+        "ownhub_test.go",
+        "reconnect_test.go",
+        "retries_test.go",
+        "run_test.go",
+        "shard_test.go",
+        "sites_test.go",
+        "stores_missing_test.go",
+        "toplevel_test.go",
+        "trace_test.go",
+        "verdicts_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored([TESTS[0][0]]),
+    ],  # keep
+    data = [
+        "targets.bzl",
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy:go_tree",
+        "//packages/envoy/cmd/dispatch:dispatch_audited",
+        "//packages/envoy/cmd/dispatch:dispatch_storeaudit",
+        "//packages/envoy/cmd/listener:listener_audited",
+        "//packages/envoy/cmd/listener:listener_storeaudit",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
+    deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
+    shared_inner = True,  # keep
+    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/storesites",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# The memory a target reserves by how many clusters its test's runs take: the clusters, the processes
+# of the runs and the Postgres server that some of them start. Two is a pair of runs that one test
+# makes at once to compare them (addedSettingsHideNoStore). A target also reserves two CPUs a cluster,
+# for the cluster's three servers and its run's processes: with Bazel's one a test, the memory lets
+# three targets start at once on the ci job's four CPUs, and a slow machine's take most of their minute.
+# keep
+_MEMORY = {
+    1: 2500,
+    2: 3300,
+}
+
+# The ci job runs the targets targets.bzl marks, the hub-free tests and each switched process's
+# untagged first-hub run, empty-hub run and run on the hub that lacks one store (perMergeLacks in
+# audit_test.go); the build service runs the rest. Those audit runs of the ci job's take no cached
+# result: a pull request's ci writes the shared remote cache, and its run must show that they ran and
+# fit its step.
+# keep
+[
+    go_test_part(
+        name = "storeaudit_test_shard_%d" % (n + 1),
+        of = "storeaudit_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        services = ["postgres"] if database else [],
+        shared = True,
+        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + ([
+            "cpu:%d" % (2 * clusters),
+            "resources:memory:%d" % _MEMORY[clusters],
+        ] if clusters else []),
+    )
+    for n, (test, ci, clusters, database) in enumerate(TESTS)
+    if n > 0
+]

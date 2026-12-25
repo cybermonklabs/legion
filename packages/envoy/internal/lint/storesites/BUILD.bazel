@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "storesites",
+    srcs = [
+        "find.go",
+        "fold.go",
+        "storesites.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/storesites",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_analysis_test(
+    name = "storesites_test",
+    size = "small",
+    srcs = ["storesites_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":storesites"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

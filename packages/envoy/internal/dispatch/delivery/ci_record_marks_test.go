@@ -619,3 +619,27 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
 	}
 }
+
+func TestTheRecordWatchWaitsAtMostTheLastRetryTheOptionSets(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		options []IntakeOption
+		last    time.Duration
+	}{
+		{name: "the default", last: RecordWatchLastRetry},
+		{name: "WithRecordWatchLastRetry", options: []IntakeOption{WithRecordWatchLastRetry(5 * time.Second)}, last: 5 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			backoff := tunedBy(row.options).recordWatchBackoff()
+			want := time.Second
+			for retry := 1; retry <= 8; retry++ {
+				if got := backoff.Next(); got != want {
+					t.Fatalf("retry %d waits %s, want %s: the waits double from 1s to at most %s", retry, got, want, row.last)
+				}
+				want = min(2*want, row.last)
+			}
+		})
+	}
+}

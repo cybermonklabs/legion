@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags storeaudit
+
+go_library(
+    name = "siterecord",
+    srcs = [
+        "lists_storeaudit.go",
+        "requests_storeaudit.go",
+        "siterecord.go",
+        "siterecord_storeaudit.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/siterecord",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "siterecord_test",
+    size = "small",
+    srcs = [
+        "confirmation_storeaudit_test.go",
+        "listings_gate_storeaudit_test.go",
+        "siterecord_storeaudit_test.go",
+        "siterecord_test.go",
+    ],
+    embed = [":siterecord"],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The tests of siterecord_test's //go:build storeaudit files, in its build with that tag, which
+# compiles the recorder's wrappers in place of the default hooks.
+# keep
+go_tagged_test(
+    name = "siterecord_storeaudit_test",
+    of = "siterecord_test",
+    tag = "storeaudit",
+)

@@ -437,3 +437,60 @@ func TestAStartupRefreshReadsOnlySubscribedCanonicalRecords(t *testing.T) {
 		})
 	}
 }
+
+type countedScans struct {
+	staticSubscribers
+	scans chan struct{}
+}
+
+func (s countedScans) Subscriptions() ([]Subscription, error) {
+	select {
+	case s.scans <- struct{}{}:
+	default:
+	}
+	return s.staticSubscribers.Subscriptions()
+}
+
+func TestRunScansAtScanEveryInPlaceOfScanInterval(t *testing.T) {
+	t.Parallel()
+	subs := countedScans{staticSubscribers{}, make(chan struct{}, 1)}
+	l, _, _ := newTestListener(nil)
+	l.Subscribers, l.ScanEvery, l.PublishEvery = subs, 10*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	bound := time.After(5 * time.Second)
+	for scan := 1; scan <= 2; scan++ {
+		select {
+		case <-subs.scans:
+		case <-bound:
+			t.Fatalf("Run made %d scans in 5s with ScanEvery 10ms, want 2: it scans at ScanInterval (%s)", scan-1, ScanInterval)
+		}
+	}
+}
+
+func TestAReaderPassSchedulesTheNextAtPassEvery(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	for _, row := range []struct {
+		name  string
+		every time.Duration
+		want  time.Duration
+	}{
+		{name: "PassEvery unset", want: PassInterval},
+		{name: "PassEvery 3s", every: 3 * time.Second, want: 3 * time.Second},
+	} {
+		r := &Reader{PassEvery: row.every, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler),
+			Bucket: func() (Bucket, error) { return nil, errors.New("the bucket is not bound") }}
+		if next := r.Pass(t.Context()); !next.Equal(now.Add(row.want)) {
+			t.Errorf("%s: the next pass is due %s after this one, want %s", row.name, next.Sub(now), row.want)
+		}
+	}
+}

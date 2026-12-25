@@ -807,7 +807,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	role := frame.role
 	eventID, _ := fieldText("event_id", frame.eventID)
 	giveBack := func(why string, err error) roleFrameResult {
-		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
+		delay := m.nakDelayFor(msg.Delivered)
 		nakErr := msg.NakWithDelay(delay)
 		until := m.clk().Now().Add(delay)
 		m.logger.Warn("listener session relay gave a role message back to the server: "+why,

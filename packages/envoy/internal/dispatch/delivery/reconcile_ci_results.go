@@ -30,7 +30,7 @@ func (r *Reconcile) passTimeout() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout
 	}
-	return r.tickInterval()
+	return r.interval
 }
 
 func (r *Reconcile) ciResultsUntil(start time.Time) time.Time {
@@ -48,5 +48,5 @@ func (r *Reconcile) repairCIResults(ctx context.Context, start time.Time) {
 	if r.ciResults == nil {
 		return
 	}
-	r.ciResults.pass(githubrate.WithCaller(ctx, CIResultsRepairCaller), r.tickInterval(), r.ciResultsUntil(start))
+	r.ciResults.pass(githubrate.WithCaller(ctx, CIResultsRepairCaller), r.passTimeout(), r.ciResultsUntil(start))
 }

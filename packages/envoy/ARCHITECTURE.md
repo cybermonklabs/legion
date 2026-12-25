@@ -121,6 +121,14 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
+- A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
+  The register `internal/storesites` names each stream request of the processes that may run with that setting, the stores each one needs and the maker of each store; the code rule `internal/lint/storesites` holds it to the code, and the store audit `internal/storeaudit`, in small targets that each make one run of a process, or the two runs that they compare, holds it to what the processes send.
+  The `ci` job runs the code rule, the audit's tests that run no process and nine of its targets that run one, for each process its untagged run under its production settings on the first hub, on the empty hub and on a hub that lacks one bucket; every other target that runs a process is `manual`, each that records sites and the one that holds Dispatch's run without the added settings to its run with them among them, so a green `ci` is not the whole audit.
+  The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
+  Only `internal/bus` calls the recorder's hooks (`internal/siterecord`): an audited process makes each JetStream handle it sends stream requests on through a bus function (`bus.RecordedJetStream`), a goroutine that sends a stream request for its caller runs through bus so it carries the caller's call, and bus's `Close`, `Drain` and `CloseConnection` fence the connection's open requests, so the recorder sees each `$JS.API.STREAM.` request an audited process sends, the only subjects it follows.
+  A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`clock.Repeat`), since an alert finds a store that stays missing by that line.
+
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
@@ -212,6 +220,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
+
+- `ENVOY_PERIOD_CAP` (the listeners) and `DISPATCH_PERIOD_CAP` (Dispatch's server) are test settings that the production binaries read with no test hook, so the store audit can drive a release's periodic work within one small test target.
+  A process started with one logs a warning naming it, and refuses one below 2 s.
+  Each binary keeps one table of its periods, and a cap shortens only a loop's or a retry's period that is longer than itself; it never moves a deadline, a timeout, a window, a TTL or a lookback, which each keep the uncapped period.
 
 ## Build and deploy
 

@@ -325,6 +325,12 @@ type Deps struct {
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
+	// IntentRetryMax is the longest a delivery intent the relay could not send waits before the
+	// relay tries it again (intentRetryDelay, relay_intent.go); zero is retry.MaxDelay. Every wait
+	// still follows retry.Delay below it, and no wait moves an intent's give-up
+	// (model.IntentMaxRetryAge) or the listener take-over window. A deployment leaves it zero, and
+	// only a test process sets another (cmd/dispatch: DISPATCH_PERIOD_CAP).
+	IntentRetryMax time.Duration
 	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
 	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
@@ -716,6 +722,8 @@ type DepsInput struct {
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// IntentRetryMax is the longest wait of a delivery intent's retry; see Deps.IntentRetryMax.
+	IntentRetryMax time.Duration
 	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
 	DefineBound time.Duration
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
@@ -911,6 +919,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
 		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
+		IntentRetryMax:               input.IntentRetryMax,
 		DefineBound:                  input.DefineBound,
 		GoingFrozenSearch:            input.GoingFrozenSearch,
 		GoingRunEvents:               input.GoingRunEvents,

@@ -443,7 +443,7 @@ func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain)
+		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate)
 	})
 	awaitSent(t, relay, 1, "the first handle open, which the relay drops")
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost open's read limit")
@@ -470,7 +470,7 @@ func TestAnAnsweredHandleOpenIsSentOnce(t *testing.T) {
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 
 	relay.Arm(0)
-	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain); err != nil {
+	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate); err != nil {
 		t.Fatalf("a start whose handle open the server answered = %v, want it to go on", err)
 	}
 
