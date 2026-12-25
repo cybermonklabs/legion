@@ -99,7 +99,7 @@ function issueBranch(env: NodeJS.ProcessEnv, purpose: string): { issue: string; 
 export interface StepCopy {
   readonly workspace: string;
   readonly bookmark: string;
-  readonly phase: LegionPhase;
+  readonly phase?: LegionPhase;
   readonly pullRequest?: NonNullable<LegionIssue["tasks"]>[number]["pullRequest"];
 }
 
@@ -119,9 +119,10 @@ export function stepCopy(
       (task.state === "held" || (task.state === "running" && task.wait === undefined))
   );
   if (task === undefined) {
+    const issueCopy = { workspace, bookmark: own.bookmark };
+    if ((record.tasks?.length ?? 0) > 1) return issueCopy;
     return {
-      workspace,
-      bookmark: own.bookmark,
+      ...issueCopy,
       phase: record.phase,
       ...(record.pullRequest === undefined ? {} : { pullRequest: record.pullRequest }),
     };
@@ -246,10 +247,11 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
   const { role, env, report } = input;
   const jj = input.jj ?? pathJj;
-  const at = input.step?.phase ?? input.phase;
+  const workspacePhase = input.step === undefined ? input.phase : input.step.phase;
+  const at = workspacePhase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
-  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
+  if (of === "step" && input.step !== undefined && at === "step" && report !== undefined) {
     const head = reportHead(report, COMMIT_ID_PATTERN);
     if (head === undefined) {
       throw new Error("Set report.head to the commit you checked.");
@@ -278,7 +280,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
-  if (role !== "implementer" || !works) return { commit: head, report };
+  if (role !== "implementer" || of !== workspacePhase) return { commit: head, report };
 
   const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
