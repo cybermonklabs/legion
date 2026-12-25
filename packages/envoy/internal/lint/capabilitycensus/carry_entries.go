@@ -385,7 +385,10 @@ func (r *run) holdFaults(code *builtCode) []finding {
 		if entry.Later == "" || len(r.c.named[entry.Later]) == 0 || len(named) == 0 {
 			continue
 		}
-		held := r.writeHolds(key.Function, entry.Later)
+		site := fmt.Sprintf("the entry of Census.Translations at its site %q #%d", key.Form, key.Ordinal)
+		handed, handFaults := r.handOffs(code, key, entry, site)
+		faults = append(faults, handFaults...)
+		held := r.writeHolds(key.Function, entry.Later, handed)
 		maps.Copy(held, r.carry.judged[key])
 		now := map[string][]string{}
 		for n := range held {
@@ -393,12 +396,9 @@ func (r *run) holdFaults(code *builtCode) []finding {
 				now[n.name] = append(now[n.name], hash)
 			}
 		}
-		site := fmt.Sprintf("the entry of Census.Translations at its site %q #%d", key.Form, key.Ordinal)
-		covered, whole := r.wholeHolds(code, key, entry, held, site)
-		faults = append(faults, whole...)
 		for _, name := range slices.Sorted(maps.Keys(now)) {
 			pin, pinned := entry.Holds[name]
-			if covered[name] || pinned && slices.Contains(now[name], pin) {
+			if pinned && slices.Contains(now[name], pin) {
 				continue
 			}
 			was := "pins no code of " + name
@@ -411,11 +411,6 @@ func (r *run) holdFaults(code *builtCode) []finding {
 				"and pin its hash in Holds (capabilitycensus.Stops) where the reason holds for it, or take the entry out", site, was, strings.Join(now[name], " or "))))
 		}
 		for _, name := range slices.Sorted(maps.Keys(entry.Holds)) {
-			if covered[name] {
-				faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s pins the code of %s in Holds, which its hold of a whole "+
-					"function in Whole holds: take the pin out", site, name)))
-				continue
-			}
 			if _, read := now[name]; !read {
 				faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s pins the code of %s in Holds, which neither makes both its call and "+
 					"its later call, nor answers the later call at call time, nor is handed, between them on a write, a value that can share memory with the "+

@@ -100,7 +100,13 @@ func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool
 	if links == nil && !namesRepo && !namesParent {
 		return nil, nil
 	}
-	edit := &closeBasisEdit{repo: repo, parent: parent, namesRepo: namesRepo, namesParent: namesParent}
+	edit := &closeBasisEdit{namesRepo: namesRepo, namesParent: namesParent}
+	if repo != nil {
+		edit.repo = new(*repo)
+	}
+	if parent != nil {
+		edit.parent = new(*parent)
+	}
 	if links != nil {
 		urls := make([]string, len(*links))
 		for i, link := range *links {

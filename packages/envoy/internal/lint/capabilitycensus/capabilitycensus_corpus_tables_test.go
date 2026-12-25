@@ -181,7 +181,7 @@ type corpusSite struct {
 type corpusTranslation struct {
 	reason, later, code string
 	holds               map[string]string
-	whole               map[string]WholeHold
+	handed              map[string]HandOff
 }
 
 type corpusResult struct {
@@ -370,26 +370,50 @@ var corpusTables = map[string]corpusTable{
 				"and holds to the write's position", later: "api.pinnedPlan", code: "516eda5781fb8d0a", holds: map[string]string{
 				"api.reachJudged": "1713313f4cd6bd36", "api.reachWrite": "890797bd88893ec0", "api.pinnedRefusal": "f2d04ebce7d4238f",
 				"api.pinnedDeeper": "d8d67bf2f919c263", "api.pinnedLabelled": "11280855e79453b0"}},
-			{"api.wholeProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "7b9f34fe00fc2340", holds: map[string]string{
-				"api.wholeJudged": "1c34295ce1b12c27", "api.wholeWrite": "4f45199578e9665d"}, whole: map[string]WholeHold{
-				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
-					Beneath: "3e41bd801a2e98cc"}}},
-			{"api.wholeWritesProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "06c650175c79bc71", holds: map[string]string{
-				"api.wholeWritesJudged": "5a2f7f4486667429", "api.wholeWritesWrite": "5f3abfa9c3ffc49c"}, whole: map[string]WholeHold{
-				"api.stateRefusal": {Reason: "a corpus row of the judgecarry tree: its claim that nothing beneath writes into what the plan reads is false",
-					Code: "fa28b77c3f27fff4", Beneath: "746e2d8f59184b89"}}},
-			{"api.wholeUnreadProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "17075e9bb2455deb", holds: map[string]string{
-				"api.wholeUnreadJudged": "60734a23cbd804c9", "api.wholeUnreadWrite": "a0cbb28ea22fcf6f"}, whole: map[string]WholeHold{
-				"api.labelRefusal": {Reason: "a corpus row of the judgecarry tree: the labels it trims neither pinnedPlan nor a function beneath it reads",
-					Code: "fa414dd3e959f024", Beneath: "f04888e6fa07a147"}}},
-			{"api.wholeMovedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
-				"and holds to the write's position", later: "api.pinnedPlan", code: "979787c05e9115a9", holds: map[string]string{
-				"api.wholeMovedJudged": "c29cf0a1d8879ef4", "api.wholeMovedWrite": "43016070f30a4d71"}, whole: map[string]WholeHold{
-				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
-					Beneath: "0123456789abcdef"}}},
+			{"api.handProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8e10c01542be7c71", holds: map[string]string{
+				"api.handJudged": "fdb6b5e2484a0406", "api.handWrite": "b1c26b22b8230bb8", "api.newHandBasis": "67fa05c70af4965b"}, handed: map[string]HandOff{
+				"api.handCheck": {Reason: "a corpus row of the judgecarry tree: handed ctx, a string and a basis newHandBasis makes",
+					Builders: map[string]string{"api.newHandBasis": "67fa05c70af4965b"}}}},
+			{"api.handInputProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8c79c6789577ca09", holds: map[string]string{
+				"api.handInputJudged": "39924b58ab825b5b", "api.handInputWrite": "0eca7071e59c94d9", "api.handBasisOf": "c40ba41bb61a1b78"},
+				handed: map[string]HandOff{"api.handCheck": {Reason: "a corpus row of the judgecarry tree: its builder returns its input's pointer",
+					Builders: map[string]string{"api.handBasisOf": "c40ba41bb61a1b78"}}}},
+			{"api.handOperandProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "8a94ae756ec9c8fb", holds: map[string]string{
+				"api.handOperandJudged": "366d3576342fedba", "api.handOperandWrite": "f74f29755509918f"}, handed: map[string]HandOff{
+				"api.handMoveCheck": {Reason: "a corpus row of the judgecarry tree: handed the later call's own operand"}}},
+			{"api.handReceiverProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "3057a9a14f78bbaf", holds: map[string]string{
+				"api.handReceiverJudged": "3e691200521c87ca", "api.handReceiverWrite": "5272486bd16497a0"}, handed: map[string]HandOff{
+				"api.pinnedMove.handOwnCheck": {Reason: "a corpus row of the judgecarry tree: its receiver is the later call's operand"}}},
+			{"api.handWrittenProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "4820ea728eacbfbc", holds: map[string]string{
+				"api.handWrittenJudged": "d7d27c1c53b5a584", "api.handWrittenWrite": "4cd39ebc58b53bc4", "api.newHandBasis": "67fa05c70af4965b"},
+				handed: map[string]HandOff{"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the basis is written between its build and the hand-off",
+					Builders: map[string]string{"api.newHandBasis": "67fa05c70af4965b"}}}},
+			{"api.handPairedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "82a95b80fc447c71", holds: map[string]string{
+				"api.handPairedJudged": "ce6694f887ceaaa7", "api.handPairedWrite": "760421681cac470f", "api.pairBasis": "7be83afa7b4e3fa7",
+				"api.pairedBasis": "68880c1239533340"}, handed: map[string]HandOff{
+				"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the builder takes its basis as one of two call results",
+					Builders: map[string]string{"api.pairedBasis": "68880c1239533340"}}}},
+			{"api.handRangedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "72d883bf213295a2", holds: map[string]string{
+				"api.handRangedJudged": "3cb6f993c1deda3e", "api.handRangedWrite": "e5dc15470f1e1f3c", "api.rangedBasis": "be42112cc4c6eaca"},
+				handed: map[string]HandOff{"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the builder takes its basis from what it ranges over",
+					Builders: map[string]string{"api.rangedBasis": "be42112cc4c6eaca"}}}},
+			{"api.handKeptProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "0ff8dc51793ea4cc", holds: map[string]string{
+				"api.handKeptJudged": "096868c3319da662", "api.handKeptWrite": "add5f02c3feefdeb"}, handed: map[string]HandOff{
+				"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the builder hands its basis to a method",
+					Builders: map[string]string{"api.keptBasis": "d557239b5a4dace0"}}}},
+			{"api.handNamedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "4ec9cbe55c7b983d", holds: map[string]string{
+				"api.handNamedJudged": "9cd2033edda61123", "api.handNamedWrite": "533be1114e5264e7"}, handed: map[string]HandOff{
+				"api.handCheck": {Reason: "a corpus row of the judgecarry tree: the builder takes a name, which holds no reference, as one of two call results",
+					Builders: map[string]string{"api.namedBasis": "cec82c2c3e7db2ed"}}}},
 			{"api.heldPinProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
 				"and holds to the write's position", later: "api.pinnedPlan", code: "c37cc86734ebfa90", holds: map[string]string{
 				"api.heldPinJudged": "fd1c2eb5bf59fbc7", "api.heldPinWrite": "c54cc2cb734a3e44", "api.pinnedRefusal": "0123456789abcdef",
@@ -873,6 +897,11 @@ var corpusTables = map[string]corpusTable{
 					"api.server.handleFallbackTransit if (branchedInput).closing then": "070dc1785ef03356",
 					"api.server.fallbackTransitClose":                                  "19d76fdd31b9d930", "api.server.fallbackTransitPlain": "e4ddb6f9e5e6d582",
 					"api.server.runFallbackTransit": "7b9e3c6095ff483f"}},
+			{Route: "POST /api/v2/atcall/transit-embedded", Judge: "api.server.judgeEmbeddedTransitClose", Leaves: "api.server.embeddedTransitPlain"}: {
+				Transition: "api.embeddedTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleEmbeddedTransit if (branchedInput).closing then": "0e5e1313bc16faa0",
+					"api.server.embeddedTransitClose":                                  "f2b9fbd40acc91df", "api.server.embeddedTransitPlain": "a4a205f942a8587a",
+					"api.server.runEmbeddedTransit": "717932d80ee587e1"}},
 		},
 		atCallReasons: map[string]string{
 			"plantstore.Store.Hold":    "a corpus rule of the atcall tree",

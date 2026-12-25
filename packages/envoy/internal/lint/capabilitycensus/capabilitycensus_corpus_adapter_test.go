@@ -97,7 +97,7 @@ func (table corpusTable) census(pins string) Census {
 	census.Translations = map[SiteKey]Translation{}
 	for site, entry := range table.translations {
 		census.Translations[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = Translation{Reason: entry.reason, Later: entry.later,
-			Code: entry.code, Holds: entry.holds, Whole: entry.whole}
+			Code: entry.code, Holds: entry.holds, Handed: entry.handed}
 	}
 	census.Joins = siteEntries(table.joins)
 	census.Results = map[SiteKey]ResultCarry{}

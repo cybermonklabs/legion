@@ -22,6 +22,12 @@ var writeRoutesV2 = map[string][]Route{
 	"dispatch_atcall_transit_saved":      {{Method: http.MethodPost, Pattern: "/api/v2/atcall/transit-saved"}},
 	"dispatch_atcall_transit_retargeted": {{Method: http.MethodPost, Pattern: "/api/v2/atcall/transit-retargeted"}},
 	"dispatch_atcall_transit_fallback":   {{Method: http.MethodPost, Pattern: "/api/v2/atcall/transit-fallback"}},
+	"dispatch_atcall_nil_paired":         {{Method: http.MethodPost, Pattern: "/api/v2/atcall/nil-paired"}},
+	"dispatch_atcall_two_unpaired":       {{Method: http.MethodPost, Pattern: "/api/v2/atcall/two-unpaired"}},
+	"dispatch_atcall_transit_embedded":   {{Method: http.MethodPost, Pattern: "/api/v2/atcall/transit-embedded"}},
+	"dispatch_atcall_changed_body":       {{Method: http.MethodPost, Pattern: "/api/v2/atcall/changed-body"}},
+	"dispatch_atcall_bound_answer":       {{Method: http.MethodPost, Pattern: "/api/v2/atcall/bound-answer"}},
+	"dispatch_atcall_third_judge":        {{Method: http.MethodPost, Pattern: "/api/v2/atcall/third-judge"}},
 }
 
 func WritesV2() map[string][]Route { return writeRoutesV2 }
