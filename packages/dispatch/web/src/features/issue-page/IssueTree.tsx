@@ -533,8 +533,14 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
+  const treeMark = useRef(Math.random().toString(36).slice(2, 7));
+  useEffect(() => {
+    console.info("FOCUS mount", treeMark.current, window.location.pathname);
+    return () => console.info("FOCUS unmount", treeMark.current, window.location.pathname);
+  }, []);
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
+      console.info("FOCUS reader act", treeMark.current, window.location.pathname);
       opening.current.done = true;
       holdOnFocus.current = undefined;
       setUnplaced(undefined);
@@ -543,13 +549,16 @@ export function IssueTree({
   }, []);
   useEffect(() => {
     const held = opening.current;
+    console.info("FOCUS open", treeMark.current, JSON.stringify([held.done, rootRow, targetId, readsSettled, addressActs?.current?.signal.aborted, document.activeElement?.tagName, document.activeElement?.id, window.location.pathname]));
     if (held.done) return;
     if (!rootRow || targetId !== undefined) {
+      console.info("FOCUS stop", treeMark.current, "no-root-or-target");
       held.done = true;
       return;
     }
     if (!readsSettled) return;
     if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
+      console.info("FOCUS stop", treeMark.current, "address-acted");
       held.done = true;
       return;
     }
@@ -574,6 +583,7 @@ export function IssueTree({
     if (retry !== undefined) {
       if (held.landing?.signal.aborted === false && held.row === retry) return;
       if (!openingMayFocus(body.current, held.row)) {
+        console.info("FOCUS stop", treeMark.current, "retry-may-not-focus");
         held.done = true;
         return;
       }
@@ -581,6 +591,7 @@ export function IssueTree({
       held.landing = {
         from: document.activeElement,
         signal: landOnRow(retry, onScreenHold, () => {
+          console.info("FOCUS stop", treeMark.current, "retry-landed");
           held.done = true;
         }).signal,
       };
@@ -600,6 +611,7 @@ export function IssueTree({
         held.row?.contains(active) === true
       : openingMayFocus(body.current, held.row);
     if (!mayFocus) {
+      console.info("FOCUS stop", treeMark.current, "may-not-focus");
       held.done = true;
       return;
     }
@@ -631,6 +643,7 @@ export function IssueTree({
     );
     if (first?.kind !== "node") {
       if (held.placed !== undefined) {
+        console.info("FOCUS stop", treeMark.current, "placed-lost");
         held.done = true;
         held.lost = true;
       }
@@ -644,9 +657,11 @@ export function IssueTree({
     held.next = undefined;
     if (row === held.row) return;
     const frame = requestAnimationFrame(() => {
+      console.info("FOCUS frame", treeMark.current, JSON.stringify([held.done, row.isConnected, openingMayFocus(body.current, held.row), document.activeElement?.tagName]));
       held.next = undefined;
       if (held.done || !row.isConnected) return;
       if (!openingMayFocus(body.current, held.row)) {
+        console.info("FOCUS stop", treeMark.current, "frame-may-not-focus");
         held.done = true;
         return;
       }

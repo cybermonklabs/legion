@@ -150,9 +150,18 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       "Shift+S in the frame folded the sidebar of today's pages"
     ).toBeVisible();
     await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+    page.on("console", (message) => {
+      if (message.text().startsWith("FOCUS")) console.error(`PAGE ${message.text()}`);
+    });
+    await page.evaluate(() => {
+      console.info("FOCUS before back", location.pathname, document.activeElement?.tagName);
+    });
     await page.goBack();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
+    await page.evaluate(() => {
+      console.info("FOCUS after read", location.pathname, document.activeElement?.tagName);
+    });
     await expectOpeningLanded(page);
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
