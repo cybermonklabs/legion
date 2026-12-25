@@ -197,8 +197,9 @@ def collect_events(bep, destination):
 def label_run(bazel, args, label, case_dir, expected_exit, required, forbidden):
     case_dir.mkdir()
     bep = case_dir / "bep.json"
-    command = [*bazel, "test", *args, "--nocache_test_results", "--test_output=all",
-               "--nobuild_event_json_file_path_conversion", f"--build_event_json_file={bep}", label]
+    command = [str(word) for word in [
+        *bazel, "test", *args, "--nocache_test_results", "--test_output=all",
+        "--nobuild_event_json_file_path_conversion", f"--build_event_json_file={bep}", label]]
     code, seconds = capture(command, case_dir / "bazel.log")
     errors = []
     if code != expected_exit:
