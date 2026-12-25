@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bazel_patterns import path_of
+from ratchet_moves import consume_move
 
 EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
 HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
@@ -153,10 +154,12 @@ def fragment_text(rows):
     return "".join(f"{case}\t{cap}\n" for case, cap in sorted(rows.items()))
 
 
-def compare(head, before, defaults, problems):
+def compare(head, before, defaults, problems, *, base_tests=None):
+    moved = {}
     for current, row in sorted(head.items()):
         label, runner, case = current
         where = f"{label} {runner} {case}"
+        source = current
         old = before.get(current)
         if old is None:
             if row.source is None:
@@ -175,12 +178,27 @@ def compare(head, before, defaults, problems):
                     f"{where}: from {row.source} has no exception at the change base"
                 )
                 continue
+            source = row.source
+            previous = consume_move(moved, source, current)
+            if previous is not None:
+                problems.append(f"{where}: from {source}: source already moved to {previous}")
+                continue
         elif row.source is not None and row.source != old.source:
             problems.append(
-                f"{where}: from is only for a newly moved or split exception"
+                f"{where}: from is only for a newly moved exception"
             )
         if row.cap > old.cap:
             problems.append(f"{where}: cap rose from {old.cap} to {row.cap} seconds")
+        if (
+            base_tests is not None
+            and label in defaults
+            and source[0] not in base_tests
+            and row.cap > DEFAULT
+        ):
+            problems.append(
+                f"{where}: no target at the change base for cap {row.cap}; "
+                f"use at most {DEFAULT} seconds"
+            )
     for current in sorted(before.keys() - head.keys()):
         label, runner, case = current
         # Without a verified head census, absence from the file is not evidence that a
@@ -359,7 +377,7 @@ def declared_fragment(graph, label, chain, runner, prefix):
     return fragment
 
 
-def declarations(graph, ceilings, head, root, problems, *, changed_fragments=None):
+def declarations(graph, ceilings, head, root, problems, warnings=None, *, changed_fragments=None):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
         remaining[label, runner][case] = row.cap
@@ -446,7 +464,8 @@ def declarations(graph, ceilings, head, root, problems, *, changed_fragments=Non
                 f"{label}: {runner} exceptions of a shard; key them by {owners[label]}"
             )
             continue
-        problems.append(
+        findings = warnings if warnings is not None and label not in all_tests else problems
+        findings.append(
             f"{label}: stale {runner} exceptions without a matching public action"
         )
     for file in sorted(graph.dependents.keys() - fragments.keys()):
@@ -480,7 +499,7 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, *, changes=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -508,10 +527,10 @@ def check(graph, root, ceilings, base, files, problems, *, changes=None):
         owners = case_owners(graph)
         if scope is None:
             head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-            defaults = declarations(graph, ceilings, head, root, problems)
+            defaults = declarations(graph, ceilings, head, root, problems, warnings)
             if base:
                 before, source = trusted_rows(base, files)
-                compare(head, before, defaults, problems)
+                compare(head, before, defaults, problems, base_tests=base_tests)
                 if adopted and (go_actions or central_changed):
                     touched = {key[0] for key in head if head[key] != before.get(key)}
                     check_go(
@@ -522,6 +541,9 @@ def check(graph, root, ceilings, base, files, problems, *, changes=None):
                         touched | go_actions,
                         owners,
                         problems,
+                        warnings,
+                        base=base,
+                        before=before,
                     )
                 print(
                     f"test case ratchet: compared {len(head)} exceptions with {source}"
@@ -555,18 +577,23 @@ def check(graph, root, ceilings, base, files, problems, *, changes=None):
             head = read_rows(
                 (root / EXCEPTIONS).read_bytes(), EXCEPTIONS, labels=affected
             )
+            before = head
         defaults = declarations(
             graph,
             {label: ceilings[label] for label in affected & ceilings.keys()},
             {key: row for key, row in head.items() if key[0] in affected},
             root,
             problems,
+            warnings,
             changed_fragments=scope,
         )
         if central_changed:
-            compare(head, before, defaults, problems)
+            compare(head, before, defaults, problems, base_tests=base_tests)
         if go_actions or central_changed:
-            check_go(graph, root, head, changes, affected, owners, problems)
+            check_go(
+                graph, root, head, changes, affected, owners, problems, warnings,
+                base=base, before=before,
+            )
         print(
             f"test case ratchet: checked {len(affected)} changed actions against {base}"
         )

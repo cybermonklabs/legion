@@ -59,6 +59,28 @@ Triage → Icebox → Backlog → Todo → In progress → Testing → Needs rev
 An open issue's **Status** menu offers every status except Done. **Close issue** is the way into
 Done, and a closed issue offers **Reopen**, which puts it back in Backlog.
 
+If an issue has a merged pull request, Dispatch closes it only when every check in its Verification
+document passes, including checks that run after the merge. Dispatch reads each check at the same
+head as `dispatch results --issue <KEY>`. An issue with no merged pull request or no Verification
+document closes as before.
+
+A refused close leaves the issue open, including on a dry run. `409 ISSUE_CHECKS_NOT_PASSING` lists
+the first ten checks that do not pass and the number of any others. If every non-passing check
+is one Dispatch could not read, it returns `503 ISSUE_CHECKS_UNREADABLE` with the same list and
+asks you to retry. Both refusals give the results command, which shows every check. Close the
+issue when all checks pass, or edit the Verification document to remove a check that no longer
+applies.
+
+Dispatch checks every issue in a close that includes children before changing any status.
+If saving pending document edits changes a check, Dispatch checks it again. Those versions
+stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
+means the inputs changed while Dispatch read them. If a close would also change the set of
+pull requests it checks, save the links, repository, or parent separately, then close the issue.
+
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
+
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,
 and a mentioned agent is still told and can answer. Everything else waits for **Reopen**: a new
@@ -452,7 +474,13 @@ stop working at once.
   check's words moved after the result was recorded. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
+  These same answers decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier
@@ -513,16 +541,11 @@ stop working at once.
   closed. The filter opens on **All** every visit. A conversation holding something you have
   not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity. Above the list, a map draws the issue's children and
-  grandchildren as cards in lanes, one lane for each child that has children of its own. An arrow
-  joins two cards wherever a blocked-by link joins any issues under them, and each card names the
-  cards it waits on and the cards that wait on it. Cards that wait on each other in a loop stand in
-  one column and name the loop. Below 1024 px the map is a list with no arrows. A tree of more than
-  200 cards in two levels, or more than 10,000 issues, draws a line that says so in the map's
-  place.
+  done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
   tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
-  new version.
+  new version. **References** and **Referenced by** show their totals when closed. Open either list
+  to see its first page, then choose **Show more references** for the next page.
 - **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load

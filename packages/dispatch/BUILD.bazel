@@ -163,6 +163,7 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
+    tools = ["node"],
 )
 
 bun_test(
@@ -220,47 +221,22 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-bun_build(
-    name = "typecheck_app_checkpoint",
-    srcs = _TYPECHECK_WEB_DATA,
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
-    ],
-    memory = 2700,
-    out_dir = "typecheck_app_checkpoint",
-    overlay = API_GENERATED,
-)
-
 bun_script_test(
     name = "typecheck_app",
     size = "small",
-    before = """
-cd packages/dispatch
-chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
-bun scripts/rebase-app-checkpoint.mjs
-""",
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
+    data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -287,8 +263,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.test.json",
         "--noEmit",
@@ -296,6 +272,7 @@ bun_script_test(
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -304,8 +281,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "e2e/tsconfig.json",
         "--noEmit",
@@ -313,6 +290,7 @@ bun_script_test(
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
+    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
@@ -413,6 +391,7 @@ filegroup(
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
         "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
         "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
@@ -431,11 +410,13 @@ filegroup(
         "e2e/harness-ports.ts",
         "e2e/harness-processes.ts",
         "e2e/harness-real-broker.ts",
+        "e2e/harness-reaper.ts",
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
+        "e2e/loopback-listener.ts",
         "e2e/measure.ts",
         "e2e/migration-tables.ts",
         "e2e/one-pixel-png.ts",
@@ -459,7 +440,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
-    ] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -1474,6 +1455,31 @@ filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["e2e/acceptance/outside-agent-codex-install.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "verification_results_proof",
+    srcs = glob(
+        [
+            "e2e/fake-github*.ts",
+            "e2e/harness-*.ts",
+            "e2e/testdata/github-provider/**/*.json",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

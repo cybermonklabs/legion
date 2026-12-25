@@ -178,10 +178,12 @@ What the two processes share, and what each keeps to itself:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
 - Route status and the agents list come from one stored listener answer.
-  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
+  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list; `GET /api/v1/agents` lists that row's sessions, and `GET /api/v2/agents` pages `agent_roster`, which a trigger on `route_roster` keeps equal to the newest answered roster (`20261223201205`), so both processes read a route the same way, list the same agents, and a `route_status` or agents page read on either is cut from the same answer.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
+  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` rather than paging an older `agent_roster`.
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
+  `GET /api/v2/agents` pages by position, newest heartbeat first, so a heartbeat only moves a session toward the first page: no walk reads a session twice, and a session that has not been read yet and heartbeats during the walk is not read until the next walk from the first page.
 
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
@@ -883,6 +885,8 @@ Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds 
 Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
 Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g10` keeps it.
+Project daemons may read that family; listener consumers do not.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.
