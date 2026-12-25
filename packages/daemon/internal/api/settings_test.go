@@ -94,7 +94,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
 		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls",
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
-		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
+		"pod_update_grace_minutes", "stalled_tree_notice_hours", "goal_check_interval_minutes", "worker_silence_minutes",
 		"worker_background_hours",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
@@ -385,6 +385,26 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
 	if set.WorkerBootTimeoutSeconds != 90 {
 		t.Errorf("worker_boot_timeout_seconds = %d, want the file's 90", set.WorkerBootTimeoutSeconds)
+	}
+}
+
+func TestSettingsShowTheGoalCheckIntervalInMinutes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, line, want string }{
+		{"default", "", "60"},
+		{"decimal", "goal_check_interval_minutes: 1.5\n", "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.line))
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(keysOf(t, encoded)["goal_check_interval_minutes"]); got != tc.want {
+				t.Errorf("settings.goal_check_interval_minutes = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

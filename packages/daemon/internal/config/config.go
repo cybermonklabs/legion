@@ -116,6 +116,7 @@ type Config struct {
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
 	StalledTreeNotice           time.Duration
+	GoalCheckInterval           time.Duration
 	WorkerSilence               time.Duration
 	WorkerBackground            time.Duration
 	PodUpdateMaxOpenRounds      *int
@@ -155,6 +156,8 @@ const (
 
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
+
+	DefaultGoalCheckInterval = time.Hour
 
 	defaultWorkerSilence = 30 * time.Minute
 	minWorkerSilence     = 6 * time.Minute
@@ -241,6 +244,7 @@ type fileConfig struct {
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
+	GoalCheckInterval           *time.Duration
 	WorkerSilence               *time.Duration
 	WorkerBackground            *time.Duration
 	ControllerTurnBound         *time.Duration
@@ -938,6 +942,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
 		StalledTreeNotice:       6 * time.Hour,
+		GoalCheckInterval:       DefaultGoalCheckInterval,
 		WorkerSilence:           defaultWorkerSilence,
 		WorkerBackground:        defaultWorkerBackground,
 		ControllerTurnBound:     defaultControllerTurnBound,
