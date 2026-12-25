@@ -1003,7 +1003,7 @@ go_test(
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1121,7 +1121,7 @@ go_tagged_test(
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],

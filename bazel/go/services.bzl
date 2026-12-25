@@ -31,9 +31,35 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_daemon": struct(
+        label = "//bazel/postgres:server_daemon",
+        local_execution = True,
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_daemon",
+            "LEGION_TEST_PG_SNAPSHOT": "1",
+        },
+        data = [],
+    ),
+    "postgres_dispatch": struct(
+        label = "//bazel/postgres:server_dispatch",
+        local_execution = True,
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
-        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        local_execution = True,
+        env = {
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum",
+        },
         data = [],
     ),
     "postgres_bun": struct(
@@ -47,8 +73,10 @@ SERVICES = {
     ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
+        local_execution = True,
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
         },
         data = [],
     ),
@@ -268,7 +296,7 @@ def service_data(services, data):
                 data.append(label)
     return data
 
-def service_test_tags(tags):
+def service_test_tags(tags, services):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
     which the owner runs without.
 
@@ -292,6 +320,13 @@ def service_test_tags(tags):
     a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
     those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
+
+    # A prepared PostgreSQL cluster uses the Bazel client's collation runtime.
+    if "no-remote-exec" not in kept:
+        for service in services:
+            if getattr(SERVICES[service], "local_execution", False):
+                kept.append("no-remote-exec")
+                break
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
     if _REQUIRES_DOCKER in tags:

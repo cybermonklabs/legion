@@ -94,7 +94,7 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
         target_compatible_with = target_compatible_with,
     )
 
-    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
+    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), services)
     service_name = name + "_service" if deadline != None else name
     service_data_files = merge_data(data, run_data)
     run_attrs = {attr: public[attr] for attr in _SERVICE_RUN_ATTRS + ["visibility"] if attr in public}
