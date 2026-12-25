@@ -46,7 +46,8 @@ func (c treeCursor) encode() *string {
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
 	asked := treeQuery{branch: query.Branch, kind: query.Kind}
-	identity, err := json.Marshal(refs.VisibilityArg(who))
+	credential, _ := refs.VisibilityArg(who).(json.RawMessage)
+	identity, err := json.Marshal([]byte(credential))
 	if err != nil {
 		return treeQuery{}, err
 	}

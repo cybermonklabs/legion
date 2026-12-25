@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -483,5 +487,24 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 	if !slices.Equal(got, want[50:]) || tail.Cursor != nil {
 		t.Fatalf("the reply continuation changed membership or did not end: got %v, want %v", got, want[50:])
+	}
+}
+
+func TestATreeCursorKeyedByTheCredentialsBytesIsTaken(t *testing.T) {
+	t.Parallel()
+	for name, who := range map[string]model.Actor{
+		"a person":               {Kind: "user", ID: "alice"},
+		"a credential of nobody": {},
+	} {
+		credential, _ := graphstore.ActingCredential(who).(json.RawMessage)
+		identity, err := json.Marshal([]byte(credential))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(append(append(identity, 0), "TRBR"...))
+		cursor := treeCursor{Issue: "TRBR-1", Branch: "b-1", Reader: hex.EncodeToString(digest[:16])}
+		if _, err := parseIssueTreeQuery(issueTreeQuery{Cursor: *cursor.encode()}, who, "TRBR"); err != nil {
+			t.Errorf("%s: a cursor keyed by the credential's bytes is refused: %v", name, err)
+		}
 	}
 }
