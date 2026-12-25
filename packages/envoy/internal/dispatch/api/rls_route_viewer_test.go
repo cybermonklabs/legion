@@ -12,6 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestEveryRouteResolvesItsViewer: each row of the route table runs its statements as dispatch_app
+// under its own caller's viewer, which the request resolves once. The first walk serves each row's
+// own handler and allows it one resolution at most, since a row that sends no statement needs
+// none. The second puts a stand-in in place of each handler, which reads twice, through the same
+// chain, who the database takes the caller for.
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	const caller = "alice"

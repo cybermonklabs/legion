@@ -23,11 +23,11 @@ case	request	reader	verdict	slice
 2	GET /api/v1/comments/{id}/blocks (a comment on the private project's document)	bob	hidden	E1
 2	GET /api/v1/comments/{id}/history (a comment on the private project's document)	bob	hidden	E1
 2	GET /api/v2/asks/{id} (an ask on the private project's document)	bob	hidden	E1
-3	GET /api/v1/references?to= (the private project's comment)	bob	hidden	9
-3	GET /api/v1/references?from= (the private project's ask)	bob	hidden	9
+3	GET /api/v1/references?to= (the private project's comment)	bob	leaks	9
+3	GET /api/v1/references?from= (the private project's ask)	bob	leaks	9
 3	GET /api/v1/reference-targets?ref= (the private project's message)	bob	hidden	#10346
 3	GET /api/v1/references/questions (the private project's comment)	bob	hidden	E1
-11	GET /api/v1/references?to= (the private project's issue)	bob	hidden	9
+11	GET /api/v1/references?to= (the private project's issue)	bob	leaks	9
 11	GET /api/v1/reference-targets?ref= (the private project's issue)	bob	hidden	#10346
 4	POST /api/v2/definitions (the private project's ask by ask_id)	bob	hidden	#10652
 5	GET /api/v2/asks?project=	bob	hidden	#11411
@@ -46,12 +46,12 @@ case	request	reader	verdict	slice
 8	GET /api/v2/me/definitions	bob	hidden	#12986
 7	GET /api/v1/events/log	bob	leaks	3
 7	GET /api/v2/events	bob	leaks	3
-7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	hidden	3
+7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	leaks	3
 7	GET /ws/live (the events view, resumed from the start of the log)	bob	leaks	E3
 7a	GET /api/v2/events?after= (the log's head, and one past it)	bob	residual	-
 9	POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)	bob	leaks	9
 9	POST /api/v1/issues/{key}/risks (a lens of the private project in the body)	bob	leaks	9
-12	GET /api/v1/issues (the issue list)	bob's read-only token	hidden	2
+12	GET /api/v1/issues (the issue list)	bob's read-only token	leaks	2
 12	GET /api/v1/issues/{key} (an issue of the private project)	bob's read-only token	hidden	E1
 13	GET /api/v1/issues/{key}/artifacts/{slug} (the issues form with the project's key)	bob	hidden	E1
 13	GET /api/v1/issues/{key}/artifacts/{slug}/blocks (the issues form with the project's key)	bob	hidden	E1

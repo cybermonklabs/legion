@@ -30,19 +30,18 @@ func RetiredIndexRebuildsForTest() []string {
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
-// RequestViewerStateForTest is what the database held for one request operation: the role it ran
-// as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
+// RequestViewerStateForTest is the database role and viewer for one request operation.
 type RequestViewerStateForTest struct {
 	SQL    string
 	Role   string
 	Viewer Viewer
+	Queryer Queryer
 }
 
 type requestViewerObserverKey struct{}
 
-// WithRequestViewerObserverForTest returns ctx under which each request statement and transaction
-// reports the database state it runs with to observe. A batched statement is sent with the read of
-// that state, so observe records and cannot stop it.
+// WithRequestViewerObserverForTest reports the database state of each request statement and transaction.
+// A batched statement is sent with the state read, so observe records and cannot stop it.
 func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.Context, RequestViewerStateForTest)) context.Context {
 	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
 }
@@ -72,13 +71,12 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	if err != nil {
 		return err
 	}
+	state.Queryer = q
 	observe(ctx, state)
 	return nil
 }
 
-// AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
-// of the statements prepared on the connections its requests used. It returns nil for a system
-// pool, whose ordinary AcquireAllIdle already permits that inspection.
+// AcquireAllIdleForTest permits inspection of a request pool's prepared statements without exposing a production raw handle.
 func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	if p.request == nil {
 		return nil

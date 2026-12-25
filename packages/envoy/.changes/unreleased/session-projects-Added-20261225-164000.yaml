@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch records which project each agent session belongs to and who has used it, in a new table
+  `agent_sessions`. A session takes the project of the first credential that is held to one project:
+  a broker token of one project, or a limited member's token whose list names one. The row names the
+  only person whose credentials have used the session, and nobody once another person's credential,
+  or one of no person, has.
+  A new background job under the lease `key-fill` stores a row for each session that wrote before
+  this release. It runs in small committed batches after boot, continues where it stopped, and
+  records in `key_fills` when each table is done.
+time: 2026-12-25T16:40:00Z
+custom:
+  Issue: INFRA-6168

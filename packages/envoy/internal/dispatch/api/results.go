@@ -775,25 +775,8 @@ var verificationDocumentOfReadQuery = `
 	limit 1`
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
-	var artifact model.Artifact
 	var repo repoScan
-	var err error
-	read := func(q store.Queryer) error {
-		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
-		return err
-	}
-	listed := admittedIssueWriteProject(ctx)
-	if listed == "" || hidesIssue(ctx, issueKey) {
-		err = read(s.deps.Store.Pool)
-	} else {
-		var project string
-		project, _, err = listedIssueProject(ctx, s.deps.Store.Pool, issueKey, listed)
-		if err == nil && project == listed {
-			err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerWalksIssueTree, read)
-		} else if err == nil {
-			err = read(s.deps.Store.Pool)
-		}
-	}
+	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, repositoryAnswer{}, nil
 	}
@@ -839,8 +822,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).

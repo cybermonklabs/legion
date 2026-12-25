@@ -30,7 +30,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"A repeated reply returns the first stored reply. A message callback with follow_up can instead post under that first reply."
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost, Pattern: "/api/v1/comments/{id}/reply", Auth: authBearer,
 	Sight: sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +

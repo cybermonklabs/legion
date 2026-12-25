@@ -95,22 +95,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
-	projectNeedsChange(r.Context(), s.deps.Store.Pool, written.needsChange)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
-}
-
-func projectNeedsChange(ctx context.Context, q store.Queryer, change *issueNeedsChange) {
-	if change == nil || !viewerHidesRows(ctx) || (len(change.Added) == 0 && len(change.Removed) == 0) {
-		return
-	}
-	keys := append(slices.Clone(change.Added), change.Removed...)
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified needs changes from a write reply", "route", routeName(ctx), "error", err)
-	}
-	drop := func(key string) bool { return err != nil || hidden[key] }
-	change.Added = slices.DeleteFunc(slices.Clone(change.Added), drop)
-	change.Removed = slices.DeleteFunc(slices.Clone(change.Removed), drop)
 }
 
 type issuePatchAnswer struct {
@@ -455,7 +440,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	before, err = s.ownerIssueRead(ctx, tx, before)
+	recordBefore, err := s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -536,7 +521,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
+		change, err := mergeNeeds(recordBefore.BlockedBy, blockerAdds, blockerRemoves)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -855,7 +840,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	after, err = s.ownerIssueRead(ctx, tx, after)
+	recordAfter, err := s.ownerIssueRead(ctx, tx, after)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -863,8 +848,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
-	changedFields := issueChangedFields(before, after)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
+	changedFields := issueChangedFields(recordBefore, recordAfter)
+	payload, err := buildIssueWriteEventPayload(ctx, tx, recordBefore, recordAfter, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}

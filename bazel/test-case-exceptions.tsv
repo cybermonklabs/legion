@@ -15189,6 +15189,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900	-
+//packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedMemberIsNeverAdmittedByAGroup"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAndListedReachAnnounceThemselves"]	900	-
@@ -15203,6 +15204,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryProjectClauseReadsPresentProjects"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEverySQLFragmentStartsWithTheMarker"]	900	-
+//packages/envoy/internal/dispatch/access:access_test	go	["TestListedAgreesWithTheReadRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedComparesTheEmailInLowerCase"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAGroupNamedLikeTheEmail"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAMemberOfAListedGroup"]	900	-
@@ -15228,6 +15230,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheMembershipAnswerReadsTheRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheReadsNameWhoHasNotSignedInYet"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900	-
+//packages/envoy/internal/dispatch/access:access_test	go	["TestTheRuleOverTheSeededCallers"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheSlackChannelsColumnRefusesABadList"]	900	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestACompletedRequestIsNotMarkedAborted"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestACopiedBodyIsCountedWithoutTheServersReadFrom"]	300	-
@@ -15695,6 +15698,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAContentFreeCreateTakesNoDocumentRole"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAContentFreeCreateTakesNoDocumentRole"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAConversationMovesOnActivityDeepInItsChain"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestAConversationMovesOnActivityDeepInItsChain"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAConversionMapNamingACheckOfAnotherProjectWritesNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestAConversionMapNamingACheckOfAnotherProjectWritesNothing"]]
@@ -15782,6 +15786,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveredOnlyConversationIsListedAndCountsNothingUnread"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestADeliveredOnlyConversationIsListedAndCountsNothingUnread"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveryCallbackReplyAnswersTheCommentItWasHanded"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestADeliveryCallbackReplyAnswersTheCommentItWasHanded"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveryClaimMovesTheCommentListsValidator"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_39","go",["TestADeliveryClaimMovesTheCommentListsValidator"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliveryResolutionMovesTheCommentListsValidator"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_40","go",["TestADeliveryResolutionMovesTheCommentListsValidator"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID"]]
@@ -16028,6 +16033,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_25","go",["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionCardSaysWhatItsSlotHolds"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestALegionCardSaysWhatItsSlotHolds"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionCardSaysWhyItWaits"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestALegionCardSaysWhyItWaits"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionSettingIsRefusedToAProjectScopedToken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestALegionSettingIsRefusedToAProjectScopedToken"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionSettingRoundTripsAndIsRemoved"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestALegionSettingRoundTripsAndIsRemoved"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestALegionViewNamesItsProjectAndNothingElse"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_14","go",["TestALegionViewNamesItsProjectAndNothingElse"]]
@@ -16374,6 +16380,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAPushShowsAFollowerNoCheckThatHoldsNoResult"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestAPushShowsAFollowerNoCheckThatHoldsNoResult"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAQuestionMapOfADocumentCostsOneStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAQuestionMapOfADocumentCostsOneStatement"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAQuestionMapPollAnswers304UntilAnInputChanges"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestAQuestionMapPollAnswers304UntilAnInputChanges"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth"]]
@@ -16463,6 +16470,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARefusedP0WriteWritesNothingElseOfItsRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestARefusedP0WriteWritesNothingElseOfItsRequest"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARefusedRequestIsLoggedWithNoCaller"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestARefusedRequestIsLoggedWithNoCaller"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARefusedRoleHoldersPublicationAppendsNoEvent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestARefusedRoleHoldersPublicationAppendsNoEvent"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_25","go",["TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropEndsTheSubscriptionAsDropped"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestARelayDropEndsTheSubscriptionAsDropped"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]]
@@ -16603,6 +16611,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultNamesItsRunAndNoPerson"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestAResultNamesItsRunAndNoPerson"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultTakesItsRoleFromTheBySessionSet"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestAResultTakesItsRoleFromTheBySessionSet"]]
@@ -16612,6 +16621,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAResultsWriteRefusesACheckRewordedAtEveryAttempt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestAResultsWriteRefusesACheckRewordedAtEveryAttempt"]]
@@ -16732,6 +16742,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchHitCarriesItsSnippetAsPlainText"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestASearchHitCarriesItsSnippetAsPlainText"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchHitCarriesTheTreeOfItsSnippet"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestASearchHitCarriesTheTreeOfItsSnippet"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_32","go",["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchItsClientClosedIsLoggedAs499"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestASearchItsClientClosedIsLoggedAs499"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestASearchNarrowedByMoreThanItsProjectsReadsNarrow"]]
@@ -16829,6 +16840,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASlugPathOfItsOwnKindReachesItsDocument"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestASlugPathOfItsOwnKindReachesItsDocument"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASlugRowLinksTheValueItsHandlerResolved"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestASlugRowLinksTheValueItsHandlerResolved"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_9","go",["TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository"]]
@@ -16950,6 +16962,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenClosesChildrenWithTheirParent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestATokenClosesChildrenWithTheirParent"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenFromItsExpiryOnGets401TokenExpired"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestATokenFromItsExpiryOnGets401TokenExpired"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenSocketOutlivesAnEmptiedAddressBucket"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestATokenSocketOutlivesAnEmptiedAddressBucket"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]]
@@ -17608,6 +17621,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBacklinkCountEqualsTodaysStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestBacklinkCountEqualsTodaysStatement"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBacklinkCountsCountEachCitingBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestBacklinkCountsCountEachCitingBlock"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBadCarriedIDsAreRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_39","go",["TestBadCarriedIDsAreRefused"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestBatchedIssueReadAnswersTheSequentialLoadersBytes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestBatchedIssueReadAnswersTheSequentialLoadersBytes"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBatchedIssueReadStillAnswersAMissingKey"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestBatchedIssueReadStillAnswersAMissingKey"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBearerReadRoutesDoNotRequireActor"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestBearerReadRoutesDoNotRequireActor"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssueAllows"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssueAllows"]]
@@ -19592,6 +19606,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadV2NotesItsShape"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestTheIssueReadV2NotesItsShape"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReadWithoutExcludeKeepsItsArtifacts"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestTheIssueReadWithoutExcludeKeepsItsArtifacts"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueReferencesRouteListsNoDecidedBy"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestTheIssueReferencesRouteListsNoDecidedBy"]]
+//packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssueWalkStopsBelowAHiddenIssue"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestTheIssueWalkStopsBelowAHiddenIssue"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_29","go",["TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestTheIssuesOwnPriorityDecidesTheP0Check"]]

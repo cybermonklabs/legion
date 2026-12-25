@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// serveAnswer carries one request through handler and answers what it answered, through the shared
+// wait: a walk of the table sends every row, and a row that never answers fails the walk at the
+// wait's bound naming its request, where the test binary's deadline would name none.
 func serveAnswer(t *testing.T, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -27,6 +30,8 @@ func serveAnswer(t *testing.T, handler http.Handler, request *http.Request) *htt
 	return testwait.Receive(t, request.Method+" "+request.URL.String()+" to answer", answered)
 }
 
+// rlsServer is one server a row-security test compares with another on the same database, and the
+// system store of that database, on which awaitWork lists the projects.
 type rlsServer struct {
 	handler  http.Handler
 	served   *server
@@ -52,11 +57,15 @@ func newRLSServer(t *testing.T, database *store.Store, request bool, options tes
 	return &rlsServer{handler: handler, served: served, database: database}
 }
 
+// serve carries one request through the server (serveAnswer).
 func (s *rlsServer) serve(t *testing.T, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveAnswer(t, s.handler, request)
 }
 
+// awaitWork waits until no work the server's earlier requests left running is left - its boot mark,
+// every read stage, the term statistics refresh of every project and every detached run - so the
+// next request, on this server or on another of the same database, reads the state they left.
 func (s *rlsServer) awaitWork(t *testing.T) {
 	t.Helper()
 	rows, err := s.database.Pool.Query(context.Background(), `select key from projects`)

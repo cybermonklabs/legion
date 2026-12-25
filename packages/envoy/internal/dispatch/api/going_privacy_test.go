@@ -1,0 +1,138 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestGoingRunContentIsHiddenWhenItsProjectIsHidden(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	create := func(project string) string {
+		t.Helper()
+		response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, commandBarRuns, goingRunInput{
+			Words: "Read the project plan", Context: &goingContextInput{Project: project},
+		}, "", ""), "bob"))
+		requireTaken(t, "create the project run", response, http.StatusCreated)
+		return decodeBody[struct{ ID string }](t, response).ID
+	}
+	hidden, visible := create(privateTestProject), create(brokerTestProject)
+	for _, id := range []string{hidden, visible} {
+		requireTaken(t, "stop the visible run", rig.serve(withPerson(brokerRequest(t, http.MethodPut,
+			commandBarRuns+"/"+id+"/state", map[string]string{"state": "stopped"}, "", ""), "bob")), http.StatusOK)
+	}
+	rig.makePrivate(t)
+	outside := func(method, path, body, key string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.serve(withPerson(request, "bob"))
+	}
+	for _, suffix := range []string{"", "/plan", "/events"} {
+		private := outside(http.MethodGet, commandBarRuns+"/"+hidden+suffix, "", "")
+		missing := outside(http.MethodGet, commandBarRuns+"/"+missingResult+suffix, "", "")
+		if private.Code != http.StatusNotFound || private.Body.String() != missing.Body.String() || private.Code != missing.Code {
+			t.Errorf("%s hidden = %d %s; missing = %d %s", suffix, private.Code, private.Body, missing.Code, missing.Body)
+		}
+	}
+	requireTaken(t, "read the unrelated visible run", outside(http.MethodGet, commandBarRuns+"/"+visible, "", ""), http.StatusOK)
+	for index, body := range []string{`{"state":"stopped"}`, `{"state":"unknown"}`, `{`} {
+		for _, keyed := range []bool{false, true} {
+			key := ""
+			if keyed {
+				key = "going-hidden-state-" + string(rune('a'+index))
+			}
+			private := outside(http.MethodPut, commandBarRuns+"/"+hidden+"/state", body, key)
+			missing := outside(http.MethodPut, commandBarRuns+"/"+missingResult+"/state", body, key)
+			if private.Code != missing.Code || private.Body.String() != missing.Body.String() {
+				t.Errorf("state body %q keyed=%t: hidden = %d %s; missing = %d %s", body, keyed, private.Code, private.Body, missing.Code, missing.Body)
+			}
+		}
+	}
+	request := storetest.Request(t, rig.database)
+	for _, viewer := range []store.Viewer{
+		{Person: "bob", Sees: []string{brokerTestProject}, Open: true},
+		{Person: "bob", Sees: []string{brokerTestProject}},
+		{},
+	} {
+		ctx := store.WithViewer(t.Context(), viewer)
+		for _, table := range []struct{ name, column string }{{"going_runs", "id"}, {"going_run_events", "run_id"}} {
+			var count int
+			if err := request.Pool.QueryRow(ctx, `select count(*) from `+table.name+` where `+table.column+`=$1::uuid`, hidden).Scan(&count); err != nil || count != 0 {
+				t.Errorf("raw %s under %+v = %d, %v; want no hidden rows", table.name, viewer, count, err)
+			}
+		}
+	}
+	var count int
+	if err := request.Pool.QueryRow(store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true}),
+		`select count(*) from going_run_events where run_id=$1::uuid`, visible).Scan(&count); err != nil || count == 0 {
+		t.Fatalf("raw public event control = %d, %v; want the stop frame", count, err)
+	}
+}
+
+func TestGoingInputsKeepHiddenAndMissingAnswersAtTheSameValidationOrder(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, privateTestProject, "Private going input", nil)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	created := rig.serve(withPerson(brokerRequest(t, http.MethodPost, commandBarRuns, goingRunInput{
+		Words: "Private predecessor", Context: &goingContextInput{Project: privateTestProject},
+	}, "", ""), "bob"))
+	requireTaken(t, "create the predecessor while visible", created, http.StatusCreated)
+	run := decodeBody[struct{ ID string }](t, created).ID
+	rig.makePrivate(t)
+	for _, path := range []string{"/api/v1/going/requests", "/api/v2/going-requests", commandBarRuns} {
+		for _, invalid := range []bool{false, true} {
+			for _, keyed := range []bool{false, true} {
+				words := "Read this project"
+				if invalid {
+					words = ""
+				}
+				pairs := [][2]any{{map[string]any{"words": words, "project": privateTestProject}, map[string]any{"words": words, "project": missingProject}}}
+				if path == commandBarRuns {
+					pairs = [][2]any{
+						{goingRunInput{Words: words, Context: &goingContextInput{Project: privateTestProject}}, goingRunInput{Words: words, Context: &goingContextInput{Project: missingProject}}},
+						{goingRunInput{Words: words, Context: &goingContextInput{Issue: issue}}, goingRunInput{Words: words, Context: &goingContextInput{Issue: missingIssue}}},
+						{goingRunInput{Words: words, Continues: run}, goingRunInput{Words: words, Continues: missingResult}},
+					}
+				}
+				for pairIndex, pair := range pairs {
+					send := func(body any, side string) *httptest.ResponseRecorder {
+						request := brokerRequest(t, http.MethodPost, path, body, "", "")
+						if keyed {
+							request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("going-input-%t-%d-%s", invalid, pairIndex, side))
+						}
+						return rig.serve(withPerson(request, "bob"))
+					}
+					hidden, missing := send(pair[0], "hidden"), send(pair[1], "missing")
+					if hidden.Code != missing.Code {
+						t.Fatalf("%s invalid=%t keyed=%t: hidden = %d %s; missing = %d %s", path, invalid, keyed, hidden.Code, hidden.Body, missing.Code, missing.Body)
+					}
+					if missing.Code == http.StatusCreated {
+						for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+							id := decodeBody[struct{ ID string }](t, response).ID
+							if path == commandBarRuns {
+								requireTaken(t, "read the run with an unresolved context mark",
+									rig.serve(withPerson(brokerRequest(t, http.MethodGet, commandBarRuns+"/"+id, nil, "", ""), "bob")), http.StatusOK)
+							}
+						}
+					} else if hidden.Body.String() != missing.Body.String() {
+						t.Errorf("%s invalid=%t keyed=%t: hidden = %d %s; missing = %d %s", path, invalid, keyed, hidden.Code, hidden.Body, missing.Code, missing.Body)
+					}
+				}
+			}
+		}
+	}
+	response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, commandBarRuns, goingRunInput{
+		Words: "Read my public project", Context: &goingContextInput{Project: brokerTestProject},
+	}, "", ""), "bob"))
+	requireTaken(t, "create in the visible project beside the hidden one", response, http.StatusCreated)
+}

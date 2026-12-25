@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerChecksDocumentRemoval, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
+		Method:     http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Remove a document of an open issue that is still untouched: made by typing a title and never " +
 			"written in (the person scope; any other credential is 403 OAUTH_SCOPE_REQUIRED). The removal is permanent: " +

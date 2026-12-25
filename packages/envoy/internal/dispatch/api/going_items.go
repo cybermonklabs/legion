@@ -23,9 +23,11 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text, null::text, null::text
+       null::text, null::text, null::int, null::text, null::text, null::text,
+       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[]
   from wanted w
-  join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
+  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.project_key, a.owner, a.parties
+       from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
@@ -44,15 +46,21 @@ select 'issue', i.key, null, i.status, i.assignee,
                                  where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
                                  and ` + delivery.HeadWinsItsSpellings + `)
                           from issue_external_links l
-                          -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it
                           cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
+                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
+       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
 
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
+	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes)
+	return texts, err
+}
+
+func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
 	texts := map[string]going.Body{}
+	var protection goingCopyProtection
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
 		if strings.TrimSpace(hit.Snippet) != "" {
@@ -63,20 +71,23 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 		}
 	}
 	if len(ids) == 0 {
-		return texts, nil
+		return texts, protection, nil
 	}
 	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
 	if err != nil {
-		return nil, err
+		return nil, goingCopyProtection{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
 		var passage, status, assignee, claimKind, claimID, pulls *string
 		var openChildren *int32
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls); err != nil {
-			return nil, err
+		var source displaymodel.SearchProtection
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls,
+			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties); err != nil {
+			return nil, goingCopyProtection{}, err
 		}
+		protection.add(source)
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
@@ -92,9 +103,9 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, goingCopyProtection{}, err
 	}
-	return texts, nil
+	return texts, protection, nil
 }
 
 func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {
@@ -118,23 +129,30 @@ func goingHitOf(result displaymodel.SearchResult) going.Hit {
 		Block: deref(result.BlockID)}
 }
 
-var goingNamedQuery = `select i.key, i.title from issues i
+var goingNamedQuery = `select i.key, i.title, i.project_key from issues i
  where i.key = any($1::text[]) and ($2 = '' or i.project_key = $2) and ` + access.ProjectClause("i.project_key", "$3") + `
  order by array_position($1::text[], i.key)`
 
 func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {
+	hits, _, err := goingNamedProtected(ctx, pool, keys, project, viewer)
+	return hits, err
+}
+
+func goingNamedProtected(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, goingCopyProtection, error) {
 	rows, err := pool.Query(ctx, goingNamedQuery, keys, project, access.VisibilityArgument(viewer))
 	if err != nil {
-		return nil, err
+		return nil, goingCopyProtection{}, err
 	}
 	defer rows.Close()
 	var hits []going.Hit
+	var protection goingCopyProtection
 	for rows.Next() {
-		var key, title string
-		if err := rows.Scan(&key, &title); err != nil {
-			return nil, err
+		var key, title, project string
+		if err := rows.Scan(&key, &title, &project); err != nil {
+			return nil, goingCopyProtection{}, err
 		}
+		protection.projects = append(protection.projects, project)
 		hits = append(hits, going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + url.PathEscape(key)})
 	}
-	return hits, rows.Err()
+	return hits, protection, rows.Err()
 }
