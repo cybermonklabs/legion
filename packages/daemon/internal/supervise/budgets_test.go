@@ -263,35 +263,6 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
-	h.must(StreamTurnStart{Claim: testToken})
-	for range testLimits().LaunchFailures - 1 {
-		h.observe(runtime.Gone)
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: testToken})
-	}
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-	h.observe(runtime.Gone)
-	h.wantState(StateSuspended)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending %+v after the daemon's suspension, want the finished phase's task retired", p)
-	}
-
-	h.must(RequestDeliver{Claim: testToken, Task: "round two", Phase: "implementing", Generation: 6})
-	h.relaunched()
-	h.must(StreamTurnStart{Claim: testToken})
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-}
-
 func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -331,7 +302,7 @@ func TestAFailedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
 	}
 
 	h.wantState(StateFailed)
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != dead {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != dead {
 		t.Errorf("suspended %+v, want the process the claim failed on %+v", suspends[0].Locator, dead)
 	}
 	h.wantCalls("Release", 0)
@@ -341,7 +312,7 @@ func TestAFailedClaimWhoseSuspendFailsStillFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	for range 3 {
 		h.observe(runtime.Gone)
 	}
@@ -375,7 +346,7 @@ func TestASpawnCutShortByItsContextIsChargedNothing(t *testing.T) {
 	h := newBareHarness(t)
 	gated := &gatedSpawn{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -429,7 +400,7 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{LaunchFailures: 3})
 	h.wantCalls("Spawn", 3)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 const testLaunchBackoff = 2 * time.Second
@@ -558,7 +529,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	resume := h.wantCalls("Resume", 1)[0]
@@ -584,7 +555,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantCalls("Resume", 1)
 	if h.pending().Task != "the task" {
 		t.Errorf("pending %+v, want the undelivered task kept on the failed claim", h.pending())
@@ -595,7 +566,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
@@ -604,7 +575,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptFailures: 2})
 	h.wantState(StateReady)
 	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
@@ -613,9 +584,9 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantPrompts(4)
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.advance(testRPC)
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantBudgets(Budgets{PromptRetires: 1})
 	h.wantState(StateLaunching)
 }
@@ -648,7 +619,7 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 	h := newBareHarness(t)
 	h.deps.Limits = Limits{LaunchFailures: 1, PromptFailures: 1, PromptRetires: 1}
 	h.deps.Timeouts = Timeouts{Boot: 7 * testBoot, RegistrationIntervals: 1, RPC: 2 * testRPC, Probe: testProbe, Stop: testStop, LaunchBackoff: testLaunchBackoff}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -661,7 +632,7 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 }
 
 func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
@@ -695,8 +666,8 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 		retry Event
 	}{
 		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: SuspendedByOperator}},
-		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
+		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
@@ -742,7 +713,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
-			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
+			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: AskedByOperator})
 
 			var refused *RefusedError
 			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateFailed ||
@@ -779,13 +750,13 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.reach(StateIdle)
 		last := h.locator()
 		h.must(RequestExit{Claim: testToken, Generation: h.generation(), Session: session, Reason: "phase complete"})
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		wantRetryWaitsOut(t, h, last)
 	})
 	t.Run("failed with its suspension refused", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		h.rt.FailSuspend(errBoom)
+		h.rt.FailStop(errBoom)
 		h.observe(runtime.Gone)
 		h.observe(runtime.Gone)
 		last := h.locator()

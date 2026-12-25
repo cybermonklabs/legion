@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -82,13 +84,13 @@ func (r *stallingRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-func (r *stallingRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *stallingRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if r.stallsSuspend.Load() {
 		if err := r.stall(ctx, "suspend", loc.Claim); err != nil {
 			return err
 		}
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 func (r *stallingRuntime) stall(ctx context.Context, call string, token claim.Token) error {
@@ -341,8 +343,8 @@ func TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster(t *testing.T) 
 	}
 	for _, token := range relaunching {
 		for _, c := range list.Claims {
-			if c.Token == token && (c.State != "launching" || c.Generation != 2 || c.Locator != nil) {
-				t.Errorf("%s is listed %s at generation %d with locator %+v, want launching at generation 2 with none yet",
+			if c.Token == token && (!claimHeldIn(c, supervise.StateLaunching, nil) || c.Generation != 2 || c.Locator != nil) {
+				t.Errorf("%s is listed %s at generation %d with locator %+v, want starting at generation 2 with none yet",
 					token, c.State, c.Generation, c.Locator)
 			}
 		}
@@ -451,6 +453,17 @@ func drainListener(t *testing.T, cfg *config.Config, holdRead bool) *listenerRec
 	return envoy
 }
 
+func emptyListener(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"no live session"}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg.EnvoyURL = server.URL
+}
+
 func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, stopLog string) {
 	t.Helper()
 	select {
@@ -548,36 +561,37 @@ func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	}
 }
 
-type exitingSuspend struct {
+type exitingRelease struct {
 	*fake.Runtime
 	stopping chan claim.Token
 	exit     chan struct{}
 }
 
-func (r *exitingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
-	r.stopping <- loc.Claim
+func (r *exitingRelease) Release(ctx context.Context, known runtime.Known) error {
+	r.stopping <- known.Claim
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("suspend %s: %w", loc.Claim, ctx.Err())
+		return fmt.Errorf("release %s: %w", known.Claim, ctx.Err())
 	case <-r.exit:
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Release(ctx, known)
 }
 
-func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testing.T) {
+func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	envoy := drainListener(t, &cfg, false)
-	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
+	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, token)
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
+	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil)
 	select {
 	case <-rt.stopping:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the operator's suspension never reached the runtime; log:\n%s", logs)
+		t.Fatalf("the operator's stop never reached the runtime; log:\n%s", logs)
 	}
 
 	bootSwept(t, logs)
@@ -600,11 +614,11 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	}
 	stopLog := logs.String()[mark:]
 
-	if status := testwait.Receive(t, "the operator's suspension to be answered", answered); status != http.StatusOK {
-		t.Errorf("the operator's suspension was answered %d, want 200; the stop logged:\n%s", status, stopLog)
+	if status := testwait.Receive(t, "the operator's stop to be answered", answered); status != http.StatusOK {
+		t.Errorf("the operator's stop was answered %d, want 200; the stop logged:\n%s", status, stopLog)
 	}
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateSuspended || c.Locator != nil {
-		t.Errorf("the store holds %s with locator %+v, want suspended with none; the stop logged:\n%s", c.State, c.Locator, stopLog)
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateQueued || c.Locator != nil {
+		t.Errorf("the store holds %s with locator %+v, want retired with none; the stop logged:\n%s", c.State, c.Locator, stopLog)
 	}
 	neededNoBudget(t, stopLog)
 	quietStop(t, stopLog)
@@ -632,14 +646,14 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	readyClaim(t, d, rt, token)
 
 	asked := time.Now()
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("the operator's suspension = %d; body %s", status, body)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", api.RetryRequest{FreshSession: true}, true); status/100 != 2 {
+		t.Fatalf("the operator's fresh session = %d; body %s", status, body)
 	}
 	suspended := time.Now()
 	select {
 	case <-envoy.arrived:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the suspension's clean stop never reached the listener; log:\n%s", logs)
+		t.Fatalf("the suspension's clean stop of the session never reached the listener; log:\n%s", logs)
 	}
 
 	d.stopped.Store(true)
@@ -729,27 +743,28 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	envoy := drainListener(t, &cfg, false)
-	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
+	emptyListener(t, &cfg)
+	rt := &exitingRelease{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	rec := &built{}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
-	suspended := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
-	readyClaim(t, d, rt.Runtime, suspended)
-	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, suspended).BootToken)
+	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	stopped := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-11", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
+	readyClaim(t, d, rt.Runtime, stopped)
+	decided := dialShim(t, rec.address, lastLaunch(t, rt.Runtime, stopped).BootToken)
 	other := d.spawn(api.SpawnRequest{Tree: "LEGION-10", Issue: "LEGION-10", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	otherToken := lastLaunch(t, rt.Runtime, other).BootToken
 	say := filepath.Join(t.TempDir(), "say")
 	shimLog := runShim(t, rec.address, otherToken, say)
 	awaitLog(t, shimLog, "[worker-shim] spawned", 10*time.Second, "the shim never spawned its agent")
 	testwait.Eventually(t, "the other claim's shim to connect", func() bool {
-		return d.claim(other).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(other), supervise.StateShimConnected, d.stored(other))
 	})
-	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil)
+	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil)
 	select {
 	case <-rt.stopping:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the operator's suspension never reached the runtime; log:\n%s", logs)
+		t.Fatalf("the operator's stop never reached the runtime; log:\n%s", logs)
 	}
 
 	bootSwept(t, logs)
@@ -765,7 +780,7 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 		t.Fatal(err)
 	}
 	if _, err := decided.lines.ReadBytes('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("the connection of the claim a route is suspending ended in the drain (%v); its shutdown frame goes over it", err)
+		t.Errorf("the connection of the claim a route is stopping ended in the drain (%v); its shutdown frame goes over it", err)
 	}
 	if err := os.WriteFile(say, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -780,11 +795,10 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	case <-time.After(stopBound(stopBudget)):
 		t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopBound(stopBudget), logs.String()[mark:])
 	}
-	if status := testwait.Receive(t, "the operator's suspension to be answered", answered); status != http.StatusOK {
-		t.Errorf("the operator's suspension was answered %d, want 200", status)
+	if status := testwait.Receive(t, "the operator's stop to be answered", answered); status != http.StatusOK {
+		t.Errorf("the operator's stop was answered %d, want 200", status)
 	}
 	quietStop(t, logs.String()[mark:])
-	stoppedSessionOf(t, envoy, suspended, logs.String()[mark:])
 
 	next, err := net.Listen("unix", strings.TrimPrefix(rec.address, "unix://"))
 	if err != nil {
@@ -862,6 +876,7 @@ func (r *closingRelease) Release(ctx context.Context, k runtime.Known) error {
 func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	emptyListener(t, &cfg)
 	project, _ := claim.ProjectToken(cfg.Project)
 	root, _ := claim.NewToken(project, "LEGION-9", claim.RoleArchitect)
 	rec := &built{}
@@ -914,7 +929,7 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	if !had {
 		t.Errorf("the worker's stop reached the runtime with no worker stream connection, which under tmux kill-panes its agent without its shutdown frame")
 	}
-	if c := storedClaim(t, cfg, worker); c.State != supervise.StateRetired {
+	if c := storedClaim(t, cfg, worker); c.State != supervise.StateQueued {
 		t.Errorf("the worker is stored %s, want retired", c.State)
 	}
 	quietStop(t, stopLog)

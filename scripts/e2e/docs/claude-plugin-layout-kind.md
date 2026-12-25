@@ -51,15 +51,14 @@ The launches are:
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
-   After the restarted daemon adopts A's running process, the operator API suspends and resumes A.
-   The resumed launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
+   After the restarted daemon adopts A's running process, the operator API stops and retries A.
+   The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
 
 3. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
 
-A and C each start from a suspended-implementer seed.
+A and C each start from a seed of a queued implementer that holds no session.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
-A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
-The idle-release period is 120 minutes, above the driver's 90-minute deadline.
+A boot may start a seeded claim itself, so the driver sends the operator's retry only while that claim is stopped, and records every response status.
 Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
 The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
 A different effective value fails capture.
@@ -98,7 +97,7 @@ The saved capture-directory listing records those extra files.
 Both actual image captures must demonstrate that their pinned Claude Code accepts `--debug-file`, including the older image's 2.1.310 CLI.
 Current upstream documentation does not prove support in either image.
 A launch that refuses the flag and runs no marker turn fails capture; it is not a negative control.
-The driver also saves a full pod log after A is suspended and before it resumes, with its byte length and SHA-256 in the resumed capture record.
+The driver also saves a full pod log after A is stopped and before it is retried, with its byte length and SHA-256 in the resumed capture record.
 The resumed capture's full pod log is cumulative; its recorded prefix boundary and turn timestamps distinguish the two generations without parsing log text during capture.
 
 ## Evidence files
@@ -122,7 +121,7 @@ The script prints that directory and retains it on success and failure.
 | `launches/<name>/pod-capture-dir.txt` | `ls -la` of the generation's wrapper directory in the pod |
 | `*.command.json` beside pod files | Equivalent kubectl command, including this run's kubeconfig, context, pod, container and file path |
 | `*.stderr.txt` beside pod files | Diagnostics from a pod read that otherwise succeeded |
-| `A-resumed-older-before-pod.log` | Full pod log after suspension and before the resumed generation starts |
+| `A-resumed-older-before-pod.log` | Full pod log after the stop and before the retried generation starts |
 | `launches/<name>/verdict.json`, `verdicts.json` | Per-launch pass/fail and named violated observations, all saved before a failed verdict fails the driver |
 | `report.json` | Proof mode, failure flag, project, image references, all reached launch records, operator actions and verdicts |
 

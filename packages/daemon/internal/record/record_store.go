@@ -48,7 +48,7 @@ type Store interface {
 
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
 
-	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (StandingWrite, error)
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
@@ -234,7 +234,7 @@ type Store interface {
 
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 
-	SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error)
+	ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error)
 
 	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error)
 
@@ -398,9 +398,8 @@ type Store interface {
 
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 
+	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error)
-
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
 	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, ref StepRef, told OwnerTold) error
 
@@ -727,7 +726,6 @@ type Store interface {
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
-	StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error)
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)

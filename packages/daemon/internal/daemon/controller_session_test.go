@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -45,7 +44,7 @@ func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (
 	token := claim.ControllerToken("legion")
 	c.Token, c.Project, c.Role, c.Generation = token, "legion", claim.RoleController, 1
 	c.SessionFile = controllerSessionFile
-	if c.State != supervise.StateFailed && c.State != supervise.StateSuspended {
+	if c.State != supervise.StateFailed && c.State != supervise.StateQueued {
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999",
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
@@ -85,7 +84,7 @@ func keepOnce(t *testing.T, k *controllerKeeper) {
 
 func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state supervise.ClaimState, session string) {
 	t.Helper()
-	for _, method := range []string{"Suspend", "Spawn", "Resume"} {
+	for _, method := range []string{"Stop", "Spawn", "Resume"} {
 		if calls := rt.CallsOf(method); len(calls) != 0 {
 			t.Fatalf("the runtime was asked %d times to %s, want never", len(calls), method)
 		}
@@ -257,20 +256,6 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 		})
 	}
 
-	t.Run("c: an operator's resume of an operator's suspension with a session 73 hours old keeps that session", func(t *testing.T) {
-		old := sessionAged(now, 73*time.Hour)
-		_, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
-			Session: old, SessionRun: supervise.SessionRun{TurnFinished: true}})
-		m, _ := sup.Machine(claim.ControllerToken("legion"))
-		if err := m.Handle(context.Background(), supervise.RequestResume{Claim: m.Claim().Token, By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's resume: %v", err)
-		}
-		wantResumed(t, rt, logs)
-		if c := controllerOf(t, sup); c.Session != old {
-			t.Fatalf("the controller records %q after the operator's resume, want %s kept", c.Session, old)
-		}
-	})
-
 	t.Run("d: a death of a controller with a session 71 hours old resumes it", func(t *testing.T) {
 		young := sessionAged(now, 71*time.Hour)
 		_, sup, rt, logs := keptController(t, idle(young))
@@ -293,83 +278,6 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 		if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["session"] != "ses_controller" {
 			t.Fatalf("the lines for an id the rule reads no age off are %+v, want one at Warn", lines)
 		}
-	})
-}
-
-func storedDelivery(sup *supervisor) (supervise.Delivery, bool) {
-	store := sup.deps.Store.(*outboxClaimStore)
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	d, ok := store.deliveries[claim.ControllerToken("legion")]
-	return d, ok
-}
-
-func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	wantUndisturbed := func(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, session string, launches int) {
-		t.Helper()
-		after := controllerOf(t, sup)
-		if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator || after.Session != session || after.Pending != nil {
-			t.Errorf("after the start message the controller is %s, suspended by %q, on %q, holding %+v; want it suspended by the operator on %s, holding nothing",
-				after.State, after.SuspendedBy, after.Session, after.Pending, session)
-		}
-		if d, queued := storedDelivery(sup); queued {
-			t.Errorf("the store holds the delivery %q for the suspended controller, want none: the start message queues nothing", d.Task)
-		}
-		if got := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn")); got != launches {
-			t.Errorf("the start message launched the controller %d times, want never", got-launches)
-		}
-		if lines := linesOf(t, logs, startMessageRefusedLine); len(lines) != 1 || lines[0]["level"] != "INFO" {
-			t.Errorf("the keeper's lines for a start message the suspension refused are %+v, want one at Info", lines)
-		}
-	}
-
-	t.Run("an operator's suspension between the controller's ready and its start message", func(t *testing.T) {
-		old := sessionAged(now, 73*time.Hour)
-		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: old,
-			LastTurnStart: now.Add(-2 * time.Hour), LastTurnEnd: now.Add(-time.Hour), SessionRun: supervise.SessionRun{TurnFinished: true}})
-		m, _ := sup.Machine(claim.ControllerToken("legion"))
-		if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: m.Claim().Token, Reason: "an operator stops the controller", By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's suspension: %v", err)
-		}
-		k.ready(m.Claim())
-		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-
-		wantUndisturbed(t, sup, rt, logs, old, 0)
-	})
-
-	t.Run("an operator's suspension of a launching controller, held until its ready", func(t *testing.T) {
-		young := sessionAged(now, time.Hour)
-		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateFailed, Session: young})
-		start := time.Now()
-		k.now = func() time.Time { return start }
-		keepOnce(t, k)
-		k.now = func() time.Time { return start.Add(61 * time.Second) }
-		keepOnce(t, k)
-		m, _ := sup.Machine(claim.ControllerToken("legion"))
-		token := m.Claim().Token
-		if state := m.Claim().State; state != supervise.StateLaunching {
-			t.Fatalf("the controller is %s after the keeper's retry, want launching", state)
-		}
-		if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "an operator stops the controller", By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-			t.Fatalf("the operator's suspension of a launching controller answered %v, want it held until ready", err)
-		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		generation := m.Claim().Generation
-		handleAll(t, m,
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: young, SessionFile: controllerSessionFile,
-				CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: young})
-		if c := m.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("after its ready the controller is %s, suspended by %q, want the operator's held suspension in force", c.State, c.SuspendedBy)
-		}
-		launches := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn"))
-		k.ready(m.Claim())
-		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-
-		wantUndisturbed(t, sup, rt, logs, young, launches)
 	})
 }
 

@@ -52,7 +52,8 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		checker := mustClaimToken(t, issue.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
-			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}, ""); err != nil {
+			Generation: 2, State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}, ""); err != nil {
 			t.Fatalf("create the checker's claim: %v", err)
 		}
 		removed := false

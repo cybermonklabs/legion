@@ -48,15 +48,28 @@ func asksAnEnd(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
 		return r.Asked
-	case RequestSuspend:
-		return r.Asked
 	case RequestOperatorClose:
 		return true
 	}
 	return false
 }
 
-func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
+func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bool, error)) error {
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	var over bool
+	err := m.write(ctx, func(ctx context.Context) (err error) {
+		over, err = call(ctx)
+		return err
+	})
+	if err == nil {
+		m.claim.Over = over
+	}
+	return err
+}
+
+func (m *Machine) writeDelivery(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {
 		return err
 	}
@@ -171,7 +184,6 @@ func (m *Machine) rereadWait() error {
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
-	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -195,7 +207,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() {
+	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
 		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
 		m.publish()
 	}

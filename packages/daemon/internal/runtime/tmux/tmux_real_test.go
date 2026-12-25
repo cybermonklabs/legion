@@ -1025,8 +1025,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	before := len(r.recorded())
-	if err := r.rt.Suspend(ctx, loc); err != nil {
-		t.Fatalf("Suspend: %v", err)
+	if err := r.rt.Stop(ctx, loc); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 	if hasKillPane(r.recorded()[before:]) {
 		t.Errorf("a graceful stop killed the pane")
@@ -1344,9 +1344,9 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	if probeErr != nil || obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "cannot verify pane %1: list-panes -t %1 timed out") {
 		t.Errorf("Probe on a hung server = %+v, %v; want uncertain naming the timeout", obs, probeErr)
 	}
-	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Suspend(ctx, loc) })
+	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Stop(ctx, loc) })
 	if suspendErr == nil || !strings.Contains(suspendErr.Error(), "cannot verify pane %1") {
-		t.Errorf("Suspend on a hung server = %v, want a refusal", suspendErr)
+		t.Errorf("Stop on a hung server = %v, want a refusal", suspendErr)
 	}
 	hung.returning(t, r, "the release on the hung server", func() { releaseErr = r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}) })
 	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "cannot verify pane %1") {
@@ -1684,8 +1684,8 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 				t.Errorf("Probe = %+v, want not_recorded_process: %s", obs, tc.detail)
 			}
 			before := len(r.recorded())
-			if err := r.rt.Suspend(ctx, tc.loc); err != nil {
-				t.Errorf("Suspend: %v", err)
+			if err := r.rt.Stop(ctx, tc.loc); err != nil {
+				t.Errorf("Stop: %v", err)
 			}
 			if err := r.rt.Release(ctx, runtime.Known{Claim: tc.loc.Claim, Locator: &tc.loc}); err != nil {
 				t.Errorf("Release: %v", err)
@@ -2075,7 +2075,7 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	if err := r.rt.Release(ctx, runtime.Known{Claim: worker.Claim, Locator: &worker}); err == nil {
 		t.Fatal("the worker's release succeeded with no pane lookup")
 	}
-	if err := r.rt.Suspend(ctx, root); err == nil {
+	if err := r.rt.Stop(ctx, root); err == nil {
 		t.Fatal("the root's suspend succeeded with no pane lookup")
 	}
 	r.rt.run = run

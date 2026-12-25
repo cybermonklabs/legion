@@ -27,10 +27,6 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
-		values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '5 minutes', now() - interval '4 minutes')`, string(token)); err != nil {
-		t.Fatalf("record the implementer's resume and its first turn: %v", err)
-	}
 	queue := func(message record.RoleMessage) record.OutboxRow {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", message, time.Now().Add(-time.Minute))
@@ -50,7 +46,7 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 	t.Parallel()
 	ctx := context.Background()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)}
+	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to %s: the listener reports its holder unresponsive: %w", notify.RoleTopicPrefix+string(token), notify.ErrHolderUnresponsive)}
 	runner, pool, _, queue := roleMessageOrderRig(t, publisher)
 	clock := time.Now().UTC()
 	runner.now = func() time.Time { return clock }

@@ -20,7 +20,7 @@ type lostBeforeItsWrite struct {
 
 func (c lostBeforeItsWrite) Prompt(context.Context, runtime.Send, string) error { return c.err }
 
-func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -56,14 +56,8 @@ func TestASendLostBeforeItsWriteUnderTheHandoffStaysOwedThroughAnotherTurnAndAnI
 		t.Fatalf("compact: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
-	h.wantState(StateSuspended)
-
-	if p := h.claim().Pending; p == nil || p.Task != "the task" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the claim holds %+v, want the task still owed and unconfirmed", p)
-	}
 	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "the task" || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the store holds %+v, want the task still owed and unconfirmed", stored)
+		t.Fatalf("after the compaction the store holds %+v, want the task still owed and unconfirmed", stored)
 	}
 	h.wantPrompts(0)
 }

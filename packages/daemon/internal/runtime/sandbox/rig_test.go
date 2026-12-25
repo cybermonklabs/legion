@@ -290,8 +290,9 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
-	unretired       map[claim.Token]bool
+	live            map[claim.Token]bool
 	claims          []supervise.Claim
+	over            map[claim.Token]bool
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -343,7 +344,7 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		live: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
 }
@@ -436,10 +437,10 @@ func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
 	s.agents[issue] = agents
 }
 
-func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
+func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unretired[token], nil
+	return s.live[token], nil
 }
 
 func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
@@ -473,7 +474,7 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 	}
 	var keys []string
 	for _, c := range s.claims {
-		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
+		shown := !s.over[c.Token] || s.shownTrees[c.Tree]
 		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
@@ -485,13 +486,13 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 func (s *fakeStore) admit(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unretired[token] = true
+	s.live[token] = true
 }
 
-func (s *fakeStore) retire(token claim.Token) {
+func (s *fakeStore) forget(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.unretired, token)
+	delete(s.live, token)
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
@@ -832,11 +833,6 @@ func sandboxTrackerWatch(g *rig, a k8stesting.Action) (watch.Interface, error) {
 }
 
 func heldDeletion(event watch.Event) bool { return event.Type == watch.Deleted }
-
-func heldReleaseRecord(event watch.Event) bool {
-	u, ok := event.Object.(*unstructured.Unstructured)
-	return ok && event.Type == watch.Modified && recordsRelease(u, u.GetUID())
-}
 
 func withHeldPodEvents(release <-chan struct{}, hold func(watch.Event) bool) rigOption {
 	return func(g *rig, _ *Options) {
