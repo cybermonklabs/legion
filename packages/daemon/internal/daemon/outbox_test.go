@@ -188,6 +188,11 @@ func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, erro
 	return d.issue, d.getErr
 }
 
+func (d *outboxDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Open: true,
+		Approval: &dispatch.WorkflowApprovalBasis{Approved: true, Cited: []dispatch.WorkflowApprovalInput{}, Revision: 1}}, nil
+}
+
 func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
