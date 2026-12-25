@@ -1,7 +1,7 @@
 {
   "repo": "cybermonklabs/legion",
   "run": "01a2a77e-4500-7000-8000-000000000001/1",
-  "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+  "principal": "dispatch@build-project.iam.gserviceaccount.com",
   "staging": {
     "id": "01a2a77e-4500-7000-8000-000000000001",
     "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
@@ -33,7 +33,17 @@
           "part": 0,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-plan",
-          "end": "complete"
+          "end": "complete",
+          "objects": [
+            {
+              "name": "plan.json",
+              "generation": "900"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "901"
+            }
+          ]
         },
         {
           "name": "mbb-01a2a77e-1-k3x9q2-p1",
@@ -41,7 +51,26 @@
           "part": 1,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p1",
-          "end": "complete"
+          "end": "complete",
+          "group_exit": "0",
+          "objects": [
+            {
+              "name": "group.exit",
+              "generation": "1000"
+            },
+            {
+              "name": "part.json",
+              "generation": "1001"
+            },
+            {
+              "name": "bep.json",
+              "generation": "1002"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "1003"
+            }
+          ]
         },
         {
           "name": "mbb-01a2a77e-1-k3x9q2-p2",
@@ -49,55 +78,30 @@
           "part": 2,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p2",
-          "end": "complete"
+          "end": "complete",
+          "group_exit": "0",
+          "objects": [
+            {
+              "name": "group.exit",
+              "generation": "2000"
+            },
+            {
+              "name": "part.json",
+              "generation": "2001"
+            },
+            {
+              "name": "bep.json",
+              "generation": "2002"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "2003"
+            }
+          ]
         }
       ],
       "result": {
-        "outcome": "passed",
-        "parts": [
-          {
-            "job": "mbb-01a2a77e-1-k3x9q2-p1",
-            "objects": [
-              {
-                "name": "group.exit",
-                "generation": "1000"
-              },
-              {
-                "name": "part.json",
-                "generation": "1001"
-              },
-              {
-                "name": "bep.json",
-                "generation": "1002"
-              },
-              {
-                "name": "run-manifest.json",
-                "generation": "1003"
-              }
-            ]
-          },
-          {
-            "job": "mbb-01a2a77e-1-k3x9q2-p2",
-            "objects": [
-              {
-                "name": "group.exit",
-                "generation": "2000"
-              },
-              {
-                "name": "part.json",
-                "generation": "2001"
-              },
-              {
-                "name": "bep.json",
-                "generation": "2002"
-              },
-              {
-                "name": "run-manifest.json",
-                "generation": "2003"
-              }
-            ]
-          }
-        ]
+        "outcome": "passed"
       }
     }
   },
@@ -105,21 +109,21 @@
     "audit": [
       {
         "job": "mbb-01a2a77e-1-k3x9q2-plan",
-        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "principal": "dispatch@build-project.iam.gserviceaccount.com",
         "uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
         "code": 0,
         "timestamp": "2026-12-24T10:00:05Z"
       },
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p1",
-        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "principal": "dispatch@build-project.iam.gserviceaccount.com",
         "uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
         "code": 0,
         "timestamp": "2026-12-24T10:00:05Z"
       },
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p2",
-        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "principal": "dispatch@build-project.iam.gserviceaccount.com",
         "uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
         "code": 0,
         "timestamp": "2026-12-24T10:00:05Z"
@@ -158,7 +162,8 @@
         "job": "mbb-01a2a77e-1-k3x9q2-p2",
         "exit": 0,
         "base_files": {
-          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
+          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+          "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
         },
         "bep": {
           "complete": true,
@@ -215,6 +220,11 @@
       "tags": []
     }
   ],
+  "query_run": {
+    "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "exit": 0,
+    "targets": 4
+  },
   "cache": {
     "target": "//planted:fresh_test",
     "first": {
@@ -260,11 +270,13 @@
   },
   "landed": {
     "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
-    "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+    "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "confirmed_at": "2026-12-24T10:22:00Z"
   },
   "main_runs": [
     {
       "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+      "intended_at": "2026-12-24T10:23:00Z",
       "build": {
         "jobs": [
           {
@@ -273,7 +285,17 @@
             "part": 0,
             "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-plan",
             "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-plan",
-            "end": "complete"
+            "end": "complete",
+            "objects": [
+              {
+                "name": "plan.json",
+                "generation": "900"
+              },
+              {
+                "name": "run-manifest.json",
+                "generation": "901"
+              }
+            ]
           },
           {
             "name": "mbb-01a2a77e-m-p7w2r5-p1",
@@ -281,7 +303,26 @@
             "part": 1,
             "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-p1",
             "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-p1",
-            "end": "complete"
+            "end": "complete",
+            "group_exit": "0",
+            "objects": [
+              {
+                "name": "group.exit",
+                "generation": "1000"
+              },
+              {
+                "name": "part.json",
+                "generation": "1001"
+              },
+              {
+                "name": "bep.json",
+                "generation": "1002"
+              },
+              {
+                "name": "run-manifest.json",
+                "generation": "1003"
+              }
+            ]
           },
           {
             "name": "mbb-01a2a77e-m-p7w2r5-p2",
@@ -289,75 +330,50 @@
             "part": 2,
             "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-p2",
             "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-p2",
-            "end": "complete"
+            "end": "complete",
+            "group_exit": "0",
+            "objects": [
+              {
+                "name": "group.exit",
+                "generation": "2000"
+              },
+              {
+                "name": "part.json",
+                "generation": "2001"
+              },
+              {
+                "name": "bep.json",
+                "generation": "2002"
+              },
+              {
+                "name": "run-manifest.json",
+                "generation": "2003"
+              }
+            ]
           }
         ],
         "result": {
-          "outcome": "passed",
-          "parts": [
-            {
-              "job": "mbb-01a2a77e-m-p7w2r5-p1",
-              "objects": [
-                {
-                  "name": "group.exit",
-                  "generation": "1000"
-                },
-                {
-                  "name": "part.json",
-                  "generation": "1001"
-                },
-                {
-                  "name": "bep.json",
-                  "generation": "1002"
-                },
-                {
-                  "name": "run-manifest.json",
-                  "generation": "1003"
-                }
-              ]
-            },
-            {
-              "job": "mbb-01a2a77e-m-p7w2r5-p2",
-              "objects": [
-                {
-                  "name": "group.exit",
-                  "generation": "2000"
-                },
-                {
-                  "name": "part.json",
-                  "generation": "2001"
-                },
-                {
-                  "name": "bep.json",
-                  "generation": "2002"
-                },
-                {
-                  "name": "run-manifest.json",
-                  "generation": "2003"
-                }
-              ]
-            }
-          ]
+          "outcome": "passed"
         }
       },
       "audit": [
         {
           "job": "mbb-01a2a77e-m-p7w2r5-plan",
-          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "principal": "dispatch@build-project.iam.gserviceaccount.com",
           "uid": "uid-mbb-01a2a77e-m-p7w2r5-plan",
           "code": 0,
           "timestamp": "2026-12-24T10:00:05Z"
         },
         {
           "job": "mbb-01a2a77e-m-p7w2r5-p1",
-          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "principal": "dispatch@build-project.iam.gserviceaccount.com",
           "uid": "uid-mbb-01a2a77e-m-p7w2r5-p1",
           "code": 0,
           "timestamp": "2026-12-24T10:00:05Z"
         },
         {
           "job": "mbb-01a2a77e-m-p7w2r5-p2",
-          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "principal": "dispatch@build-project.iam.gserviceaccount.com",
           "uid": "uid-mbb-01a2a77e-m-p7w2r5-p2",
           "code": 0,
           "timestamp": "2026-12-24T10:00:05Z"

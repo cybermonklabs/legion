@@ -22,17 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
+const buildRefPrefix = "automation/merge-bot-build/"
+
 const (
-	auditProject   = "theorem-agent-infra"
-	auditCluster   = "theorem-multikueue"
-	buildNamespace = "builds"
-	buildRefPrefix = "automation/merge-bot-build/"
+	auditTruncatedLabel = "audit.k8s.io/truncated"
+	auditJobNameLabel   = "build-jobs/job-name"
+	auditJobUIDLabel    = "build-jobs/job-uid"
 )
 
 type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func execOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", name, strings.Join(args[:min(len(args), 2)], " "), err)
 	}
@@ -40,10 +43,19 @@ func execOutput(ctx context.Context, name string, args ...string) ([]byte, error
 }
 
 func (o options) runner() commandRunner {
+	run := execOutput
 	if o.command != nil {
-		return o.command
+		run = o.command
 	}
-	return execOutput
+	return func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		bounded, cancel := context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+		out, err := run(bounded, name, args...)
+		if err != nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s %s gave no answer within %s", name, strings.Join(args[:min(len(args), 2)], " "), requestTimeout)
+		}
+		return out, err
+	}
 }
 
 type buildRunID struct {
@@ -79,6 +91,9 @@ func buildRunArguments(command string, o options) error {
 	if given := []bool{o.cacheFirst != "", o.cacheSecond != "", o.cacheTarget != ""}; slices.Contains(given, true) && slices.Contains(given, false) {
 		return errors.New("--cache-first, --cache-second and --cache-target go together")
 	}
+	if command == "build-run" && (o.cluster == "" || o.project == "" || o.namespace == "") {
+		return errors.New("build-run requires --cluster, --project and --namespace: the build cluster whose audit log holds the Jobs' creates, its GCP project and the Jobs' namespace")
+	}
 	return nil
 }
 
@@ -103,8 +118,9 @@ type buildPush struct {
 }
 
 type buildMainRead struct {
-	Commit string        `json:"commit"`
-	Build  *buildService `json:"build"`
+	Commit     string        `json:"commit"`
+	IntendedAt *time.Time    `json:"intended_at"`
+	Build      *buildService `json:"build"`
 }
 
 type buildService struct {
@@ -113,23 +129,19 @@ type buildService struct {
 }
 
 type buildJob struct {
-	Name       string `json:"name"`
-	Role       string `json:"role"`
-	Part       int    `json:"part"`
-	ManagerUID string `json:"manager_uid"`
-	WorkerUID  string `json:"worker_uid"`
-	End        string `json:"end"`
+	Name       string        `json:"name"`
+	Role       string        `json:"role"`
+	Part       int           `json:"part"`
+	ManagerUID string        `json:"manager_uid"`
+	WorkerUID  string        `json:"worker_uid"`
+	End        string        `json:"end"`
+	GroupExit  string        `json:"group_exit,omitempty"`
+	Objects    []buildObject `json:"objects"`
 }
 
 type buildResult struct {
-	Outcome string            `json:"outcome"`
-	Reason  string            `json:"reason,omitempty"`
-	Parts   []buildResultPart `json:"parts"`
-}
-
-type buildResultPart struct {
-	Job     string        `json:"job"`
-	Objects []buildObject `json:"objects"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type buildObject struct {
@@ -159,6 +171,7 @@ type auditCreate struct {
 	UID       string    `json:"uid"`
 	Code      int       `json:"code"`
 	Timestamp time.Time `json:"timestamp"`
+	Truncated bool      `json:"truncated,omitempty"`
 }
 
 type testCase struct {
@@ -175,10 +188,11 @@ type buildPartRead struct {
 }
 
 type buildEvidence struct {
-	Commit string          `json:"commit,omitempty"`
-	Build  *buildService   `json:"build,omitempty"`
-	Audit  []auditCreate   `json:"audit"`
-	Parts  []buildPartRead `json:"parts"`
+	Commit     string          `json:"commit,omitempty"`
+	IntendedAt *time.Time      `json:"intended_at,omitempty"`
+	Build      *buildService   `json:"build,omitempty"`
+	Audit      []auditCreate   `json:"audit"`
+	Parts      []buildPartRead `json:"parts"`
 }
 
 type bepRead struct {
@@ -208,6 +222,14 @@ type queryTarget struct {
 
 func (t queryTarget) test() bool { return strings.HasSuffix(t.Class, "_test") }
 
+func (t queryTarget) manual() bool { return slices.Contains(t.Tags, "manual") }
+
+type queryRun struct {
+	Commit  string `json:"commit"`
+	Exit    *int   `json:"exit"`
+	Targets *int   `json:"targets"`
+}
+
 type cachePairRead struct {
 	Target string   `json:"target"`
 	First  *bepRead `json:"first"`
@@ -215,8 +237,9 @@ type cachePairRead struct {
 }
 
 type landedCommit struct {
-	Commit string `json:"commit"`
-	Tree   string `json:"tree"`
+	Commit      string    `json:"commit"`
+	Tree        string    `json:"tree"`
+	ConfirmedAt time.Time `json:"confirmed_at"`
 }
 
 type buildRunRecord struct {
@@ -228,6 +251,7 @@ type buildRunRecord struct {
 	Group     *buildEvidence    `json:"group"`
 	BaseFiles map[string]string `json:"base_files"`
 	Query     []queryTarget     `json:"query"`
+	QueryRun  *queryRun         `json:"query_run"`
 	Cache     *cachePairRead    `json:"cache"`
 	Landed    *landedCommit     `json:"landed"`
 	MainRuns  []buildEvidence   `json:"main_runs"`
@@ -259,7 +283,7 @@ func (c *apiClient) readBuildRun(ctx context.Context, repo string, id buildRunID
 }
 
 type evidenceReads struct {
-	audit, testXML bool
+	audit, exitAndBase, testXML bool
 }
 
 func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since time.Time, build *buildService, reads evidenceReads, e *buildEvidence) error {
@@ -268,18 +292,18 @@ func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since 
 		for _, job := range build.Jobs {
 			names = append(names, job.Name)
 		}
-		rows, err := readAuditCreates(ctx, cmd, names, since)
+		rows, err := readAuditCreates(ctx, cmd, o, names, since)
 		if err != nil {
 			return err
 		}
 		e.Audit = rows
 	}
-	if build.Result == nil {
-		return nil
-	}
-	for _, part := range build.Result.Parts {
-		read := buildPartRead{Job: part.Job}
-		err := readPart(ctx, cmd, o.objects, part, reads.testXML, &read)
+	for _, job := range build.Jobs {
+		if job.Role != "part" || job.End != "complete" {
+			continue
+		}
+		read := buildPartRead{Job: job.Name}
+		err := readPart(ctx, cmd, o.objects, job, reads, &read)
 		e.Parts = append(e.Parts, read)
 		if err != nil {
 			return err
@@ -292,24 +316,28 @@ func objectURL(root, job string, object buildObject) string {
 	return strings.TrimSuffix(root, "/") + "/" + job + "/" + object.Name + "#" + string(object.Generation)
 }
 
-func readPart(ctx context.Context, cmd commandRunner, root string, part buildResultPart, testXML bool, read *buildPartRead) error {
+func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob, reads evidenceReads, read *buildPartRead) error {
 	object := func(name string) (buildObject, bool) {
-		i := slices.IndexFunc(part.Objects, func(o buildObject) bool { return o.Name == name })
+		i := slices.IndexFunc(job.Objects, func(o buildObject) bool { return o.Name == name })
 		if i < 0 {
 			return buildObject{}, false
 		}
-		return part.Objects[i], true
+		return job.Objects[i], true
 	}
 	fetch := func(o buildObject) ([]byte, error) {
 		if o.Generation == "" {
-			return nil, fmt.Errorf("part %s's object %s has no generation", part.Job, o.Name)
+			return nil, fmt.Errorf("part %s's object %s has no generation", job.Name, o.Name)
 		}
-		return cmd(ctx, "gcloud", "storage", "cat", objectURL(root, part.Job, o))
+		return cmd(ctx, "gcloud", "storage", "cat", objectURL(root, job.Name, o))
 	}
-	for _, name := range []string{"group.exit", "part.json", runner.BazelBEPFile} {
+	names := []string{runner.BazelBEPFile}
+	if reads.exitAndBase {
+		names = []string{"group.exit", "part.json", runner.BazelBEPFile}
+	}
+	for _, name := range names {
 		o, ok := object(name)
 		if !ok {
-			return fmt.Errorf("part %s's result lists no %s", part.Job, name)
+			return fmt.Errorf("part %s lists no object %s", job.Name, name)
 		}
 		b, err := fetch(o)
 		if err != nil {
@@ -320,7 +348,7 @@ func readPart(ctx context.Context, cmd commandRunner, root string, part buildRes
 			fields := strings.Fields(string(b))
 			exit, err := strconv.Atoi(strings.Join(fields[:min(len(fields), 1)], ""))
 			if err != nil {
-				return fmt.Errorf("part %s's group.exit holds no Bazel exit", part.Job)
+				return fmt.Errorf("part %s's group.exit holds no Bazel exit", job.Name)
 			}
 			read.Exit = &exit
 		case "part.json":
@@ -328,23 +356,23 @@ func readPart(ctx context.Context, cmd commandRunner, root string, part buildRes
 				BaseFiles map[string]string `json:"base_files"`
 			}
 			if err := json.Unmarshal(b, &spec); err != nil {
-				return fmt.Errorf("part %s's part.json is not JSON", part.Job)
+				return fmt.Errorf("part %s's part.json is not JSON", job.Name)
 			}
 			read.BaseFiles = spec.BaseFiles
 		default:
 			bep, err := readBEP(bytes.NewReader(b))
 			if err != nil {
-				return fmt.Errorf("part %s's bep.json: %w", part.Job, err)
+				return fmt.Errorf("part %s's bep.json: %w", job.Name, err)
 			}
 			read.BEP = &bep
 		}
 	}
-	if !testXML {
+	if !reads.testXML {
 		return nil
 	}
 	read.TestXML = map[string][]testCase{}
 	labels := slices.Sorted(maps.Keys(read.BEP.Tests))
-	for _, o := range part.Objects {
+	for _, o := range job.Objects {
 		label, ok := testXMLLabel(o.Name, labels)
 		if !ok {
 			continue
@@ -355,34 +383,39 @@ func readPart(ctx context.Context, cmd commandRunner, root string, part buildRes
 		}
 		cases, err := junitCases(b)
 		if err != nil {
-			return fmt.Errorf("part %s's %s: %w", part.Job, o.Name, err)
+			return fmt.Errorf("part %s's %s: %w", job.Name, o.Name, err)
 		}
 		read.TestXML[label] = append(read.TestXML[label], cases...)
 	}
 	return nil
 }
 
-func readAuditCreates(ctx context.Context, cmd commandRunner, names []string, since time.Time) ([]auditCreate, error) {
+func readAuditCreates(ctx context.Context, cmd commandRunner, o options, names []string, since time.Time) ([]auditCreate, error) {
 	if len(names) == 0 {
 		return nil, errors.New("the run names no Job")
 	}
-	resources := make([]string, len(names))
-	for i, name := range names {
-		resources[i] = strconv.Quote("batch/v1/namespaces/" + buildNamespace + "/jobs/" + name)
+	jobs := "batch/v1/namespaces/" + o.namespace + "/jobs"
+	var named []string
+	for _, name := range names {
+		named = append(named, "protoPayload.resourceName:"+strconv.Quote(jobs+"/"+name), "protoPayload.response.metadata.name:"+strconv.Quote(name),
+			"labels."+strconv.Quote(auditJobNameLabel)+":"+strconv.Quote(name))
 	}
+	named = append(named, "labels."+strconv.Quote(auditTruncatedLabel)+`="true"`)
 	filter := strings.Join([]string{
 		`resource.type="k8s_cluster"`,
-		`resource.labels.cluster_name="` + auditCluster + `"`,
+		`resource.labels.cluster_name="` + o.cluster + `"`,
 		`protoPayload.methodName="io.k8s.batch.v1.jobs.create"`,
-		"protoPayload.resourceName=(" + strings.Join(resources, " OR ") + ")",
+		"protoPayload.resourceName:" + strconv.Quote(jobs),
+		"(" + strings.Join(named, " OR ") + ")",
 		`timestamp>="` + since.UTC().Format(time.RFC3339) + `"`,
 	}, " AND ")
-	out, err := cmd(ctx, "gcloud", "logging", "read", filter, "--project="+auditProject, "--format=json")
+	out, err := cmd(ctx, "gcloud", "logging", "read", filter, "--project="+o.project, "--format=json")
 	if err != nil {
 		return nil, err
 	}
 	var entries []struct {
-		Timestamp    time.Time `json:"timestamp"`
+		Timestamp    time.Time         `json:"timestamp"`
+		Labels       map[string]string `json:"labels"`
 		ProtoPayload struct {
 			ResourceName       string `json:"resourceName"`
 			AuthenticationInfo struct {
@@ -390,7 +423,8 @@ func readAuditCreates(ctx context.Context, cmd commandRunner, names []string, si
 			} `json:"authenticationInfo"`
 			Response struct {
 				Metadata struct {
-					UID string `json:"uid"`
+					Name string `json:"name"`
+					UID  string `json:"uid"`
 				} `json:"metadata"`
 			} `json:"response"`
 			Status struct {
@@ -404,10 +438,17 @@ func readAuditCreates(ctx context.Context, cmd commandRunner, names []string, si
 	rows := make([]auditCreate, 0, len(entries))
 	for _, e := range entries {
 		p := e.ProtoPayload
-		rows = append(rows, auditCreate{
-			Job:       strings.TrimPrefix(p.ResourceName, "batch/v1/namespaces/"+buildNamespace+"/jobs/"),
-			Principal: p.AuthenticationInfo.PrincipalEmail, UID: p.Response.Metadata.UID, Code: p.Status.Code, Timestamp: e.Timestamp,
-		})
+		if p.ResourceName != jobs && !strings.HasPrefix(p.ResourceName, jobs+"/") {
+			continue
+		}
+		row := auditCreate{Job: p.Response.Metadata.Name, Principal: p.AuthenticationInfo.PrincipalEmail, UID: p.Response.Metadata.UID, Code: p.Status.Code, Timestamp: e.Timestamp}
+		switch {
+		case e.Labels[auditTruncatedLabel] == "true":
+			row.Truncated, row.Job, row.UID = true, e.Labels[auditJobNameLabel], e.Labels[auditJobUIDLabel]
+		case row.Job == "" && p.ResourceName != jobs:
+			row.Job = strings.TrimPrefix(p.ResourceName, jobs+"/")
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -425,6 +466,13 @@ func hashBaseFiles(ctx context.Context, cmd commandRunner, base string, parts []
 			}
 			b, err := cmd(ctx, "git", "-C", dir, "cat-file", "blob", base+":"+path)
 			if err != nil {
+				held, lsErr := baseHolds(ctx, cmd, dir, base, path)
+				switch {
+				case lsErr != nil:
+					return nil, lsErr
+				case held:
+					return nil, fmt.Errorf("%s at the base commit %s cannot be read: %w", path, base, err)
+				}
 				hashes[path] = ""
 				continue
 			}
@@ -433,6 +481,20 @@ func hashBaseFiles(ctx context.Context, cmd commandRunner, base string, parts []
 		}
 	}
 	return hashes, nil
+}
+
+func baseHolds(ctx context.Context, cmd commandRunner, dir, base, path string) (bool, error) {
+	out, err := cmd(ctx, "git", "-C", dir, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", base, "--", path)
+	if err != nil {
+		return false, fmt.Errorf("git ls-tree of %s at the base commit %s: %w", path, base, err)
+	}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		meta, name, ok := strings.Cut(entry, "\t")
+		if fields := strings.Fields(meta); ok && name == path && len(fields) == 3 && fields[1] == "blob" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func readQueryFile(name string) ([]queryTarget, error) {
@@ -473,6 +535,18 @@ func readQueryFile(name string) ([]queryTarget, error) {
 	return targets, nil
 }
 
+func readQueryRun(name string) (*queryRun, error) {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return nil, fmt.Errorf("the record of the bazel query run is unreadable: %v", err)
+	}
+	var run queryRun
+	if err := json.Unmarshal(b, &run); err != nil {
+		return nil, errors.New(`the record of the bazel query run is not JSON {"commit", "exit", "targets"}`)
+	}
+	return &run, nil
+}
+
 func readBEPFile(name string) (*bepRead, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -498,6 +572,11 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 			return err
 		}
 	}
+	if o.queryRun != "" {
+		if r.QueryRun, err = readQueryRun(o.queryRun); err != nil {
+			return err
+		}
+	}
 	if o.cacheFirst != "" {
 		r.Cache = &cachePairRead{Target: o.cacheTarget}
 		if r.Cache.First, err = readBEPFile(o.cacheFirst); err != nil {
@@ -516,18 +595,14 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 		return fmt.Errorf("push %d of staging %s carries no build-service run", id.N, id.Staging)
 	}
 	r.Group = &buildEvidence{}
-	if err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, r.Push.Build, evidenceReads{audit: true}, r.Group); err != nil {
+	if err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, r.Push.Build, evidenceReads{audit: true, exitAndBase: true}, r.Group); err != nil {
 		return err
 	}
 	if r.BaseFiles, err = hashBaseFiles(ctx, cmd, r.Staging.BaseSHA, r.Group.Parts); err != nil {
 		return err
 	}
-	ref := strings.TrimPrefix(r.Push.Ref, "refs/heads/")
-	if r.Actions, err = pageList[workflowRun](ctx, c, "/repos/"+o.repo+"/actions/runs?branch="+url.QueryEscape(ref), "workflow_runs"); err != nil {
+	if r.Actions, err = c.refRuns(ctx, o.repo, strings.TrimPrefix(r.Push.Ref, "refs/heads/")); err != nil {
 		return err
-	}
-	if r.Actions == nil {
-		r.Actions = []workflowRun{}
 	}
 	if r.Staging.EndedAt == nil {
 		return nil
@@ -535,12 +610,15 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 	if r.Landed, err = c.landedCommit(ctx, o.repo, r.Staging); err != nil || r.Landed == nil {
 		return err
 	}
+	if mainRuns == nil {
+		return nil
+	}
 	for _, run := range mainRuns {
 		if run.Commit != r.Landed.Commit || run.Build == nil {
 			continue
 		}
-		e := buildEvidence{Commit: run.Commit, Build: run.Build}
-		err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, run.Build, evidenceReads{audit: true}, &e)
+		e := buildEvidence{Commit: run.Commit, IntendedAt: run.IntendedAt, Build: run.Build}
+		err := readBuildEvidence(ctx, cmd, o, r.Staging.StartedAt, run.Build, evidenceReads{audit: true, exitAndBase: true}, &e)
 		r.MainRuns = append(r.MainRuns, e)
 		if err != nil {
 			return err
@@ -552,12 +630,40 @@ func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRe
 	return nil
 }
 
+func (c *apiClient) refRuns(ctx context.Context, repo, ref string) ([]workflowRun, error) {
+	runs := []workflowRun{}
+	for page := 1; ; page++ {
+		var response struct {
+			Total *int          `json:"total_count"`
+			Runs  []workflowRun `json:"workflow_runs"`
+		}
+		query := url.Values{"branch": {ref}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		if err := c.get(ctx, "/repos/"+repo+"/actions/runs?"+query.Encode(), &response); err != nil {
+			return nil, err
+		}
+		if response.Total == nil || response.Runs == nil {
+			return nil, fmt.Errorf("the workflow runs on %s came with no total_count or no workflow_runs", ref)
+		}
+		runs = append(runs, response.Runs...)
+		switch {
+		case len(runs) == *response.Total:
+			return runs, nil
+		case len(runs) > *response.Total || len(response.Runs) == 0:
+			return nil, fmt.Errorf("GitHub lists %d workflow runs on %s but returned %d", *response.Total, ref, len(runs))
+		}
+	}
+}
+
 func (c *apiClient) landedCommit(ctx context.Context, repo string, s *buildStaging) (*landedCommit, error) {
 	var last *goalJournalRow
 	for day := 0; day <= 1; day++ {
 		var journal goalJournalDay
-		if err := c.dispatchGet(ctx, "journal", repo, s.EndedAt.UTC().AddDate(0, 0, day).Format(time.DateOnly), &journal); err != nil {
+		date := s.EndedAt.UTC().AddDate(0, 0, day).Format(time.DateOnly)
+		if err := c.dispatchGet(ctx, "journal", repo, date, &journal); err != nil {
 			return nil, err
+		}
+		if journal.Rows == nil {
+			return nil, fmt.Errorf("the merge journal of %s lists no entries", date)
 		}
 		for i, row := range journal.Rows {
 			if row.Staging == s.ID && row.receipt() && len(row.Layers) > 0 && (last == nil || row.ConfirmedAt.After(*last.ConfirmedAt)) {
@@ -568,7 +674,7 @@ func (c *apiClient) landedCommit(ctx context.Context, repo string, s *buildStagi
 	if last == nil {
 		return nil, nil
 	}
-	landed := &landedCommit{Commit: last.Layers[len(last.Layers)-1].Commit}
+	landed := &landedCommit{Commit: last.Layers[len(last.Layers)-1].Commit, ConfirmedAt: *last.ConfirmedAt}
 	tree, err := c.tree(ctx, repo, landed.Commit)
 	landed.Tree = tree
 	return landed, err
@@ -587,11 +693,15 @@ func checkBuildRun(r *buildRunRecord, _ options) result {
 	build := r.Push.Build
 	out.summary = append(out.summary, fmt.Sprintf("run %s: staging commit %s on base %s, %d Jobs, %d parts", r.Run, r.Staging.SHA, r.Staging.BaseSHA, len(build.Jobs), len(r.Group.Parts)))
 	checkJobsCreated(&out, "the run", r.Principal, build, r.Group.Audit)
+	checkPartJobs(&out, "the run", build, r.Group.Parts)
 	checkTested(&out, r)
-	checkCoverage(&out, "the run", r.Query, r.Group.Parts)
+	listed := checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at its commit was given (--query-file)")
+	if listed {
+		checkCoverage(&out, "the run", r.Query, r.Group.Parts)
+	}
 	checkCachePair(&out, r.Cache)
 	checkRunEnd(&out, "the run", build, r.Group.Parts)
-	checkMainRun(&out, r)
+	checkMainRun(&out, r, listed)
 	checkActions(&out, r.Push.Ref, r.Actions)
 	return out
 }
@@ -607,15 +717,20 @@ func checkJobsCreated(out *result, what, principal string, build *buildService, 
 	case len(build.Jobs) == 0:
 		out.unread("%s names no Job", what)
 		return
+	case slices.ContainsFunc(audit, func(a auditCreate) bool { return a.Truncated && (a.Job == "" || a.UID == "") }):
+		out.unread("%s: a truncated audit row of a Job create carries no %s and %s labels, so it names no Job", what, auditJobNameLabel, auditJobUIDLabel)
+		return
 	}
 	for _, job := range build.Jobs {
-		rows := slices.DeleteFunc(slices.Clone(audit), func(a auditCreate) bool { return a.Job != job.Name })
+		rows := slices.DeleteFunc(slices.Clone(audit), func(a auditCreate) bool { return !createsJob(a.Job, job.Name) })
 		i := slices.IndexFunc(rows, func(a auditCreate) bool { return a.UID == job.ManagerUID && a.Code == 0 })
 		switch {
 		case job.ManagerUID == "":
 			out.unread("%s: the journal holds no UID for Job %s", what, job.Name)
 		case len(rows) == 0:
 			out.unread("%s: no audit row names Job %s", what, job.Name)
+		case i < 0 && slices.ContainsFunc(rows, func(a auditCreate) bool { return a.UID == "" }):
+			out.unread("%s: an audit row of Job %s holds no UID (response.metadata.uid)", what, job.Name)
 		case i < 0:
 			out.fail("%s: Job %s's audit rows create UID %s, not the UID %s that the journal holds", what, job.Name, rows[0].UID, job.ManagerUID)
 		case rows[i].Principal != principal:
@@ -624,11 +739,67 @@ func checkJobsCreated(out *result, what, principal string, build *buildService, 
 	}
 }
 
+func createsJob(created, name string) bool {
+	return created == name || strings.HasPrefix(created, strings.TrimSuffix(name, "-")+"-")
+}
+
+func checkPartJobs(out *result, what string, build *buildService, parts []buildPartRead) {
+	complete := map[string]bool{}
+	byPart := map[int]int{}
+	for _, job := range build.Jobs {
+		if job.Role == "part" && job.End == "complete" {
+			complete[job.Name] = true
+			byPart[job.Part]++
+		}
+	}
+	for _, i := range slices.Sorted(maps.Keys(byPart)) {
+		if byPart[i] > 1 {
+			out.fail("%s: part %d has %d complete Jobs, not one", what, i, byPart[i])
+		}
+	}
+	read := map[string]bool{}
+	for _, part := range parts {
+		read[part.Job] = true
+		if !complete[part.Job] {
+			out.fail("%s: the evidence of Job %s comes from no complete part Job of the run", what, part.Job)
+		}
+	}
+	for _, job := range build.Jobs {
+		if complete[job.Name] && !read[job.Name] {
+			out.unread("%s: the evidence of complete part Job %s was not read", what, job.Name)
+		}
+	}
+}
+
+func checkQueryList(out *result, run *queryRun, query []queryTarget, commit, missing string) bool {
+	switch {
+	case len(query) == 0:
+		out.unread("%s", missing)
+	case run == nil || run.Exit == nil || run.Targets == nil:
+		out.unread("the bazel query run that listed //... was not recorded with its commit, exit and target count (--query-run)")
+	case *run.Exit != 0:
+		out.unread("bazel query over //... exited %d, so its list is partial", *run.Exit)
+	case run.Commit != commit:
+		out.unread("the list of //... was queried at %q, not the staging commit %s", run.Commit, commit)
+	case *run.Targets != len(query):
+		out.unread("the list of //... holds %d targets, but bazel query listed %d: the list is partial", len(query), *run.Targets)
+	default:
+		return true
+	}
+	return false
+}
+
 func checkTested(out *result, r *buildRunRecord) {
 	s := r.Staging
 	if len(r.Group.Parts) == 0 {
 		out.unread("the run holds no part result")
 		return
+	}
+	staged := map[string]bool{}
+	for _, part := range r.Group.Parts {
+		for path := range part.BaseFiles {
+			staged[path] = true
+		}
 	}
 	for _, part := range r.Group.Parts {
 		if part.BEP == nil || !part.BEP.Complete {
@@ -656,14 +827,15 @@ func checkTested(out *result, r *buildRunRecord) {
 				out.fail("part %s staged %s with SHA-256 %s, but the file at the base commit %s has %s", part.Job, path, part.BaseFiles[path], s.BaseSHA, want)
 			}
 		}
+		for _, path := range slices.Sorted(maps.Keys(staged)) {
+			if _, ok := part.BaseFiles[path]; !ok {
+				out.fail("part %s staged no %s, which another part of the run staged", part.Job, path)
+			}
+		}
 	}
 }
 
 func checkCoverage(out *result, what string, query []queryTarget, parts []buildPartRead) {
-	if len(query) == 0 {
-		out.unread("%s: no list of //... at its commit was given (--query-file)", what)
-		return
-	}
 	if len(parts) == 0 {
 		out.unread("%s holds no part result", what)
 		return
@@ -685,6 +857,9 @@ func checkCoverage(out *result, what string, query []queryTarget, parts []buildP
 		}
 	}
 	for _, target := range query {
+		if target.manual() {
+			continue
+		}
 		switch {
 		case target.test() && !tested[target.Label]:
 			out.fail("%s: no part tested %s, a test of //...", what, target.Label)
@@ -711,6 +886,9 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	uploads, err := strconv.ParseBool(first.Options["remote_upload_local_results"])
 	if first.Options["remote_cache"] == "" || err != nil || !uploads {
 		out.fail("the first run of the planted pair has remote uploads off (--remote_cache=%q, --remote_upload_local_results=%q)", first.Options["remote_cache"], first.Options["remote_upload_local_results"])
+	}
+	if second.Options["remote_cache"] != first.Options["remote_cache"] {
+		out.fail("the planted pair's runs name remote caches %q and %q, not one shared cache", first.Options["remote_cache"], second.Options["remote_cache"])
 	}
 	a, readA := first.Tests[pair.Target]
 	b, readB := second.Tests[pair.Target]
@@ -742,6 +920,10 @@ func partsOutcome(parts []buildPartRead) (string, error) {
 			outcome = "failed"
 		case *part.Exit != 0:
 			return "none", nil
+		case part.BEP != nil && slices.ContainsFunc(slices.Collect(maps.Values(part.BEP.Tests)), func(t bepTest) bool {
+			return t.Status != "" && t.Status != "PASSED" && t.Status != "FLAKY"
+		}):
+			outcome = "failed"
 		}
 	}
 	return outcome, nil
@@ -755,6 +937,7 @@ func checkRunEnd(out *result, what string, build *buildService, parts []buildPar
 	recorded := build.Result.Outcome
 	switch recorded {
 	case "none":
+		out.unread("%s: the journal's outcome is none, so Dispatch accepted no result of it", what)
 		return
 	case "passed", "failed":
 	default:
@@ -771,11 +954,11 @@ func checkRunEnd(out *result, what string, build *buildService, parts []buildPar
 	case err != nil:
 		out.unread("%s: %v", what, err)
 	case outcome != recorded:
-		out.fail("%s: the journal records %s, but its parts' Bazel exits give %s", what, recorded, outcome)
+		out.fail("%s: the journal records %s, but its parts' Bazel exits and BEPs give %s", what, recorded, outcome)
 	}
 }
 
-func checkMainRun(out *result, r *buildRunRecord) {
+func checkMainRun(out *result, r *buildRunRecord, listed bool) {
 	if r.Landed == nil {
 		out.unread("the journal holds no confirmed merge of staging %s, so the run of main after its landing cannot be judged", r.Staging.ID)
 		return
@@ -788,20 +971,42 @@ func checkMainRun(out *result, r *buildRunRecord) {
 	accepted := slices.DeleteFunc(slices.Clone(r.MainRuns), func(e buildEvidence) bool {
 		return e.Commit != landed || e.Build == nil || e.Build.Result == nil || e.Build.Result.Outcome == "none"
 	})
-	if len(accepted) == 0 {
+	switch {
+	case len(accepted) == 0:
 		out.fail("the journal holds no accepted full run of %s, the commit that the group's last merge made", landed)
 		return
+	case len(accepted) > 1:
+		out.unread("the journal holds %d accepted full runs of %s, not one", len(accepted), landed)
+		return
 	}
-	for _, run := range accepted {
-		what := "the run of main at " + landed
-		checkJobsCreated(out, what, r.Principal, run.Build, run.Audit)
-		if r.Landed.Tree == "" || r.Landed.Tree != r.Staging.Tree {
-			out.unread("%s: its tree %q is not the staging's tree %s, so the list of //... is not its", what, r.Landed.Tree, r.Staging.Tree)
-		} else {
-			checkCoverage(out, what, r.Query, run.Parts)
+	run := accepted[0]
+	what := "the run of main at " + landed
+	checkJobsCreated(out, what, r.Principal, run.Build, run.Audit)
+	checkPartJobs(out, what, run.Build, run.Parts)
+	switch {
+	case run.IntendedAt == nil || run.IntendedAt.IsZero():
+		out.unread("%s: the journal holds no intended_at, the time Dispatch launched it", what)
+	case r.Landed.ConfirmedAt.IsZero():
+		out.unread("%s: the landing's time was not read", what)
+	case run.IntendedAt.Before(r.Landed.ConfirmedAt):
+		out.fail("%s: it launched at %s, before the landing at %s", what, run.IntendedAt.UTC().Format(time.RFC3339), r.Landed.ConfirmedAt.UTC().Format(time.RFC3339))
+	}
+	for _, part := range run.Parts {
+		switch {
+		case part.BEP == nil || !part.BEP.Complete:
+			out.unread("%s: part %s's BEP was not read whole", what, part.Job)
+		case part.BEP.Commit != landed:
+			out.fail("%s: part %s's BEP names commit %q, not %s", what, part.Job, part.BEP.Commit, landed)
 		}
-		checkRunEnd(out, what, run.Build, run.Parts)
 	}
+	switch {
+	case !listed:
+	case r.Landed.Tree == "" || r.Landed.Tree != r.Staging.Tree:
+		out.unread("%s: its tree %q is not the staging's tree %s, so the list of //... is not its", what, r.Landed.Tree, r.Staging.Tree)
+	default:
+		checkCoverage(out, what, r.Query, run.Parts)
+	}
+	checkRunEnd(out, what, run.Build, run.Parts)
 }
 
 func checkActions(out *result, ref string, runs []workflowRun) {

@@ -32,7 +32,17 @@
           "part": 0,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-plan",
-          "end": "complete"
+          "end": "complete",
+          "objects": [
+            {
+              "name": "plan.json",
+              "generation": "900"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "901"
+            }
+          ]
         },
         {
           "name": "mbb-01a2a77e-1-k3x9q2-p1",
@@ -40,7 +50,30 @@
           "part": 1,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p1",
-          "end": "complete"
+          "end": "complete",
+          "group_exit": "0",
+          "objects": [
+            {
+              "name": "group.exit",
+              "generation": "1000"
+            },
+            {
+              "name": "part.json",
+              "generation": "1001"
+            },
+            {
+              "name": "bep.json",
+              "generation": "1002"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "1003"
+            },
+            {
+              "name": "testlogs/a/a_test/test.xml",
+              "generation": "1004"
+            }
+          ]
         },
         {
           "name": "mbb-01a2a77e-1-k3x9q2-p2",
@@ -48,63 +81,34 @@
           "part": 2,
           "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
           "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p2",
-          "end": "complete"
+          "end": "complete",
+          "group_exit": "1",
+          "objects": [
+            {
+              "name": "group.exit",
+              "generation": "2000"
+            },
+            {
+              "name": "part.json",
+              "generation": "2001"
+            },
+            {
+              "name": "bep.json",
+              "generation": "2002"
+            },
+            {
+              "name": "run-manifest.json",
+              "generation": "2003"
+            },
+            {
+              "name": "testlogs/b/b_test/test.xml",
+              "generation": "2004"
+            }
+          ]
         }
       ],
       "result": {
-        "outcome": "failed",
-        "parts": [
-          {
-            "job": "mbb-01a2a77e-1-k3x9q2-p1",
-            "objects": [
-              {
-                "name": "group.exit",
-                "generation": "1000"
-              },
-              {
-                "name": "part.json",
-                "generation": "1001"
-              },
-              {
-                "name": "bep.json",
-                "generation": "1002"
-              },
-              {
-                "name": "run-manifest.json",
-                "generation": "1003"
-              },
-              {
-                "name": "testlogs/a/a_test/test.xml",
-                "generation": "1004"
-              }
-            ]
-          },
-          {
-            "job": "mbb-01a2a77e-1-k3x9q2-p2",
-            "objects": [
-              {
-                "name": "group.exit",
-                "generation": "2000"
-              },
-              {
-                "name": "part.json",
-                "generation": "2001"
-              },
-              {
-                "name": "bep.json",
-                "generation": "2002"
-              },
-              {
-                "name": "run-manifest.json",
-                "generation": "2003"
-              },
-              {
-                "name": "testlogs/b/b_test/test.xml",
-                "generation": "2004"
-              }
-            ]
-          }
-        ]
+        "outcome": "failed"
       }
     }
   },
@@ -112,10 +116,6 @@
     "parts": [
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p1",
-        "exit": 0,
-        "base_files": {
-          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
-        },
         "bep": {
           "complete": true,
           "command": "test",
@@ -151,10 +151,6 @@
       },
       {
         "job": "mbb-01a2a77e-1-k3x9q2-p2",
-        "exit": 1,
-        "base_files": {
-          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
-        },
         "bep": {
           "complete": true,
           "command": "test",
@@ -221,6 +217,11 @@
       "tags": []
     }
   ],
+  "query_run": {
+    "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "exit": 0,
+    "targets": 5
+  },
   "batches": [
     {
       "run": "01a2a77e-4500-7000-8000-000000000001/1",

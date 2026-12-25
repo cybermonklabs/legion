@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -27,12 +29,75 @@ func recordDelete(r map[string]any, key string, path ...any) {
 	delete(stackValue(r, path...).(map[string]any), key)
 }
 
+func recordAppend(r map[string]any, value any, path ...any) {
+	stackSet(r, append(slices.Clone(stackValue(r, path...).([]any)), value), path...)
+}
+
+func recordCopy(r map[string]any, path ...any) map[string]any {
+	b, err := json.Marshal(stackValue(r, path...))
+	if err != nil {
+		panic(err)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(b, &v); err != nil {
+		panic(err)
+	}
+	return v
+}
+
+type severalLines map[string]struct {
+	lines int
+	why   string
+}
+
+func checkVerdictLines(t *testing.T, tc fixtureCase, text string, several severalLines) {
+	t.Helper()
+	if tc.code == 0 {
+		return
+	}
+	var lines []string
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "FAIL: ") || strings.HasPrefix(line, "UNKNOWN: ") {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	want, why := 1, "one fault"
+	if s, ok := several[tc.name]; ok {
+		want, why = s.lines, s.why
+	}
+	if len(lines) != want {
+		t.Errorf("%d verdict lines, want %d (%s): %q", len(lines), want, why, lines)
+	}
+}
+
 // Each case is build-run's pass.json with one planted fault, so the rule it names is the only one
 // that can decide it. Parts: 0 builds //a:a_test and //a:lib, 1 tests //b:b_test and //c:c_test.
 // Jobs: 0 plan, 1 and 2 the parts.
 func TestBuildRunFromFile(t *testing.T) {
 	t.Parallel()
 	const other = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+	const stranger = "mbb-01a2a77e-9-zzzzzz-p1"
+	mainRun := "the run of main at " + sha("c0c0")
+	addEvidence := func(r map[string]any, job string) {
+		read := recordCopy(r, "group", "parts", 0)
+		read["job"] = job
+		recordAppend(r, read, "group", "parts")
+	}
+	addJob := func(r map[string]any, name string, part int) {
+		job, audit := recordCopy(r, "push", "build", "jobs", 2), recordCopy(r, "group", "audit", 2)
+		job["name"], job["part"], job["manager_uid"] = name, part, "uid-"+name
+		audit["job"], audit["uid"] = name, "uid-"+name
+		recordAppend(r, job, "push", "build", "jobs")
+		recordAppend(r, audit, "group", "audit")
+	}
+	unread := " was not read"
+	several := severalLines{
+		"staged-base-bytes-differ":          {2, "both parts staged go.mod, so each differs from the base"},
+		"staged-file-absent-at-base":        {2, "both parts staged MODULE.bazel"},
+		"objects-unread":                    {2, "the tested arm and the coverage arm each name the unread BEP"},
+		"evidence-of-unlisted-job":          {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"main-run-evidence-of-unlisted-job": {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+	}
 	for _, tc := range []struct {
 		name  string
 		edit  func(map[string]any)
@@ -59,6 +124,14 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"audit-row-of-another-principal", func(r map[string]any) { stackSet(r, "someone@example.com", "group", "audit", 0, "principal") }, 1,
 			"was created by someone@example.com, not Dispatch's principal"},
 		{"cache-uploads-off-other-key", func(r map[string]any) {
+			const fresh = "//planted:other_fresh_test"
+			stackSet(r, fresh, "cache", "target")
+			for _, run := range []string{"first", "second"} {
+				tests := stackValue(r, "cache", run, "tests").(map[string]any)
+				tests[fresh] = tests["//planted:fresh_test"]
+				delete(tests, "//planted:fresh_test")
+				stackSet(r, []any{fresh}, "cache", run, "built")
+			}
 			stackSet(r, "false", "cache", "first", "options", "remote_upload_local_results")
 		}, 1,
 			"the first run of the planted pair has remote uploads off"},
@@ -68,10 +141,10 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"cache-second-run-executed", func(r map[string]any) {
 			stackSet(r, map[string]any{"status": "PASSED", "ran": true, "cached": false, "remote": false}, "cache", "second", "tests", "//planted:fresh_test")
 		}, 1, "the second run of the planted pair executed //planted:fresh_test"},
-		{"passed-while-job-failed", func(r map[string]any) { stackSet(r, "failed", "push", "build", "jobs", 2, "end") }, 1,
-			`the run: Dispatch read the run as passed while Job mbb-01a2a77e-1-k3x9q2-p2 ended "failed"`},
+		{"passed-while-job-failed", func(r map[string]any) { stackSet(r, "lost", "push", "build", "jobs", 0, "end") }, 1,
+			`the run: Dispatch read the run as passed while Job mbb-01a2a77e-1-k3x9q2-plan ended "lost"`},
 		{"passed-while-bazel-failed", func(r map[string]any) { stackSet(r, 3, "group", "parts", 0, "exit") }, 1,
-			"the run: the journal records passed, but its parts' Bazel exits give failed"},
+			"the run: the journal records passed, but its parts' Bazel exits and BEPs give failed"},
 		{"actions-run-on-build-ref", func(r map[string]any) {
 			stackSet(r, []any{map[string]any{"id": 77, "path": ".github/workflows/ci.yaml"}}, "actions_runs")
 		}, 1, "GitHub Actions run 77 (.github/workflows/ci.yaml) ran on automation/merge-bot-build/"},
@@ -84,7 +157,7 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"main-run-target-left-out", func(r map[string]any) { recordDelete(r, "//c:c_test", "main_runs", 0, "parts", 1, "bep", "tests") }, 1,
 			"no part tested //c:c_test, a test of //..."},
 		{"main-run-outcome-differs", func(r map[string]any) { stackSet(r, "failed", "main_runs", 0, "build", "result", "outcome") }, 1,
-			"the journal records failed, but its parts' Bazel exits give passed"},
+			"the journal records failed, but its parts' Bazel exits and BEPs give passed"},
 		{"jobs-unread", func(r map[string]any) { stackSet(r, nil, "push") }, 3, "the build-service run 01a2a77e-4500-7000-8000-000000000001/1 was not read"},
 		{"objects-unread", func(r map[string]any) { stackSet(r, nil, "group", "parts", 0, "bep") }, 3, "part mbb-01a2a77e-1-k3x9q2-p1's BEP was not read whole"},
 		{"audit-unread", func(r map[string]any) { stackSet(r, nil, "group", "audit") }, 3, "the run: the audit rows of its Jobs were not read"},
@@ -93,6 +166,65 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"no-cache-pair", func(r map[string]any) { stackSet(r, nil, "cache") }, 3, "the cache arm has no planted pair"},
 		{"not-landed", func(r map[string]any) { stackSet(r, nil, "landed") }, 3, "the journal holds no confirmed merge of staging"},
 		{"github-tester", func(r map[string]any) { stackSet(r, "github", "staging", "tester") }, 3, `was tested by "github", not the build service`},
+		{"evidence-of-unlisted-job", func(r map[string]any) { stackSet(r, stranger, "group", "parts", 0, "job") }, 3,
+			"FAIL: the run: the evidence of Job " + stranger + " comes from no complete part Job of the run\nUNKNOWN: the run: the evidence of complete part Job mbb-01a2a77e-1-k3x9q2-p1" + unread},
+		{"evidence-of-another-push", func(r map[string]any) { addEvidence(r, stranger) }, 1,
+			"the run: the evidence of Job " + stranger + " comes from no complete part Job of the run"},
+		{"evidence-of-plan-job", func(r map[string]any) { addEvidence(r, "mbb-01a2a77e-1-k3x9q2-plan") }, 1,
+			"the run: the evidence of Job mbb-01a2a77e-1-k3x9q2-plan comes from no complete part Job of the run"},
+		{"complete-part-job-without-evidence", func(r map[string]any) { addJob(r, "mbb-01a2a77e-1-k3x9q2-p3", 3) }, 3,
+			"the run: the evidence of complete part Job mbb-01a2a77e-1-k3x9q2-p3" + unread},
+		{"part-with-two-complete-jobs", func(r map[string]any) {
+			addJob(r, "mbb-01a2a77e-1-r7t2m4-p2", 2)
+			read := recordCopy(r, "group", "parts", 1)
+			read["job"] = "mbb-01a2a77e-1-r7t2m4-p2"
+			recordAppend(r, read, "group", "parts")
+		}, 1, "the run: part 2 has 2 complete Jobs, not one"},
+		{"main-run-evidence-of-unlisted-job", func(r map[string]any) { stackSet(r, stranger, "main_runs", 0, "parts", 0, "job") }, 3,
+			"FAIL: " + mainRun + ": the evidence of Job " + stranger + " comes from no complete part Job of the run\nUNKNOWN: " + mainRun + ": the evidence of complete part Job mbb-01a2a77e-m-p7w2r5-p1" + unread},
+		{"manual-target-unbuilt-passes", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//a:lib_vet", "class": "nogo_test_findings", "tags": []any{"manual"}}, "query")
+			stackSet(r, 5, "query_run", "targets")
+		}, 0, "PASS: build-run"},
+		{"audit-row-without-uid", func(r map[string]any) { stackSet(r, "", "group", "audit", 1, "uid") }, 3,
+			"the run: an audit row of Job mbb-01a2a77e-1-k3x9q2-p1 holds no UID (response.metadata.uid)"},
+		{"two-main-runs-accepted", func(r map[string]any) { recordAppend(r, recordCopy(r, "main_runs", 0), "main_runs") }, 3,
+			"the journal holds 2 accepted full runs of " + sha("c0c0") + ", not one"},
+		{"main-run-bep-of-another-commit", func(r map[string]any) { stackSet(r, other, "main_runs", 0, "parts", 0, "bep", "commit") }, 1,
+			mainRun + `: part mbb-01a2a77e-m-p7w2r5-p1's BEP names commit "` + other + `", not ` + sha("c0c0")},
+		{"main-run-bep-incomplete", func(r map[string]any) { stackSet(r, false, "main_runs", 0, "parts", 1, "bep", "complete") }, 3,
+			mainRun + ": part mbb-01a2a77e-m-p7w2r5-p2's BEP was not read whole"},
+		{"main-run-launched-before-landing", func(r map[string]any) { stackSet(r, "2026-12-24T10:00:00Z", "main_runs", 0, "intended_at") }, 1,
+			mainRun + ": it launched at 2026-12-24T10:00:00Z, before the landing at 2026-12-24T10:22:00Z"},
+		{"main-run-launch-unread", func(r map[string]any) { recordDelete(r, "intended_at", "main_runs", 0) }, 3,
+			mainRun + ": the journal holds no intended_at, the time Dispatch launched it"},
+		{"part-left-out-base-file", func(r map[string]any) { recordDelete(r, "MODULE.bazel", "group", "parts", 1, "base_files") }, 1,
+			"part mbb-01a2a77e-1-k3x9q2-p2 staged no MODULE.bazel, which another part of the run staged"},
+		{"passed-while-bep-names-failed-test", func(r map[string]any) {
+			stackSet(r, "FAILED", "group", "parts", 0, "bep", "tests", "//a:a_test", "status")
+		}, 1, "the run: the journal records passed, but its parts' Bazel exits and BEPs give failed"},
+		{"run-outcome-none", func(r map[string]any) { stackSet(r, "none", "push", "build", "result", "outcome") }, 3,
+			"the run: the journal's outcome is none, so Dispatch accepted no result of it"},
+		{"query-run-unrecorded", func(r map[string]any) { stackSet(r, nil, "query_run") }, 3,
+			"the bazel query run that listed //... was not recorded with its commit, exit and target count (--query-run)"},
+		{"query-list-partial", func(r map[string]any) { stackSet(r, []any{stackValue(r, "query", 0)}, "query") }, 3,
+			"the list of //... holds 1 targets, but bazel query listed 4: the list is partial"},
+		{"query-at-another-commit", func(r map[string]any) { stackSet(r, other, "query_run", "commit") }, 3,
+			`the list of //... was queried at "` + other + `", not the staging commit ` + sha("5a5a")},
+		{"query-exited-nonzero", func(r map[string]any) { stackSet(r, 1, "query_run", "exit") }, 3,
+			"bazel query over //... exited 1, so its list is partial"},
+		{"cache-pair-other-endpoints", func(r map[string]any) {
+			stackSet(r, "grpcs://other-cache.example", "cache", "second", "options", "remote_cache")
+		}, 1, `the planted pair's runs name remote caches "grpcs://cache.example" and "grpcs://other-cache.example", not one shared cache`},
+		{"audit-row-of-generated-name", func(r map[string]any) { stackSet(r, "mbb-01a2a77e-1-k3x9q2-p1-x7f2q", "group", "audit", 1, "job") }, 0,
+			"PASS: build-run"},
+		{"audit-row-of-another-part-index", func(r map[string]any) { stackSet(r, "mbb-01a2a77e-1-k3x9q2-p10-x7f2q", "group", "audit", 1, "job") }, 3,
+			"the run: no audit row names Job mbb-01a2a77e-1-k3x9q2-p1"},
+		{"audit-row-truncated-with-labels", func(r map[string]any) { stackSet(r, true, "group", "audit", 1, "truncated") }, 0,
+			"PASS: build-run"},
+		{"audit-row-truncated-without-labels", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"truncated": true, "job": "", "uid": ""}, "group", "audit", 1)
+		}, 3, "the run: a truncated audit row of a Job create carries no build-jobs/job-name and build-jobs/job-uid labels, so it names no Job"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,6 +234,7 @@ func TestBuildRunFromFile(t *testing.T) {
 			}
 			code, text := replayRecord(t, "build-run", r)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			checkVerdictLines(t, fixtureCase{tc.name, tc.code, tc.fault}, text, several)
 		})
 	}
 }

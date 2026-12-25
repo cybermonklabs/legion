@@ -42,13 +42,14 @@ type targetReportBatch struct {
 }
 
 type groupTargetsRecord struct {
-	Repo    string              `json:"repo"`
-	Run     string              `json:"run"`
-	Staging *buildStaging       `json:"staging"`
-	Push    *buildPush          `json:"push"`
-	Group   *buildEvidence      `json:"group"`
-	Query   []queryTarget       `json:"query"`
-	Batches []targetReportBatch `json:"batches"`
+	Repo     string              `json:"repo"`
+	Run      string              `json:"run"`
+	Staging  *buildStaging       `json:"staging"`
+	Push     *buildPush          `json:"push"`
+	Group    *buildEvidence      `json:"group"`
+	Query    []queryTarget       `json:"query"`
+	QueryRun *queryRun           `json:"query_run"`
+	Batches  []targetReportBatch `json:"batches"`
 }
 
 var testLogRun = regexp.MustCompile(`^(shard_[0-9]+_of_[0-9]+|run_[0-9]+_of_[0-9]+|shard_[0-9]+_of_[0-9]+_run_[0-9]+_of_[0-9]+)$`)
@@ -80,16 +81,24 @@ func testXMLLabel(object string, labels []string) (string, bool) {
 func junitCases(b []byte) ([]testCase, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(b))
 	cases := []testCase{}
+	element := false
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
+			if !element {
+				return nil, errors.New("test.xml is empty or holds no XML element")
+			}
 			return cases, nil
 		}
 		if err != nil {
 			return nil, errors.New("test.xml is not XML")
 		}
 		start, ok := token.(xml.StartElement)
-		if !ok || start.Name.Local != "testcase" {
+		if !ok {
+			continue
+		}
+		element = true
+		if start.Name.Local != "testcase" {
 			continue
 		}
 		var c struct {
@@ -125,6 +134,11 @@ func collectGroupTargets(ctx context.Context, c *apiClient, o options, r *groupT
 	}
 	if o.queryFile != "" {
 		if r.Query, err = readQueryFile(o.queryFile); err != nil {
+			return err
+		}
+	}
+	if o.queryRun != "" {
+		if r.QueryRun, err = readQueryRun(o.queryRun); err != nil {
 			return err
 		}
 	}
@@ -191,9 +205,12 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("Dispatch accepted no result of the run %s", r.Run)
 		return out
 	}
+	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
+		return out
+	}
 	var tests []queryTarget
 	for _, target := range r.Query {
-		if target.test() {
+		if target.test() && !target.manual() {
 			tests = append(tests, target)
 		}
 	}
@@ -215,16 +232,22 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("the target reports at the staging commit %s were not read", r.Staging.SHA)
 		return out
 	}
+	for _, batch := range r.Batches {
+		if batch.Run != r.Run {
+			out.fail("target reports at the staging commit %s belong to run %s, not the run %s that Dispatch accepted", r.Staging.SHA, batch.Run, r.Run)
+		}
+	}
 	i := slices.IndexFunc(r.Batches, func(b targetReportBatch) bool { return b.Run == r.Run })
 	if i < 0 {
 		if len(r.Batches) == 0 {
 			out.unread("Dispatch holds no target reports at the staging commit %s", r.Staging.SHA)
-		} else {
-			out.fail("the target reports at the staging commit %s belong to run %s, not the run %s that Dispatch accepted", r.Staging.SHA, r.Batches[0].Run, r.Run)
 		}
 		return out
 	}
 	batch := r.Batches[i]
+	if batch.Commit != r.Staging.SHA {
+		out.fail("the batch of run %s names commit %q, not the staging commit %s", r.Run, batch.Commit, r.Staging.SHA)
+	}
 	out.summary = append(out.summary, fmt.Sprintf("run %s: %d test targets of //..., %d reports at %s", r.Run, len(tests), len(batch.Reports), r.Staging.SHA))
 	listed := make([]string, len(tests))
 	for i, target := range tests {
@@ -293,6 +316,9 @@ func checkTargetReport(out *result, label string, report targetReport, e targetE
 	case !ranOrCached || !e.xml:
 		if report.Result != "" {
 			out.fail("%s: its output is missing, but its report holds the result %s, which proves a check", label, strings.ToLower(report.Result))
+		}
+		if !report.MissingOutput {
+			out.fail("%s: its output is missing, but its report's missing_output is false", label)
 		}
 	default:
 		cached := e.test.Cached && !e.test.Ran

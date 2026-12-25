@@ -8,7 +8,9 @@ body: |-
   build-service ref. `merge-bot-check group-targets --build-run <staging id>/<n>` checks the run's
   per-target reports and selection report against its BEPs, `test.xml` files and the list. Both
   take `--from-file` for their recorded negative controls. Unreadable Jobs, objects, audit rows,
-  BEPs or reports give UNKNOWN.
+  BEPs or reports give UNKNOWN. `build-run` takes the build cluster, its project and the Jobs'
+  namespace as `--cluster`, `--project` and `--namespace`, with no defaults. Both take
+  `--query-run`, the query Job's record of its commit, exit and rule count.
 time: 2026-12-25T12:12:26Z
 custom:
   Issue: INFRA-7964

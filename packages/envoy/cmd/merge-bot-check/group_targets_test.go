@@ -9,6 +9,10 @@ func TestGroupTargetsFromFile(t *testing.T) {
 	t.Parallel()
 	const other = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 	report := func(i int, path ...any) []any { return append([]any{"batches", 0, "reports", i}, path...) }
+	several := severalLines{
+		"report-names-no-member": {3, "the report that names no member also leaves each of the two members without a report"},
+		"member-at-another-head": {2, "the report that names #102 at another head leaves #102 at its staging head without a report"},
+	}
 	for _, tc := range []struct {
 		name  string
 		edit  func(map[string]any)
@@ -52,6 +56,24 @@ func TestGroupTargetsFromFile(t *testing.T) {
 		{"reports-unread", func(r map[string]any) { stackSet(r, nil, "batches") }, 3, "the target reports at the staging commit"},
 		{"no-reports", func(r map[string]any) { stackSet(r, []any{}, "batches") }, 3, "Dispatch holds no target reports at the staging commit"},
 		{"no-query-list", func(r map[string]any) { stackSet(r, nil, "query") }, 3, "no list of the test targets of //... at the staging commit was given"},
+		{"manual-test-without-report-passes", func(r map[string]any) {
+			recordAppend(r, map[string]any{"label": "//e:e_test", "class": "go_test", "tags": []any{"manual"}}, "query")
+			recordAppend(r, map[string]any{"label": "//a:lib_vet", "class": "nogo_test_findings", "tags": []any{"manual"}}, "query")
+			stackSet(r, 7, "query_run", "targets")
+		}, 0, "PASS: group-targets"},
+		{"second-run-reports-at-commit", func(r map[string]any) {
+			batch := recordCopy(r, "batches", 0)
+			batch["run"] = "01a2a77e-4500-7000-8000-000000000001/2"
+			recordAppend(r, batch, "batches")
+		}, 1, "target reports at the staging commit " + sha("5a5a") + " belong to run 01a2a77e-4500-7000-8000-000000000001/2, not the run 01a2a77e-4500-7000-8000-000000000001/1 that Dispatch accepted"},
+		{"batch-of-another-commit", func(r map[string]any) { stackSet(r, other, "batches", 0, "commit") }, 1,
+			`the batch of run 01a2a77e-4500-7000-8000-000000000001/1 names commit "` + other + `", not the staging commit ` + sha("5a5a")},
+		{"missing-output-flag-false", func(r map[string]any) { stackSet(r, false, report(3, "missing_output")...) }, 1,
+			"//d:d_test: its output is missing, but its report's missing_output is false"},
+		{"query-run-unrecorded", func(r map[string]any) { stackSet(r, nil, "query_run") }, 3,
+			"the bazel query run that listed //... was not recorded with its commit, exit and target count (--query-run)"},
+		{"query-list-partial", func(r map[string]any) { stackDrop(r, 1, "query") }, 3,
+			"the list of //... holds 4 targets, but bazel query listed 5: the list is partial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,6 +83,7 @@ func TestGroupTargetsFromFile(t *testing.T) {
 			}
 			code, text := replayRecord(t, "group-targets", r)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			checkVerdictLines(t, fixtureCase{tc.name, tc.code, tc.fault}, text, several)
 		})
 	}
 }
