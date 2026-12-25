@@ -21,7 +21,7 @@ func TestTheVacuumListsAMaintainedPartitionedTableAndNoneOfItsPartitions(t *test
 	if err := database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
 		t.Fatalf("read the server's version: %v", err)
 	}
-	if version < 170000 {
+	if version < maintainPrivilegeVersion {
 		t.Skipf("the server's version is %d: before PostgreSQL 17 no MAINTAIN privilege lists the relations, and the seed vacuums the whole database (relationsToVacuum)", version)
 	}
 	role := "seed_vacuum_" + strings.ToLower(rand.Text())

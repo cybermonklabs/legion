@@ -270,12 +270,16 @@ type vacuumedRelation struct {
 	Nameable bool
 }
 
+// maintainPrivilegeVersion is PostgreSQL 17's server_version_num: the MAINTAIN privilege, which
+// vacuumedRelations reads, first exists there.
+const maintainPrivilegeVersion = 170000
+
 func relationsToVacuum(ctx context.Context, q store.Queryer) ([]string, bool, error) {
 	var version int
 	if err := q.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
 		return nil, false, fmt.Errorf("read the server's version: %w", err)
 	}
-	if version < 170000 {
+	if version < maintainPrivilegeVersion {
 		return nil, false, nil
 	}
 	rows, err := q.Query(ctx, vacuumedRelations)
