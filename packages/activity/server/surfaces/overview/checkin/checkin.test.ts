@@ -273,7 +273,9 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
     ]);
     expect(section.changes.rows.find((row) => row.commentId === "report")?.text).toBe(full);
     expect(section.changes.rows.at(-1)).toMatchObject({ previousStatus: "todo", status: "done" });
-    expect(section.finished.rows.map((row) => row.id)).toEqual(["dispatch:16"]);
+    expect(section.doneByIssue?.rows.map(({ key, done }) => [key, done])).toEqual([
+      ["VLX-5003", true],
+    ]);
     expect(section.counts).toMatchObject({
       changes: 10,
       comments: 3,
@@ -634,23 +636,24 @@ test("each open pull request keeps its own hold record, else the link to its iss
     expect(held.get(5)).toBeNull();
     expect(held.get(6)).toBeNull();
     expect(held.get(7)).toMatchObject({ at: iso(50), receivedAt: iso(260) });
-    expect(atCut.merged.rows).toEqual([
-      {
-        repository: "example/one",
-        number: 4,
-        title: "Change 4",
-        issueKeys: ["VLX-5011"],
-        creditAtMerge: "VLX-5500",
-        mergedAt: iso(50),
-        href: "https://github.com/example/one/pull/4",
-      },
-    ]);
+    const merge = {
+      repository: "example/one",
+      number: 4,
+      title: "Change 4",
+      issueKeys: ["VLX-5011"],
+      creditAtMerge: "VLX-5500",
+      mergedAt: iso(50),
+      href: "https://github.com/example/one/pull/4",
+    };
+    const doneIssues = (checkin: Checkin) =>
+      checkin.doneByIssue?.rows.map(({ key, pulls }) => [key, pulls]);
+    expect(doneIssues(atCut)).toEqual([["VLX-5011", [merge]]]);
 
     const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
     expect(calls.at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31, limit: all });
     expect(holds(earlier).get(7)).toBeNull();
     expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
-    expect(earlier.merged.rows[0]?.creditAtMerge).toBe("VLX-5003");
+    expect(doneIssues(earlier)).toEqual([["VLX-5003", [{ ...merge, creditAtMerge: "VLX-5003" }]]]);
   } finally {
     f.close();
   }
@@ -824,6 +827,111 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
     expect((await rest({ reason: null })).status).toBe(400);
     f.db.run("UPDATE generation SET id = 'second'");
     expect(await failure(await rest())).toEqual({ status: 409, code: "stale_generation" });
+  } finally {
+    f.close();
+  }
+});
+
+test("Done by issue gives each issue its merges, issues that reached done first, then by merges, newest merge and key, and Show all reads the rest", async () => {
+  const keys = ["VLX-5012", "VLX-5013", "VLX-5014", "VLX-5015", "VLX-5016", "VLX-5017"];
+  const merge = (number: number, at: number, issueKey: string) => ({
+    repo: "example/one",
+    number,
+    title: `Change ${number}`,
+    issueKeys: [issueKey],
+    mergedAt: iso(at),
+    url: `https://github.com/example/one/pull/${number}`,
+  });
+  const merged = [
+    merge(10, 60, "VLX-5003"),
+    merge(11, 65, "VLX-5011"),
+    merge(13, 70, "VLX-5013"),
+    merge(12, 75, "VLX-5011"),
+    merge(14, 80, "VLX-5013"),
+    merge(16, 90, "VLX-5014"),
+    merge(17, 90, "VLX-5015"),
+  ];
+  const done = (id: string, n: number, issueKey: string, status = "done") =>
+    dispatch(id, "issue.updated", n, { status }, { issueKey });
+  const f = await fixture(
+    [
+      done("1", 40, "VLX-5003"),
+      done("2", 41, "VLX-5012"),
+      done("3", 42, "VLX-5012", "todo"),
+      done("4", 44, "VLX-5012"),
+      ...["VLX-5016", "VLX-5017", "VLX-5018", "VLX-5019"].map((key, i) =>
+        done(String(5 + i), 45 + i, key)
+      ),
+    ],
+    () => ({
+      open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
+      merged: { rows: merged, next: null, total: merged.length },
+      coverage: [],
+    })
+  );
+  try {
+    for (const key of [...keys, "VLX-5018", "VLX-5019"])
+      f.db.run(
+        "INSERT INTO issues (issue_key, project, title, status) VALUES (?, 'VLX', ?, 'todo')",
+        [key, `Issue ${key}`]
+      );
+    const roots = ["VLX-5003", "VLX-5011", ...keys, "VLX-5018", "VLX-5019"];
+    const chosen: Selection = { ...selection, scope: { kind: "roots", roots } };
+    const checkin = checkinSchema.parse(f.read({ since: iso(30) }, chosen));
+    const order = [
+      ["VLX-5003", true, 1, iso(60), [10]],
+      ["VLX-5012", true, 0, null, []],
+      ["VLX-5016", true, 0, null, []],
+      ["VLX-5017", true, 0, null, []],
+      ["VLX-5018", true, 0, null, []],
+      ["VLX-5019", true, 0, null, []],
+      ["VLX-5013", false, 2, iso(80), [14, 13]],
+      ["VLX-5011", false, 2, iso(75), [12, 11]],
+      ["VLX-5014", false, 1, iso(90), [16]],
+      ["VLX-5015", false, 1, iso(90), [17]],
+    ];
+    const rows = (list: NonNullable<Checkin["doneByIssue"]>["rows"]) =>
+      list.map(({ key, done, merges, newestMerge, pulls }) => [
+        key,
+        done,
+        merges,
+        newestMerge,
+        pulls.map(({ number }) => number),
+      ]);
+    const first = checkin.doneByIssue ?? expect.unreachable();
+    expect(first.total).toBe(order.length);
+    expect(rows(first.rows)).toEqual(order.slice(0, 8));
+    expect(first.rows[0]).toMatchObject({
+      title: "Root A",
+      href: dispatchLink(origin, "VLX-5003"),
+    });
+    expect(checkin.counts?.finished).toBe(6);
+
+    const base = {
+      root: "VLX-5003",
+      ...bounds,
+      since: iso(30),
+      observedAt: iso(250),
+    };
+    const params = (more: Record<string, string>) => {
+      const query = new URLSearchParams({ ...base, ...more });
+      for (const key of roots.slice(1)) query.append("related", key);
+      return query;
+    };
+    const response = checkinSchema.parse(await (await f.get("", params({}))).json());
+    const cursor = response.doneByIssue?.next ?? expect.unreachable();
+    const page = checkinPageSchema.parse(
+      await (await f.get("/page", params({ section: "doneByIssue", cursor }))).json()
+    );
+    if (page.section !== "doneByIssue") expect.unreachable();
+    expect(rows(page.page.rows)).toEqual(order.slice(8));
+    expect(page.page.next).toBeNull();
+    expect(page.claims).toEqual({ doneThrough: response.claims.doneThrough });
+    const invalidCursor = { status: 400, code: "invalid_cursor" };
+    const other = params({ section: "notMerged", reason: "draft", cursor });
+    expect(await failure(await f.get("/page", other))).toEqual(invalidCursor);
+    const later = params({ section: "doneByIssue", cursor, since: iso(31) });
+    expect(await failure(await f.get("/page", later))).toEqual(invalidCursor);
   } finally {
     f.close();
   }

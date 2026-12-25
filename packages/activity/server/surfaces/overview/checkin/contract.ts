@@ -9,8 +9,7 @@ import {
 import { claimsSchema } from "../figures";
 
 export const checkinSections = [
-  "finished",
-  "merged",
+  "doneByIssue",
   "notMerged",
   "changes",
   "summaries",
@@ -19,6 +18,8 @@ export const checkinSections = [
 export const checkinSectionSchema = z.enum(checkinSections);
 export type CheckinSection = z.infer<typeof checkinSectionSchema>;
 
+/** The issues Done by issue shows before its "Show all". */
+export const doneRows = 8;
 /** The rows each Not merged group shows before its "Show all". */
 export const groupRows = 5;
 /**
@@ -112,6 +113,29 @@ export const checkinMergedSchema = z.strictObject({
   creditAtMerge: issueKeySchema.nullable(),
   mergedAt: timestampSchema,
 });
+/**
+ * One issue of Done by issue: an issue that reached done since the checkpoint, or one that a pull
+ * request merged since then belongs to. A merge belongs to the issue it was credited to when it
+ * merged, when that is known and in scope, else to its first credited issue in scope.
+ */
+const doneIssueSchema = z.strictObject({
+  key: issueKeySchema,
+  title: z.string().nullable(),
+  href: z.string().min(1),
+  /** Null when the issues done are unknown. */
+  done: z.boolean().nullable(),
+  /** Null when the merges are unknown. */
+  merges: z.int().nonnegative().nullable(),
+  newestMerge: timestampSchema.nullable(),
+  /** The newest merge first. */
+  pulls: z.array(checkinMergedSchema),
+});
+/** Issues that reached done first, then by number of merges, then by newest merge, then by key. */
+export const doneByIssueSchema = z.strictObject({
+  total: z.int().nonnegative(),
+  rows: z.array(doneIssueSchema).max(doneRows),
+  next: z.string().min(1).nullable(),
+});
 export const checkinChangeSchema = z.strictObject({
   id: z.string().min(1),
   kind: z.string().min(1),
@@ -178,8 +202,8 @@ export const checkinSchema = z.strictObject({
       unknown: z.int().nonnegative(),
     })
     .nullable(),
-  finished: pageSchema(checkinChangeSchema),
-  merged: pageSchema(checkinMergedSchema),
+  /** Null when both the merges and the issues done are unknown. */
+  doneByIssue: doneByIssueSchema.nullable(),
   /** Null when the open pull requests are unknown. */
   notMerged: notMergedSchema.nullable(),
   changes: pageSchema(checkinChangeSchema),
@@ -189,14 +213,9 @@ export const checkinSchema = z.strictObject({
 const records = claimsSchema.pick({ records: true });
 export const checkinPageSchema = z.discriminatedUnion("section", [
   z.strictObject({
-    section: z.literal("finished"),
-    claims: claimsSchema.pick({ finished: true }),
-    page: pageSchema(checkinChangeSchema),
-  }),
-  z.strictObject({
-    section: z.literal("merged"),
-    claims: claimsSchema.pick({ merged: true }),
-    page: pageSchema(checkinMergedSchema),
+    section: z.literal("doneByIssue"),
+    claims: claimsSchema.pick({ doneThrough: true }),
+    page: restSchema(doneIssueSchema),
   }),
   z.strictObject({
     section: z.literal("notMerged"),
@@ -226,6 +245,7 @@ export type CheckinComment = z.infer<typeof checkinCommentSchema>;
 export type CheckinDecision = z.infer<typeof checkinDecisionSchema>;
 export type CheckinOpenPull = z.infer<typeof checkinOpenPullSchema>;
 export type CheckinMerged = z.infer<typeof checkinMergedSchema>;
+export type CheckinDoneIssue = z.infer<typeof doneIssueSchema>;
 export type PullHold = z.infer<typeof pullHoldSchema>;
 /** A check-in read: its checkpoint, caller, observation time and window selector. */
 export interface CheckinInput {

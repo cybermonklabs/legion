@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   type Checkin,
   type CheckinChange,
+  type CheckinDoneIssue,
   type CheckinMerged,
   type CheckinOpenPull,
   type CheckinSection,
@@ -103,6 +104,42 @@ function MergedRow({ row, selection }: { row: CheckinMerged; selection: Selectio
           Measure change effect
         </a>
       </div>
+    </li>
+  );
+}
+
+function DoneIssueRow({ issue, selection }: { issue: CheckinDoneIssue; selection: Selection }) {
+  return (
+    <li className="overview-item" data-done-issue={issue.key}>
+      <details>
+        <summary>
+          <span className="overview-item-title">
+            {issue.key}
+            {issue.title && ` · ${issue.title}`}
+          </span>{" "}
+          <span className="overview-meta">
+            {[
+              issue.done ? "done" : null,
+              issue.merges === null
+                ? null
+                : `${formatCount(issue.merges)} merged pull request${issue.merges === 1 ? "" : "s"}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            {issue.newestMerge && (
+              <>
+                {" "}
+                · newest <Timestamp at={issue.newestMerge} />
+              </>
+            )}
+          </span>
+        </summary>
+        <ul className="overview-list">
+          {issue.pulls.map((pull) => (
+            <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} selection={selection} />
+          ))}
+        </ul>
+      </details>
     </li>
   );
 }
@@ -326,28 +363,20 @@ export function CheckinCard({
         </h3>
         <ReadThrough figure="doneThrough" claim={claims.doneThrough} />
         {hosts}
-        <Claimed block quiet figure="merged" claim={claims.merged} value={checkin.merged}>
-          {(first) => (
+        <Claimed
+          block
+          quiet
+          figure="doneThrough"
+          claim={claims.doneThrough}
+          value={checkin.doneByIssue}
+        >
+          {(done) => (
             <PagedRows
-              {...rows("merged", first, claims.merged)}
-              empty="No merge recorded after this checkpoint"
-              render={(row) => (
-                <MergedRow
-                  key={`${row.repository}#${row.number}`}
-                  row={row}
-                  selection={selection}
-                />
-              )}
-            />
-          )}
-        </Claimed>
-        <Claimed block quiet figure="finished" claim={claims.finished} value={checkin.finished}>
-          {(first) => (
-            <PagedRows
-              {...rows("finished", first, claims.finished)}
-              empty="No issue recorded as done after this checkpoint"
-              render={(change) => (
-                <ChangeRow key={change.id} change={change} selection={selection} />
+              {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
+              empty="No merge or issue done recorded after this checkpoint"
+              more={`Show all ${formatCount(done.total)} issues`}
+              render={(issue) => (
+                <DoneIssueRow key={issue.key} issue={issue} selection={selection} />
               )}
             />
           )}
