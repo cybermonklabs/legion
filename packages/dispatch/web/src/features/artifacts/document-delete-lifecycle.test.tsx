@@ -1838,7 +1838,8 @@ test("canceling a held same-key Retry preserves the first DELETE's coded 409 acr
         outcome: previous.outcome,
       });
       const lastSave = h.saves.filter(({ name, denied }) => name === slot && !denied).at(-1);
-      expect(crashBytes).toEqual([[slot, lastSave?.raw]]);
+      if (lastSave === undefined) throw new Error("Cancel did not save the previous refusal.");
+      expect(crashBytes).toEqual([[slot, lastSave.raw]]);
 
       await h.coldLoad(crashBytes, true);
       expect(h.holdGeneration()).toBeGreaterThan(0);

@@ -1491,7 +1491,11 @@ test.each(legacyDeletes)(
     );
     const startup = Promise.withResolvers<Response>();
     const live = Promise.withResolvers<Response>();
-    const readText = { method: "GET", path: "/api/v1/artifacts/notes/text", cache: "no-store" };
+    const readText = {
+      method: "GET",
+      path: "/api/v1/artifacts/notes/text",
+      cache: "no-store",
+    } as const;
     const requests: { method: string; path: string; cache: RequestCache | undefined }[] = [];
     const wires: { headers: Headers; saved: unknown }[] = [];
     const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
