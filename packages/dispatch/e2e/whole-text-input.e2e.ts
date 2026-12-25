@@ -1213,6 +1213,28 @@ async function expectSelectionInput(
     .split("\n\n")
     .map((paragraph) => [unmarked(paragraph)]);
   const peer = typeof how === "string" ? undefined : await page.context().newPage();
+  // PROBE (scratch only): which of close and crash ends the second page, and when, so a failing
+  // read of it says whether the page was closed cleanly or the renderer died.
+  const startedAt = Date.now();
+  const since = (): string => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+  if (peer !== undefined) {
+    peer.on("close", () => {
+      // eslint-disable-next-line no-console
+      console.log(`PROBE-PEER close at ${since()}`);
+    });
+    peer.on("crash", () => {
+      // eslint-disable-next-line no-console
+      console.log(`PROBE-PEER crash at ${since()}`);
+    });
+    page.on("close", () => {
+      // eslint-disable-next-line no-console
+      console.log(`PROBE-PAGE close at ${since()}`);
+    });
+    page.on("crash", () => {
+      // eslint-disable-next-line no-console
+      console.log(`PROBE-PAGE crash at ${since()}`);
+    });
+  }
   const reads: { label: string; live: SelectionInputRead }[] = [];
   let markdown = before;
   let events: [string, string][] = [];
@@ -1252,7 +1274,7 @@ async function expectSelectionInput(
             } catch (error) {
               // eslint-disable-next-line no-console
               console.log(
-                `PROBE-ERR ${label} :: ${name} :: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+                `PROBE-ERR ${label} :: ${name} :: at ${since()} :: peerClosed=${peer === undefined ? "n/a" : peer.isClosed()} pageClosed=${page.isClosed()} :: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
               );
               throw error;
             }
