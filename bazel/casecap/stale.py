@@ -7,7 +7,7 @@ import subprocess
 from collections import defaultdict
 
 from bazel_patterns import path_of
-from casecap.graph import DEFAULT, compact, route, transitive_readers
+from casecap.graph import DEFAULT, case_owners, compact, route, transitive_readers
 from casecap.seed import go_request
 
 
@@ -31,12 +31,13 @@ def changed_go_actions(graph, actions, changes):
     return selected
 
 
-def base_go_names(root, base, label):
-    package = label[2:].partition(":")[0]
-    path = f"{package}/*_test.go" if package else "*_test.go"
+def base_go_names(root, base, files):
+    paths = [f":(top,literal){file}" for file in files if file.endswith("_test.go")]
+    if not paths:
+        return set()
     pattern = r"^func[[:space:]]+((Test|Fuzz|Example)[[:alnum:]_]*)[[:space:]]*\("
     result = subprocess.run(
-        ["git", "grep", "-h", "-E", "-o", pattern, base, "--", f":(top,glob){path}"],
+        ["git", "grep", "-h", "-E", "-o", pattern, base, "--", *paths],
         cwd=root,
         capture_output=True,
         text=True,
@@ -48,6 +49,8 @@ def base_go_names(root, base, label):
 
 
 def go_census_request(graph, root, label):
+    if label not in graph.rules:
+        return None
     chain = route(graph, label)
     # Custom shell and model rigs select their native test binary and flags at
     # execution time. Do not mistake a data binary for their complete census.
@@ -70,7 +73,7 @@ def go_census_request(graph, root, label):
     if (
         not req
         or not req["Files"]
-        or any(not file or not (root / file).is_file() for file in req["Files"])
+        or any(not file or (root is not None and not (root / file).is_file()) for file in req["Files"])
     ):
         # Generated sources and unavailable launch inputs are not static proof.
         return None
@@ -78,7 +81,7 @@ def go_census_request(graph, root, label):
 
 
 def check_go(graph, root, rows, changes, additional, owners, problems, warnings, *,
-             base=None, before=None):
+             base=None, before=None, base_graph=None):
     expected = defaultdict(set)
     for label, runner, case in rows:
         if runner == "go":
@@ -109,6 +112,8 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             )
     if not requests:
         return
+    if base is not None and base_graph is None:
+        raise ValueError("comparison UNKNOWN: no rule graph at the change base for Go cases")
     output = subprocess.check_output(
         ["go", "run", "./bazel/casecap/census/main.go"],
         input="".join(compact(req) + "\n" for _, req in requests),
@@ -119,6 +124,10 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
     by_action = defaultdict(set)
     for (owner, _), line in zip(requests, output.splitlines(), strict=True):
         by_action[owner].update(json.loads(line))
+    base_shards = defaultdict(list)
+    if base_graph is not None:
+        for shard, owner in case_owners(base_graph).items():
+            base_shards[owner].append(shard)
     base_names = {}
     for label, seen in by_action.items():
         for missing in sorted(expected[label] - seen):
@@ -135,7 +144,12 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
                 continue
             source_label, _, source_case = source
             if source_label not in base_names:
-                base_names[source_label] = base_go_names(root, base, source_label)
+                inputs = (
+                    go_census_request(base_graph, None, target)
+                    for target in (source_label, *base_shards[source_label])
+                )
+                files = sorted({file for req in inputs if req for file in req["Files"]})
+                base_names[source_label] = base_go_names(root, base, files)
             if json.loads(source_case)[0] not in base_names[source_label]:
                 problems.append(
                     f"{label} go {key[2]}: no case at the change base for cap {row.cap}; "

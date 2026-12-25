@@ -129,13 +129,14 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
     def check(
-        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None
+        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None,
+        check_cases=None,
     ):
         self.head_list.write_text(rows)
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
+            size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules, check_cases=check_cases)
         actual = (self.work / "test-size-problems").read_text().splitlines()
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
@@ -479,6 +480,11 @@ class SizeRatchetTest(unittest.TestCase):
     def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
         base_rules = self.work / "captured-base.jsonl"
         base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")
+        observed = []
+
+        def case_check(graph, *args, base_graph, **kwargs):
+            observed.append(base_graph.values(LABEL, "tags"))
+
         with patch(
             "bazel_patterns.query_lines", side_effect=AssertionError("unexpected Bazel query")
         ):
@@ -487,8 +493,10 @@ class SizeRatchetTest(unittest.TestCase):
                 row(),
                 errors=(f"{LABEL}: deadline rose from 120 to 180",),
                 base_rules=base_rules,
+                check_cases=case_check,
             )
         self.base_graph.assert_not_called()
+        self.assertEqual(observed, [("deadline:120",)])
 
     def test_unusable_saved_base_graph_is_unknown_without_fallback(self):
         for case, content in (
