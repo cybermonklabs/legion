@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import type { Request } from "@legion/pi-shared/test/omp-harness";
-import { ACTIVITY_ROUTE } from "./activity-wakes";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 import {
+  ASKS_ROUTE,
+  askReadKinds,
+  daemonRoutes,
   expectOwedAnswers,
   expectOwedGap,
   OWED_ROUTE,
@@ -14,27 +17,57 @@ import {
 
 const OWED = { owes: true, work: STALL_WORK };
 
-function modelRequest(): Request {
-  return { path: "/anthropic/v1/messages", body: {} };
+const MODEL_ROUTE = "/anthropic/v1/messages";
+
+function sentInOrder(paths: readonly string[], launch = 0): Request[] {
+  const process = `00000000-0000-4000-8000-${String(launch).padStart(12, "0")}`;
+  return paths.map((path, index) => ({
+    path,
+    body: {},
+    sendOrder: { launch, process, call: index + 1 },
+  }));
 }
 
-function daemonRequests(...paths: string[]): Request[] {
-  return paths.map((path) => ({ path, body: {} }));
+function paneOf(requests: readonly Request[]) {
+  return {
+    requests: [...requests],
+    turns: () => requests.filter((request) => request.path === MODEL_ROUTE),
+  };
+}
+
+function report(request: Request, nextReminderAt: string | null): Request {
+  return {
+    ...request,
+    body: {
+      claimToken: "claim",
+      sessionId: "session",
+      secret: "secret",
+      activity: {
+        at: "2026-12-25T00:00:00.000Z",
+        backgroundWork: { running: false, kinds: [] },
+        phase: { nextReminderAt },
+      },
+    },
+  };
 }
 
 function continuationScene(planted?: "continuation-read" | "gap-1-timer-read") {
-  const first = modelRequest();
-  const continuation = modelRequest();
-  const requests = [
-    first,
-    ...daemonRequests(OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
-    ...(planted === "gap-1-timer-read" ? daemonRequests(OWED_ROUTE, TASK_ROUTE) : []),
-    continuation,
-    ...(planted === "continuation-read" ? daemonRequests(OWED_ROUTE) : []),
-    ...daemonRequests(ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE, OWED_ROUTE, TASK_ROUTE, ACTIVITY_ROUTE),
-  ];
+  const requests = sentInOrder([
+    MODEL_ROUTE,
+    OWED_ROUTE,
+    ACTIVITY_ROUTE,
+    TURN_OUTCOME_ROUTE,
+    ...(planted === "gap-1-timer-read" ? [OWED_ROUTE, TASK_ROUTE] : []),
+    MODEL_ROUTE,
+    ...(planted === "continuation-read" ? [OWED_ROUTE] : []),
+    ACTIVITY_ROUTE,
+    TURN_OUTCOME_ROUTE,
+    OWED_ROUTE,
+    TASK_ROUTE,
+    ACTIVITY_ROUTE,
+  ]);
   return {
-    pane: { requests, turns: () => [first, continuation] },
+    pane: paneOf(requests),
     answers: planted === undefined ? [OWED, OWES_NOTHING] : [OWED, OWES_NOTHING, OWES_NOTHING],
     expected: {
       1: { turnEnd: [OWED], timerReads: "none" },
@@ -63,33 +96,27 @@ test("a continuation's turn end that reads nothing, and its timer's read that ow
 });
 
 test("an activity report that comes before a turn end's owed read leaves that read the turn end's", () => {
-  const turn = modelRequest();
-  const pane = {
-    requests: [
-      turn,
-      ...daemonRequests(
-        ACTIVITY_ROUTE,
-        OWED_ROUTE,
-        ACTIVITY_ROUTE,
-        TURN_OUTCOME_ROUTE,
-        OWED_ROUTE,
-        TASK_ROUTE,
-        ACTIVITY_ROUTE
-      ),
-    ],
-    turns: () => [turn],
-  };
+  const pane = paneOf(
+    sentInOrder([
+      MODEL_ROUTE,
+      ACTIVITY_ROUTE,
+      OWED_ROUTE,
+      ACTIVITY_ROUTE,
+      TURN_OUTCOME_ROUTE,
+      OWED_ROUTE,
+      TASK_ROUTE,
+      ACTIVITY_ROUTE,
+    ])
+  );
   expect(() =>
     expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING], { 1: { turnEnd: [OWES_NOTHING] } })
   ).not.toThrow();
 });
 
 test("a turn end that reads the owed route twice fails the check, though its second read owes nothing", () => {
-  const turn = modelRequest();
-  const pane = {
-    requests: [turn, ...daemonRequests(OWED_ROUTE, OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE)],
-    turns: () => [turn],
-  };
+  const pane = paneOf(
+    sentInOrder([MODEL_ROUTE, OWED_ROUTE, OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE])
+  );
   expect(() =>
     expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING], { 1: { turnEnd: [OWES_NOTHING] } })
   ).toThrow(
@@ -98,21 +125,23 @@ test("a turn end that reads the owed route twice fails the check, though its sec
 });
 
 function freshSessionScene(firstTimerReadGap: 1 | 2) {
-  const turns = [modelRequest(), modelRequest(), modelRequest()];
-  const timerRead = (gap: number) =>
-    gap === firstTimerReadGap ? daemonRequests(OWED_ROUTE, TASK_ROUTE) : [];
-  const requests = [
-    ...daemonRequests(OWED_ROUTE, TASK_ROUTE),
-    turns[0],
-    ...daemonRequests(ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
+  const timerRead = (gap: number) => (gap === firstTimerReadGap ? [OWED_ROUTE, TASK_ROUTE] : []);
+  const requests = sentInOrder([
+    OWED_ROUTE,
+    TASK_ROUTE,
+    MODEL_ROUTE,
+    ACTIVITY_ROUTE,
+    TURN_OUTCOME_ROUTE,
     ...timerRead(1),
-    turns[1],
+    MODEL_ROUTE,
     ...timerRead(2),
-    turns[2],
-    ...daemonRequests(OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
-  ];
+    MODEL_ROUTE,
+    OWED_ROUTE,
+    ACTIVITY_ROUTE,
+    TURN_OUTCOME_ROUTE,
+  ]);
   return {
-    pane: { requests, turns: () => turns },
+    pane: paneOf(requests),
     answers: [OWED, OWED, OWES_NOTHING],
     expected: {
       0: { firstTimerRead: OWED },
@@ -135,23 +164,33 @@ test("a timer's required first read in its own gap passes the check", () => {
 });
 
 function updateRoundScene(timerRead?: "before-registration" | "after-registration") {
-  const turns = Array.from({ length: 5 }, modelRequest);
-  const [first, second, third, fourth, fifth] = turns;
   const requests = [
-    first,
-    second,
-    ...daemonRequests(OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
-    third,
-    fourth,
-    ...daemonRequests(ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
-    ...(timerRead === "before-registration" ? daemonRequests(OWED_ROUTE, TASK_ROUTE) : []),
-    ...daemonRequests(REGISTER_ROUTE),
-    ...(timerRead === "after-registration" ? daemonRequests(OWED_ROUTE, TASK_ROUTE) : []),
-    fifth,
-    ...daemonRequests(OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE),
+    ...sentInOrder([
+      MODEL_ROUTE,
+      MODEL_ROUTE,
+      OWED_ROUTE,
+      ACTIVITY_ROUTE,
+      TURN_OUTCOME_ROUTE,
+      MODEL_ROUTE,
+      MODEL_ROUTE,
+      ACTIVITY_ROUTE,
+      TURN_OUTCOME_ROUTE,
+      ...(timerRead === "before-registration" ? [OWED_ROUTE, TASK_ROUTE] : []),
+    ]),
+    ...sentInOrder(
+      [
+        REGISTER_ROUTE,
+        ...(timerRead === "after-registration" ? [OWED_ROUTE, TASK_ROUTE] : []),
+        MODEL_ROUTE,
+        OWED_ROUTE,
+        ACTIVITY_ROUTE,
+        TURN_OUTCOME_ROUTE,
+      ],
+      1
+    ),
   ];
   return {
-    pane: { requests, turns: () => turns },
+    pane: paneOf(requests),
     answers: Array.from({ length: timerRead === undefined ? 2 : 3 }, () => OWES_NOTHING),
     expected: {
       2: { turnEnd: [OWES_NOTHING] },
@@ -174,16 +213,17 @@ test("a read that owes nothing after the replacement process registers passes th
 });
 
 function fifthTurnScene(afterReport: readonly string[]) {
-  const turns = Array.from({ length: 5 }, modelRequest);
   const reads = afterReport.filter((path) => path === OWED_ROUTE).length;
   return {
-    pane: {
-      requests: [
-        ...turns,
-        ...daemonRequests(OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE, ...afterReport),
-      ],
-      turns: () => turns,
-    },
+    pane: paneOf(
+      sentInOrder([
+        ...Array.from({ length: 5 }, () => MODEL_ROUTE),
+        OWED_ROUTE,
+        ACTIVITY_ROUTE,
+        TURN_OUTCOME_ROUTE,
+        ...afterReport,
+      ])
+    ),
     answers: Array.from({ length: 1 + reads }, () => OWES_NOTHING),
   };
 }
@@ -209,4 +249,139 @@ test.each([
   expect(() => expectOwedGap(pane, answers, 5, { turnEnd: [OWES_NOTHING] })).toThrow(
     `the daemon routes after its turn-end report, but activity and turn outcomes: ${JSON.stringify(afterReport)}`
   );
+});
+
+test("a timer's owed read sent before the next model request stays in its gap, with its own answer, when the stand-in records it after that request and the next turn end's read", () => {
+  const [first, turnEnd, reported, outcome, timer, second, nextTurnEnd, nextReport, nextOutcome] =
+    sentInOrder([
+      MODEL_ROUTE,
+      OWED_ROUTE,
+      ACTIVITY_ROUTE,
+      TURN_OUTCOME_ROUTE,
+      OWED_ROUTE,
+      MODEL_ROUTE,
+      OWED_ROUTE,
+      ACTIVITY_ROUTE,
+      TURN_OUTCOME_ROUTE,
+    ]);
+  const pane = paneOf([
+    first,
+    turnEnd,
+    reported,
+    outcome,
+    second,
+    nextTurnEnd,
+    timer,
+    nextReport,
+    nextOutcome,
+  ]);
+  const answersInRecordOrder = [OWED, OWES_NOTHING, OWED];
+  expect(() =>
+    expectOwedAnswers(pane, answersInRecordOrder, {
+      1: { turnEnd: [OWED], firstTimerRead: OWED },
+      2: { turnEnd: [OWES_NOTHING] },
+    })
+  ).not.toThrow();
+});
+
+test("a relaunched Oh My Pi's requests come after the first launch's, whatever their call numbers", () => {
+  const [first, turnEnd, reported, outcome, lateRead] = sentInOrder([
+    MODEL_ROUTE,
+    OWED_ROUTE,
+    ACTIVITY_ROUTE,
+    TURN_OUTCOME_ROUTE,
+    OWED_ROUTE,
+  ]);
+  const [second, nextTurnEnd, nextReport, nextOutcome] = sentInOrder(
+    [MODEL_ROUTE, OWED_ROUTE, ACTIVITY_ROUTE, TURN_OUTCOME_ROUTE],
+    1
+  );
+  const pane = paneOf([
+    first,
+    turnEnd,
+    reported,
+    outcome,
+    second,
+    lateRead,
+    nextTurnEnd,
+    nextReport,
+    nextOutcome,
+  ]);
+  expect(() =>
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING, OWES_NOTHING], {
+      1: { turnEnd: [OWES_NOTHING] },
+      2: { turnEnd: [OWES_NOTHING] },
+    })
+  ).not.toThrow();
+});
+
+test("an owed read that came with no send order is refused by its route, not placed by guess", () => {
+  const [turn, turnEnd, reported] = sentInOrder([MODEL_ROUTE, OWED_ROUTE, ACTIVITY_ROUTE]);
+  const pane = paneOf([turn, turnEnd, reported, { path: OWED_ROUTE, body: {} }]);
+  expect(() =>
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING], { 1: { turnEnd: [OWES_NOTHING] } })
+  ).toThrow(
+    "the stand-in recorded /legion/v1/claims/owed with no x-standin-send-order header, so the order in which Oh My Pi sent it is not known"
+  );
+});
+
+test("a model request that came with no send order is refused, as it bounds the gaps", () => {
+  const [turnEnd, reported] = sentInOrder([OWED_ROUTE, ACTIVITY_ROUTE]);
+  const turn: Request = { path: MODEL_ROUTE, body: {} };
+  const pane = paneOf([turn, turnEnd, reported]);
+  expect(() => expectOwedAnswers(pane, [OWES_NOTHING], { 1: { turnEnd: [OWES_NOTHING] } })).toThrow(
+    `the stand-in recorded ${MODEL_ROUTE} with no x-standin-send-order header`
+  );
+});
+
+test("two processes that sent requests under one launch are refused, as their calls do not order them", () => {
+  const [turn, turnEnd] = sentInOrder([MODEL_ROUTE, OWED_ROUTE]);
+  const [reported] = sentInOrder([ACTIVITY_ROUTE]).map((request) => ({
+    ...request,
+    sendOrder: {
+      launch: 0,
+      process: "00000000-0000-4000-8000-0000000000ff",
+      call: 3,
+    },
+  }));
+  expect(() =>
+    expectOwedAnswers(paneOf([turn, turnEnd, reported]), [OWES_NOTHING], {
+      1: { turnEnd: [OWES_NOTHING] },
+    })
+  ).toThrow("two Oh My Pi processes sent requests in launch 0 of the pane");
+});
+
+test("an activity report sent before a model request does not count as one after it, wherever the stand-in recorded it", () => {
+  const [first, stale, second, turnEnd] = sentInOrder([
+    MODEL_ROUTE,
+    ACTIVITY_ROUTE,
+    MODEL_ROUTE,
+    ACTIVITY_ROUTE,
+  ]);
+  const pane = paneOf([
+    first,
+    second,
+    report(stale, "2026-12-25T00:05:00.000Z"),
+    report(turnEnd, null),
+  ]);
+  expect(wakeReportsAfter(pane, 2)).toEqual([null]);
+  expect(wakeReportsAfter(pane, 1, 2)).toEqual([300_000]);
+});
+
+test("the daemon routes come in the order Oh My Pi sent them", () => {
+  const [outcome, owed] = sentInOrder([TURN_OUTCOME_ROUTE, OWED_ROUTE]);
+  expect(daemonRoutes(paneOf([owed, outcome]))).toEqual([TURN_OUTCOME_ROUTE, OWED_ROUTE]);
+});
+
+test("each open-ask read keeps its own query when the stand-in recorded the reads out of send order", () => {
+  const [arming, turn, selfCheck] = sentInOrder([ASKS_ROUTE, MODEL_ROUTE, ASKS_ROUTE]);
+  const pane = paneOf([turn, selfCheck, arming]);
+  const queriesInRecordOrder = [
+    new URLSearchParams({ author_session: "s", since: "2026-12-25T00:00:00Z" }),
+    new URLSearchParams({ author_session: "s" }),
+  ];
+  expect(askReadKinds(pane.requests, pane.turns(), queriesInRecordOrder)).toEqual([
+    "arming",
+    "self-check",
+  ]);
 });

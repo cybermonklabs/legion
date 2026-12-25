@@ -16,11 +16,18 @@ import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
+import {
+  parseSendOrder,
+  SEND_ORDER_HEADER,
+  SEND_ORDER_LAUNCH_ENV,
+  type SendOrder,
+} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
+  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -72,9 +79,20 @@ export function serveStandin(
     ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
+      const sent = request.headers.get(SEND_ORDER_HEADER);
+      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
+      if (sent !== null && sendOrder === undefined) {
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is not <launch>:<process>:<call>`;
+        console.error(error);
+        return Response.json({ error }, { status: 400 });
+      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
+      requests.push({
+        path: url.pathname,
+        body,
+        ...(sendOrder === undefined ? {} : { sendOrder }),
+      });
       return answer(url, body, request);
     }),
   });
@@ -1108,6 +1126,7 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  let launches = 0;
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
@@ -1115,10 +1134,13 @@ export async function runLegionPane(
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
+    const launch = launches;
+    launches += 1;
     const rpc = spawnRpc(
       binary,
       {
         extensions: [
+          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
           path.resolve(import.meta.dir, "../../pi-legion"),
@@ -1146,6 +1168,7 @@ export async function runLegionPane(
               }
             : {}),
           ...options.env,
+          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);
