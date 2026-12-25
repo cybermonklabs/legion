@@ -232,47 +232,106 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	}
 }
 
-// A Go splitter whose program imports a package outside the standard library cannot build in the
-// declared comparison, which runs it offline with the standard library alone. The problem names
-// the import and says so, where the map's go.mod requires the module, so go itself reports only
-// that GOPROXY=off disables the module's lookup, and where the map has no go.mod.
-func TestDeclaredRegistryNamesAnImportOutsideTheStandardLibrary(t *testing.T) {
+// The declared comparison runs a map's Go splitter and joiner offline, with the standard library
+// alone and CGO_ENABLED=0, so before it runs a map it reads the imports of every Go file in the
+// map's registry directory. A map with an import outside the standard library, or a Go file that
+// does not parse, fails with one problem that names each import with its file and line and each
+// parse error, and none of the map's commands runs. Go alone would not fail each of them by name:
+// with CGO_ENABLED=0 it leaves a cgo file out, so the map whose head is its own output would pass;
+// it builds a vendored or a locally replaced dependency; it names a file of a go run -C command by
+// its path in that directory; and it reports a module only as a lookup that GOPROXY=off disables.
+func TestDeclaredRegistryRefusesAMapWhoseGoFilesImportOutsideTheStandardLibrary(t *testing.T) {
 	projector := fixtureProjector(t)
 	fixtureGo(t, "")
 	sum, err := os.ReadFile(filepath.Join(foldTestdata, "patches-base", "go.sum"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	const split = "package main\n\nimport (\n\t\"os\"\n\n\t\"golang.org/x/mod/semver\"\n)\n\nfunc main() { os.Exit(semver.Compare(\"v1\", \"v2\")) }\n"
-	for name, module := range map[string]map[string]string{
-		"its go.mod requires the module": {"go.mod": "module example.com/split\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n", "go.sum": string(sum)},
-		"no go.mod":                      nil,
+	const split = `package main
+
+import (
+	"io"
+	"os"
+)
+
+var mode = "plain"
+
+func main() {
+	skeleton, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		os.Exit(1)
+	}
+	os.Stdout.WriteString("docs/guide/mode\x00mode: " + mode + "\n\x00docs/guide.md\x00" + string(skeleton) + "\x00")
+}
+`
+	const (
+		cgo    = "package main\n\nimport \"C\"\n\nfunc init() { mode = \"cgo-helper\" }\n"
+		dep    = "package main\n\nimport \"example.com/dep\"\n\nfunc init() { mode = dep.Mode }\n"
+		semver = "package main\n\nimport (\n\t\"os\"\n\n\t\"golang.org/x/mod/semver\"\n)\n\nfunc main() { os.Exit(semver.Compare(\"v1\", \"v2\")) }\n"
+		module = "module example.com/split\n\ngo 1.27\n"
+	)
+	run := func(files ...string) []string { return append([]string{"go", "run"}, files...) }
+	for _, tc := range []struct {
+		name     string
+		splitter []string
+		files    map[string]string
+		moved    bool
+		want     []string
+	}{
+		{name: `cgo's "C" in a file that CGO_ENABLED=0 leaves out`, splitter: run("split.go", "helper.go"), moved: true,
+			files: map[string]string{"split.go": split, "helper.go": cgo},
+			want:  []string{`imports "C" (cgo, helper.go:3:8), outside`}},
+		{name: "a vendored dependency", splitter: run("split.go", "mode.go"),
+			files: map[string]string{"split.go": split, "mode.go": dep, "go.mod": module + "\nrequire example.com/dep v1.0.0\n",
+				"vendor/modules.txt": "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n", "vendor/example.com/dep/dep.go": "package dep\n\nconst Mode = \"vendored\"\n"},
+			want: []string{"imports example.com/dep (mode.go:3:8), outside"}},
+		{name: "a dependency replaced by a directory of the map", splitter: run("split.go", "mode.go"),
+			files: map[string]string{"split.go": split, "mode.go": dep, "go.mod": module + "\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
+				"dep/go.mod": "module example.com/dep\n\ngo 1.27\n", "dep/dep.go": "package dep\n\nconst Mode = \"replaced\"\n"},
+			want: []string{"imports example.com/dep (mode.go:3:8), outside"}},
+		{name: "a module, in a file of a go run -C command", splitter: run("-C", "sub", "split.go"),
+			files: map[string]string{"sub/split.go": semver},
+			want:  []string{"imports golang.org/x/mod/semver (sub/split.go:6:2), outside"}},
+		{name: "a module that the map's go.mod requires", splitter: run("split.go"),
+			files: map[string]string{"split.go": semver, "go.mod": module + "\nrequire golang.org/x/mod v0.40.0\n", "go.sum": string(sum)},
+			want:  []string{"imports golang.org/x/mod/semver (split.go:6:2), outside"}},
+		{name: "a module, with no go.mod", splitter: run("split.go"),
+			files: map[string]string{"split.go": semver},
+			want:  []string{"imports golang.org/x/mod/semver (split.go:6:2), outside"}},
+		{name: "two imports and a file that does not parse", splitter: run("split.go"),
+			files: map[string]string{"split.go": semver, "helper.go": cgo, "broken.go": "package main\n\nimport \"os\n"},
+			want:  []string{`imports "C" (cgo, helper.go:3:8), golang.org/x/mod/semver (split.go:6:2), outside`, "do not parse", "broken.go:3:8: "}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\nentry alpha\n"})
-			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-			m := manifest.Manifest{ID: "20261225120000-module-split", Kind: manifest.FileSplit,
-				Sources: []string{"docs/guide.md"}, Destinations: []string{"docs/guide"}, Splitter: []string{"go", "run", "split.go"},
-				Reads: []string{"docs/guide.md"}, Writes: []string{"docs/guide.md", "docs/guide"}}
-			text, err := json.MarshalIndent(m, "", "  ")
+			r, err := gitx.Open(testrepo.Context(t.Context()), dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			registry := manifest.RegistryDir + "/" + m.ID
-			committed := map[string]string{registry + "/manifest.json": string(text) + "\n", registry + "/split.go": split}
-			for file, content := range module {
-				committed[registry+"/"+file] = content
+			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+			m := manifest.Manifest{ID: "20261225120000-import-split", Kind: manifest.FileSplit,
+				Sources: []string{"docs/guide.md"}, Destinations: []string{"docs/guide"}, Splitter: tc.splitter,
+				Reads: []string{"docs/guide.md"}, Writes: []string{"docs/guide.md", "docs/guide"}}
+			var head string
+			if tc.moved {
+				head = mapAndMove(t, r, dir, m, tc.files)
+			} else {
+				head = commitMap(t, dir, m, tc.files)
 			}
-			head := testrepo.Commit(t, dir, committed, nil, "the map alone")
 
 			report, err := projectFixture(t, projector, dir, "head", base, head)
 			if err != nil || len(report.Problems) != 1 {
 				t.Fatalf("declared comparison of the map = %+v, %v; want one problem", report, err)
 			}
 			problem := report.Problems[0].Error()
-			for _, want := range []string{"imports golang.org/x/mod/semver (split.go:6:2), outside the standard library", "with the standard library alone"} {
+			for _, want := range append(tc.want, "map "+m.ID+" ", "with the standard library alone") {
 				if !strings.Contains(problem, want) {
-					t.Errorf("the problem\n%s\nholds no %q: it names the import and says that the test has only the standard library", problem, want)
+					t.Errorf("the problem\n%s\nholds no %q: it names each import and file and says that the test has only the standard library", problem, want)
+				}
+			}
+			for _, ran := range []string{"applied to", "module lookup disabled", "no required module", "cannot find module"} {
+				if strings.Contains(problem, ran) {
+					t.Errorf("the problem\n%s\nholds %q: the comparison ran the map's commands", problem, ran)
 				}
 			}
 		})
@@ -286,13 +345,33 @@ func TestDeclaredGoRefusesAGoCacheThatDoesNotServeTheStandardLibrary(t *testing.
 	fixtureGo(t, "")
 	t.Setenv("GOCACHE", t.TempDir())
 	t.Setenv("CGO_ENABLED", "0")
-	err := servesStandardLibrary(t.Context(), t.TempDir())
+	_, err := servesStandardLibrary(t.Context(), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), ", first ") || !strings.Contains(err.Error(), "the declared prebuilt standard library") {
 		t.Fatalf("the check over an empty GOCACHE = %v; want the first stale package and the declared standard library as the cause", err)
 	}
 }
 
-func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, files map[string]string) string {
+// The prebuilt standard library and the module tree are directories, so a declared file in the
+// place of either fails the test, except the empty file that @registry_inputs//:modules names
+// where the run has no module to read.
+func TestDeclaredGoRefusesAFileInThePlaceOfATree(t *testing.T) {
+	dir := t.TempDir()
+	file, empty := filepath.Join(dir, "file"), filepath.Join(dir, "empty")
+	if err := errors.Join(os.WriteFile(file, []byte("x\n"), 0o644), os.WriteFile(empty, nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkTree(file, filepath.Join(dir, "cache")); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("linkTree of a file = %v; want an error saying that it is not a directory", err)
+	}
+	if err := seedModules(filepath.Join(dir, "modcache"), file); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("seedModules from a file that is not empty = %v; want an error saying that it is not a directory", err)
+	}
+	if err := seedModules(filepath.Join(dir, "modcache"), empty); err != nil {
+		t.Errorf("seedModules from the empty file = %v; want no modules and no error", err)
+	}
+}
+
+func commitMap(t *testing.T, dir string, m manifest.Manifest, files map[string]string) string {
 	t.Helper()
 	registry := manifest.RegistryDir + "/" + m.ID
 	text, err := json.MarshalIndent(m, "", "  ")
@@ -303,7 +382,13 @@ func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, fil
 	for path, content := range files {
 		committed[registry+"/"+path] = content
 	}
-	mapAlone := testrepo.Commit(t, dir, committed, nil, "the map alone")
+	return testrepo.Commit(t, dir, committed, nil, "the map alone")
+}
+
+func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, files map[string]string) string {
+	t.Helper()
+	registry := manifest.RegistryDir + "/" + m.ID
+	mapAlone := commitMap(t, dir, m, files)
 	m.Registry = testrepo.Git(t, dir, "rev-parse", mapAlone+":"+registry)
 	move := testrepo.MoveCommit(t, r, mapAlone, m)
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", move)
@@ -363,4 +448,10 @@ func fixtureGo(t *testing.T, modules string) {
 		return
 	}
 	declaredGo(t, modules)
+	standardLibrary.once.Do(func() {
+		standardLibrary.public, standardLibrary.err = publicStandardLibrary(t.Context(), t.TempDir())
+	})
+	if standardLibrary.err != nil {
+		t.Fatal(standardLibrary.err)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,7 +105,7 @@ func checkDeclared(t *testing.T) {
 		})
 		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
 	}
-	report, err := compareDeclared(ctx, r, data.Entries)
+	report, err := compareDeclared(ctx, t.Logf, r, data.Entries)
 	if err != nil {
 		failRegistry(t, err)
 	}
@@ -114,7 +115,7 @@ func checkDeclared(t *testing.T) {
 	t.Logf("checked registry maps [%s] in %d %s comparisons", strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
 }
 
-func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (check.Report, error) {
+func compareDeclared(ctx context.Context, logf func(string, ...any), r *gitx.Repo, entries []comparison) (check.Report, error) {
 	var report check.Report
 	for _, entry := range entries {
 		kept := splitPaths(entry.HeadIDs)
@@ -135,8 +136,15 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 			}
 			for _, move := range moves {
 				report.Moves = append(report.Moves, move.ID)
-				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
-					report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, outsideStandardLibrary(ctx, r, move, err)))
+				problem, err := importsOutsideStandardLibrary(ctx, logf, r, move)
+				if err != nil {
+					return report, err
+				}
+				if problem == nil {
+					problem = check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move)
+				}
+				if problem != nil {
+					report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, problem))
 				}
 			}
 		}
@@ -147,45 +155,56 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 	return report, nil
 }
 
-func outsideStandardLibrary(ctx context.Context, r *gitx.Repo, m manifest.Loaded, failure error) error {
+func importsOutsideStandardLibrary(ctx context.Context, logf func(string, ...any), r *gitx.Repo, m manifest.Loaded) (problem, err error) {
+	start := time.Now()
 	entries, err := r.LsTree(ctx, m.Registry)
 	if err != nil {
-		return errors.Join(failure, err)
+		return nil, err
 	}
 	var goFiles []gitx.Entry
 	var oids []string
 	for _, e := range entries {
-		if strings.HasSuffix(e.Path, ".go") {
+		if e.Type == "blob" && strings.HasSuffix(e.Path, ".go") {
 			goFiles, oids = append(goFiles, e), append(oids, e.OID)
 		}
 	}
 	sources, err := r.Blobs(ctx, oids)
 	if err != nil {
-		return errors.Join(failure, err)
+		return nil, err
 	}
-	text := failure.Error()
-	var imports []string
+	var imports, unparsed []string
 	files := token.NewFileSet()
 	for _, e := range goFiles {
 		file, err := parser.ParseFile(files, e.Path, sources[e.OID], parser.ImportsOnly)
 		if err != nil {
+			unparsed = append(unparsed, err.Error())
 			continue
 		}
 		for _, spec := range file.Imports {
+			at := files.Position(spec.Path.Pos()).String()
 			path, err := strconv.Unquote(spec.Path.Value)
-			first, _, _ := strings.Cut(path, "/")
-			standard := !strings.Contains(first, ".")
-			at := files.Position(spec.Pos()).String()
-			if err == nil && !standard && strings.Contains(text, at) {
+			if err != nil {
+				return nil, fmt.Errorf("map %s: %s: import %s: %w", m.ID, at, spec.Path.Value, err)
+			}
+			switch {
+			case standardLibrary.public[path]:
+			case path == "C":
+				imports = append(imports, `"C" (cgo, `+at+")")
+			default:
 				imports = append(imports, path+" ("+at+")")
 			}
 		}
 	}
-	if len(imports) == 0 {
-		return failure
+	logf("scanned map %s's %d Go files for imports in %s", m.ID, len(goFiles), time.Since(start).Round(time.Microsecond))
+	var problems []error
+	if len(imports) > 0 {
+		problems = append(problems, fmt.Errorf("map %s imports %s, outside the standard library: the registry test runs a map's Go splitter and joiner offline, "+
+			"with the standard library alone, so they import only the standard library (tools/moves/README.md)", m.ID, strings.Join(imports, ", ")))
 	}
-	return fmt.Errorf("%w\nmap %s imports %s, outside the standard library: the registry test runs a map's Go splitter and joiner offline, "+
-		"with the standard library alone, so they import only the standard library (tools/moves/README.md)", failure, m.ID, strings.Join(imports, ", "))
+	if len(unparsed) > 0 {
+		problems = append(problems, fmt.Errorf("map %s holds Go files that do not parse, so the registry test cannot read their imports: %s", m.ID, strings.Join(unparsed, "; ")))
+	}
+	return errors.Join(problems...), nil
 }
 
 func setupMoveTools(t *testing.T, modules string) {
@@ -209,7 +228,7 @@ func setupMoveTools(t *testing.T, modules string) {
 	t.Setenv("CGO_ENABLED", "0")
 	standardLibrary.once.Do(func() {
 		start := time.Now()
-		standardLibrary.err = servesStandardLibrary(t.Context(), filepath.Dir(cache))
+		standardLibrary.public, standardLibrary.err = servesStandardLibrary(t.Context(), filepath.Dir(cache))
 		t.Logf("go list checked the seeded GOCACHE against the public standard library in %s", time.Since(start).Round(time.Millisecond))
 	})
 	if standardLibrary.err != nil {
@@ -218,29 +237,31 @@ func setupMoveTools(t *testing.T, modules string) {
 }
 
 var standardLibrary struct {
-	once sync.Once
-	err  error
+	once   sync.Once
+	public map[string]bool
+	err    error
 }
 
-func servesStandardLibrary(ctx context.Context, dir string) error {
-	list := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
-			"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("go list %s: %w\n%s", args[0], err, stderr.String())
-		}
-		return out, nil
-	}
-	out, err := list("-e", "-json=ImportPath,Error", "std")
+func goList(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+		"GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -trimpath"))
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("go list %s: %w\n%s", args[0], err, stderr.String())
 	}
-	var public []string
+	return out, nil
+}
+
+func publicStandardLibrary(ctx context.Context, dir string) (map[string]bool, error) {
+	out, err := goList(ctx, dir, "-e", "-json=ImportPath,Error", "std")
+	if err != nil {
+		return nil, err
+	}
+	public := map[string]bool{}
 	decoder := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var pkg struct {
@@ -250,29 +271,37 @@ func servesStandardLibrary(ctx context.Context, dir string) error {
 		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return fmt.Errorf("read go list -e -json std: %w", err)
+			return nil, fmt.Errorf("read go list -e -json std: %w", err)
 		}
 		if strings.HasPrefix(pkg.ImportPath, "vendor/") || slices.Contains(strings.Split(pkg.ImportPath, "/"), "internal") {
 			continue
 		}
 		if pkg.Error != nil {
-			return fmt.Errorf("the standard library that a map can import does not load: %s: %s: the declared Go SDK (LEGION_REGISTRY_GO) cannot build it, "+
+			return nil, fmt.Errorf("the standard library that a map can import does not load: %s: %s: the declared Go SDK (LEGION_REGISTRY_GO) cannot build it, "+
 				"so a map's go run that imports it fails and the test cannot check that the seeded GOCACHE serves it", pkg.ImportPath, pkg.Error.Err)
 		}
-		public = append(public, pkg.ImportPath)
+		public[pkg.ImportPath] = true
 	}
-	out, err = list(append([]string{"-deps", "-f", "{{if .Stale}}{{.ImportPath}}:{{.StaleReason}}{{end}}"}, public...)...)
+	return public, nil
+}
+
+func servesStandardLibrary(ctx context.Context, dir string) (map[string]bool, error) {
+	public, err := publicStandardLibrary(ctx, dir)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	out, err := goList(ctx, dir, append([]string{"-deps", "-f", "{{if .Stale}}{{.ImportPath}}:{{.StaleReason}}{{end}}"}, slices.Sorted(maps.Keys(public))...)...)
+	if err != nil {
+		return nil, err
 	}
 	stale := strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' })
 	if len(stale) > 0 {
 		path, reason, _ := strings.Cut(stale[0], ":")
-		return fmt.Errorf("the seeded GOCACHE does not serve the standard library that a map can import: %d packages are stale, first %s (%s): "+
+		return nil, fmt.Errorf("the seeded GOCACHE does not serve the standard library that a map can import: %d packages are stale, first %s (%s): "+
 			"the declared prebuilt standard library (LEGION_REGISTRY_GO_STDLIB) is missing or is not a -trimpath, CGO_ENABLED=0 build for this Go, "+
 			"so each map's go run would compile the standard library", len(stale), path, reason)
 	}
-	return nil
+	return public, nil
 }
 
 func declaredGo(t *testing.T, modules string) {
@@ -305,6 +334,13 @@ func seedModules(cache, modules string) error {
 	if modules == "" {
 		return nil
 	}
+	info, err := os.Stat(modules)
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() && info.Size() == 0 {
+		return nil
+	}
 	return linkTree(modules, filepath.Join(cache, "cache", "download"))
 }
 
@@ -313,8 +349,12 @@ func linkTree(from, to string) error {
 	if err != nil {
 		return err
 	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+	info, err := os.Stat(root)
+	if err != nil {
 		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("link the tree %s into %s: it is not a directory", from, to)
 	}
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
