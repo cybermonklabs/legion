@@ -185,7 +185,7 @@ cat <<'JSONL'
 {"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-c","shared_preload_libraries=pg_stat_statements"]}]}}
 JSONL
 BASH
-fixture_python=$(command -v python3)
+fixture_python=$(python3 -c 'import sys; print(sys.executable)')
 export FIXTURE_PYTHON="$fixture_python"
 cat >"$scratch/bin/python3" <<'BASH'
 #!/usr/bin/env bash
@@ -429,9 +429,15 @@ FAKE_STALL_STDERR=true submit inherited-stderr null
 expect 'the wrapper passed with a Bazel server still running' "$status" 0
 expect 'the caller reached EOF after the wrapper published its verdict' "$(grep -c '^VERDICT pass$' "$scratch/inherited-stderr.log")" 1
 expect 'the Bazel server did not hold open the caller output' "$(test ! -e "$FAKE_GCS/bazel-released-output" && echo closed || echo held)" closed
-expect 'the clean-checkout query uses Bazel batch mode' "$(<"$FAKE_GCS/bazel-first-arg")" --batch
+expect 'the clean-checkout query uses Bazel server mode' "$(<"$FAKE_GCS/bazel-first-arg")" query
 printf 'Printed verdict to caller EOF: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/verdict-seen")))"
-kill -- "$(<"$FAKE_GCS/bazel-server-pid")" 2>/dev/null || true
+server_pid=$(<"$FAKE_GCS/bazel-server-pid")
+server_state=stopped
+if read -r server_stat 2>/dev/null <"/proc/$server_pid/stat" && [[ $server_stat != *') Z '* ]]; then
+  server_state=running
+fi
+expect 'the Bazel server is still alive after caller EOF' "$server_state" running
+kill -- "$server_pid" 2>/dev/null || true
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash

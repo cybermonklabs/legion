@@ -24,7 +24,8 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
-The query runs in batch mode and keeps its output base in the client's temporary directory.
+In a clean checkout at the tested commit, the query uses Bazel's normal server and can reuse its loaded metadata.
+For a temporary checkout, the query runs in batch mode with its output base in the client's temporary directory.
 For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
 It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
@@ -193,6 +194,7 @@ The client polls Kubernetes for the Job's state and downloads `verdict.tsv` only
 The client uses that same Kubernetes response for the finished Job's failed-pod count.
 Once the client sees `Complete`, it gives result collection up to five minutes, including artifact extraction and the retries for both downloads and write-back.
 If collection exceeds the limit, the client reports the failed command and exits 3.
+On an unsuccessful exit, the client has a separate 30-second budget to recover missing step logs, including when the result collection deadline has already expired.
 Each client `gcloud` call has a 120-second limit, or 20 minutes for uploads of the run pack, tools, snapshot and Go module cache.
 Within the five-minute collection limit, the artifact archive download can use the remaining time.
 `LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT` can lower the 120-second limit to a whole number of seconds from 1 to 120.
@@ -200,7 +202,7 @@ The client does not forward this setting to the Job.
 Each `kubectl` call has a 30-second request timeout and a 45-second process limit, which also covers the credential plugin.
 The client runs each attempt in its own process group and stops that group before moving on to a retry or the next call.
 If the client can no longer verify that it owns the process group, it reports the error and stops retrying that command.
-After printing the verdict, the client allows 30 seconds to remove its temporary files, and prints the path if cleanup fails.
+The client allows a separate 30 seconds to remove its temporary files and prints the path if any files might remain.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
@@ -272,6 +274,7 @@ A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
 Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
 The client makes every `gcloud` and `kubectl` call but the create at most five times, with 15 seconds between attempts.
 It prints the attempt number and command before starting each attempt.
+It prints an attempt's standard error after the attempt returns.
 It makes a call again after any failure for the reads of the prepush strace recorder, for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the run's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the bucket's copy.
 It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, for each delete, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
 When a call fails five times, the client prints `giving up after 5 tries:` and the call.

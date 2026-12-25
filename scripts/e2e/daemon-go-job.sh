@@ -32,35 +32,52 @@ limit, *args = sys.argv[1:]
 class Interrupted(Exception):
     pass
 
+child = None
+interrupted_by = None
+waiting = False
+owns_group = True
+
 def interrupt(signum, _):
-    raise Interrupted(signum)
+    global interrupted_by, waiting
+    if interrupted_by is None:
+        interrupted_by = signum
+    if waiting:
+        waiting = False
+        raise Interrupted
 
 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-child = subprocess.Popen(args, start_new_session=True)
 for signum in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     if signum == signal.SIGALRM or signal.getsignal(signum) != signal.SIG_IGN:
         signal.signal(signum, interrupt)
 
-interrupted_by = None
 try:
-    signal.setitimer(signal.ITIMER_REAL, int(limit))
-    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-except Interrupted as error:
-    interrupted_by = error.args[0]
+    if interrupted_by is None:
+        child = subprocess.Popen(args, start_new_session=True)
+    try:
+        waiting = True
+        if interrupted_by is None:
+            signal.setitimer(signal.ITIMER_REAL, int(limit))
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        waiting = False
+except Interrupted:
+    pass
 except ChildProcessError:
+    owns_group = False
     print(f"daemon-go-job: lost ownership of the {args[0]} process group", file=sys.stderr)
     sys.exit(125)
 finally:
     signal.setitimer(signal.ITIMER_REAL, 0)
-try:
-    os.killpg(child.pid, signal.SIGKILL)
-except ProcessLookupError:
-    pass
-try:
-    status = child.wait(timeout=1)
-except subprocess.TimeoutExpired:
-    print(f"daemon-go-job: {args[0]} did not exit after SIGKILL", file=sys.stderr)
-    sys.exit(125)
+    if child is not None and owns_group:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            status = child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            print(f"daemon-go-job: {args[0]} did not exit after SIGKILL", file=sys.stderr)
+            sys.exit(125)
 
 if interrupted_by == signal.SIGALRM:
     print(f"daemon-go-job: {args[0]} exceeded its {limit}s limit", file=sys.stderr)
@@ -288,7 +305,7 @@ cancel_job() {
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? jobs by_label
+  local status=$? jobs by_label result_timeout=30 result_deadline=''
   trap '' INT TERM HUP
   trap - EXIT
   if [ "$create_started" = true ] && [ -z "$job" ]; then
@@ -309,17 +326,18 @@ cleanup() {
     fi
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
-    for ((n=1; n<=job_steps; n++)); do
+    result_deadline=$((SECONDS + result_timeout))
+    for ((n=1; n<=job_steps && SECONDS<result_deadline; n++)); do
       [ ! -f "$out/step-$n.log" ] || continue
       retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
+    result_deadline=''
     if [ "$ended" = true ]; then
       echo "daemon-go-job: kept finished Job $job" >&2
     else
       cancel_job
     fi
   fi
-  result_deadline=''
   # shellcheck disable=SC2016 # The nested shell expands its own $1.
   if ! daemon_go_bounded 30 bash -c 'chmod -R u+w -- "$1" 2>/dev/null || true; exec rm -rf -- "$1"' _ "$work"; then
     echo "daemon-go-job: temporary directory cleanup did not finish: $work" >&2
@@ -343,13 +361,17 @@ if ! command -v "$bazel" >/dev/null; then
   bazel=bazelisk
   command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
 fi
+query_flags=()
+if [ "$query_root" != "$root" ]; then
+  query_flags=(--batch "--output_base=$work/bazel")
+fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
   "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
   refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
-  "$bazel" --batch "--output_base=$work/bazel" query --query_file="$work/bazel.query" \
+  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
     --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
 ) || {
