@@ -23,7 +23,7 @@ account, or a machine with no AWS CLI, fails the first apply at `<N>-asset-copy-
 Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
 runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), whose task
 group may reach any address, an ECS cluster,
-an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
+an Aurora PostgreSQL 17 Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
 under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
@@ -79,12 +79,12 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `ecsExec` | `false` | Enable ECS Exec and its task-role channel policy. |
-| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
+| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password. The server must run PostgreSQL 17 ([The PostgreSQL version](#the-postgresql-version)). |
 | `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
 | `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
-| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
+| `databaseClientImage` | `postgres:17.12-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. The official `postgres` image below 17 is refused, since its `pg_restore` cannot read the dumps that the backup writes. See [Safe defaults](aws-nats-and-webhooks.md#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName`. Its Serve proxy is the one `gcp:Dispatch`'s front door runs, so upstream's `image` has the same fault: an answer to a client that sends no `Accept-Encoding` carries the gzip representation's `ETag` on the identity bytes ([The front door](gcp-dispatch-operations.md#the-front-door)). |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -154,7 +154,8 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
 `existingDatabaseServer` beside `databaseMinCapacity`, `databaseMaxCapacity` or
 `databaseMasterSecretProtection`; a `databaseTls` other than `verify` or `require`, or a
-`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; an `image` not by
+`databaseMasterSecretProtection` other than `key-and-policy`, `policy` or `none`; a
+`databaseClientImage` that names the official `postgres` image below 17; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
 an empty `subnetIds` list; a whole subnet list not known in preview; `listener`, `existingDatabaseServer`
 or `peers` without the named network; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
@@ -174,8 +175,8 @@ input the Envoy components refuse for roles and tags, and any value holding an n
 ### The login
 
 `databaseUser` is fixed once the database exists, since the database and every object in it belong
-to it: the bootstrap's first statement refuses a server whose Dispatch database another role owns,
-before it makes any role. A new password, which comes with a new version of
+to it: the bootstrap refuses a server whose Dispatch database another role owns, before it makes any
+role. A new password, which comes with a new version of
 `<N>-database-credentials`, reaches the login and the tasks: the version is a trigger of
 `<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
@@ -185,6 +186,85 @@ The credentials' new version is written before the bootstrap runs, so after a re
 `databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
 the next task that starts (the nightly backup, a replacement, a restore) cannot sign in: set
 `databaseUser` back and apply again at once.
+
+### The PostgreSQL version
+
+Dispatch needs PostgreSQL 17 or later.
+The component makes an Aurora PostgreSQL 17.12 cluster, and it upgrades the cluster that an earlier release of the component made.
+Each change that an update makes to the cluster takes effect at once, not in the next maintenance window.
+
+The first update with this release upgrades an older cluster in place:
+
+1. AWS takes a snapshot of the cluster, and then upgrades the cluster and its writer.
+   Dispatch is down while AWS does this.
+
+2. `<N>-database-bootstrap` runs on the upgraded server.
+   It updates the extension `vector` where the server offers another version.
+   It also analyzes each table of Dispatch's database that has no planner statistics, because the upgrade keeps none.
+
+3. The service, the backup and the restore change to their new tasks.
+
+Before that update:
+
+- Plan a time when Dispatch can be down.
+
+- Take this release of the component before the first Dispatch `image` that needs PostgreSQL 17, or in the same update.
+
+- If `existingDatabaseServer` names a server, upgrade that server to PostgreSQL 17 yourself.
+  The component does not upgrade it, and the bootstrap stops the update on an older server.
+  A later major version does not work either, because the backup runs `pg_dump` 17, which refuses a newer server.
+
+- If `databaseClientImage` names the official `postgres` image below 17, name a later one or remove the input.
+  The preview refuses the older image.
+  It does not check an image of another repository, which must hold PostgreSQL 17 or later too.
+
+- Remove each of these from the cluster, because AWS does not upgrade a cluster that has one:
+
+  - A parameter group that a person attached to the cluster or to its writer.
+    Attach the default group of the cluster's present version again.
+
+  - A prepared transaction.
+    `SELECT * FROM pg_prepared_xacts` lists them.
+    Commit it or roll it back.
+
+  - A logical replication slot.
+    `SELECT * FROM pg_replication_slots` lists them.
+    When nothing reads the slot, drop it with `pg_drop_replication_slot`.
+
+You cannot reverse the upgrade in place.
+The way back is the snapshot, which AWS lists with the manual snapshots under a name that starts with `preupgrade`.
+A restore of that snapshot makes a new cluster, which holds nothing that Dispatch wrote after the snapshot.
+
+If the upgrade fails, AWS returns the cluster to its earlier version, and Pulumi can still report that the cluster was updated.
+`<N>-database-bootstrap` then stops the update and prints the command that reads its log, which says `Dispatch needs PostgreSQL 17 or later`.
+The service, the backup and the restore keep the tasks that they have.
+AWS writes the reason to the log files of the writer whose names start with `pg_upgrade`.
+Remove the cause, run `pulumi refresh`, and apply again.
+See AWS's guide to a [major version upgrade](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_UpgradeDBInstance.PostgreSQL.MajorVersion.html) for its other conditions.
+
+If the server refuses the update of `vector`, for example because another role owns the extension, the bootstrap writes the server's error to the log group `/ecs/<namePrefix><N>-bootstrap` and the update continues.
+Dispatch then runs on the `vector` that is there.
+
+### Loading `pg_textsearch`
+
+Keyword search ranks with BM25 where the server loads the extension `pg_textsearch`.
+Dispatch starts and searches without it.
+AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
+If AWS offers it later, load it by hand:
+
+1. Make a cluster parameter group of the family `aurora-postgresql17`.
+   In `shared_preload_libraries`, keep the libraries that the parameter names and add `pg_textsearch`.
+   If the extension's version is below 1.6.0, also set `pg_textsearch.compress_segments` to `off`.
+
+2. Attach the group to the cluster, and restart the writer.
+   The component sets no parameter group, so its later updates leave yours attached.
+
+3. Apply the next Dispatch `image`.
+   A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
+   To create the extension sooner, run the statement that Dispatch logs, as the master login in Dispatch's database.
+
+If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
+Before a later major upgrade, attach the default parameter group again.
 
 ### Moving an existing deployment onto it
 
