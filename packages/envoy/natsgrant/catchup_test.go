@@ -1,12 +1,15 @@
 package natsgrant_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -108,6 +111,92 @@ func TestTheCatchupStorageKindReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T
 			"_INBOX.>",
 		} {
 			require.False(t, reachesFanout(row), "the checker refuses %s", row)
+		}
+	})
+}
+
+// The storage kind's grant puts a predecessor's progress key on envoy_session_positions,
+// $KV.envoy_session_positions.p.<digest>, by its one row there, $KV.envoy_session_positions.p.*,
+// and no other key of the bucket: neither a session's own position key n.<pkey> nor the move
+// tool's <sid>.legacy.
+func TestTheCatchupStorageKindPutsOnlyPredecessorProgressOnThePositionsBucket(t *testing.T) {
+	t.Parallel()
+	const sid, predecessor = "ses_grant_progress", "ses_grant_predecessor"
+	ctx, err := native.ContextID(sid, "project", false, []string{"INFRA"})
+	require.NoError(t, err)
+	grant := natsgrant.CatchupStore()
+	progress, err := native.PredecessorProgressKeySubject(sid, ctx, predecessor)
+	require.NoError(t, err)
+	require.True(t, publishes(grant, progress), "the storage kind's grant does not publish %s", progress)
+	require.Contains(t, grant.Publish, "$KV.envoy_session_positions.p.*", "the storage kind's grant reaches the progress keys by no row of their own")
+	own, err := native.NativePositionKeySubject(sid, ctx)
+	require.NoError(t, err)
+	legacy, err := native.LegacyPositionKeySubject(sid)
+	require.NoError(t, err)
+	for _, refused := range []string{own, legacy, "$KV.envoy_session_positions.p", progress + ".more"} {
+		require.False(t, publishes(grant, refused), "the storage kind's grant publishes %s", refused)
+	}
+}
+
+// The answering kind's grant subscribes every stored read, envoy.catchup.v1.read.>, so a read of a
+// caller kind catch-up serves no read for, read.dispatch.<identity> among them, reaches the
+// read-other-kinds endpoint, which refuses it bad_request, rather than finding no responder.
+func TestTheCatchupAnswerKindSubscribesEveryStoredRead(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.CatchupAnswer("catchup-grant")
+	require.NoError(t, err)
+	readOtherKinds := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".>"
+	require.Contains(t, grant.Subscribe, readOtherKinds)
+	require.True(t, subscribes(t, grant, readOtherKinds), "the answering kind's grant does not subscribe %s", readOtherKinds)
+	dispatchRead := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + ".dispatch-example"
+	require.True(t, slices.ContainsFunc(grant.Subscribe, func(row string) bool { return natsserver.SubjectMatchesFilter(dispatchRead, row) }),
+		"no subscribe row of the answering kind's grant takes a read on %s", dispatchRead)
+}
+
+// dispatchCollisions are the subscribe rows of grant that take a request on subject, a pattern
+// under the dispatch kind: each row whose subjects meet subject's, unless a deny takes subject
+// whole.
+func dispatchCollisions(grant natsgrant.Permissions, subject string) []string {
+	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(subject, deny) }) {
+		return nil
+	}
+	var rows []string
+	for _, row := range grant.Subscribe {
+		if natsserver.SubjectsCollide(row, subject) {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+// Under the dispatch kind the answering kind's grant subscribes Dispatch's unfollow and follows
+// endpoints and the stored read, and nothing else: no subscribe row of it meets
+// envoy.catchup.v1.<verb>.dispatch.* for any other verb of listenerwire.AllCatchupVerbs, so the
+// server refuses a replica's subscription to an endpoint added there, and the stored read answers
+// a read under the kind bad_request.
+func TestTheCatchupAnswerKindTakesNoOtherVerbUnderTheDispatchKind(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.CatchupAnswer("catchup-grant")
+	require.NoError(t, err)
+	underDispatch := func(verb string) string {
+		return native.CatchupPrefix + verb + "." + listenerwire.CatchupDispatchKind + ".*"
+	}
+	for _, served := range []string{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchFollowsPattern, underDispatch(string(listenerwire.CatchupVerbRead))} {
+		require.NotEmpty(t, dispatchCollisions(grant, served), "the answering kind's grant takes no request on %s", served)
+	}
+	for _, verb := range listenerwire.AllCatchupVerbs {
+		if verb == listenerwire.CatchupVerbUnfollow || verb == listenerwire.CatchupVerbRead {
+			continue
+		}
+		subject := underDispatch(string(verb))
+		require.Empty(t, dispatchCollisions(grant, subject), "the answering kind's grant takes a request on %s", subject)
+	}
+
+	t.Run("control: a row of every verb under the dispatch kind", func(t *testing.T) {
+		widened := grant
+		widened.Subscribe = append(slices.Clone(grant.Subscribe), native.CatchupPrefix+"*."+listenerwire.CatchupDispatchKind+".*")
+		for _, verb := range []listenerwire.CatchupVerb{listenerwire.CatchupVerbFollow, listenerwire.CatchupVerbRegister, listenerwire.CatchupVerbRetire} {
+			require.NotEmpty(t, dispatchCollisions(widened, underDispatch(string(verb))), "the walk passes a row that takes %s", verb)
 		}
 	})
 }

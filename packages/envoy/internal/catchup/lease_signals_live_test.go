@@ -51,7 +51,7 @@ func TestThePeerInactiveGaugePassesFifteenWhenAPeerStops(t *testing.T) {
 	if peerInactiveThreshold <= natsLostQuorumInterval {
 		t.Fatalf("the threshold %s is not above nats-server's lostQuorumInterval %s, after which the leader reports a silent peer not current", peerInactiveThreshold, natsLostQuorumInterval)
 	}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: responseThreshold,
 		MemberProcesses:   true,
 	})

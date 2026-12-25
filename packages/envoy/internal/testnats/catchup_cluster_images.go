@@ -13,9 +13,9 @@ import (
 )
 
 // catchupImage is one member of an image catch-up cluster: its client URL and its monitoring URL,
-// each as Docker published the port.
+// each as Docker published the port, and the configuration file it was started with.
 type catchupImage struct {
-	url, monitor string
+	url, monitor, config string
 }
 
 // startCatchupImages starts the three members of an image catch-up cluster on image, each

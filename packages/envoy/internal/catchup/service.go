@@ -45,7 +45,7 @@ import (
 
 const (
 	// ServiceName is the name the service answers NATS Services' $SRV requests under.
-	ServiceName = "envoy-catchup"
+	ServiceName = topology.CatchupServiceName
 	// serviceVersion is the version NATS Services lists the service at: that of the catch-up
 	// protocol, envoy.catchup.v1.
 	serviceVersion = "1.0.0"

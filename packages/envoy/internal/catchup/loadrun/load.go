@@ -116,7 +116,7 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 			sessions = append(sessions, fmt.Sprintf("ses_load_%s_%06d", offer.Kind, i))
 		}
 	}
-	l.cluster = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	l.cluster = catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: 30 * time.Minute, SessionIDs: sessions,
 		DaemonTokens: []string{"infra"}, DispatchIdentities: []string{"load"},
 		StoreRoom: 32 << 20, MemberProcesses: true, TokenLife: 3 * time.Hour,

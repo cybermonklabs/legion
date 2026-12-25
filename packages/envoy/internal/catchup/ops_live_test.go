@@ -171,7 +171,7 @@ func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 	}
 	mark := r.mark(a)
 	delivery := deliverByPushConsumer(t, r, listenerwire.CatchupOperatorKind, subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
-	requireDropped(t, r, logs, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	requireDropped(t, logs, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
 	testwait.Span(t, time.Second, "a replay read that the refusal did not stop sends its first frame within this span and stays held; nothing marks a read that never starts")
 	if frames := c.framesOf(id, -1); len(frames) != 0 {
 		t.Errorf("the delivered replay sent %d frames to the context's live subject", len(frames))

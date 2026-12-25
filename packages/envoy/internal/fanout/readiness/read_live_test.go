@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -46,6 +47,15 @@ func withSlot(body listenerwire.Health, slot, phase string) listenerwire.Health 
 }
 
 func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
+	storage := natsgrant.CatchupStore()
+	answer, err := natsgrant.CatchupAnswer(testnats.CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+	}
+	testnats.UseCatchupKindGrants(
+		testnats.Grant{Publish: testnats.GrantRules{Allow: storage.Publish, Deny: storage.PublishDeny}, Subscribe: testnats.GrantRules{Allow: storage.Subscribe, Deny: storage.SubscribeDeny}},
+		testnats.Grant{Publish: testnats.GrantRules{Allow: answer.Publish, Deny: answer.PublishDeny}, Subscribe: testnats.GrantRules{Allow: answer.Subscribe, Deny: answer.SubscribeDeny}},
+	)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold:  time.Minute,
 		DispatchIdentities: []string{"readiness-reader"},

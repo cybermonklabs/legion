@@ -48,7 +48,7 @@ func (l *chainLines) count(text string) int {
 
 func TestTheProgramsChainBindingAnswersEveryPredecessorReadUnavailable(t *testing.T) {
 	const sid = "ses_program_chain"
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
 		SessionIDs:        []string{sid},
 	})

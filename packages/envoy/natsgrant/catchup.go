@@ -9,12 +9,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// catchupService is the NATS Services name catch-up's replicas answer under (catchup.ServiceName),
+// catchupPing is the NATS Services ping of catch-up's replicas, under topology.CatchupServiceName,
 // whose ping alone its answering identity sends and answers.
-const catchupService = "envoy-catchup"
-
-// catchupPing is the NATS Services ping of catch-up's replicas.
-const catchupPing = "$SRV.PING." + catchupService
+const catchupPing = "$SRV.PING." + topology.CatchupServiceName
 
 // fanoutReadinessDirectGet is the one call of the catchup-store kind on fan-out's bucket: the direct
 // get of its readiness key. A stream message get of the bucket names its key in the request body,
@@ -34,18 +31,21 @@ var answeringAccountWords = []string{
 // calls. Publish: the queue subjects of topology.CatchupRequestsStream; the keys of
 // envoy_context_records it writes; a session's sender budget key; the session form of the dead
 // letter, the notice lane, and the witness and confirmation record on their ENVOY_CONTROL subjects,
-// each literal; the stream info and leader message get of each store it reads; the info, pull and
-// acknowledgements of its two durables; the create, pull and delete of its mailbox readers; and
-// the direct get of fan-out's readiness key (fanoutReadinessDirectGet), its only call on that
-// bucket. It holds no call on envoy_session_marks, no put on envoy_session_positions, no direct
-// get of ENVOY_CONTROL, whose replicas all answer one, and no call naming no store, such as
-// $JS.API.STREAM.NAMES, which the storage account's import list refuses. Subscribe: the replies
-// of its requests, under nats.go's own inbox.
+// each literal; a predecessor's progress key on envoy_session_positions, p.<pred>
+// (native.PredecessorProgressKeyToken), its one put on that bucket, which matches no session's own
+// position key n.<pkey> and no move tool's <sid>.legacy; the stream info and leader message get of
+// each store it reads; the info, pull and acknowledgements of its two durables; the create, pull
+// and delete of its mailbox readers; and the direct get of fan-out's readiness key
+// (fanoutReadinessDirectGet), its only call on that bucket. It holds no call on
+// envoy_session_marks, no direct get of ENVOY_CONTROL, whose replicas all answer one, and no call
+// naming no store, such as $JS.API.STREAM.NAMES, which the storage account's import list refuses.
+// Subscribe: the replies of its requests, under nats.go's own inbox.
 func CatchupStore() Permissions {
 	publish := []string{
 		topology.CatchupRequestsSubjects,
 		kvSubjects + native.ContextRecordsBucket + ".>",
 		kvSubjects + topology.SenderBudgetBucket + ".*",
+		kvSubjects + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
 		native.DeadLetterPrefix + "*.*",
 		native.NoticePrefix + ">",
 		native.CatchupWitnessSubject,
@@ -96,10 +96,12 @@ func CatchupStore() Permissions {
 // account, so an answer it aims there reaches no other client's consumer delivery. It publishes no
 // session request and no replay.
 //
-// Subscribe: every session-kind verb, the Legion daemon's trusted read, the operator's replay,
-// Dispatch's two endpoints, the ping under its service name for the name and for each instance id,
-// and its own replies, under _INBOX_envoy.catchup.<identity>. It holds no other $SRV subject, so
-// no other discovery request reaches it and its replicas are the only ones that answer the ping.
+// Subscribe: every session-kind verb, every stored read, envoy.catchup.v1.read.>, whose
+// read-other-kinds endpoint refuses a caller kind it does not serve bad_request, the Legion
+// daemon's trusted read, the operator's replay, Dispatch's two endpoints, the ping under its
+// service name for the name and for each instance id, and its own replies, under
+// _INBOX_envoy.catchup.<identity>. It holds no other $SRV subject, so no other discovery request
+// reaches it and its replicas are the only ones that answer the ping.
 func CatchupAnswer(identity string) (Permissions, error) {
 	chain, err := native.RoleChainSubject(native.RoleChainCallerCatchup, identity)
 	if err != nil {
@@ -120,6 +122,7 @@ func CatchupAnswer(identity string) (Permissions, error) {
 		PublishDeny: deny,
 		Subscribe: []string{
 			bus.CatchupSessionSubjects,
+			native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".>",
 			native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDaemonReadKind + ".*",
 			native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
 			listenerwire.CatchupDispatchUnfollowPattern,

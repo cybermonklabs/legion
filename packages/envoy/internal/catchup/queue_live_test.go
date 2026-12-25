@@ -1235,7 +1235,7 @@ func TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce(t *testing.
 // naming R's setting, both when it reads its settings and when it is given them; the defaults
 // start.
 func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == topology.CatchupRequestsStream {
 			store.Consumers[0].Config.AckWait = 11 * time.Second

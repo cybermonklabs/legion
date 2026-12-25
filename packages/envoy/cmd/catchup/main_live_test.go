@@ -172,7 +172,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 		}
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 		for _, store := range catchuptest.Stores() {
 			if store.Name() == bus.Stream {
 				store.Stream.MaxMsgSize = sourceLimit
@@ -198,7 +198,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 // SIGTERM then stops it with exit 0.
 func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster,
 		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(listenerwire.CatchupSenderBurstMax)))
 
@@ -248,7 +248,7 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // fails at it whether or not the callout admitted it, and whether or not it then dials the rest.
 func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	raw, err := os.ReadFile(cluster.TokenFile())
 	if err != nil {
@@ -299,7 +299,7 @@ func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 // and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -369,7 +369,7 @@ const (
 // rule fails at the verdict it logs there.
 func TestTheProgramReadsNoTestHubRule(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 
 	invalid := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp}}
@@ -916,7 +916,7 @@ func newDrainRig(t *testing.T) *drainRig {
 	t.Helper()
 	r := &drainRig{
 		binary:  cmdtest.Build(t, name, "natslive"),
-		cluster: testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
+		cluster: catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
 	}
 	catchuptest.CreateStores(t, r.cluster)
 	for _, store := range catchuptest.Stores() {

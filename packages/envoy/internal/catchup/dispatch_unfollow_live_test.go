@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -466,6 +467,11 @@ func TestDispatchsRemovalRefusesAnAskerOrASessionThatCannotBeNative(t *testing.T
 	removedFrom(t, "the removal of the longest native session's follow", longestRemoval, answer, 1, unfollowedBy(t, l, derivedOf(t, longestRemoval.Change, l), []string{alphaTopic}, nil))
 }
 
+// Under the dispatch kind the replica serves Dispatch's unfollow and follows alone. Of the
+// subscriptions the members list (subsz), the only subjects that take a request
+// envoy.catchup.v1.<verb>.dispatch.<identity> are unfollow.dispatch.*, follows.dispatch.* and the
+// stored reads' read.>, which answers a read under the kind bad_request; a follow, a registration
+// and a retirement under the kind get no responder; and none of them moves the bucket.
 func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
 	d.r.cover(d.a)
@@ -477,33 +483,22 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	}
 	operator := d.r.cluster.Connect(t, 1, d.r.cluster.Operator, natsgo.CustomInboxPrefix(prefix))
 
-	msg, err := operator.RequestWithContext(testnats.Context(t), "$SRV.INFO."+catchup.ServiceName, nil)
-	if err != nil {
-		t.Fatalf("ask the replica for its $SRV.INFO: %v", err)
-	}
-	var info struct {
-		Endpoints []struct {
-			Name    string `json:"name"`
-			Subject string `json:"subject"`
-		} `json:"endpoints"`
-	}
-	if err := json.Unmarshal(msg.Data, &info); err != nil {
-		t.Fatalf("decode the $SRV.INFO answer %q: %v", msg.Data, err)
-	}
-	var dispatchKind, readVerb []string
-	for _, endpoint := range info.Endpoints {
-		if tokens := strings.Split(endpoint.Subject, "."); len(tokens) > 4 && tokens[4] == listenerwire.CatchupDispatchKind {
-			dispatchKind = append(dispatchKind, endpoint.Subject)
-		}
-		if strings.HasPrefix(endpoint.Subject, native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+".") {
-			readVerb = append(readVerb, endpoint.Subject)
+	underDispatch := native.CatchupPrefix + "*." + listenerwire.CatchupDispatchKind + ".*"
+	taking := map[string]bool{}
+	for member := range d.r.cluster.Servers {
+		for _, sub := range listedSubscriptions(t, d.r.cluster, member) {
+			if natsserver.SubjectsCollide(sub.Subject, underDispatch) {
+				taking[sub.Subject] = true
+			}
 		}
 	}
-	if !slices.Equal(dispatchKind, []string{listenerwire.CatchupDispatchUnfollowPattern, listenerwire.CatchupDispatchFollowsPattern}) {
-		t.Errorf("the endpoints under the dispatch kind are %v, want unfollow and follows", dispatchKind)
+	want := map[string]bool{
+		listenerwire.CatchupDispatchUnfollowPattern:                        true,
+		listenerwire.CatchupDispatchFollowsPattern:                         true,
+		native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".>": true,
 	}
-	if len(readVerb) > 0 {
-		t.Errorf("the replica lists the endpoints %v under the read verb, want none", readVerb)
+	if !maps.Equal(taking, want) {
+		t.Errorf("the subscriptions that take a request under the dispatch kind are %v, want unfollow, follows and the stored reads' read.>", slices.Sorted(maps.Keys(taking)))
 	}
 
 	last := d.bucketLast()
@@ -519,7 +514,7 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	}
 	read := readAfter(alphaTopic, d.r.writer.NotificationsIdentity(), 0, 10)
 	subject := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "." + listenerwire.CatchupDispatchKind + "." + dispatchIdentity
-	msg, err = operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
+	msg, err := operator.RequestWithContext(testnats.Context(t), subject, encode(t, read))
 	if err != nil {
 		t.Fatalf("a stored read on %s: %v", subject, err)
 	}
@@ -531,30 +526,6 @@ func TestTheDispatchKindServesUnfollowAndFollows(t *testing.T) {
 	if after := d.bucketLast(); after != last {
 		t.Errorf("the requests under the dispatch kind moved the bucket's last sequence from %d to %d", last, after)
 	}
-}
-
-// endpointRequests is the request count of each endpoint, by name, in the replica's $SRV.STATS
-// answer, asked as conn.
-func endpointRequests(t *testing.T, conn *natsgo.Conn) map[string]int {
-	t.Helper()
-	msg, err := conn.RequestWithContext(testnats.Context(t), "$SRV.STATS."+catchup.ServiceName, nil)
-	if err != nil {
-		t.Fatalf("ask the replica for its $SRV.STATS: %v", err)
-	}
-	var stats struct {
-		Endpoints []struct {
-			Name        string `json:"name"`
-			NumRequests int    `json:"num_requests"`
-		} `json:"endpoints"`
-	}
-	if err := json.Unmarshal(msg.Data, &stats); err != nil {
-		t.Fatalf("decode the $SRV.STATS answer %q: %v", msg.Data, err)
-	}
-	requests := make(map[string]int, len(stats.Endpoints))
-	for _, endpoint := range stats.Endpoints {
-		requests[endpoint.Name] = endpoint.NumRequests
-	}
-	return requests
 }
 
 // Dispatch's removal acts only on a request whose reply is under Dispatch's reply prefix of the
@@ -590,7 +561,7 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 	}
 	drops = append(drops, sent{kind, subject, ""})
 	replies := repliesOf(drops)
-	requireDropped(t, d.r, d.logs, mark, func(subject string) bool {
+	requireDropped(t, d.logs, mark, func(subject string) bool {
 		return replies[subject] || strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".")
 	}, drops...)
 	if h := d.r.writer.Head(c.sid, c.ctx); h.Revision != head.Revision || !following(t, c, alphaTopic) {

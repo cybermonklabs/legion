@@ -264,7 +264,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	keys := "$KV." + native.ContextRecordsBucket + "." + ckey + "."
 	headKey := catchuptest.HeadKey(t, rigSession, c.ctx)
 	replies := repliesOf(drops)
-	requireDropped(t, r, logs, mark, func(subject string) bool {
+	requireDropped(t, logs, mark, func(subject string) bool {
 		// A read writes nothing, so a served read shows only as its answer on the delivery's reply.
 		return replies[subject] || subject == headKey || strings.HasPrefix(subject, keys) ||
 			strings.HasPrefix(subject, topology.CatchupRequestsSubjectPrefix) ||
@@ -412,7 +412,7 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 		t.Fatalf("flush the daemon's publishes: %v", err)
 	}
 	replies := repliesOf(drops)
-	requireDropped(t, r, logs, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
+	requireDropped(t, logs, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
 }
 
 // sent is a request the test sent to an endpoint: its caller kind, its subject and its reply.
@@ -430,28 +430,16 @@ func repliesOf(drops []sent) map[string]bool {
 }
 
 // replicaMark is how many subjects replica p had published on its connections, and on its pinned
-// connection, and how many requests its endpoints had taken, at a moment of the test.
+// connection, at a moment of the test.
 type replicaMark struct {
-	p                           *replica
-	published, pinned, requests int
+	p                 *replica
+	published, pinned int
 }
 
-// mark is the mark now of p, the rig's one replica: its endpoints' count is the sum its $SRV.STATS
-// answer gives (endpointsTook).
+// mark is the mark now of p, the rig's one replica.
 func (r *rig) mark(p *replica) replicaMark {
 	r.t.Helper()
-	return replicaMark{p: p, published: len(p.subjects(r.t)), pinned: len(p.pinnedSubjects(r.t)), requests: r.endpointsTook()}
-}
-
-// endpointsTook is the sum of every endpoint's request count in the $SRV.STATS answer of the rig's
-// one replica. NATS Services counts a request once its endpoint's handler returns.
-func (r *rig) endpointsTook() int {
-	r.t.Helper()
-	n := 0
-	for _, count := range endpointRequests(r.t, r.operator) {
-		n += count
-	}
-	return n
+	return replicaMark{p: p, published: len(p.subjects(r.t)), pinned: len(p.pinnedSubjects(r.t))}
 }
 
 // dropped reports whether the log holds the WARN line of a request the replica dropped as outside
@@ -485,12 +473,11 @@ func (l *logLines) unanswered(subject string) (string, bool) {
 	return "", false
 }
 
-// requireDropped waits until logs holds the refusal of each of drops, until mark's replica has
-// taken every one of drops at its endpoints, or until it has sent, since mark, a request that taken
-// reports as one that serving a request of drops would send; then fails t unless every refusal is
-// logged and the replica sent no such request. The replica logs a drop before the endpoint's
-// handler returns, so a refusal not logged once every drop was taken is never logged.
-func requireDropped(t *testing.T, r *rig, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
+// requireDropped waits until logs holds the refusal of each of drops, or until mark's replica has
+// sent, since mark, a request that taken reports as one that serving a request of drops would
+// send; then fails t unless every refusal is logged and the replica sent no such request. A
+// refusal never logged fails the wait at the test's bound.
+func requireDropped(t *testing.T, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
 	t.Helper()
 	a := mark.p
 	read := func() (missing []sent, sentSince []string) {
@@ -506,11 +493,9 @@ func requireDropped(t *testing.T, r *rig, logs *logLines, mark replicaMark, take
 		}
 		return missing, sentSince
 	}
-	testwait.Until(t, "each refusal to be logged, the endpoints to take every dropped request, or a request to be served", func() (string, bool) {
+	testwait.Until(t, "each refusal to be logged, or a request to be served", func() (string, bool) {
 		missing, sentSince := read()
-		took := r.endpointsTook() - mark.requests
-		return fmt.Sprintf("refusals not logged %v, dropped requests taken %d of %d, requests sent %v", missing, took, len(drops), sentSince),
-			len(missing) == 0 || took >= len(drops) || len(sentSince) > 0
+		return fmt.Sprintf("refusals not logged %v, requests sent %v", missing, sentSince), len(missing) == 0 || len(sentSince) > 0
 	})
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)

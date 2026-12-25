@@ -1701,7 +1701,7 @@ func TestATokenRenewalReconnectKeepsSubscriptions(t *testing.T) {
 // below 1200 and the greatest above 2800, and raise envoy_catchup_stored_read_refusals_total under
 // the refusals' kind and reason by a thousand, each of its four series served at 0 before.
 func TestAStoredReadRefusalDrawsItsRetryBetweenOneAndThreeSeconds(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
 	for _, kind := range []string{"session", "daemon"} {
 		for _, reason := range []string{"rate", "in_flight"} {

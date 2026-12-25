@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -1197,7 +1198,8 @@ const fixtureCatchupRequests = "layout.catchup.requests.>"
 var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}
 
 // fixtureCatchupInputs are catch-up's storage calls as a fixture: an info of each of its stores but
-// the control store, a put and a direct get of each bucket, the stored publishes of the visibility
+// the control store, a put and a direct get of each bucket, the put of envoy_session_positions
+// being of a predecessor's progress keys alone (p.*), the stored publishes of the visibility
 // record, the dead letters and a request, and an info, a pull and the acknowledgements of each of
 // its two durables; with the requests stream's fixture subject and the notification stream's two
 // catch-up families, which no stream of this module captures.
@@ -1211,8 +1213,12 @@ func fixtureCatchupInputs() Inputs {
 	for _, stream := range []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "KV_envoy_context_records", "ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_session_positions", "KV_envoy_sender_budget"} {
 		calls = append(calls, CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+			put := "$KV." + bucket + ".>"
+			if bucket == native.PositionsBucket {
+				put = "$KV." + bucket + "." + native.PredecessorProgressKeyToken + ".*"
+			}
 			calls = append(calls,
-				CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
+				CatchupStorageCall{Call: put, Target: stream, Response: single},
 				CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
 			)
 		}
@@ -1237,10 +1243,12 @@ func fixtureCatchupInputs() Inputs {
 // At each step the catch-up storage account holds catch-up's storage alone and no JetStream, and
 // with catch-up's storage calls it imports exactly each call, same-name from the account that
 // holds the store it targets, a durable's stream for a durable, with $JS.API.INFO from JETSTREAM;
-// each call's export answers a pull with a stream of responses and every other call with one. A
-// call another account imports too, fan-out's info of the position bucket and, at the containment
-// cut, CLIENTS' info of the notification stream, shares that account's export and its zero
-// response. With no calls it imports $JS.API.INFO alone, and every other account imports the same
+// each call's export answers a pull with a stream of responses and every other call with one. Of
+// envoy_session_positions it imports one put, a predecessor's progress keys,
+// $KV.envoy_session_positions.p.*, same-name from the bucket's holder. A call another account
+// imports too, fan-out's info of the position bucket and, at the containment cut, CLIENTS' info of
+// the notification stream, shares that account's export and its zero response. With no calls it
+// imports $JS.API.INFO alone, and every other account imports the same
 // with the calls as without them. Catch-up's three stores sit in JETSTREAM at the first hold and in
 // STORE at the containment cut, where no account but CATCHUP_STORE and the reader accounts imports
 // a JetStream API call, a key or the flow control of one of them: CLIENTS imports none.
@@ -1281,6 +1289,13 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.ElementsMatch(t, want, store.ServiceImports)
 			require.Empty(t, store.StreamImports)
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
+			progress := ServiceImport{Subject: "$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*", From: holderOf(l, "KV_"+native.PositionsBucket)}
+			for _, i := range store.ServiceImports {
+				if strings.HasPrefix(i.Subject, "$KV."+native.PositionsBucket+".") {
+					require.Equal(t, progress, i, "CATCHUP_STORE's put of envoy_session_positions")
+				}
+			}
+			require.Contains(t, store.ServiceImports, progress, "CATCHUP_STORE's put of a predecessor's progress keys")
 
 			shared := map[string]string{"$JS.API.STREAM.INFO.KV_envoy_session_positions": "FANOUT"}
 			if step == StepContainment {

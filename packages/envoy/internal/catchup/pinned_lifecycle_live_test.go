@@ -202,7 +202,7 @@ func TestStopBoundsThePinnedWatcherJoinAndClosesALateDial(t *testing.T) {
 
 func newPinnedLifecycleService(t *testing.T) (*catchup.Service, *testnats.Proxy, *logtest.Recorder) {
 	t.Helper()
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	logs := &logtest.Recorder{}
@@ -225,7 +225,7 @@ type pinnedTokenRig struct {
 func startPinnedTokenRig(t *testing.T, config testnats.CatchupClusterConfig, hooks catchup.Hooks) pinnedTokenRig {
 	t.Helper()
 	config.ResponseThreshold = responseThreshold
-	cluster := testnats.StartCatchupCluster(t, config)
+	cluster := catchuptest.StartCatchupCluster(t, config)
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	hooks.PinnedURLs = []string{proxy.URL()}

@@ -53,7 +53,7 @@ type firstDeployRow struct {
 func newFirstDeployRow(t *testing.T, state catchuptest.DispatchState, fanoutBucket bool, flags ...string) *firstDeployRow {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-catchup", Dir: "../../cmd/catchup", Flags: flags})
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		Image: testnats.HubImage, ResponseThreshold: responseThreshold,
 		SessionIDs: []string{rigSession}, DispatchIdentities: []string{dispatchIdentity},
 	})
@@ -435,7 +435,7 @@ func firstDeployRow05(t *testing.T, name string) {
 		extra = append(extra, testClockOffsetEnv+"="+offset.String())
 	}
 	if name == "row05_read_refused" {
-		grant := testnats.CatchupStorageGrant()
+		grant := catchuptest.StorageGrant()
 		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
 			return subject == "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
 		})

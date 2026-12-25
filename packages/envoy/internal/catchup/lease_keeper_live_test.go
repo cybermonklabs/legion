@@ -19,7 +19,7 @@ import (
 )
 
 func TestATokenRenewalReplacesNoSendingOrPinnedSocket(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, TokenLife: 5 * time.Minute})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, TokenLife: 5 * time.Minute})
 	cluster.Callout().SetSendingLife(40 * time.Second)
 	catchuptest.CreateStores(t, cluster)
 	entered, release := make(chan struct{}), make(chan struct{})

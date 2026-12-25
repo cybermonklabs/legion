@@ -67,6 +67,11 @@ type Decision struct {
 	Grant   natsgrant.Permissions
 	Expires time.Time
 	Account string
+	// Uncapped is true where Expires is the user's whole life, which admit signs without its cap
+	// of userLife: a catch-up kind's, whose catchup-store user expires with its token and whose
+	// catchup-answer user at the earlier of its token and the request's iat plus
+	// contracts.CatchupSendingLife (decideService), neither counted from this service's clock.
+	Uncapped bool
 }
 
 const (
@@ -256,9 +261,10 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // deadline once more after that read, the last step of its decision that can wait
 // (answerDeadline): an answer that ran out while the row was read admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
-// not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// userLife in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// not yet checked, nor its user's life bounded: every answer passes the guard in admit
+// (callout.go), whatever decided it, and the cap of userLife there unless it is Uncapped. Each
+// answer it admits is placed in the account the layout step of req's server gives its occupant
+// (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
@@ -483,7 +489,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expires,
-		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
+		Account:  layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}),
+		Uncapped: entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer})
 }
 
 const iatOffsetBound = 3 * time.Second

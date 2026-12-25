@@ -1,7 +1,8 @@
 //go:build unix
 
-// Package catchuptest is the test support of the catch-up service: the stores the service reads,
-// made on a catch-up cluster (testnats.StartCatchupCluster) from their declarations, the subjects
+// Package catchuptest is the test support of the catch-up service: a catch-up cluster whose callout
+// gives catch-up's kinds Cipher's own grants (StartCatchupCluster), the stores the service reads,
+// made on it from their declarations, the subjects
 // of its endpoints as listenerwire names them, the program's environment for the cluster, and a
 // service started on it. The service's own tests take it, and so does any other test that starts
 // the service.
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -316,6 +318,39 @@ func EndpointSubjects() []string {
 func StoredReadSubjects() []string {
 	read := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
 	return []string{read + string(listenerwire.CatchupStoredReadSession) + ".*.*", read + listenerwire.CatchupDaemonReadKind + ".*", read + ">"}
+}
+
+// StartCatchupCluster is testnats.StartCatchupCluster with catch-up's two kinds given Cipher's own
+// grants (testnats.UseCatchupKindGrants of StorageGrant and AnswerGrant), so the server refuses
+// each call of the service that those grants refuse, as a production hub does.
+func StartCatchupCluster(t testing.TB, config testnats.CatchupClusterConfig) *testnats.CatchupCluster {
+	t.Helper()
+	testnats.UseCatchupKindGrants(StorageGrant(), AnswerGrant(t))
+	return testnats.StartCatchupCluster(t, config)
+}
+
+// StorageGrant is natsgrant.CatchupStore(), the grant Cipher gives the storage kind, as the catch-up
+// cluster's callout signs it.
+func StorageGrant() testnats.Grant {
+	return calloutGrant(natsgrant.CatchupStore())
+}
+
+// AnswerGrant is natsgrant.CatchupAnswer for testnats.CatchupIdentity, the grant Cipher gives the
+// answering kind of the identity Environ names, as the catch-up cluster's callout signs it.
+func AnswerGrant(t testing.TB) testnats.Grant {
+	t.Helper()
+	grant, err := natsgrant.CatchupAnswer(testnats.CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+	}
+	return calloutGrant(grant)
+}
+
+func calloutGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the

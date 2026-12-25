@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -17,7 +18,7 @@ import (
 func TestTheAnswerGrantHoldsTheLeaseSubjects(t *testing.T) {
 	t.Run("the grant", func(t *testing.T) {
 		const answerLife = 3 * time.Second
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 			ResponseThreshold: responseThreshold,
 			Callout:           &testnats.CatchupCallout{AnswerLife: answerLife},
 		})

@@ -33,7 +33,7 @@ func TestTheProgramsSweepWatermarkBindingAnswersEveryRolePredecessorUnavailable(
 		token = "infra"
 		role  = "program-swept"
 	)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond,
 		DaemonTokens:      []string{token},
 	})

@@ -589,7 +589,7 @@ func TestAPausedSendingClientIsClosedAtItsExpiry(t *testing.T) {
 		t.Errorf("expired sender answered %v", err)
 	}
 	t.Run("the server expires a stopped client", func(t *testing.T) {
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, Callout: &testnats.CatchupCallout{AnswerLife: leaseLife}})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, Callout: &testnats.CatchupCallout{AnswerLife: leaseLife}})
 		live, err := native.SessionLiveSubject(rigSession, newContext())
 		if err != nil {
 			t.Fatal(err)
