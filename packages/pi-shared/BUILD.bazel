@@ -69,6 +69,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = [
+        "package.json",
+        "src/git-lock.ts",
+        "src/handoff-record.ts",
+        "test/omp-harness.ts",
+        "test/omp-natives.ts",
+        "test/omp-parse-cache.ts",
+        "test/test-paths.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],

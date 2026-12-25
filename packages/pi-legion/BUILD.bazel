@@ -81,6 +81,8 @@ _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
+_CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
+
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
@@ -88,7 +90,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -129,6 +131,50 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
+
+# Each controller-p0 case copies only what its run reads, not the whole rig's data: the copy, its
+# git index and the rig's tree keys each cost time in proportion to the files.
+# controller-p0-inputs.test.ts fails by name on a file a case reaches that its data does not hold.
+_CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + glob(["agents/*"]) + [
+    ".env.test",
+    "bunfig.toml",
+    "package.json",
+    "test-timeout-preload.ts",
+    "test/nats-jetstream.ts",
+    "test/omp-logs.ts",
+    "test/prebuilt.ts",
+    "tsconfig.json",
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//:package.json",
+    "//packages/contracts:reads_controller_p0",
+    "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:reads_controller_p0",
+    "//packages/dispatch:reads_controller_p0",
+    "//packages/envoy-client:reads_controller_p0",
+    "//packages/envoy-client:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/testnats:reads_controller_p0",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/pi-envoy:reads_controller_p0",
+    "//packages/pi-shared:reads_controller_p0",
+    "//packages/test-fixtures:srcs",
+    "//scripts:daemon-contract.sh",
+    "//scripts:package.json",
+    "//scripts/e2e/lib:all_files",
+    "//scripts/sessions:archive_reader",
+]
+
+_CONTROLLER_P0_CASES = {
+    "t36": _CONTROLLER_P0_DATA + [
+        "//packages/contracts:reads_controller_p0_t36",
+        "//packages/daemon/internal/api:reads_controller_p0",
+        "//packages/daemon/internal/daemon:reads_controller_p0",
+        "//skills:tree",
+    ],
+    "t37": _CONTROLLER_P0_DATA + ["//skills:reads_controller_p0"],
+}
 
 bun_output(
     name = "rig_plugins",
@@ -341,25 +387,44 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
-    size = "small",
-    srcs = _CONTROLLER_P0_TESTS,
-    before = _IDS_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 60,
-    env = _RIG_ENV,
-    git_index = "ids",
-    overlay = API_GENERATED,
-    script = None,
-    services = [
-        "nats_jetstream",
-        "postgres_bun",
-    ],
-    tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+[
+    bun_test(
+        name = "bun_test_controller_p0_" + case,
+        size = "small",
+        srcs = _CONTROLLER_P0_TESTS,
+        before = _IDS_BEFORE + "\n",
+        bun_args = ["--test-name-pattern=^controller-p0.%s:" % case.upper()] + _CONTROLLER_P0_TESTS,
+        data = data + _RIG_BINARIES.values(),
+        deadline = 60,
+        env = _RIG_ENV,
+        git_index = "ids",
+        overlay = API_GENERATED,
+        script = None,
+        services = [
+            "nats_jetstream",
+            "postgres_bun",
+        ],
+        tags = ["x86_64"],
+        tools = _GO_TOOLS + ["postgresql"],
+    )
+    for case, data in _CONTROLLER_P0_CASES.items()
+]
+
+[
+    bun_test(
+        name = "bun_test_controller_p0_%s_inputs" % case,
+        size = "small",
+        srcs = _CONTROLLER_P0_INPUTS_TESTS,
+        bun_args = _CONTROLLER_P0_INPUTS_TESTS,
+        data = data,
+        deadline = 60,
+        env = {"CONTROLLER_P0_CASE": case.upper()},
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["x86_64"],
+    )
+    for case, data in _CONTROLLER_P0_CASES.items()
+]
 
 bun_test(
     name = "bun_test_replay",

@@ -82,6 +82,7 @@ static_binaries(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        "lib/exec-env.sh",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
     ],

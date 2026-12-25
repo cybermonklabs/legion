@@ -510,6 +510,16 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = [
+        "bin/dispatch.ts",
+        "test/keyed-layer.ts",
+        "test/subscribe-answer.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 bun_build(
     name = "dispatch_js",
     srcs = [

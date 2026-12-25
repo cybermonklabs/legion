@@ -15,8 +15,8 @@ body: |-
     `start`, once the claim is ready and the kept tick's card is held, as the daemon's shim does,
     and ends on the card wake's turn (`ENVOY_CARD_WAKE_RECORD_FILE`); the card no longer waits out
     a startup cap, and `SKILL_SCENARIOS_STARTUP_TURN_CAP_MS` is gone. Each rig service's start
-    waits on its own listening line (`start_listening`) in place of 0.5 s polls, and
-    `bun_test_controller_p0`'s copy is indexed by object ids and committed with no blob written.
+    waits on its own listening line (`start_listening`) in place of 0.5 s polls, and each
+    controller-p0 label's copy is indexed by object ids and committed with no blob written.
 time: 2026-12-24T20:00:00Z
 custom:
     Issue: infra-8094-controller-p0-work

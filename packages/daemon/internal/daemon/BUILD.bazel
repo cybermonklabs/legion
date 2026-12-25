@@ -414,6 +414,17 @@ filegroup(
 )
 
 # keep
+filegroup(
+    name = "reads_controller_p0",
+    srcs = [
+        "rig_daemon_live_test.go",
+        "rig_daemon_test.go",
+        "rig_launch_test.go",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
 go_srcs(
     name = "test_go_srcs",
     testonly = True,

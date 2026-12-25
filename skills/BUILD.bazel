@@ -20,6 +20,12 @@ exports_files(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = ["asd-ste100/SKILL.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 harness_test(
     name = "decision_support_validator_test",
     size = "small",

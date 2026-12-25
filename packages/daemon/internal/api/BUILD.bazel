@@ -230,3 +230,10 @@ go_binary(
         "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
     },
 )
+
+# keep
+filegroup(
+    name = "reads_controller_p0",
+    srcs = ["rig_plan_test.go"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
