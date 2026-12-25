@@ -278,6 +278,91 @@ PARTS = [
     [
         "TestHeldDeleteARerunSetsAHoldThatItsKilledRunPrepared",
     ],
+    [
+        "TestMutantJudgesTheExitCode",
+        "TestMutantKeepsTheCronJobsArgs",
+        "TestMutantIgnoresTheDeny",
+        "TestMutantTakesTheWildcard",
+        "TestMutantRunsWithoutAnInventory",
+        "TestMutantTakesNoForm",
+        "TestMutantANewFlag",
+        "TestMutantDoesNothing_Refuses",
+        "TestMutantDoesNothing_Inputs",
+        "TestMutantSilentPodDeniesAll",
+        "TestMutantPassesOverAnUnreadPod",
+        "TestMutantNoSecondRead",
+        "TestMutantUnionOfTheLists",
+        "TestMutantReadsEveryAuthService",
+    ],
+    [
+        "TestMutantReadsThePodsLabel",
+    ],
+    [
+        "TestMutantAbsentLabelIsAnyKey",
+    ],
+    [
+        "TestMutantKeyAlone",
+    ],
+    [
+        "TestMutantReplaceAlone",
+    ],
+    [
+        "TestMutantMissingIsAnError",
+    ],
+    [
+        "TestMutantMissingIsKept",
+    ],
+    [
+        "TestMutantDeletesAMatchingConsumer",
+    ],
+    [
+        "TestMutantNoRetentionRead",
+    ],
+    [
+        "TestMutantReportsAfterTheDelete",
+    ],
+    [
+        "TestMutantAppliesFirst",
+    ],
+    [
+        "TestMutantAppliesWithoutTheRunInput",
+    ],
+    [
+        "TestMutantSkipsTheReadBackWhereKept",
+    ],
+    [
+        "TestMutantOwesTheRunInputAlways",
+    ],
+    [
+        "TestMutantForgetsTheDoneEntry",
+    ],
+    [
+        "TestMutantNamesNoHold",
+    ],
+    [
+        "TestMutantJudgesTheExitCodeInTheRoute",
+    ],
+    [
+        "TestMutantInheritsTheRunInput",
+    ],
+    [
+        "TestMutantDoesNothing_Replaces",
+    ],
+    [
+        "TestMutantDoesNothing_OnlyWhere",
+    ],
+    [
+        "TestMutantDoesNothing_Caller",
+    ],
+    [
+        "TestMutantDoesNothing_Limits",
+    ],
+    [
+        "TestMutantDoesNothing_Killed",
+    ],
+    [
+        "TestMutantDoesNothing_Prepared",
+    ],
 ]
 
 SUBTESTS = [
@@ -372,6 +457,43 @@ SUBTESTS = [
 ]
 
 _RUNS_GIT = [
+    "TestMutantJudgesTheExitCode",
+    "TestMutantKeepsTheCronJobsArgs",
+    "TestMutantIgnoresTheDeny",
+    "TestMutantTakesTheWildcard",
+    "TestMutantRunsWithoutAnInventory",
+    "TestMutantTakesNoForm",
+    "TestMutantANewFlag",
+    "TestMutantDoesNothing_Refuses",
+    "TestMutantDoesNothing_Inputs",
+    "TestMutantSilentPodDeniesAll",
+    "TestMutantPassesOverAnUnreadPod",
+    "TestMutantNoSecondRead",
+    "TestMutantUnionOfTheLists",
+    "TestMutantReadsEveryAuthService",
+    "TestMutantReadsThePodsLabel",
+    "TestMutantAbsentLabelIsAnyKey",
+    "TestMutantKeyAlone",
+    "TestMutantReplaceAlone",
+    "TestMutantMissingIsAnError",
+    "TestMutantMissingIsKept",
+    "TestMutantDeletesAMatchingConsumer",
+    "TestMutantNoRetentionRead",
+    "TestMutantReportsAfterTheDelete",
+    "TestMutantAppliesFirst",
+    "TestMutantAppliesWithoutTheRunInput",
+    "TestMutantSkipsTheReadBackWhereKept",
+    "TestMutantOwesTheRunInputAlways",
+    "TestMutantForgetsTheDoneEntry",
+    "TestMutantNamesNoHold",
+    "TestMutantJudgesTheExitCodeInTheRoute",
+    "TestMutantInheritsTheRunInput",
+    "TestMutantDoesNothing_Replaces",
+    "TestMutantDoesNothing_OnlyWhere",
+    "TestMutantDoesNothing_Caller",
+    "TestMutantDoesNothing_Limits",
+    "TestMutantDoesNothing_Killed",
+    "TestMutantDoesNothing_Prepared",
     "TestHeldDeleteReplacesAConsumerUnlikeItsRow",
     "TestHeldDeleteDeletesOnlyWhereTheJobRunsAgain",
     "TestHeldDeleteLeavesTheApplyToItsCaller",

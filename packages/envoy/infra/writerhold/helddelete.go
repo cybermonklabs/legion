@@ -118,6 +118,9 @@ func (o *heldDeleteOptions) register(flags *flag.FlagSet) *heldinputs.Inputs {
 	flags.StringVar(&o.reason, "reason", "", "why, as the hold records it")
 	flags.StringVar(&o.preview, "preview", "", "with --apply-by-caller, the output of the caller's pulumi preview --json")
 	flags.StringVar(&o.previewCommit, "preview-commit", "", "the full id of the commit that preview ran at")
+	if mutant == "ANewFlag" {
+		flags.String("stream-max-bytes", "", "")
+	}
 	inputs := heldinputs.New(flags)
 	inputs.FileVar(&o.key, heldDeleteKeyInput)
 	inputs.ArgvOnly(append(applyFormFlags(), "hold", "preview", "preview-commit")...)
@@ -170,6 +173,9 @@ type deleteRun struct {
 }
 
 func heldDelete(ctx context.Context, o heldDeleteOptions, stdout, stderr io.Writer, d Deps) (err error) {
+	if mutant == "DoesNothing" {
+		return nil
+	}
 	if err := d.mayDelete(topology.Stream, topology.ClickHouseNotificationsDurable); err != nil {
 		return err
 	}
@@ -217,17 +223,25 @@ func heldDelete(ctx context.Context, o heldDeleteOptions, stdout, stderr io.Writ
 	if err := r.decide(ctx, change); err != nil {
 		return err
 	}
+	if mutant == "AppliesFirst" && !o.form.byCaller {
+		if err := raising.Apply(ctx); err != nil {
+			return err
+		}
+	}
 	if err := r.delete(ctx); err != nil {
 		return r.missing(err)
 	}
 	if o.form.byCaller {
-		if r.state == consumerKept {
+		if r.state == consumerKept && mutant != "OwesTheRunInputAlways" {
 			raise = nil
 		}
 		return o.form.printOwed(stdout, raise)
 	}
 	if err := r.apply(ctx, raising); err != nil {
 		return r.missing(err)
+	}
+	if mutant == "SkipsTheReadBackWhereKept" && r.state == consumerKept {
+		return nil
 	}
 	return r.op.readConsumerBack(ctx, o.Namespace, stdout)
 }
@@ -246,7 +260,7 @@ func heldDeleteReason(key string) string {
 func (r *deleteRun) holdStands(ctx context.Context) error {
 	if r.o.holdID == "" {
 		row, err := releasedRow(ctx, r.records)
-		if err != nil && row.HoldID != "" {
+		if err != nil && row.HoldID != "" && mutant != "NamesNoHold" {
 			return fmt.Errorf("%w. Where an earlier run of this command left hold %s, run it again with --hold %s", err, row.HoldID, row.HoldID)
 		}
 		return err
@@ -273,11 +287,19 @@ func (r *deleteRun) decide(ctx context.Context, change heldpulumi.Change) error 
 	switch {
 	case err == nil:
 		live, labelled = job.Spec.Template.Labels[topologyJobKeyLabel]
+		if mutant == "ReadsThePodsLabel" {
+			pods, _ := r.op.Kube.CoreV1().Pods(r.o.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + topologyJob})
+			for _, pod := range pods.Items {
+				live, labelled = pod.Labels[topologyJobKeyLabel]
+			}
+		}
 	case !apierrors.IsNotFound(err):
 		return unknownf(StepPreflight, err, "get the topology Job %s/%s", r.o.Namespace, topologyJob)
 	}
 	switch {
-	case labelled && live == r.o.key:
+	case mutant == "ReplaceAlone" && change == heldpulumi.Replaced, mutant == "KeyAlone" && live != r.o.key:
+		r.due = true
+	case labelled && live == r.o.key, mutant == "AbsentLabelIsAnyKey" && !labelled:
 		r.why = "the live topology Job carries this run's key " + r.o.key + " already, so the key starts no run of it"
 	case change != heldpulumi.Replaced && change != heldpulumi.Created:
 		r.why = "the preview neither replaces nor creates the topology Job " + topologyJob + ", so nothing would make the consumer again"
@@ -319,7 +341,7 @@ func (r *deleteRun) delete(ctx context.Context) error {
 
 // doneIn reports whether the command is done in hold id, and takes its state from that entry.
 func (r *deleteRun) doneIn(ctx context.Context, id string) (bool, error) {
-	if id == "" {
+	if id == "" || mutant == "ForgetsTheDoneEntry" {
 		return false, nil
 	}
 	d, _, err := r.records.Journal(ctx, id)
@@ -351,10 +373,14 @@ var stateNames = map[consumerState]string{consumerKept: "kept", consumerDeleted:
 func (r *deleteRun) deletes(reading clickHouseReading) bool {
 	consumer := topology.ClickHouseNotificationsDurable + " on " + topology.Stream
 	switch {
+	case reading.missing && mutant == "MissingIsKept":
+		r.state = consumerKept
+	case reading.missing && mutant == "MissingIsAnError":
+		return true
 	case reading.missing:
 		r.state = consumerMissing
 		fmt.Fprintf(r.stdout, "MISSING %s: owed to the topology Job, which makes it\n", consumer)
-	case len(reading.differences) == 0:
+	case len(reading.differences) == 0 && mutant != "DeletesAMatchingConsumer":
 		fmt.Fprintf(r.stdout, "KEPT %s: it matches its row\n", consumer)
 	case !r.due:
 		fmt.Fprintf(r.stdout, "KEPT %s, which differs from its row (%s): %s\n", consumer, strings.Join(reading.differences, "; "), r.why)
@@ -388,7 +414,10 @@ func (r *deleteRun) change(ctx context.Context, nc *nats.Conn, _ string) (map[st
 		return nil, nil, err
 	}
 	const stream, consumer = topology.Stream, topology.ClickHouseNotificationsDurable
-	switched, err := streams.LimitsRetention(ctx, nc)
+	switched, err := false, error(nil)
+	if mutant != "NoRetentionRead" {
+		switched, err = streams.LimitsRetention(ctx, nc)
+	}
 	if switched {
 		left = append(left, stream+" set from interest to limits retention")
 		fmt.Fprintf(r.stderr, "%s was at interest retention, and is set to its row's limits: a session listener switches it where ENVOY_NOTIFICATIONS_RETENTION (notificationsRetention) says interest, so unset that\n", stream)
@@ -415,6 +444,9 @@ func (r *deleteRun) change(ctx context.Context, nc *nats.Conn, _ string) (map[st
 	}
 	if !r.deletes(reading) {
 		return changes, map[string]string{stateOutput: stateNames[r.state]}, nil
+	}
+	if mutant == "ReportsAfterTheDelete" {
+		_ = streams.Request(ctx, nc, consumerDeleteSubject(stream, consumer), nil, nil)
 	}
 	info, err := r.report(ctx, nc, reading)
 	if err != nil {
@@ -464,10 +496,10 @@ func (r *deleteRun) report(ctx context.Context, nc *nats.Conn, reading clickHous
 // makes the program's update with the key it last rendered. The program reads an empty run input as
 // none, so one in the command's own environment does not reach it.
 func (r *deleteRun) apply(ctx context.Context, raising *heldpulumi.Plan) error {
-	if r.state != consumerKept {
+	if r.state != consumerKept && mutant != "AppliesWithoutTheRunInput" {
 		return raising.Apply(ctx)
 	}
-	runner, err := r.o.form.open(ctx, map[string]string{heldDeleteRunInput: ""}, r.stdout, r.stderr)
+	runner, err := r.o.form.open(ctx, map[bool]map[string]string{false: {heldDeleteRunInput: ""}}[mutant == "InheritsTheRunInput"], r.stdout, r.stderr)
 	if err != nil {
 		return err
 	}

@@ -48,6 +48,9 @@ func (op *Operator) runCheck(ctx context.Context, namespace string) (log string,
 	}
 	template := cron.Spec.JobTemplate.DeepCopy()
 	for i := range template.Spec.Template.Spec.Containers {
+		if mutant == "KeepsTheCronJobsArgs" {
+			break
+		}
 		template.Spec.Template.Spec.Containers[i].Args = []string{}
 	}
 	jobs := op.Kube.BatchV1().Jobs(namespace)
@@ -114,6 +117,12 @@ const checkError = "envoy-infra topology check: "
 // the consumer, and then prints no line of it.
 func judgeCheck(log string, exit int32) error {
 	consumer := topology.ClickHouseNotificationsDurable
+	if mutant == "JudgesTheExitCode" {
+		if exit != 0 {
+			return fmt.Errorf("exit code %d", exit)
+		}
+		return nil
+	}
 	incomplete := func(format string, args ...any) error {
 		return fmt.Errorf("the read-back of %s did not complete: %s", consumer, fmt.Sprintf(format, args...))
 	}

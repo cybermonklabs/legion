@@ -77,6 +77,9 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 		return DeniedFamilies{waits: "wait:" + unreadableAuthService}, nil
 	}
 	waiting := DeniedFamilies{waits: "wait"}
+	if mutant == "ReadsEveryAuthService" {
+		a.Services = []string{"envoy-broker", unreadableAuthService}
+	}
 	var reported [][]string
 	var silent []corev1.Pod
 	for _, service := range a.Services {
@@ -96,6 +99,9 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 			silent = append(silent, pod)
 		}
 	}
+	if len(silent) > 0 && mutant == "NoSecondRead" {
+		return waiting, nil
+	}
 	if len(silent) > 0 {
 		wait := a.Wait
 		if wait == nil {
@@ -107,12 +113,18 @@ func (a AuthDenies) Read(ctx context.Context) (DeniedFamilies, error) {
 	}
 	for _, pod := range silent {
 		families := a.families(ctx, pod)
+		if len(families) == 0 && (mutant == "SilentPodDeniesAll" || mutant == "PassesOverAnUnreadPod") {
+			continue
+		}
 		if len(families) == 0 {
 			return waiting, nil
 		}
 		reported = append(reported, families)
 	}
 	common := slices.Compact(slices.Sorted(slices.Values(reported[0])))
+	if mutant == "UnionOfTheLists" {
+		return DeniedFamilies{families: slices.Compact(slices.Sorted(slices.Values(slices.Concat(reported...))))}, nil
+	}
 	for _, families := range reported[1:] {
 		common = slices.DeleteFunc(common, func(family string) bool { return !slices.Contains(families, family) })
 	}

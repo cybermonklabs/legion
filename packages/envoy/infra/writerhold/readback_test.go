@@ -107,7 +107,6 @@ func checkOperator(c *checkRun, objects ...runtime.Object) *Operator {
 // Controls: a judge that reads the exit code; one that reads the consumer's lines alone, for which
 // no output passes; one that knows only the connect's failure.
 func TestTheReadBackIsJudgedOnTheConsumersLines(t *testing.T) {
-	t.Parallel()
 	const program = "envoy-infra topology check: "
 	for _, c := range []struct {
 		name  string
@@ -132,7 +131,6 @@ func TestTheReadBackIsJudgedOnTheConsumersLines(t *testing.T) {
 		{"exit code 0 with a difference", []string{otherRow}, 0, "exit code 0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			run := &checkRun{exit: c.exit}
 			for _, line := range c.lines {
 				run.log += line + "\n"
@@ -156,7 +154,6 @@ func TestTheReadBackIsJudgedOnTheConsumersLines(t *testing.T) {
 //
 // Control: a Job that keeps the CronJob's args.
 func TestTheReadBackRunsThePlainCheckOfTheCronJob(t *testing.T) {
-	t.Parallel()
 	run := &checkRun{}
 	op := checkOperator(run, checkCronJob("--owed-report", "envoy-topology-report"))
 	for range 2 {
@@ -184,7 +181,6 @@ func TestTheReadBackRunsThePlainCheckOfTheCronJob(t *testing.T) {
 // A read-back that makes no reading fails, naming what it lacks: no CronJob, a Job that does not end
 // within the wait, one whose pod is gone, and a log that does not read.
 func TestAReadBackThatReadsNothingFails(t *testing.T) {
-	t.Parallel()
 	err := checkOperator(&checkRun{}).readConsumerBack(t.Context(), DefaultNamespace, &bytes.Buffer{})
 	require.ErrorContains(t, err, "envoy-topology-check")
 

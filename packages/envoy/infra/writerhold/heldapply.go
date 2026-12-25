@@ -57,6 +57,8 @@ func (f applyForm) problems() []string {
 		}
 	}
 	switch {
+	case mutant == "TakesNoForm" && !f.byCaller && f.programDir == "":
+		return nil
 	case f.byCaller == (f.programDir != ""):
 		return []string{"exactly one of --" + programDirFlag + " and --" + applyByCallerFlag + " says who makes the envoy-cluster/ apply"}
 	case f.byCaller:

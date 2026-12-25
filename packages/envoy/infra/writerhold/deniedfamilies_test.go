@@ -181,7 +181,6 @@ const (
 //  4. A Deployment of a service the callout does not list is not read. Control: a reader that
 //     reads every auth service's Deployment.
 func TestNativeVFamiliesTheHeldCommandsReaderOfDeniedFamilies(t *testing.T) {
-	t.Parallel()
 	const listening = `{"severity":"INFO","message":"listening"}` + "\n"
 	both := familyLine(barrierFamily, noticeFamily)
 	for _, c := range []struct {
@@ -210,7 +209,6 @@ func TestNativeVFamiliesTheHeldCommandsReaderOfDeniedFamilies(t *testing.T) {
 		}, barrierFamily + "," + noticeFamily, true, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			b := &brokerFamilies{}
 			b.deployment("envoy-broker")
 			c.pods(b)
@@ -236,7 +234,6 @@ func TestNativeVFamiliesTheHeldCommandsReaderOfDeniedFamilies(t *testing.T) {
 //
 // Controls: a reader that takes an empty list as a list; one that passes over a pod it cannot read.
 func TestTheDeniedFamiliesReaderHoldsWhatItCannotRead(t *testing.T) {
-	t.Parallel()
 	for _, c := range []struct {
 		name, want string
 		services   []string
@@ -258,7 +255,6 @@ func TestTheDeniedFamiliesReaderHoldsWhatItCannotRead(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			b := &brokerFamilies{}
 			b.deployment("envoy-broker")
 			c.pods(b)
@@ -295,7 +291,6 @@ func TestTheDeniedFamiliesReaderHoldsWhatItCannotRead(t *testing.T) {
 
 // A pod whose first read fails and whose second reads counts as one that reports.
 func TestTheDeniedFamiliesReaderReadsAFailedLogAgain(t *testing.T) {
-	t.Parallel()
 	b := &brokerFamilies{}
 	b.deployment("envoy-broker")
 	b.pod("envoy-broker", "new", true, unreadLog, familyLine(barrierFamily))

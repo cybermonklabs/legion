@@ -36,9 +36,9 @@ func SetRetention(ctx context.Context, conn Requester, stream string, want nats.
 	after, found, err := reconcile.ReadStream(ctx, conn, stream)
 	switch {
 	case err != nil:
-		return true, fmt.Errorf("read %s back after its change to %s retention: %w", stream, want, err)
+		return false, fmt.Errorf("read %s back after its change to %s retention: %w", stream, want, err)
 	case !found:
-		return true, fmt.Errorf("%s is absent after its change to %s retention", stream, want)
+		return false, fmt.Errorf("%s is absent after its change to %s retention", stream, want)
 	case after.Config.Retention != want:
 		return false, fmt.Errorf("%s reads %s retention after its change to %s", stream, after.Config.Retention, want)
 	}

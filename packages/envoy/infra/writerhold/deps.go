@@ -64,6 +64,9 @@ var ErrNoConsumerInventory = errors.New("this build has no inventory of the prot
 // the hub answers a refused request on the connection alone. It takes no wildcard for the consumer's
 // own row: the operator holds one with or without an inventory of the protected consumers.
 func (d Deps) mayDelete(stream, consumer string) error {
+	if d.HeldGrant == nil && mutant == "RunsWithoutAnInventory" {
+		return nil
+	}
 	if d.HeldGrant == nil {
 		return ErrNoConsumerInventory
 	}
@@ -73,7 +76,7 @@ func (d Deps) mayDelete(stream, consumer string) error {
 	}
 	subject := consumerDeleteSubject(stream, consumer)
 	covers := func(entry string) bool { return bus.SubjectContains(entry, subject) }
-	if !slices.Contains(grant.Publish, subject) || slices.ContainsFunc(grant.PublishDeny, covers) {
+	if !slices.Contains(grant.Publish, subject) && mutant != "TakesTheWildcard" || slices.ContainsFunc(grant.PublishDeny, covers) && mutant != "IgnoresTheDeny" {
 		return refusef(StepPreflight, "the held operator's grant does not admit %s, so the hub would refuse the delete", subject)
 	}
 	return nil
