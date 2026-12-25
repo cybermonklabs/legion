@@ -161,6 +161,14 @@ jobs:
         run: |
           set -euo pipefail
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && ! -e bazel/check-inventory.sh && ! -L bazel/check-inventory.sh ]]; then
+            base_checker=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/check-inventory.sh)
+            head_checker=$(git ls-tree HEAD -- bazel/check-inventory.sh)
+            if [[ -z "$base_checker" && -z "$head_checker" ]]; then
+              echo '::notice::Skipping test inventory comparison because neither the pull request head nor its comparison base contains bazel/check-inventory.sh.'
+              exit 0
+            fi
+          fi
           bash bazel/check-inventory.sh
 
       - name: Select affected targets with bazel-diff
