@@ -2519,3 +2519,44 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await alice.close();
   }
 });
+
+test("a Threads record resolves and reopens comments and decides suggestions", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const record = openedRecord(page);
+    const remark = seed.comments.remark;
+    await page.goto(threadsPath(seed.key, remark));
+    await record.getByRole("button", { exact: true, name: "Resolve" }).click();
+    await expect.poll(async () => (await getComment(remark)).comment.resolved).toBe(true);
+    await record.getByRole("button", { exact: true, name: "Reopen" }).click();
+    await expect.poll(async () => (await getComment(remark)).comment.resolved).toBe(false);
+
+    const declined = await createComment(seed.key, {
+      anchor: { artifact: "spec", quote: "merges them by last activity" },
+      body: "Use the timestamp instead.",
+      suggestion: { replace_with: "Compare timestamps." },
+    });
+    await page.goto(threadsPath(seed.key, declined.id));
+    await record.getByRole("button", { exact: true, name: "Reject suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(declined.id)).comment.suggestion?.accepted)
+      .toBe(false);
+
+    const accepted = await createComment(seed.key, {
+      anchor: { artifact: "spec", quote: "counts what is new" },
+      body: "Explain the unread count.",
+      suggestion: { replace_with: "counts unread replies" },
+    });
+    await page.goto(threadsPath(seed.key, accepted.id));
+    await record.getByRole("button", { exact: true, name: "Accept suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(accepted.id)).comment.suggestion?.accepted)
+      .toBe(true);
+  } finally {
+    await alice.close();
+  }
+});

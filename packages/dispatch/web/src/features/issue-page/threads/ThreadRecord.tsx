@@ -24,6 +24,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
+import { RecordCommentActions } from "./RecordCommentActions";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
@@ -84,12 +85,14 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -350,6 +353,14 @@ export function OpenedRecord({
         ) : null}
         {entries}
       </ol>
+      {defaultPage && record.kind === "comment" && record.id === record.thread ? (
+        <RecordCommentActions
+          closed={closed}
+          issueKey={issue.key}
+          key={record.id}
+          root={record.root}
+        />
+      ) : null}
       {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>
   );

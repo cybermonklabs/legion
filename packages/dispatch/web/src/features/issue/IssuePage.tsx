@@ -648,7 +648,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {route.kind === "threads" ? (
           <React.Suspense fallback={null}>
-            <ThreadsView addressActs={addressActs} issue={issue.data} route={route} />
+            <ThreadsView addressActs={addressActs} defaultPage issue={issue.data} route={route} />
           </React.Suspense>
         ) : null}
       </div>
