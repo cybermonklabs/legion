@@ -219,18 +219,38 @@ func (e *extraction) standardTypes(ctx context.Context) types.Importer {
 	})
 }
 
-func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	e.standardUnavailable = false
-	blocked := map[string]bool{"GOCACHEPROG": true, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
-	env := make([]string, 0, len(os.Environ())+8)
-	for _, setting := range os.Environ() {
+func standardExportsEnv(environ []string, cacheProg bool) []string {
+	blocked := map[string]bool{"GOCACHEPROG": !cacheProg, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
+	env := make([]string, 0, len(environ)+8)
+	for _, setting := range environ {
 		name, _, _ := strings.Cut(setting, "=")
 		if !blocked[name] {
 			env = append(env, setting)
 		}
 	}
-	env = append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	return append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOENV=off", "GOFLAGS=", "GO111MODULE=off", "CGO_ENABLED=0")
+}
+
+func exportsOnDisk(exports map[string]string) bool {
+	for _, file := range exports {
+		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *extraction) standardExports(ctx context.Context) map[string]string {
+	exports := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), true))
+	if os.Getenv("GOCACHEPROG") != "" && (e.standardUnavailable || !exportsOnDisk(exports)) {
+		exports = e.listStandardExports(ctx, standardExportsEnv(os.Environ(), false))
+	}
+	return exports
+}
+
+func (e *extraction) listStandardExports(ctx context.Context, env []string) map[string]string {
+	e.standardUnavailable = false
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
 	rawRoot, err := rootCmd.Output()

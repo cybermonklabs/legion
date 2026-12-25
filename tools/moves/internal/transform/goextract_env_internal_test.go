@@ -1,0 +1,54 @@
+package transform
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestStandardExportsEnvKeepsTheCacheHelperOnlyOnTheFirstTry(t *testing.T) {
+	environ := []string{"GOCACHEPROG='seedcache' '/seed'", "GOOS=plan9", "GOROOT=/elsewhere", "PATH=/bin"}
+	for _, tc := range []struct {
+		cacheProg bool
+		want      string
+	}{
+		{true, "GOCACHEPROG='seedcache' '/seed'"},
+		{false, ""},
+	} {
+		env := standardExportsEnv(environ, tc.cacheProg)
+		var got string
+		for _, setting := range env {
+			if strings.HasPrefix(setting, "GOCACHEPROG=") {
+				got = setting
+			}
+			if strings.HasPrefix(setting, "GOOS=") || strings.HasPrefix(setting, "GOROOT=") {
+				t.Errorf("cacheProg %v: kept %q", tc.cacheProg, setting)
+			}
+		}
+		if got != tc.want {
+			t.Errorf("cacheProg %v: GOCACHEPROG kept %q, want %q", tc.cacheProg, got, tc.want)
+		}
+		if !slices.Contains(env, "PATH=/bin") || !slices.Contains(env, "GOFLAGS=") || !slices.Contains(env, "CGO_ENABLED=0") {
+			t.Errorf("cacheProg %v: %q", tc.cacheProg, env)
+		}
+	}
+}
+
+func TestExportsOnDiskNeedsEveryExportFile(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "io.a")
+	if err := os.WriteFile(present, []byte("export data"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if !exportsOnDisk(map[string]string{"io": present}) {
+		t.Error("an export file that exists: want true")
+	}
+	if exportsOnDisk(map[string]string{"io": present, "fmt": filepath.Join(dir, "gone.a")}) {
+		t.Error("an export file a cache helper no longer keeps: want false, so go list runs again without the helper")
+	}
+	if exportsOnDisk(map[string]string{"io": dir}) {
+		t.Error("a directory where an export file should be: want false")
+	}
+}

@@ -72,10 +72,16 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
-  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`; a test elsewhere first widens that visibility.
+  `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to the packages under `tools/moves` and `go_stdlib_cgo`'s to those under `tools/models`, and `bazel/go/internal/seedcache/BUILD.bazel` makes `seedcache` visible to both; a test elsewhere first widens both.
   `go_stdlib`'s action runs `go build std` and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
-  `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so it compiles only that test binary's closure, built with cgo: on go1.27.3 for linux/amd64, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.
-  Its seed keeps 130 of them, all but `runtime/cgo` (below).
+  The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`.
+  It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
+  go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
+  The standard-library listing in `tools/moves/internal/transform` keeps `GOCACHEPROG`, and runs `go list` again without it if an export file is gone.
+  The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
+
+- `go_stdlib_cgo`'s action runs `go test -trimpath -count=1` on a small cgo package through `zig-cc.sh`, so it compiles only that test binary's closure, built with cgo: on go1.27.3 for linux/amd64, 131 of the 383 standard packages, without `net`, `os/user`, `net/http` or `crypto/tls`.
+  Its seed keeps 130 of them, all but `runtime/cgo`.
   Its links also fill Zig's global cache with compiler_rt, the UBSan runtime and the glibc stubs; `tool_attributes` refuses a target that names it without `cc` and `go` (`tools_refusal`).
   That action builds under the fixed path `/tmp/legion-go-cgo-stdlib-cache`, which it locks with `flock` and removes, with its own copies of Zig and `zig-cc.sh`, and runs Zig on one CPU.
   Under `linux-sandbox`, CI's strategy, each action has its own `/tmp`; under `processwrapper-sandbox` or `local`, `/tmp` is the host's, and builds from two output bases take turns on the lock; another user that took the same path would make the action fail with permission denied; `flock` is advisory, so a program of the same user that does not take the lock could write into the directory while the action runs; remote execution needs a writable `/tmp`.
@@ -84,11 +90,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It keeps Zig's `b/`, `h/` and `o/` without the per-source ZIR (`z/`): with Go 1.27.3 and Zig 0.17.1 on linux/amd64, a test seeded without `z/` added no new Zig output directory, where an empty cache added 32.
   That check does not see a rebuild into a directory the seed already has, and an earlier check, from a seed built at another cache path, recorded a new `libc_nonshared.a` entry that is not explained.
   In each manifest entry without the metadata-only flag it zeroes the inode and modification time (the size stays), and it fails on a manifest it cannot parse, so the same key gives the same bytes in any exec root or output base.
-  The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`.
-  go updates the modification time only of entries in its own disk cache, never of a path a `GOCACHEPROG` returns, so Bazel's output files keep their bytes and times, and no test run copies the seed.
-  For `go_stdlib_cgo` the wrapper also copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
-  go itself caches a `go run` executable only in its own disk cache, so under `seedcache` a test links each `go run` program it builds, except one the seed holds.
-  The seed saves only what matches its cache keys: a test still compiles `runtime/cgo`, because that package's key holds the C compiler's path, which is in the test's runfiles, and `CGO_CFLAGS`, to which the models runner adds a define per model build.
+  The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 

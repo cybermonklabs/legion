@@ -2,16 +2,33 @@
 // from a read-only seed build cache without copying it.
 //
 // with-tools.sh sets GOCACHEPROG to "seedcache <seed>" for a test that names the go_stdlib or
-// go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. A "get"
-// looks in the test's own entries, then in the seed, and answers with the path of the seed's
-// output file. A "put" writes under $GOCACHE/seedcache, the test's own directory. Nothing writes
-// to the seed: go sets the mtime of a cache entry it reuses only in its own disk cache, never for
-// a path a GOCACHEPROG returns, so Bazel's output files keep their bytes and times. The seed is an
-// argument, not a variable, because some tests run go with the LEGION_ variables removed.
+// go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. The seed is
+// an argument, not a variable, because some tests run go with the LEGION_ variables removed.
+//
+// Both stores use go's disk cache layout: <aa>/<action>-a holds an index entry, "v1 <action hex>
+// <output hex> <size> <unix nanoseconds>", and <oo>/<output>-d the output, or, for an executable
+// go run cached, a directory holding that one file. Action and output IDs are 32 bytes.
+//
+// A "get" looks in the test's own store, $GOCACHE/seedcache, then in the seed, and misses on an
+// index entry for another action, a damaged entry, or an output it cannot read. Its paths are
+// joined, not cleaned, and the seed is reached through a symbolic link under GOCACHE: go copies,
+// rather than renames after a chmod, a cached file it exports with go build -o only when the
+// file's path starts with GOCACHE as written (moveOrCopyFile in cmd/go/internal/work/shell.go).
+//
+// A "put" streams its body, a base64 JSON string on the line after the request, into a temporary
+// file beside its output, and fails unless the body has BodySize bytes and its SHA-256 is the
+// OutputID. It then renames the file over the output, replacing whatever was there, and only
+// then writes the index entry, so an index entry never names an output that is not in place.
+//
+// Nothing writes to the seed: go sets the mtime of a cache entry it reuses only in its own disk
+// cache, never for a path a GOCACHEPROG returns.
 package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,7 +41,8 @@ import (
 	"time"
 )
 
-// request and response follow cmd/go/internal/cacheprog's Request and Response.
+const idSize = sha256.Size
+
 type request struct {
 	ID       int64
 	Command  string
@@ -44,9 +62,6 @@ type response struct {
 	DiskPath      string     `json:",omitempty"`
 }
 
-// store is a directory in go's disk cache layout: <aa>/<action>-a holds an index entry,
-// "v1 <action hex> <output hex> <size> <unix nanoseconds>", and <oo>/<output>-d the output, or
-// for an executable go run cached, a directory holding that one file.
 type store string
 
 type entry struct {
@@ -58,12 +73,11 @@ type entry struct {
 
 func (s store) file(id []byte, suffix string) string {
 	name := hex.EncodeToString(id)
-	return filepath.Join(string(s), name[:2], name+suffix)
+	return string(s) + string(filepath.Separator) + name[:2] + string(filepath.Separator) + name + suffix
 }
 
-// get returns the entry for action, or ok false where the store has none or a damaged one.
 func (s store) get(action []byte) (e entry, ok bool) {
-	if len(action) == 0 {
+	if len(action) != idSize {
 		return entry{}, false
 	}
 	data, err := os.ReadFile(s.file(action, "-a"))
@@ -75,7 +89,7 @@ func (s store) get(action []byte) (e entry, ok bool) {
 		return entry{}, false
 	}
 	output, err := hex.DecodeString(fields[2])
-	if err != nil || len(output) != len(action) {
+	if err != nil || len(output) != idSize {
 		return entry{}, false
 	}
 	size, err := strconv.ParseInt(fields[3], 10, 64)
@@ -93,32 +107,129 @@ func (s store) get(action []byte) (e entry, ok bool) {
 		if err != nil || len(files) != 1 {
 			return entry{}, false
 		}
-		path = filepath.Join(path, files[0].Name())
+		path = path + string(filepath.Separator) + files[0].Name()
 		info, err = os.Stat(path)
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
 		return entry{}, false
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return entry{}, false
+	}
+	f.Close()
 	return entry{output: output, size: size, time: time.Unix(0, nanos), path: path}, true
 }
 
-// put writes body under output and the index entry for action, each to a temporary file renamed
-// into place, so a concurrent go command sees either no entry or a whole one.
-func (s store) put(action, output, body []byte, now time.Time) (string, error) {
-	if len(action) == 0 || len(output) == 0 {
-		return "", errors.New("seedcache: put without an action ID or an output ID")
+type quoted struct {
+	r    *bufio.Reader
+	done bool
+}
+
+func (q *quoted) Read(p []byte) (int, error) {
+	if q.done {
+		return 0, io.EOF
 	}
-	path := s.file(output, "-d")
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(body)) {
-		if err := writeAtomic(path, body); err != nil {
-			return "", err
+	n := 0
+	for n < len(p) {
+		b, err := q.r.ReadByte()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return n, err
+		}
+		if b == '"' {
+			q.done = true
+			break
+		}
+		p[n] = b
+		n++
+	}
+	if n == 0 {
+		return 0, io.EOF
+	}
+	return n, nil
+}
+
+func readBody(r *bufio.Reader, size int64, w io.Writer) ([]byte, error) {
+	if b, err := r.ReadByte(); err != nil || b != '"' {
+		return nil, fmt.Errorf("the body does not start with a JSON string (%q, %v)", b, err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(base64.NewDecoder(base64.StdEncoding, &quoted{r: r}), size+1))
+	if err != nil {
+		return nil, err
+	}
+	if n != size {
+		return nil, fmt.Errorf("the body has %d or more bytes, not %d", n, size)
+	}
+	if b, err := r.ReadByte(); err != nil || b != '\n' {
+		return nil, fmt.Errorf("the body's line does not end after its string (%q, %v)", b, err)
+	}
+	return h.Sum(nil), nil
+}
+
+func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, err error) {
+	res = response{ID: req.ID}
+	if req.BodySize < 0 {
+		res.Err = fmt.Sprintf("seedcache: put %d has a negative body size", req.ID)
+		return res, nil
+	}
+	valid := len(req.ActionID) == idSize && len(req.OutputID) == idSize
+	var tmp *os.File
+	body := io.Discard
+	if valid {
+		dir := filepath.Dir(s.file(req.OutputID, "-d"))
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			res.Err = err.Error()
+			valid = false
+		} else if tmp, err = os.CreateTemp(dir, ".tmp-"); err != nil {
+			res.Err = err.Error()
+			valid = false
+		} else {
+			body = tmp
 		}
 	}
-	index := fmt.Sprintf("v1 %x %x %20d %20d\n", action, output, len(body), now.UnixNano())
-	if err := writeAtomic(s.file(action, "-a"), []byte(index)); err != nil {
-		return "", err
+	defer func() {
+		if tmp != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	sum := sha256.New().Sum(nil)
+	if req.BodySize > 0 {
+		if sum, err = readBody(r, req.BodySize, body); err != nil {
+			return res, fmt.Errorf("seedcache: body of put %d: %w", req.ID, err)
+		}
 	}
-	return path, nil
+	switch {
+	case res.Err != "":
+		return res, nil
+	case !valid:
+		res.Err = fmt.Sprintf("seedcache: put %d needs %d-byte action and output IDs", req.ID, idSize)
+		return res, nil
+	case !bytes.Equal(sum, req.OutputID):
+		res.Err = fmt.Sprintf("seedcache: put %d: the body's SHA-256 is %x, not its OutputID %x", req.ID, sum, req.OutputID)
+		return res, nil
+	}
+	path := s.file(req.OutputID, "-d")
+	if err := tmp.Close(); err != nil {
+		res.Err = err.Error()
+		return res, nil
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		res.Err = err.Error()
+		return res, nil
+	}
+	tmp = nil
+	index := fmt.Sprintf("v1 %x %x %20d %20d\n", req.ActionID, req.OutputID, req.BodySize, now.UnixNano())
+	if err := writeAtomic(s.file(req.ActionID, "-a"), []byte(index)); err != nil {
+		res.Err = err.Error()
+		return res, nil
+	}
+	res.DiskPath = path
+	return res, nil
 }
 
 func writeAtomic(path string, data []byte) error {
@@ -147,36 +258,23 @@ type server struct {
 	now       func() time.Time
 }
 
-func (s server) handle(req request, body []byte) response {
+func (s server) get(req request) response {
 	res := response{ID: req.ID}
-	switch req.Command {
-	case "get":
-		e, ok := s.own.get(req.ActionID)
-		if !ok {
-			e, ok = s.seed.get(req.ActionID)
-		}
-		if !ok {
-			res.Miss = true
-			return res
-		}
-		res.OutputID, res.Size, res.DiskPath = e.output, e.size, e.path
-		res.Time = &e.time
-	case "put":
-		path, err := s.own.put(req.ActionID, req.OutputID, body, s.now())
-		if err != nil {
-			res.Err = err.Error()
-			return res
-		}
-		res.DiskPath = path
-	case "close":
-	default:
-		res.Err = fmt.Sprintf("seedcache: unknown command %q", req.Command)
+	e, ok := s.own.get(req.ActionID)
+	if !ok {
+		e, ok = s.seed.get(req.ActionID)
 	}
+	if !ok {
+		res.Miss = true
+		return res
+	}
+	res.OutputID, res.Size, res.DiskPath = e.output, e.size, e.path
+	res.Time = &e.time
 	return res
 }
 
-// serve answers requests from in on out until a "close" request or the end of in.
 func (s server) serve(in io.Reader, out io.Writer) error {
+	r := bufio.NewReaderSize(in, 64<<10)
 	w := bufio.NewWriter(out)
 	enc := json.NewEncoder(w)
 	send := func(res response) error {
@@ -188,32 +286,62 @@ func (s server) serve(in io.Reader, out io.Writer) error {
 	if err := send(response{KnownCommands: []string{"get", "put", "close"}}); err != nil {
 		return err
 	}
-	dec := json.NewDecoder(bufio.NewReader(in))
 	for {
-		var req request
-		if err := dec.Decode(&req); err != nil {
+		line, err := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) == 0 {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return err
-		}
-		var body []byte
-		if req.Command == "put" && req.BodySize > 0 {
-			// The body follows on its own line as a base64 JSON string, which []byte decodes.
-			if err := dec.Decode(&body); err != nil {
-				return fmt.Errorf("seedcache: body of put %d: %w", req.ID, err)
+			if err != nil {
+				return err
 			}
-			if int64(len(body)) != req.BodySize {
-				return fmt.Errorf("seedcache: put %d has %d body bytes, not %d", req.ID, len(body), req.BodySize)
-			}
+			continue
 		}
-		if err := send(s.handle(req, body)); err != nil {
+		var req request
+		if err := json.Unmarshal(line, &req); err != nil {
+			return fmt.Errorf("seedcache: request %q: %w", line, err)
+		}
+		var res response
+		switch req.Command {
+		case "get":
+			res = s.get(req)
+		case "put":
+			if res, err = s.own.put(req, r, s.now()); err != nil {
+				return err
+			}
+		case "close":
+			res = response{ID: req.ID}
+		default:
+			res = response{ID: req.ID, Err: fmt.Sprintf("seedcache: unknown command %q", req.Command)}
+		}
+		if err := send(res); err != nil {
 			return err
 		}
 		if req.Command == "close" {
 			return nil
 		}
 	}
+}
+
+func seedLink(cache, seed string) (string, error) {
+	sum := sha256.Sum256([]byte(seed))
+	link := cache + string(filepath.Separator) + "seedcache-seed-" + hex.EncodeToString(sum[:8])
+	if target, err := os.Readlink(link); err == nil && target == seed {
+		return link, nil
+	}
+	if err := os.MkdirAll(cache, 0o777); err != nil {
+		return "", err
+	}
+	tmp := fmt.Sprintf("%s.tmp-%d", link, os.Getpid())
+	os.Remove(tmp)
+	if err := os.Symlink(seed, tmp); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return link, nil
 }
 
 func run(args []string) error {
@@ -224,7 +352,11 @@ func run(args []string) error {
 	if info, err := os.Stat(args[0]); err != nil || !info.IsDir() {
 		return fmt.Errorf("seedcache: no seed directory at %s", args[0])
 	}
-	s := server{own: store(filepath.Join(cache, "seedcache")), seed: store(args[0]), now: time.Now}
+	seed, err := seedLink(cache, args[0])
+	if err != nil {
+		return fmt.Errorf("seedcache: linking the seed into GOCACHE: %w", err)
+	}
+	s := server{own: store(cache + string(filepath.Separator) + "seedcache"), seed: store(seed), now: time.Now}
 	return s.serve(os.Stdin, os.Stdout)
 }
 
