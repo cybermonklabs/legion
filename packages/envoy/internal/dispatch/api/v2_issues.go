@@ -206,7 +206,7 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"(default %d) and "+
 	"offset; total counting every readable issue the filters match (null under changed_after). This route does "+
 	"not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 QUERY_KEY_UNKNOWN, and "+
-	"a read-only token that carries a cut with 403 "+contracts.DispatchAsOfTokenNotServed+".",
+	"a read-only token that carries a cut is refused.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
