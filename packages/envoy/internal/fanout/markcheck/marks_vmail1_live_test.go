@@ -4,6 +4,7 @@ package markcheck
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -126,7 +127,10 @@ func TestMarksVMail1(t *testing.T) {
 		}
 	}
 	for _, m := range sessions {
-		got := testwait.Receive(t, "the owner's suspend of "+m.sid+" to freeze its agent", done[m.sid])
+		got, ok := testwait.Within(done[m.sid], freezeWithin)
+		if !ok {
+			t.Fatalf("the owner's suspend of %s did not freeze its agent within %s of the last handled copy; %s", m.sid, freezeWithin, answersReport(t, r, nativeaccounts.RigOwner, m))
+		}
 		if got.err != nil || got.answer.Applied == nil || r.Owner.Agent(m.sid) != fanouttest.AgentFrozen {
 			t.Fatalf("the owner's suspend of %s ended with %+v, %v and its agent %s; want applied and frozen", m.sid, got.answer, got.err, r.Owner.Agent(m.sid))
 		}
@@ -248,6 +252,40 @@ func unhandledHour(t *testing.T, s fanouttest.MarkSettings) float64 {
 	}
 	t.Fatalf("the alert rules hold no rule %s", name)
 	return 0
+}
+
+// freezeWithin bounds the owner's freeze once its session handled every copy: the owner asks again
+// at once after each applied answer with a copy unhandled, so the answer to its next mark shows
+// every copy handled, and each answer takes fan-out a decision and its reads.
+const freezeWithin = 2 * time.Minute
+
+// answersReport tells each answer on owner's lane to m's marks, with the mark's P and each context's
+// last copy below P and handled position, beside what m's session wrote of each context's position
+// and the copies its mailbox holds.
+func answersReport(t *testing.T, r *Rig, owner string, m *mailed) string {
+	t.Helper()
+	sources := r.MarkSources(t, owner, m.sid)
+	var b strings.Builder
+	b.WriteString("the answers on " + owner + "'s lane:")
+	for _, a := range r.AnswersOf(t, owner, m.sid) {
+		fmt.Fprintf(&b, "\n  at %d (%s), to the mark at %d under %s:", a.Seq, a.Time.Format(time.RFC3339Nano), sources[a.Echo.PublicationID], a.Echo.PublicationID)
+		if a.Applied == nil {
+			fmt.Fprintf(&b, " %+v", a.MarkAnswer)
+			continue
+		}
+		for _, c := range a.Applied.Contexts {
+			fmt.Fprintf(&b, " %s last_below_p %d handled %d;", c.Context, c.LastBelowP, c.Handled)
+		}
+	}
+	fmt.Fprintf(&b, "\nthe marks of %s by publication id: %v", m.sid, sources)
+	for _, c := range m.contexts {
+		var seqs []uint64
+		for _, msg := range r.Copies(t, c) {
+			seqs = append(seqs, msg.Sequence)
+		}
+		fmt.Fprintf(&b, "\n%s: copies at %v, its session wrote handled through %d", c.Ctx, seqs, r.HandledBy(c, time.Now()))
+	}
+	return b.String()
 }
 
 // requireAppliedPositions checks each applied answer on owner's lane to m's marks: for each of m's

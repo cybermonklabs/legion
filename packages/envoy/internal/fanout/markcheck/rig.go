@@ -82,6 +82,10 @@ type RigOptions struct {
 	// Owners are the rig's owners beyond nativeaccounts.RigOwner (fanouttest.RigConfig.Owners), each
 	// in an account of its own with its lane durable, and each in FanoutOptions' owner lanes.
 	Owners []string
+	// MarksMaxBytes and EndsMaxBytes are envoy_session_marks' and envoy_session_ends' byte limits
+	// (fanouttest.Options), which a case of a full mark store sets small; 0 for none, as their
+	// fixed settings declare none.
+	MarksMaxBytes, EndsMaxBytes int64
 }
 
 // Rig is the joined rig a case runs on (StartRig).
@@ -130,6 +134,7 @@ func StartRig(t *testing.T, o RigOptions) *Rig {
 	ops := rig.ConnectOperators(t, 0)
 	fanouttest.Stores(t, ops, fanouttest.Options{
 		NotificationsAge: settings.NotificationsAge, Partitions: partitions, Marks: true, PresenceAge: settings.PresenceAge, Owners: o.Owners,
+		MarksMaxBytes: o.MarksMaxBytes, EndsMaxBytes: o.EndsMaxBytes,
 	})
 	for p := range partitions {
 		if _, err := ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(p)); err != nil {
