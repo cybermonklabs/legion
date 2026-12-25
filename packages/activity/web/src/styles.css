@@ -369,10 +369,39 @@ h1 {
      with room for a wider fallback font. */
   --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 140px;
 }
+/* The order sentence, and on its right what the lane marks mean. Its inline padding is the
+   table's, so it lines up with the first column and the effort column. */
 .lane-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 15px;
   margin: 0 0 6px;
+  padding-inline: 13px 10px;
   font-size: 12px;
   color: var(--color-text-muted);
+}
+.lane-order p {
+  margin: 0;
+}
+.mark-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+}
+.mark-legend > span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.mark-legend i {
+  display: inline-block;
+  background: var(--marker-ink);
+  width: 3px;
+  height: 10px;
+  border-radius: 2px;
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -904,6 +933,9 @@ h1 {
   }
   .lane-head > div:last-child {
     padding-right: 6px;
+  }
+  .lane-order {
+    padding-inline: 5px 6px;
   }
   .ruler span:nth-child(even) {
     display: none;

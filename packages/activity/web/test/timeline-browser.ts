@@ -57,6 +57,22 @@ try {
   assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
   await text("Issues are sorted by active effort in this window, highest first.");
+  // The order sentence starts where the table's first column starts, and the line also says,
+  // on its right, what the red and green marks mean.
+  const orderLine = async () =>
+    (await evaluate(`(() => {
+      const sentence = document.querySelector(".lane-order p").getBoundingClientRect();
+      const first = document.querySelector(".lane-head > div:first-child");
+      const column = first.getBoundingClientRect().left + parseFloat(getComputedStyle(first).paddingLeft);
+      const legend = document.querySelector(".lane-order .mark-legend");
+      return { offset: Math.round(sentence.left - column), legend: legend?.innerText.replace(/\\s+/g, " ").trim() ?? null,
+        right: legend ? legend.getBoundingClientRect().left > sentence.right : false };
+    })()`)) as { offset: number; legend: string | null; right: boolean };
+  assert.deepEqual(await orderLine(), {
+    offset: 0,
+    legend: "Compaction or failure Pull request",
+    right: true,
+  });
   await text("Last good data");
   // The fixture's import ends before the window does: the page states it once, not on each row.
   await text("measured through");
@@ -232,6 +248,12 @@ try {
   await browser("open", `${origin}/timeline${sample}`);
   await find("canvas");
   await text("TEST-1");
+  // On a phone the legend may wrap below the sentence, but the sentence still lines up.
+  assert.equal(
+    (await orderLine()).offset,
+    0,
+    "The order sentence lines up with the table at 390 px"
+  );
   assert.equal(await evaluate("innerWidth"), 390);
   // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
   assert.deepEqual(

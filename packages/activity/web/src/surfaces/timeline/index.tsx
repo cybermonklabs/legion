@@ -492,10 +492,22 @@ function TimelineRows({
   return (
     <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
       <div className="timeline-grid">
-        <p className="lane-order">
-          {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
-          this window, highest first.
-        </p>
+        <div className="lane-order">
+          <p>
+            {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
+            this window, highest first.
+          </p>
+          {groupKind === "issue" && (
+            <span className="mark-legend">
+              <span>
+                <i data-tone="alert" /> Compaction or failure
+              </span>
+              <span>
+                <i data-tone="delivery" /> Pull request
+              </span>
+            </span>
+          )}
+        </div>
         <div className="lane-head">
           {table.getFlatHeaders().map((header) =>
             header.column.id === "activity" ? (
@@ -817,16 +829,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     <span>
                       <i className="activity-coverage-key" /> Incomplete activity coverage
                     </span>
-                  )}
-                  {groups[0]?.kind === "issue" && (
-                    <>
-                      <span>
-                        <i data-tone="alert" /> Compaction or failure
-                      </span>
-                      <span>
-                        <i data-tone="delivery" /> Pull request
-                      </span>
-                    </>
                   )}
                 </div>
               </>
