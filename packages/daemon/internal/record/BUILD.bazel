@@ -184,6 +184,7 @@ go_test(
         "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
+        "children_reopen_test.go",
         "children_wait_test.go",
         "claim_left_test.go",
         "claim_named_test.go",

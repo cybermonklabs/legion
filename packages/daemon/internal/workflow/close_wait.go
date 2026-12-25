@@ -1187,6 +1187,10 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	stored := e.waitOf(s.issue, view, old, now)
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	stored.Closed = &now
+	// The sequence of the last Dispatch event the record had applied when the close committed.
+	// A later applied event is a move this close did not know about, which record.ChildOpen reads
+	// as the child back in its work.
+	stored.ClosedAtSeq = s.issue.LastDispatchSeq
 	if lingers {
 		stored.ClosedInLinger = &now
 	}

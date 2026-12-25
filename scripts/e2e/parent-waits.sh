@@ -13,7 +13,6 @@ parts=(
   held-retry
   retry-person
   retry-echo
-  mirror-reads
 )
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then

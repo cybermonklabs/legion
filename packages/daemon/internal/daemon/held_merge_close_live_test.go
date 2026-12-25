@@ -268,10 +268,13 @@ func (r *heldMergeCloseLive) closeRootAsksDispatch() {
 	}
 	r.note("read back: close_root asked Dispatch's verified close once (request %s at revision %d), and Dispatch committed done",
 		asks[0].RequestID, asks[0].ExpectedRevision)
-	if why := heldAsSeeded(c, r.issue(c.key)); why != "" {
+	waits := func(got api.Issue) string { return heldAsSeeded(c, got) }
+	if why := waits(r.issue(c.key)); why != "" {
 		r.fails("b-waits-for-the-event", "after Dispatch's answer, before its event, %s", why)
 	}
-	r.note("read back: %s stands where it was until Dispatch's event: %s", c.key, describeChild(c, r.issue(c.key)))
+	r.staysFor("b-waits-for-the-event", c, waits)
+	r.note("read back over %s: %s stands where it was until Dispatch's event: %s",
+		liveSettle, c.key, describeChild(c, r.issue(c.key)))
 	r.echoClose(c)
 	if why := r.leftAtDone(c)(r.issue(c.key)); why != "" {
 		r.fails("b-leaves-on-the-event", "after Dispatch's issue.closed event %s", why)
