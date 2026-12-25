@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// Of pull requests that differ in one fact each, only the one where every required fact
-// holds at its current head goes into a group: a success at the current head for ci-ok and for
-// each required check but the bot's own, GitHub's MERGEABLE answer, a standing approval, which
-// counts at the head whichever head it approved, the issue's acceptance and before_merge results
-// passing, and no explicit hold. Each one the group leaves out is recorded with its rank and the
-// code of the one fact that keeps it out, never words (mergebot.LeftOut).
-//
-// Nothing a tree writes reaches this rule: the bot reads the facts of the pull request, its
-// issue's results and the window's admission, and no comment of any kind, so a READY line on an
-// issue is no part of the question.
 func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 	t.Parallel()
 	const old = "head0000000000000000000000000000000old"
@@ -168,10 +158,6 @@ func replaceCIOK(p *mergewindow.PullRequest, names ...string) {
 	}
 }
 
-// A queued pull request is no candidate for a group: the window answers it Queued, not Free, and
-// leaves it off its admission list, and the bot reads the window's admission, not
-// mergewindow.Ready, whose "queued" basis is ready whatever else is known. Nothing the bot does
-// enters a pull request twice, and it records no reason for one the list does not name.
 func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)
@@ -189,11 +175,6 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	}
 }
 
-// The window and bot exclude the bot's own merge-bot from readiness to avoid a circular
-// dependency: here the rules pin merge-bot to no App, so the bot's own run satisfies it. A head
-// whose other facts hold is admitted by mergewindow.Evaluate and enters the group even when that
-// check has no success. Merge-bot that the rules take from another App holds the head
-// (TestMergeBotReadyLeavesOutAHeadWhoseMergeBotFromAnotherAppFailed).
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)
