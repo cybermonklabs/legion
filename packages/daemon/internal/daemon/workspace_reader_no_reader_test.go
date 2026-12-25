@@ -624,20 +624,3 @@ func TestANoReaderArchitectAsksTheControllerToResumeARole(t *testing.T) {
 		}
 	}
 }
-
-func TestANoReaderAskIsOpenedOnTheIssueByItsOwnArchitect(t *testing.T) {
-	t.Parallel()
-	const issue, pod = "LEGION-1", "pod-uid-1"
-	architect := noReaderArchitectSteps(issue, pod, noReaderRefused)
-	if !strings.Contains(architect, "in one dispatch ask on "+issue+" yourself, also as a child's architect.") ||
-		strings.Contains(architect, "root issue of the tree") || strings.Contains(architect, "open no ask") ||
-		strings.Contains(architect, "Send the question to that architect") {
-		t.Errorf("the architect's steps do not have the issue's own architect open the ask on %s:\n%s", issue, architect)
-	}
-	for _, shows := range []noReaderCase{noReaderRefused, noReaderUnasked, noReaderStopCovered} {
-		controller := noReaderControllerSteps(issue, pod, shows)
-		if !strings.Contains(controller, "in one dispatch ask on "+issue+".") || strings.Contains(controller, "root issue of the tree") {
-			t.Errorf("case %d: the controller's steps do not open the ask on %s:\n%s", shows, issue, controller)
-		}
-	}
-}

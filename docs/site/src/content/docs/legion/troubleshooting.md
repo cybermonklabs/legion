@@ -972,8 +972,8 @@ The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
 The controller never hears it.
 A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
-tells nobody, even after a restart. The architect acts only when the role stays stuck for more
-than one probe interval (`probe_interval_seconds`).
+tells nobody, even after a restart. The architect sends the project's controller a message with
+the claim and the notice.
 When reporting the daemon defect, include the claim, its two log lines, the SQLSTATE code and the constraint name.
 The notice says where to find the log lines.
 

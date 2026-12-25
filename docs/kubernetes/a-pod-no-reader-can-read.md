@@ -54,9 +54,7 @@ These notices replace the round's `workspace-kept` notice and the controller's `
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
 The architect's copy says when the architect asks no person, and when it sends the project's controller a message to resume a role other than the reviewer.
 The message names the issue and the pod's uid.
-Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the issue whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
-The issue's own architect opens that ask, also the architect of a child.
-The controller's own asks about the pod are on the issue too.
+Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 On `Done`, the architect sends the controller a message starting with `Pod release answered`.
 The next lines name the issue, the pod's uid and the ask's reference.
 The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the cases below, and when it runs `confirm_pod_release`, with which arguments.
