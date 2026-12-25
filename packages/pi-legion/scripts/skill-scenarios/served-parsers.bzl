@@ -11,6 +11,49 @@ from the compile dependencies, workspace files from //:go_work, and modules from
 
 load("@rules_go//go:def.bzl", "GoArchive")
 
+_SEED_GO_CACHE = """set -euo pipefail
+go=$(readlink -f "$1")
+export GOCACHE="$PWD/$2" GOROOT="${go%/bin/go}"
+home=$(mktemp -d)
+trap 'rm -rf -- "$home"' EXIT
+export HOME="$home"
+mkdir -p "$GOCACHE"
+"$go" build -trimpath encoding/json net/http
+# Go's index stores its access time after the two content digests.
+find "$GOCACHE" -type f -name '*-a' -exec sed -i 's/.\\{20\\}$/                   0/' {} +
+rm -f -- "$GOCACHE/trim.txt"
+"""
+
+def _parser_go_cache_impl(ctx):
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    cache = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        arguments = [sdk.go.path, cache.path],
+        command = _SEED_GO_CACHE,
+        inputs = depset([sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        outputs = [cache],
+        env = {
+            "CGO_ENABLED": "0",
+            "GOENV": "off",
+            "GOMAXPROCS": "1",
+            "GOPROXY": "off",
+            "GOSUMDB": "off",
+            "GOTOOLCHAIN": "local",
+            "GOWORK": "off",
+            "PATH": "/usr/bin:/bin",
+        },
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "ParserGoCache",
+        progress_message = "Compiling shared Go imports for the replay parsers",
+    )
+    return [DefaultInfo(files = depset([cache]))]
+
+parser_go_cache = rule(
+    implementation = _parser_go_cache_impl,
+    toolchains = ["@rules_go//go:toolchain"],
+)
+
+
 def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_sources = []):
     sources = {}
     for file in ctx.files.srcs + ctx.files._install_inputs + go_sources:
@@ -31,9 +74,10 @@ def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_so
             ctx.file._proxy.path,
             output.path,
             listing.path,
+            ctx.file._go_cache.path,
         ] + entries,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + sources.values() + entry_files,
+            [listing, ctx.file._bun, ctx.file._go_cache, ctx.file._publisher, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + sources.values() + entry_files,
             transitive = [
                 ctx.attr._install_archive[DefaultInfo].default_runfiles.files,
                 ctx.attr._install_archive[DefaultInfo].files,
@@ -96,6 +140,7 @@ _COMMON_ATTRS = {
         allow_single_file = True,
     ),
     "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+    "_go_cache": attr.label(default = "//packages/pi-legion:parser_go_cache", allow_single_file = True),
     "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
     "_install_inputs": attr.label(default = "//:bun_install_inputs"),
     "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
