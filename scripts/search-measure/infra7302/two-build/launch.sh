@@ -53,7 +53,7 @@ exec bash "$runner" "${dry[@]}" \
   --ref "$MEASURE_REF" --second-ref "$HEAD_SHA" \
   --class build-nosandbox --one-shot \
   --cpus 4 --cpu-request 3 --mem 16Gi --mem-request 12Gi --work-disk 64Gi \
-  --postgres-cpus 1 --postgres-mem 3Gi --postgres-data-disk 8Gi \
+  --postgres-cpus 1 --postgres-mem 6Gi --postgres-data-disk 8Gi \
   --deadline 7200 --expect-secs 2700 \
   --artifacts /work/out \
   --title "INFRA-7302 two-build measurements at ${HEAD_SHA:0:12}" \
