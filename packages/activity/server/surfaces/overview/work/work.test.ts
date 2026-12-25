@@ -1,15 +1,25 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
 import { createHandler } from "../../../http";
 import { openModel, type ReadModel } from "../../../model";
 import { withSelection } from "../../../selection";
+import { createSources } from "../../../sources";
 import type { StoreReader } from "../../../sources/store";
-import { readActivitySummary } from "../activity";
+import { checkinMigrations } from "../checkin";
+import { overviewSchema } from "../contract";
+import { routes as overviewRoutes } from "../index";
 import { workPageSchema, workSchema } from "./contract";
-import { experimentForecast, fitInterval, type StudyRow, scoreStudy, testDays } from "./forecast";
-import { readWork, workMigrations, workRefresh, workRoutes, workSection } from "./index";
+import { fitInterval, type StudyRow, scoreStudy, testDays } from "./forecast";
+import { readWork, workMigrations, workRefresh, workSection } from "./index";
 import { openPrerequisites } from "./read";
 import { workCommentsSql, workSnapshotsSql } from "./source";
+
+const directory = temporaryDirectories("overview-work", {
+  root: memoryRoot({ need: 16 * 1024 * 1024 }),
+});
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:24.364Z");
@@ -74,8 +84,22 @@ const comment = (
   body,
 });
 
-async function modelWith(snapshots: Snapshot[], comments: unknown[] = []) {
-  const model = openModel(":memory:", workMigrations);
+type Extra = {
+  /** A file for the read model, so a test can open more than one connection to it. */
+  path?: string;
+  /** Scoped issues with no work snapshot: their keys and parents. */
+  unrecorded?: [key: string, parent: string][];
+  /** Dispatch creation records after the cut, received by the generation's observation time. */
+  createdAfterCut?: [key: string, parent: string, at: number, observedAt: number][];
+};
+const migrations = [...checkinMigrations, ...workMigrations];
+
+async function modelWith(
+  snapshots: Snapshot[],
+  comments: unknown[] = [],
+  { path = ":memory:", unrecorded = [], createdAfterCut = [] }: Extra = {}
+) {
+  const model = openModel(path, migrations);
   const store: StoreReader = async function* (sql, params, decode) {
     const records =
       sql === workSnapshotsSql ? snapshots : sql === workCommentsSql ? comments : null;
@@ -101,20 +125,34 @@ async function modelWith(snapshots: Snapshot[], comments: unknown[] = []) {
       (a, b) => a.at - b.at || Number(a.event) - Number(b.event)
     ))
       latest.set(row.key, row);
-    for (const row of latest.values()) {
+    const issues = [
+      ...[...latest.values()].map((row) => [row.key, row.ancestors] as const),
+      ...[...unrecorded, ...createdAfterCut].map(([key, parent]) => [key, [parent]] as const),
+    ];
+    for (const [key, ancestors] of issues) {
       model.db.run("INSERT INTO issues VALUES (?, ?, ?, ?)", [
-        row.key,
-        row.project,
-        row.title,
-        row.status,
+        key,
+        key.slice(0, key.lastIndexOf("-")),
+        `Title for ${key}`,
+        "todo",
       ]);
-      for (const ancestor of row.ancestors)
-        model.db.run("INSERT INTO issue_ancestors VALUES (?, ?)", [ancestor, row.key]);
+      for (const ancestor of ancestors)
+        model.db.run("INSERT INTO issue_ancestors VALUES (?, ?)", [ancestor, key]);
     }
+    for (const [n, [key, , createdAt, receivedAt]] of createdAfterCut.entries())
+      model.db.run(
+        `INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor_kind, text, state, summary)
+        VALUES (?, ?, 'issue.created', ?, ?, 'user', ?, 'todo', 0)`,
+        [n + 1, key, createdAt, receivedAt, `Title for ${key}`]
+      );
     model.db.run(
       `UPDATE generation SET id = 'sample', start_at = ?, end_at = ?,
       observed_at = ?, published_at = ?`,
       [from, to, cut.observedAt, cut.observedAt]
+    );
+    model.db.run(
+      "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",
+      [cut.observedAt]
     );
     return Object.assign(model, { [Symbol.dispose]: () => model.close() });
   } catch (error) {
@@ -128,8 +166,14 @@ const select = (cut = to) => ({
   window: { from: iso(from), to: iso(cut) },
 });
 
+const noStore: StoreReader = () => {
+  throw new Error("An Overview route must not read the source store.");
+};
+
 function routes(model: ReadModel) {
-  const handle = createHandler(workRoutes({ model }));
+  const handle = createHandler(
+    overviewRoutes({ model, store: noStore, sources: createSources({}, noStore) })
+  );
   return (path: string, query: Record<string, string | undefined>) => {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries(query))
@@ -164,7 +208,7 @@ test("external prerequisite clears at its close and becomes a blocker again afte
   const read = (cut: number) =>
     withSelection(model, select(cut), (read) => workSchema.parse(readWork(model.db, read)));
   const closed = read(at("16:46:00"));
-  expect(closed.counts.blocked).toBe(0);
+  expect(closed.counts?.blocked).toBe(0);
   expect(closed.issues.rows[0]?.prerequisites[0]).toMatchObject({
     key: "OUT-7",
     status: "done",
@@ -173,7 +217,7 @@ test("external prerequisite clears at its close and becomes a blocker again afte
   });
   expect(closed.prerequisiteChain).toEqual([]);
   const reopened = read(to);
-  expect(reopened.counts.blocked).toBe(1);
+  expect(reopened.counts?.blocked).toBe(1);
   expect(reopened.issues.rows[0]?.prerequisites[0]).toMatchObject({
     key: "OUT-7",
     status: "testing",
@@ -250,12 +294,15 @@ test("open work counts the issues of the shared scope, as the page header does",
     issue("TEST-2", 3, at("18:00:00"), "todo", { parents: ["OTHER-1"], written: at("19:00:00") }),
     issue("OTHER-1", 4, at("12:00:00"), "todo", { created: true }),
   ]);
+  const get = routes(model);
   for (const observedAt of [at("18:59:59"), generationObservedAt]) {
-    const [header, work] = withSelection(model, select(), (read) => [
-      readActivitySummary(model.db, read).summary.issues,
-      readWork(model.db, read, { observedAt }),
-    ]);
-    expect(work.counts.total).toBe(header);
+    const response = await get("/api/overview", {
+      ...select().window,
+      root: "TEST-1",
+      observedAt: iso(observedAt),
+    });
+    const { activity, work } = overviewSchema.parse(await response.json());
+    expect(work.counts?.total).toBe(activity.issues);
     expect(work.issues.rows.map(({ key }) => key)).toEqual(["TEST-1"]);
   }
 });
@@ -429,18 +476,31 @@ test.each([
 ])("the route shows no date when $name", async ({ rows, validation, numbers }) => {
   const work = await readForecast(rows());
   expect(work.forecast).toMatchObject({ status: "unavailable", validation });
-  for (const number of numbers) expect(work.forecast.reason).toMatch(new RegExp(`\\b${number}\\b`));
+  for (const number of numbers)
+    expect(work.forecast?.reason).toMatch(new RegExp(`\\b${number}\\b`));
   expect(work.issues.rows.map(({ range }) => range)).toEqual([null, null, null]);
 });
 
-test("an experiment selection has no open work and the forecast says why", async () => {
+test("an experiment selection has no open work figures: each says why, and none is a zero", async () => {
   const work = await readForecast(heldOut(), { experiment: "trial-one" });
-  expect(Object.values(work.counts).every((count) => count === 0)).toBe(true);
+  expect(work.counts).toBeNull();
   expect(work.issues).toEqual({ rows: [], next: null });
   expect(work.prerequisiteChain).toEqual([]);
   expect(work.history).toBeNull();
-  expect(work.forecast).toEqual(experimentForecast);
+  expect(work.forecast).toBeNull();
+  const claims = Object.values(work.claims);
+  expect(claims.map(({ state }) => state)).toEqual(claims.map(() => "unknown"));
+  expect(new Set(claims.map(({ detail }) => detail)).size).toBe(1);
+  expect(claims[0]?.detail).toBeTruthy();
 });
+
+const claim = {
+  source: "Dispatch issue snapshots",
+  host: null,
+  through: iso(to),
+  state: "complete",
+  detail: null,
+};
 
 test("the contract refuses a date without a passing test or with an unavailable forecast", () => {
   const validation = {
@@ -481,6 +541,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
     },
     prerequisiteChain: [],
     history: null,
+    claims: { counts: claim, series: claim, forecast: claim, workThrough: claim },
   };
   const passing = { ...validation, covered: 14, coverage: 0.7 };
   const forecast = (value: unknown) => workSchema.safeParse({ ...work, forecast: value }).success;
@@ -495,6 +556,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
     workPageSchema.safeParse({
       asOf: work.asOf,
       observedAt: work.observedAt,
+      claims: { counts: claim, forecast: claim },
       forecastStatus,
       issues: work.issues,
     }).success;
@@ -599,7 +661,7 @@ test("a later page of open work refuses a cursor from another generation, select
   ).toEqual([409, "observation_not_ready"]);
   const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
   expect(first.issues.rows).toHaveLength(pageSize);
-  expect(first.counts.open).toBe(keys.length);
+  expect(first.counts?.open).toBe(keys.length);
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
   const later = (changes: Record<string, string | undefined> = {}) =>
@@ -637,7 +699,7 @@ test("a later page of open work keeps the first page's forecast test instead of 
   const get = routes(model);
   const selection = { ...select().window, root: "TEST-1" };
   const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
-  expect(first.forecast.status).toBe("available");
+  expect(first.forecast?.status).toBe("available");
   expect(first.issues.rows.every(({ range }) => range !== null)).toBe(true);
   model.db.run("DELETE FROM overview_work_snapshot WHERE issue_key GLOB 'TEST-2???'");
   const cursor = first.issues.next;
@@ -655,7 +717,7 @@ test("a later page shows no range after a failed forecast test, and a cursor tha
   const get = routes(model);
   const selection = { ...select().window, root: "TEST-1" };
   const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
-  expect(first.forecast.status).toBe("unavailable");
+  expect(first.forecast?.status).toBe("unavailable");
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
   const next = await get("/api/overview/work/page", { ...selection, cursor });
@@ -684,6 +746,160 @@ test("a later page keeps the first page's status when the test passed but no ope
   );
   expect(page.forecastStatus).toBe("unavailable");
   expect(page.issues.rows.every(({ range }) => range === null)).toBe(true);
+});
+
+test("the header, the open-work total and each series point count one set: an issue with no snapshot is in it as unknown, and one created after the cut is in none of them", async () => {
+  using model = await modelWith(
+    [
+      issue("TEST-1", 1, at("12:00:00"), "todo", { created: true }),
+      issue("TEST-2", 2, at("12:00:00"), "todo", { parents: ["TEST-1"], created: true }),
+      issue("TEST-2", 3, at("16:00:00"), "done", { parents: ["TEST-1"] }),
+    ],
+    [],
+    {
+      unrecorded: [["TEST-3", "TEST-1"]],
+      createdAfterCut: [["TEST-4", "TEST-1", to + 500, to + 800]],
+    }
+  );
+  const get = routes(model);
+  const read = async (observedAt: number) => {
+    const query = { ...select().window, root: "TEST-1", observedAt: iso(observedAt) };
+    const { activity, work } = overviewSchema.parse(
+      await (await get("/api/overview", query)).json()
+    );
+    const points = work.history?.points ?? [];
+    return {
+      header: activity.issues,
+      counts: work.counts,
+      rows: work.issues.rows.map(({ key }) => key),
+      first: points[0] && { total: points[0].total, done: points[0].done },
+      last: points.at(-1) && {
+        total: points.at(-1)?.total,
+        done: points.at(-1)?.done,
+        unknown: points.at(-1)?.unknown,
+      },
+    };
+  };
+  const counts = { open: 1, done: 1, closedOther: 0, unknown: 1, blocked: 0, unresolved: 0 };
+  expect(await read(generationObservedAt)).toEqual({
+    header: 3,
+    counts: { ...counts, total: 3 },
+    rows: ["TEST-1", "TEST-3"],
+    first: { total: 3, done: 0 },
+    last: { total: 3, done: 1, unknown: 1 },
+  });
+  expect(await read(to + 700)).toEqual({
+    header: 4,
+    counts: { ...counts, total: 4, unknown: 2 },
+    rows: ["TEST-1", "TEST-3", "TEST-4"],
+    first: { total: 4, done: 0 },
+    last: { total: 4, done: 1, unknown: 2 },
+  });
+});
+
+const rareTree = (count: number) => [
+  issue("TEST-9000", 9000, to - 20 * day, "todo", { created: true, labels: ["type:rare"] }),
+  ...Array.from({ length: count }, (_, n) =>
+    issue(`TEST-${9001 + n}`, 9001 + n, to - 20 * day, "todo", {
+      created: true,
+      parents: ["TEST-9000"],
+      labels: ["type:rare"],
+    })
+  ),
+];
+
+test.each([
+  { name: "another scope at the same cut", target: { root: "TEST-9000" }, change: undefined },
+  {
+    name: "another observation time",
+    target: { root: "TEST-1", observedAt: iso(to - 13 * day) },
+    change: undefined,
+  },
+  {
+    name: "a new generation",
+    target: { root: "TEST-1" },
+    change: (model: ReadModel) =>
+      model.db.exec(`
+        DELETE FROM overview_work_snapshot WHERE issue_key GLOB 'TEST-2???';
+        UPDATE generation SET id = 'next';
+        UPDATE surface_preparations SET generation_id = 'next' WHERE surface = 'overview';
+      `),
+  },
+])(
+  "a later page follows its own first page after $name warmed the same connection, and a fresh connection agrees",
+  async ({ target, change }) => {
+    const path = join(directory(), "activity.sqlite");
+    using model = await modelWith(
+      [...heldOut({ scoped: pageSize + 1 }), ...rareTree(pageSize + 1)],
+      [],
+      {
+        path,
+      }
+    );
+    const opened: ReadModel[] = [];
+    const connection = () => {
+      const other = openModel(path, migrations);
+      opened.push(other);
+      return routes(other);
+    };
+    try {
+      const window = select().window;
+      const warmed = connection();
+      const warm = workSchema.parse(
+        await (await warmed("/api/overview/work", { ...window, root: "TEST-1" })).json()
+      );
+      expect(warm.forecast?.status).toBe("available");
+      change?.(model);
+      const first = workSchema.parse(
+        await (await connection()("/api/overview/work", { ...window, ...target })).json()
+      );
+      expect(first.forecast?.status).toBe("unavailable");
+      const cursor = first.issues.next ?? expect.unreachable();
+      for (const get of [warmed, connection()]) {
+        const response = await get("/api/overview/work/page", { ...window, ...target, cursor });
+        const page = workPageSchema.parse(await response.json());
+        expect(page.forecastStatus).toBe("unavailable");
+        expect(page.issues.rows.map(({ range }) => range)).toEqual(
+          page.issues.rows.map(() => null)
+        );
+      }
+    } finally {
+      for (const other of opened) other.close();
+    }
+  }
+);
+
+test("an issue whose state is not known at the cut has no range on any page", async () => {
+  using model = await modelWith([
+    ...heldOut({ scoped: pageSize + 1 }),
+    issue("TEST-999", 9998, to - 20 * day, "todo", {
+      created: true,
+      parents: ["TEST-1"],
+      labels: ["type:task"],
+    }),
+    issue("TEST-999", 9999, to - 19 * day, "blocked", {
+      parents: ["TEST-1"],
+      labels: ["type:task"],
+    }),
+  ]);
+  const get = routes(model);
+  const query = { ...select().window, root: "TEST-1" };
+  const first = workSchema.parse(await (await get("/api/overview/work", query)).json());
+  expect(first.forecast?.status).toBe("available");
+  const cursor = first.issues.next ?? expect.unreachable();
+  const second = workPageSchema.parse(
+    await (await get("/api/overview/work/page", { ...query, cursor })).json()
+  );
+  expect(second.claims.counts.state).toBe("complete");
+  const rows = [...first.issues.rows, ...second.issues.rows];
+  expect(rows.find(({ key }) => key === "TEST-999")).toMatchObject({
+    status: "blocked",
+    range: null,
+  });
+  expect(second.issues.rows.map(({ key }) => key)).toContain("TEST-999");
+  expect(rows.filter(({ key }) => key !== "TEST-999").every(({ range }) => range !== null)).toBe(
+    true
+  );
 });
 
 const known = (stratum: string, count: number, lastKnownAt?: number): StudyRow[] =>

@@ -14,10 +14,11 @@ export type PullsInput = {
   since: number;
   observedAt: number;
   dispatchOrigin?: string;
+  /** Whether the check-in's credit records are current, so the credit at merge can be read. */
+  credits: boolean;
+  /** Whether the work records are current, so an open prerequisite can hold a pull request. */
+  prerequisites: boolean;
 };
-
-/** The coverage source that says the Pull requests surface has no prepared records yet. */
-export const pullRequestsCoverageSource = "GitHub pull requests";
 
 function dependencyHold(
   db: Database,
@@ -77,15 +78,14 @@ function creditAtMerge(
 }
 
 /**
- * The credited pull requests of the selection and what holds each open one.
+ * The credited pull requests of the selection and what holds each open one, or null when the
+ * Pull requests surface refuses to read this generation.
  * A pull request's own record names what holds it; only when it has none does the link from its
  * issue to that issue's first open prerequisite hold it, with the time, receipt time and link of
  * the first record that holds that link at the cut.
  * A merge names the issue that Dispatch credited when it merged: Dispatch writes each credit change
  * on both issues, with the credit's target in `to`, so the latest change at or before the merge
  * that was received before the observation time names it.
- * Before the first pull request refresh the lists are empty, their counts are unknown and the
- * coverage says so, and the rest of the check-in still answers.
  */
 export function readPulls(
   db: Database,
@@ -102,24 +102,15 @@ export function readPulls(
       ...(after.merged === undefined ? {} : { mergedAfter: after.merged }),
     });
   } catch (cause) {
-    if (!(cause instanceof HttpError && cause.code === "pulls_unavailable")) throw cause;
-    return {
-      open: { rows: [], next: null },
-      merged: { rows: [], next: null },
-      counts: null,
-      coverage: [
-        {
-          source: pullRequestsCoverageSource,
-          host: null,
-          through: null,
-          state: "unknown" as const,
-          detail: cause.message,
-        },
-      ],
-    };
+    if (cause instanceof HttpError && cause.code === "pulls_unavailable") return null;
+    throw cause;
   }
-  const dependencies = dependencyHold(db, read, source.open.rows, input);
-  const credits = creditAtMerge(db, read, source.merged.rows, input.observedAt);
+  const dependencies = input.prerequisites
+    ? dependencyHold(db, read, source.open.rows, input)
+    : new Map<string, PullHold>();
+  const credits = input.credits
+    ? creditAtMerge(db, read, source.merged.rows, input.observedAt)
+    : new Map<string, string | null>();
   const open: CheckinOpenPull[] = source.open.rows.map((row) => ({
     repository: row.repo,
     number: row.number,

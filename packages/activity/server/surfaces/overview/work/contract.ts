@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { issueKeySchema, pageSchema, timestampSchema } from "../../../../shared/contract";
+import { claimsSchema } from "../figures";
 
 const count = z.int().nonnegative();
 const fraction = z.number().min(0).max(1);
@@ -83,20 +84,29 @@ const forecast = z.discriminatedUnion("status", [
     dated: z.int().positive(),
   }),
 ]);
+const workClaimsSchema = claimsSchema.pick({
+  counts: true,
+  series: true,
+  forecast: true,
+  workThrough: true,
+});
+
 export const workSchema = z
   .strictObject({
     asOf: timestampSchema,
     observedAt: timestampSchema,
-    counts,
+    /** What each open-work figure may claim. A figure whose claim is unknown is null or empty. */
+    claims: workClaimsSchema,
+    counts: counts.nullable(),
     issues: pageSchema(workIssue),
     /** One witnessed chain from the work that waits to the work it needs, not a critical path. */
     prerequisiteChain: z.array(issue),
     history: history.nullable(),
-    forecast,
+    forecast: forecast.nullable(),
   })
   .refine(
     ({ forecast, issues }) =>
-      forecast.status === "available" || issues.rows.every(({ range }) => range === null),
+      forecast?.status === "available" || issues.rows.every(({ range }) => range === null),
     "An issue range needs an available forecast."
   );
 
@@ -104,6 +114,7 @@ export const workPageSchema = z
   .strictObject({
     asOf: timestampSchema,
     observedAt: timestampSchema,
+    claims: claimsSchema.pick({ counts: true, forecast: true }),
     /** Whether the forecast test passed at this cut, decided by the server. Ranges show only when it is "available". */
     forecastStatus: z.enum(["available", "unavailable"]),
     issues: pageSchema(workIssue),

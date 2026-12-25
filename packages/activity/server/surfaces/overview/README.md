@@ -18,7 +18,7 @@ A merge shows the issues it was credited to when it merged if Dispatch later mov
 
 **Done** also lists each host whose agent records stop before the cutoff, with the time they were read through.
 Work on that host after that time is not shown yet, so an empty list there does not mean that nothing was done.
-Before the first pull request refresh, the pull request counts show as not ready instead of zero.
+A host whose records stop after the checkpoint comes first; a host whose records stop before the checkpoint is listed apart.
 
 The change list uses native event times.
 It lists comments, asks that are no longer open, issue state changes, claims, document creations and approvals, pull request credit changes and deployments.
@@ -30,6 +30,32 @@ The list separates new records from older summaries.
 A decision request quoted from a comment is not an open Dispatch ask.
 
 An experiment selection has sessions but no issue or pull request records, so these lists say so instead of showing zero.
+
+## What each figure claims
+
+Each figure takes its claim from the state of its sources at the request.
+The check-in data and the work data are the Overview's own data, and one refresh prepares both.
+A source that is not current never makes a figure complete.
+An unknown figure shows "Unknown" and the reason, with no number, no time and no empty-list text.
+A partial figure shows its value with the gap beside it.
+A complete figure shows its value alone.
+Each block states once the time its lists are read through.
+
+| Figure | Unknown when | Partial when |
+|---|---|---|
+| Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
+| Session count | The session periods are not from this generation | A host of the selection's sessions is read only through a time before the cutoff |
+| Hosts that can hide work | The session periods are not from this generation | A host is read through a time before the cutoff |
+| Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
+| Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
+| The read-through line of each block | Every source of the block is missing | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
+| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; a row with none says that its reason is not known. "No recorded reason" shows only when every search was ready |
+| Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
+| Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
+| Open-work counts and list | The work data is missing | The work data is older or still loading |
+| Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
+| Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
+| Any check-in or open-work figure of an experiment selection | Always: "Experiments have no issue records", never zero | Never |
 
 ## Open work
 
@@ -52,7 +78,7 @@ On that route, `since` sets an explicit checkpoint.
 On both routes, `observedAt` sets the latest eligible receipt time.
 Both accept UTC timestamps.
 The event cutoff comes from the selected window.
-Read each response's coverage before interpreting an empty section.
+Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 A cursor from another generation answers 409 `stale_generation`; one from another selection answers 400 `invalid_cursor`.
 The OpenAPI document at `/api/openapi.json` describes these routes.

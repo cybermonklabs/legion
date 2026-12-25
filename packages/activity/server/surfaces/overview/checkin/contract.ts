@@ -6,6 +6,7 @@ import {
   type Selection,
   timestampSchema,
 } from "../../../../shared/contract";
+import { claimsSchema } from "../figures";
 
 export const checkinSections = [
   "finished",
@@ -90,7 +91,20 @@ export const checkinSchema = z.strictObject({
   }),
   asOf: timestampSchema,
   observedAt: timestampSchema,
-  coverage: z.array(coverageSchema).min(1),
+  /** What each check-in figure may claim. A list whose claim is unknown is empty, and its count null. */
+  claims: claimsSchema.pick({
+    hosts: true,
+    merged: true,
+    finished: true,
+    doneThrough: true,
+    openPulls: true,
+    notMergedThrough: true,
+    records: true,
+    recordsThrough: true,
+    checkpoint: true,
+  }),
+  /** The Pulls receipts and the transcript receipt of each host that can hide work. */
+  coverage: z.array(coverageSchema),
   counts: z
     .strictObject({
       changes: z.int().nonnegative(),
@@ -112,13 +126,38 @@ export const checkinSchema = z.strictObject({
   summaries: pageSchema(checkinCommentSchema),
   decisions: pageSchema(checkinDecisionSchema),
 });
+const records = claimsSchema.pick({ records: true });
 export const checkinPageSchema = z.discriminatedUnion("section", [
-  z.strictObject({ section: z.literal("finished"), page: pageSchema(checkinChangeSchema) }),
-  z.strictObject({ section: z.literal("merged"), page: pageSchema(checkinMergedSchema) }),
-  z.strictObject({ section: z.literal("openPulls"), page: pageSchema(checkinOpenPullSchema) }),
-  z.strictObject({ section: z.literal("changes"), page: pageSchema(checkinChangeSchema) }),
-  z.strictObject({ section: z.literal("summaries"), page: pageSchema(checkinCommentSchema) }),
-  z.strictObject({ section: z.literal("decisions"), page: pageSchema(checkinDecisionSchema) }),
+  z.strictObject({
+    section: z.literal("finished"),
+    claims: claimsSchema.pick({ finished: true }),
+    page: pageSchema(checkinChangeSchema),
+  }),
+  z.strictObject({
+    section: z.literal("merged"),
+    claims: claimsSchema.pick({ merged: true }),
+    page: pageSchema(checkinMergedSchema),
+  }),
+  z.strictObject({
+    section: z.literal("openPulls"),
+    claims: claimsSchema.pick({ openPulls: true }),
+    page: pageSchema(checkinOpenPullSchema),
+  }),
+  z.strictObject({
+    section: z.literal("changes"),
+    claims: records,
+    page: pageSchema(checkinChangeSchema),
+  }),
+  z.strictObject({
+    section: z.literal("summaries"),
+    claims: records,
+    page: pageSchema(checkinCommentSchema),
+  }),
+  z.strictObject({
+    section: z.literal("decisions"),
+    claims: records,
+    page: pageSchema(checkinDecisionSchema),
+  }),
 ]);
 export type Checkin = z.infer<typeof checkinSchema>;
 export type CheckinChange = z.infer<typeof checkinChangeSchema>;

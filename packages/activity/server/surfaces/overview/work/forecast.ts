@@ -132,19 +132,15 @@ export function rangesAtCut(rows: readonly StudyRow[], keys: readonly string[]) 
   return ranges;
 }
 
-/** The forecast of an experiment selection, which holds no issues, so the test does not run. */
-export const experimentForecast: Work["forecast"] = {
-  status: "unavailable",
-  reason: "An experiment selection has no issues to date.",
-  validation: null,
-};
-
 /** Whether a held-out test meets the minimum number of finished issues and the minimum coverage. */
 export function forecastGatePassed({ finished, coverage }: WorkValidation) {
   return finished >= minimumSample && coverage !== null && coverage >= minimumCoverage;
 }
 
-export function decideForecast(validation: WorkValidation, dated: number): Work["forecast"] {
+export function decideForecast(
+  validation: WorkValidation,
+  dated: number
+): NonNullable<Work["forecast"]> {
   const { finished, overdue, sample, covered } = validation;
   let reason: string;
   if (finished < minimumSample)

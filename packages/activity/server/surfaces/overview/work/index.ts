@@ -5,6 +5,13 @@ import { defineRoute, HttpError } from "../../../http";
 import { cursorParameter, identifier, param } from "../../../pages";
 import { iso, type SelectionRead, staleGeneration, withSelection } from "../../../selection";
 import type { SurfaceDependencies } from "../../../surface-modules";
+import {
+  claimContext,
+  claimsFor,
+  type OverviewSources,
+  readOverviewSources,
+  tablesObserved,
+} from "../claims";
 import { type Work, type WorkPage, workPageSchema, workSchema } from "./contract";
 import { readWorkFirst, readWorkPage } from "./read";
 
@@ -13,7 +20,7 @@ export { workMigrations, workRefresh } from "./storage";
 /** The section a cursor of open work names, so a cursor of another list is refused. */
 export const workSection = "open-work";
 
-type WorkOptions = { observedAt?: number; dispatchOrigin?: string };
+type WorkOptions = { observedAt?: number; dispatchOrigin?: string; sources?: OverviewSources };
 const workCursor = z.tuple([
   identifier,
   z.literal(workSection),
@@ -80,14 +87,23 @@ function decodeCursor(opaque: string): z.infer<typeof workCursor> {
 export function readWork(
   db: Database,
   read: SelectionRead,
-  { observedAt = read.observedAt, dispatchOrigin }: WorkOptions = {}
+  { observedAt = read.observedAt, dispatchOrigin, sources }: WorkOptions = {}
 ): Work {
   checkObservation(read, observedAt);
-  const { issues, ...work } = readWorkFirst({ db, read, observedAt, dispatchOrigin });
+  const known = sources ?? readOverviewSources(db, read, { observedAt });
+  const claims = claimsFor(known, claimContext(read));
+  const tables = { db, read, observedAt: tablesObserved(known, observedAt), dispatchOrigin };
+  const { issues, ...work } = readWorkFirst(tables, claims);
   return {
     ...work,
     asOf: iso(read.to),
     observedAt: iso(observedAt),
+    claims: {
+      counts: claims.counts,
+      series: claims.series,
+      forecast: claims.forecast,
+      workThrough: claims.workThrough,
+    },
     issues: {
       rows: issues.rows,
       next: encodeCursor(read, observedAt, issues.last),
@@ -160,10 +176,22 @@ export function workRoutes({
                 "invalid_cursor",
                 "Use a cursor from the same scope, window and observation time."
               );
-            const issues = readWorkPage({ db: model.db, read, observedAt, dispatchOrigin }, after);
+            const sources = readOverviewSources(model.db, read, { observedAt });
+            const claims = claimsFor(sources, claimContext(read));
+            const issues = readWorkPage(
+              {
+                db: model.db,
+                read,
+                observedAt: tablesObserved(sources, observedAt),
+                dispatchOrigin,
+              },
+              after,
+              claims
+            );
             return {
               asOf: iso(read.to),
               observedAt: iso(observedAt),
+              claims: { counts: claims.counts, forecast: claims.forecast },
               forecastStatus: issues.status,
               issues: {
                 rows: issues.rows,

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { openModel } from "../../model";
 import { withSelection } from "../../selection";
-import { readActivitySummary } from "./activity";
+import { readActivitySummary, selectionMembers } from "./activity";
+import { claimContext, claimsFor, readOverviewSources } from "./claims";
 
 const window = { from: "2026-12-23T20:00:00.000Z", to: "2026-12-23T21:00:00.000Z" };
 const from = Date.parse(window.from);
@@ -38,7 +39,14 @@ test("Overview counts each linked session once, only while it belongs to the sco
   try {
     const summary = (scope: Parameters<typeof withSelection>[1]["scope"]) =>
       withSelection(model, { scope, window }, (read) => {
-        const { summary, members } = readActivitySummary(model.db, read);
+        const sources = readOverviewSources(model.db, read, { observedAt: read.observedAt });
+        const claims = claimsFor(sources, claimContext(read));
+        const summary = readActivitySummary(model.db, read, {
+          sources,
+          claims,
+          observedAt: read.observedAt,
+        });
+        const members = selectionMembers(read);
         const hosts = model.db
           .query<{ host: string }, typeof members.bindings>(
             `SELECT DISTINCT host FROM (${members.sql}) ORDER BY host`

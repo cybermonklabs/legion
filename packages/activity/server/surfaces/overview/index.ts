@@ -1,12 +1,13 @@
 import { timestampSchema } from "../../../shared/contract";
 import { defineRoute, HttpError } from "../../http";
 import { identifier, param } from "../../pages";
-import { iso, readHostCoverage, withSelection } from "../../selection";
+import { iso, withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { readPullHolds } from "../pulls/holds";
-import { readActivitySummary } from "./activity";
+import { readActivitySummary, selectionMembers } from "./activity";
 import { checkinMigrations, checkinRefresh, checkinRoutes } from "./checkin";
+import { claimContext, claimsFor, readOverviewSources } from "./claims";
 import { overviewSchema } from "./contract";
 import { readWork, workMigrations, workRefresh, workRoutes } from "./work";
 
@@ -43,15 +44,17 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
                 "observation_not_ready",
                 "The read model has not reached that observation time."
               );
-            const { summary: activity, members } = readActivitySummary(model.db, read);
+            const sources = readOverviewSources(model.db, read, {
+              observedAt,
+              hosts: selectionMembers(read),
+            });
+            const claims = claimsFor(sources, claimContext(read));
             return {
-              receipt: {
-                ...read.receipt,
-                coverage: [...read.receipt.coverage, ...readHostCoverage(model.db, read, members)],
-              },
+              receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
-              activity,
-              work: readWork(model.db, read, { dispatchOrigin, observedAt }),
+              claims: { issues: claims.issues, sessions: claims.sessions },
+              activity: readActivitySummary(model.db, read, { sources, claims, observedAt }),
+              work: readWork(model.db, read, { observedAt, dispatchOrigin, sources }),
             };
           },
           generation

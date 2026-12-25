@@ -5,7 +5,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { errorSchema, pageSize, type Selection } from "../../../../shared/contract";
 import { createHandler } from "../../../http";
-import { openModel, type RefreshStep } from "../../../model";
+import { openModel, type RefreshStep, type SurfacePreparation } from "../../../model";
 import { withSelection } from "../../../selection";
 import type { StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
@@ -21,14 +21,28 @@ import {
 import { dispatchLink } from "./links";
 import { checkinHistorySql, checkinWindowSql, windowKinds, windowSliceMs } from "./storage";
 
-async function prepared(step: RefreshStep, cut: ReadCut, db: Database, timeoutMs = 5_000) {
+async function prepared(
+  step: RefreshStep,
+  cut: ReadCut,
+  db: Database,
+  last: SurfacePreparation | null = null,
+  timeoutMs = 5_000
+) {
   const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
     db,
-    last: null,
+    last,
     budgetEndsAt: Date.now() + timeoutMs,
   });
   return typeof result === "function" ? result : result.write;
 }
+
+const kept = (observedAt: number): SurfacePreparation => ({
+  generation: "first",
+  observedAt,
+  completeFrom: null,
+  failedAt: null,
+  reason: null,
+});
 
 const epoch = Date.parse("2026-12-23T00:00:00Z");
 const iso = (offset: number) => new Date(epoch + offset).toISOString();
@@ -114,7 +128,8 @@ async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPul
   const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
   const { db } = model;
   db.query(
-    "UPDATE generation SET id = 'first', start_at = ?, end_at = ?, observed_at = ?, published_at = ?"
+    `UPDATE generation SET id = 'first', start_at = ?, end_at = ?, observed_at = ?, published_at = ?,
+      session_spans_generation_id = 'first'`
   ).run(cut.from, cut.to, cut.observedAt, cut.observedAt);
   db.run(`INSERT INTO issues (issue_key, project, title, status) VALUES
     ('VLX-5003', 'VLX', 'Root A', 'todo'), ('VLX-5011', 'VLX', 'Root B', 'todo'),
@@ -124,6 +139,11 @@ async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPul
     const write = await prepared(step, { ...cut, previous: null }, db);
     write(db, "first");
   }
+  for (const surface of ["overview", "pulls"])
+    db.run("INSERT INTO surface_preparations VALUES (?, 'first', ?, NULL, NULL, NULL)", [
+      surface,
+      cut.observedAt,
+    ]);
   const refreshMs = performance.now() - started;
   const handle = createHandler(checkinRoutes({ model, dispatchOrigin: origin, pulls }));
   return {
@@ -411,6 +431,8 @@ test("a change page continues once, and a continuation repeats the first page's 
     expect(continued.status).toBe(200);
     const second = checkinPageSchema.parse(await continued.json());
     if (second.section !== "changes") expect.unreachable();
+    expect(second.claims).toEqual({ records: first.claims.records });
+    expect(first.claims.records.state).toBe("complete");
     expect(second.page.next).toBeNull();
     expect(
       new Set([...first.changes.rows, ...second.page.rows].map((row) => row.commentId)).size
@@ -429,6 +451,11 @@ test("a change page continues once, and a continuation repeats the first page's 
     const atEnd = { status: 400, code: "invalid_checkpoint" };
     expect(await failure(await firstPage({ since: iso(200) }))).toEqual(atEnd);
     expect(await failure(await next({ since: iso(200) }))).toEqual(atEnd);
+    f.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");
+    const unprepared = checkinPageSchema.parse(await (await next()).json());
+    if (unprepared.section !== "changes") expect.unreachable();
+    expect(unprepared.claims.records.state).toBe("unknown");
+    expect(unprepared.page.rows).toEqual([]);
     f.db.run("UPDATE generation SET id = 'second'");
     expect(await failure(await next())).toEqual({ status: 409, code: "stale_generation" });
   } finally {
@@ -436,7 +463,7 @@ test("a change page continues once, and a continuation repeats the first page's 
   }
 });
 
-test("an experiment selection reads a check-in with no issue records and keeps each agent host's read time", async () => {
+test("an experiment selection has no issue-record figures, says why for each, and keeps each agent host's read time", async () => {
   const f = await fixture([
     dispatch("1", "comment.created", 20, { id: "issue-comment", body: "On an issue" }),
   ]);
@@ -451,15 +478,10 @@ test("an experiment selection reads a check-in with no issue records and keeps e
     expect(response.status).toBe(200);
     const checkin = checkinSchema.parse(await response.json());
     expect(checkin.checkpoint.kind).toBe("window_start");
-    expect(checkin.counts).toEqual({
-      changes: 0,
-      comments: 0,
-      stateChanges: 0,
-      finished: 0,
-      deployed: 0,
-      summaries: 0,
-      decisions: 0,
-    });
+    expect(checkin.counts).toBeNull();
+    expect(checkin.pullCounts).toBeNull();
+    for (const figure of ["merged", "finished", "openPulls", "records", "checkpoint"] as const)
+      expect([figure, checkin.claims[figure].state]).toEqual([figure, "unknown"]);
     expect(changeIds(checkin)).toEqual([]);
     expect(checkin.coverage).toContainEqual(
       expect.objectContaining({ source: "transcripts", host: "farm-1", through: iso(150) })
@@ -708,7 +730,8 @@ test("a full refresh reads comments a day at a time from the retained window's s
       await prepared(
         step,
         { from: epoch + 100, to: epoch + 400, observedAt: epoch + 500, previous: epoch + 300 },
-        db
+        db,
+        kept(epoch + 300)
       )
     )(db, "second");
     expect(reads.filter((read) => read === "history")).toHaveLength(1);
@@ -720,6 +743,50 @@ test("a full refresh reads comments a day at a time from the retained window's s
     expect(
       db.query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication").get()
     ).toEqual({ retained_from: epoch + 100 });
+  } finally {
+    model.close();
+  }
+});
+
+test("an incremental refresh reads receipts since its own last kept write, not since the core's previous generation, so a failed refresh between them loses nothing", async () => {
+  const minute = 60_000;
+  const rows = [
+    dispatch("1", "comment.created", 50, { id: "first", body: "Read by the first refresh" }),
+    dispatch(
+      "2",
+      "comment.created",
+      150,
+      { id: "during-failure", body: "Received while a refresh failed" },
+      { observed: 20 * minute }
+    ),
+  ];
+  const reads: string[] = [];
+  const model = openModel(":memory:", checkinMigrations);
+  const { db } = model;
+  try {
+    const [step] = checkinRefresh(sourceReader(rows, reads));
+    if (!step) throw new Error("The check-in refresh has no step.");
+    const stored = () =>
+      db
+        .query<{ id: string }, []>("SELECT object_id AS id FROM checkin_dispatch ORDER BY at")
+        .all()
+        .map(({ id }) => id);
+    const firstCut = { from: epoch, to: epoch + 200, observedAt: epoch + 10 * minute };
+    (await prepared(step, { ...firstCut, previous: null }, db))(db, "first");
+    expect(stored()).toEqual(["first"]);
+    const third = {
+      from: epoch,
+      to: epoch + 40 * minute,
+      observedAt: epoch + 40 * minute,
+      previous: epoch + 30 * minute,
+    };
+    reads.length = 0;
+    (await prepared(step, third, db, kept(firstCut.observedAt)))(db, "third");
+    expect(reads.filter((read) => read.startsWith("window "))).toHaveLength(1);
+    expect(stored()).toEqual(["first", "during-failure"]);
+    reads.length = 0;
+    await prepared(step, third, db);
+    expect(reads.filter((read) => read.startsWith("window ")).length).toBeGreaterThan(1);
   } finally {
     model.close();
   }

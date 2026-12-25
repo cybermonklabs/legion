@@ -1,0 +1,281 @@
+import type { Database } from "bun:sqlite";
+import type { Coverage } from "../../../shared/contract";
+import { type SurfacePreparation, surfacePreparation } from "../../model";
+import { hasSessionSpans } from "../../model/session-spans";
+import {
+  type Bindings,
+  markSurfaceAge,
+  readHostCoverage,
+  type SelectionRead,
+} from "../../selection";
+import type { Claims } from "./figures";
+
+/** The state of one source of the Overview for one request; `observed` is its receipt cutoff. */
+export type SourceState =
+  | { state: "current"; observed: number }
+  | { state: "loading"; observed: number; completeFrom: number }
+  | { state: "behind"; observed: number; reason: string }
+  | { state: "missing"; reason: string };
+
+/** The states the Overview's figures depend on, read once in a route's `withSelection`. */
+export interface OverviewSources {
+  /** S2: the session periods of this generation. */
+  sessions: SourceState;
+  /** S3 and S4: the check-in and work tables, one preparation. */
+  overview: SourceState;
+  /** S5: the Pulls surface. */
+  pulls: SourceState;
+  /** S7: the host receipts the route reads, read only while the session periods are current. */
+  hosts: readonly Coverage[];
+  /** S8: the latest refresh's failure. */
+  refreshError: string | null;
+}
+
+/** What a claim needs from the request besides its sources. */
+export interface ClaimContext {
+  experiments: boolean;
+  /** The event cutoff. */
+  to: number;
+  checkpoint?: number;
+  /** The start of the comments and documents the check-in keeps. */
+  retainedFrom?: number | null;
+}
+
+/** The claim context of a request outside the check-in. */
+export function claimContext(read: SelectionRead): ClaimContext {
+  return { experiments: read.receipt.scope.kind === "experiments", to: read.to };
+}
+/** The latest snapshot of the issue `key` at the event time `at`, received by `$observedAt`. */
+export function snapshotAt(key: string, at = "$to") {
+  return `(SELECT s.rowid FROM overview_work_snapshot s
+    WHERE s.issue_key = ${key} AND s.at <= ${at} AND s.observed_at <= $observedAt
+    ORDER BY s.at DESC, s.event_id DESC, s.observed_at DESC LIMIT 1)`;
+}
+
+/**
+ * The scoped issues at the cut, each with its snapshot and its state: open, done, closedOther,
+ * unknown (no snapshot at the cut), or notCreated (a creation record after the cut, received by
+ * `$observedAt`). It defines `work` as those issues without the notCreated ones, which every
+ * Overview count, page, chain and series reads. When the Overview's tables cannot be read, every
+ * scoped issue is unknown.
+ */
+export function issuesAtCut(read: SelectionRead, readable: boolean) {
+  const atCut = readable
+    ? `SELECT c.issue_key, i.at, i.event_id, i.observed_at, i.title, i.status, i.owner,
+        CASE WHEN i.rowid IS NOT NULL THEN i.state
+          WHEN EXISTS (SELECT 1 FROM checkin_dispatch d WHERE d.issue_key = c.issue_key
+            AND d.kind = 'issue.created' AND d.at > $to AND d.observed <= $observedAt) THEN 'notCreated'
+          ELSE 'unknown' END AS state
+      FROM scoped c LEFT JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("c.issue_key")}`
+    : `SELECT issue_key, NULL AS at, NULL AS event_id, NULL AS observed_at, title, status,
+        NULL AS owner, 'unknown' AS state FROM scoped`;
+  return `WITH ${read.scoped}, issues_at_cut AS MATERIALIZED (${atCut}),
+    work AS (SELECT * FROM issues_at_cut WHERE state <> 'notCreated')`;
+}
+
+const notPrepared = "the last refresh did not prepare it";
+
+function preparationState(
+  preparation: SurfacePreparation | null,
+  read: SelectionRead,
+  observedAt: number
+): SourceState {
+  if (preparation?.generation == null || preparation.observedAt === null)
+    return { state: "missing", reason: preparation?.reason ?? notPrepared };
+  const observed = Math.min(observedAt, preparation.observedAt);
+  if (preparation.generation !== read.receipt.generation)
+    return { state: "behind", observed, reason: preparation.reason ?? notPrepared };
+  if (preparation.completeFrom !== null && preparation.completeFrom > read.from)
+    return { state: "loading", observed, completeFrom: preparation.completeFrom };
+  return { state: "current", observed };
+}
+
+/**
+ * Reads the state of each source once, inside the route's `withSelection`, and marks the
+ * receipt with the age of the Overview's own data. `hosts` selects the sessions whose hosts'
+ * receipts the route shows, as `readHostCoverage` takes them.
+ */
+export function readOverviewSources(
+  db: Database,
+  read: SelectionRead,
+  { observedAt, hosts }: { observedAt: number; hosts?: { sql: string; bindings: Bindings } }
+): OverviewSources {
+  const preparation = surfacePreparation(db, "overview");
+  markSurfaceAge(read.receipt, preparation, read.from);
+  const sessions: SourceState = hasSessionSpans(db, read.receipt.generation)
+    ? { state: "current", observed: observedAt }
+    : { state: "missing", reason: "the read model has no session periods for this generation" };
+  return {
+    sessions,
+    overview: preparationState(preparation, read, observedAt),
+    pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
+    hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts) : [],
+    refreshError: read.receipt.refreshError,
+  };
+}
+
+/** The sources after the Pulls reader refused to read this generation. */
+export function pullsRefused(sources: OverviewSources): OverviewSources {
+  const { pulls } = sources;
+  const reason =
+    pulls.state === "missing" || pulls.state === "behind"
+      ? pulls.reason
+      : "its refresh has not finished";
+  return { ...sources, pulls: { state: "missing", reason } };
+}
+
+/** The receipt cutoff at which to read the Overview's own tables. */
+export function tablesObserved(sources: OverviewSources, observedAt: number) {
+  return sources.overview.state === "missing" ? observedAt : sources.overview.observed;
+}
+
+const clock = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const calendarDay = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const time = (at: number) => `${clock.format(at)} UTC`;
+
+function gap(
+  source: SourceState,
+  words: { behind: string; loading: string; missing: string }
+): string | null {
+  if (source.state === "behind")
+    return `${words.behind} ${time(source.observed)}: ${source.reason}.`;
+  if (source.state === "loading")
+    return `${words.loading} ${calendarDay.format(source.completeFrom)}; earlier days are loading.`;
+  if (source.state === "missing") return `${words.missing}: ${source.reason}.`;
+  return null;
+}
+
+function through(sources: readonly SourceState[], to: number) {
+  const live = sources.flatMap((source) =>
+    source.state === "current" || source.state === "loading" ? [source.observed] : []
+  );
+  const older = sources.flatMap((source) => (source.state === "behind" ? [source.observed] : []));
+  const times = live.length > 0 ? live : older;
+  return new Date(Math.min(to, ...times)).toISOString();
+}
+
+/**
+ * The claim of every Overview figure from its sources' states, by the claim table in the
+ * Overview README. A source that is not current never gives `complete`.
+ */
+export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
+  const { sessions, overview, pulls, hosts, refreshError } = sources;
+  const { to, checkpoint, retainedFrom } = context;
+  const page = gap(overview, {
+    behind: "This page's data is from",
+    loading: "Data from",
+    missing: "This page has no data yet",
+  });
+  const pullData = gap(pulls, {
+    behind: "Pull request data is from",
+    loading: "Pull request data from",
+    missing: "Pull request data is not ready",
+  });
+  const noSessions =
+    sessions.state === "current"
+      ? null
+      : "The read model has no session periods for this generation.";
+  const lagging = hosts.flatMap(({ source, host, through: read }) =>
+    source !== "transcripts" || host === null || (read !== null && Date.parse(read) >= to)
+      ? []
+      : [
+          read === null
+            ? `Agent records from ${host} not read. Work on that host is not shown.`
+            : `Agent records from ${host} read through ${time(Date.parse(read))}. Work after that time is not shown yet.`,
+        ]
+  );
+  const early =
+    checkpoint !== undefined && retainedFrom != null && checkpoint < retainedFrom
+      ? `The checkpoint is before ${time(retainedFrom)}. The service keeps no earlier comments or documents.`
+      : null;
+  const noIssues = context.experiments ? "Experiments have no issue records." : null;
+  const missing = (source: SourceState, words: string | null) =>
+    source.state === "missing" ? words : null;
+  const failed = refreshError
+    ? "The latest data refresh failed, so changes after that time are not shown."
+    : null;
+
+  const figure = (
+    source: string,
+    states: readonly SourceState[],
+    unknown: string | null,
+    gaps: readonly (string | null)[]
+  ): Coverage => {
+    if (unknown !== null)
+      return { source, host: null, through: null, state: "unknown", detail: unknown };
+    const detail = gaps.filter((text) => text !== null).join(" ");
+    return {
+      source,
+      host: null,
+      through: through(states, to),
+      state: detail ? "partial" : "complete",
+      detail: detail || null,
+    };
+  };
+  const line = (source: string, parts: readonly [SourceState, string | null][]) =>
+    figure(
+      source,
+      parts.map(([state]) => state),
+      noIssues ??
+        (parts.every(([state]) => state.state === "missing")
+          ? parts.map(([, words]) => words).join(" ")
+          : null),
+      [...parts.map(([, words]) => words), failed]
+    );
+  const checkin = "Dispatch check-in";
+  const work = "Dispatch issue snapshots";
+  const pullRequests = "GitHub pull requests";
+  const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, page), [
+    page,
+    early,
+  ]);
+  const workFigure = figure(work, [overview], noIssues ?? missing(overview, page), [page]);
+  return {
+    issues: figure("Dispatch issues", [], null, [
+      page && `${page} Issues created after the cut are not left out.`,
+    ]),
+    sessions: figure("session periods", [sessions], noSessions, [lagging.join(" ") || null]),
+    hosts: figure("transcripts", [sessions], noSessions, [
+      lagging.length > 0 ? "Work on these hosts after their read time is not shown yet." : null,
+    ]),
+    merged: figure(pullRequests, [pulls], noIssues ?? missing(pulls, pullData), [pullData]),
+    finished: pageRecords,
+    records: pageRecords,
+    checkpoint: figure(
+      checkin,
+      [overview],
+      noIssues ??
+        (overview.state === "missing"
+          ? `The comment history is not ready: ${overview.reason}. You can still set a checkpoint.`
+          : null),
+      [page, early]
+    ),
+    openPulls: figure(pullRequests, [pulls, overview], noIssues ?? missing(pulls, pullData), [
+      pullData,
+      page && `The open prerequisites are not known. ${page}`,
+    ]),
+    counts: workFigure,
+    series: workFigure,
+    forecast: workFigure,
+    doneThrough: line(`${pullRequests} and ${checkin}`, [
+      [pulls, pullData],
+      [overview, page],
+    ]),
+    notMergedThrough: line(`${pullRequests} and ${work}`, [
+      [pulls, pullData],
+      [overview, page],
+    ]),
+    recordsThrough: line(checkin, [[overview, page]]),
+    workThrough: line(work, [[overview, page]]),
+  };
+}

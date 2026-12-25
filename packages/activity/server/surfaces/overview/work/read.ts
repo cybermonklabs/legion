@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { pageSize } from "../../../../shared/contract";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
+import { issuesAtCut, snapshotAt } from "../claims";
+import type { Claims } from "../figures";
 import type { Work } from "./contract";
 import {
   decideForecast,
-  experimentForecast,
   type ForecastInterval,
   rangesAtCut,
   type StudyRow,
@@ -23,7 +24,7 @@ type EdgeRow = StatusRow & {
   inScope: number;
   state: Prerequisite["state"];
 };
-type CountsRow = Work["counts"] & {
+type CountsRow = NonNullable<Work["counts"]> & {
   firstBlocked: string | null;
   firstUnresolved: string | null;
   openKeys: string;
@@ -38,12 +39,6 @@ export type WorkRead = {
   observedAt: number;
   dispatchOrigin: string | undefined;
 };
-
-function snapshotAt(key: string, at = "$to") {
-  return `(SELECT s.rowid FROM overview_work_snapshot s
-    WHERE s.issue_key = ${key} AND s.at <= ${at} AND s.observed_at <= $observedAt
-    ORDER BY s.at DESC, s.event_id DESC, s.observed_at DESC LIMIT 1)`;
-}
 
 function holdsLink(snapshot: string, blocker: string) {
   return `EXISTS (SELECT 1 FROM overview_work_edge x
@@ -149,7 +144,8 @@ export function readStudy(
     .all({ to, observedAt, keys: JSON.stringify(keys) });
 }
 
-const forecastStatuses = new WeakMap<Database, Map<string, Work["forecast"]["status"]>>();
+type ForecastStatus = NonNullable<Work["forecast"]>["status"];
+const forecastStatuses = new WeakMap<Database, Map<string, ForecastStatus>>();
 
 function statusKey(read: SelectionRead, observedAt: number) {
   return JSON.stringify([read.receipt.generation, read.receipt.scope, read.to, observedAt]);
@@ -166,7 +162,7 @@ function selectionForecast(
   const ranges = rangesAtCut(study, openKeys);
   const forecast = decideForecast(scoreStudy(study, read.to), ranges.size);
   if (forecast.status !== "available") ranges.clear();
-  const statuses = forecastStatuses.get(db) ?? new Map<string, Work["forecast"]["status"]>();
+  const statuses = forecastStatuses.get(db) ?? new Map<string, ForecastStatus>();
   forecastStatuses.set(db, statuses);
   statuses.set(statusKey(read, observedAt), forecast.status);
   if (statuses.size > 32) statuses.delete(statuses.keys().next().value as string);
@@ -178,25 +174,15 @@ function selectionForecast(
  * few for each read model, so a later page neither runs the test again nor trusts a status that a
  * client sent back. On a miss it decides the status as the first page does.
  */
-function forecastStatus({ db, read, observedAt }: WorkRead): Work["forecast"]["status"] {
-  if (read.receipt.scope.kind === "experiments") return experimentForecast.status;
+function forecastStatus({ db, read, observedAt }: WorkRead): ForecastStatus {
   const known = forecastStatuses.get(db)?.get(statusKey(read, observedAt));
   if (known !== undefined) return known;
   const openKeys = db
-    .query<{ keys: string }, [Bindings]>(`${scopedWork(read)}
+    .query<{ keys: string }, [Bindings]>(`${issuesAtCut(read, true)}
     SELECT json_group_array(issue_key) AS keys FROM work WHERE state = 'open'`)
     .get({ ...read.bindings, observedAt });
   return selectionForecast(db, read, observedAt, JSON.parse(openKeys?.keys ?? "[]")).forecast
     .status;
-}
-
-/** The scoped issues with their snapshot at the cut. A scoped issue without one is unknown. */
-function scopedWork(read: SelectionRead) {
-  return `WITH ${read.scoped}, work AS MATERIALIZED (
-    SELECT c.issue_key, i.at, i.event_id, i.observed_at, i.title, i.status, i.owner,
-      coalesce(i.state, 'unknown') AS state, i.created, i.ancestors, i.kind
-    FROM scoped c LEFT JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("c.issue_key")}
-  )`;
 }
 
 function dispatchHref(origin: string | undefined, key: string, comment?: string) {
@@ -209,7 +195,7 @@ function readIssuePage(
   after: string | null,
   rangesFor: (keys: string[]) => Map<string, ForecastInterval>
 ): IssuePage {
-  const scope = scopedWork(read);
+  const scope = issuesAtCut(read, true);
   const bindings: Bindings = { ...read.bindings, observedAt };
   const page = db
     .query<OpenRow & { state: string }, [Bindings]>(`${scope}
@@ -282,15 +268,25 @@ function readIssuePage(
   return { rows, last };
 }
 
+type WorkClaims = Pick<Claims, "counts" | "series" | "forecast">;
+
 /**
  * Open work in the selection's scope at its cut: the counts, the forecast and its test, the first
- * page of open issues, one recorded prerequisite chain and the completion series. The scope is the
- * shared one of `scopeFilter`, and each issue's state comes from its own snapshot at the cut.
+ * page of open issues, one recorded prerequisite chain and the completion series. Each reads the
+ * issues of `issuesAtCut`, and runs only when its claim is not unknown.
  */
-export function readWorkFirst(work: WorkRead) {
+export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   const { db, read, observedAt, dispatchOrigin } = work;
+  if (claims.counts.state === "unknown")
+    return {
+      counts: null,
+      issues: { rows: [], last: null },
+      prerequisiteChain: [],
+      history: null,
+      forecast: null,
+    };
   const { to, from } = read;
-  const scope = scopedWork(read);
+  const scope = issuesAtCut(read, true);
   const bindings: Bindings = { ...read.bindings, observedAt };
   const countsRow = db
     .query<CountsRow, [Bindings]>(`${scope}, prerequisites AS (
@@ -308,10 +304,10 @@ export function readWorkFirst(work: WorkRead) {
     .get(bindings);
   if (countsRow === null) throw new Error("The open work counts returned no row.");
   const { firstBlocked, firstUnresolved, openKeys, ...counts } = countsRow;
-  let forecast = experimentForecast;
-  let ranges = new Map<string, ForecastInterval>();
-  if (read.receipt.scope.kind !== "experiments")
-    ({ forecast, ranges } = selectionForecast(db, read, observedAt, JSON.parse(openKeys)));
+  const { forecast, ranges } =
+    claims.forecast.state === "unknown"
+      ? { forecast: null, ranges: new Map<string, ForecastInterval>() }
+      : selectionForecast(db, read, observedAt, JSON.parse(openKeys));
   const issues = readIssuePage(work, null, () => ranges);
   const href = (key: string) => dispatchHref(dispatchOrigin, key);
 
@@ -336,19 +332,24 @@ export function readWorkFirst(work: WorkRead) {
   }
 
   let history: Work["history"] = null;
-  if (counts.total > 0) {
+  if (claims.series.state !== "unknown") {
     const hour = 3_600_000;
     const step = Math.max(hour, Math.ceil((to - from) / (24 * hour)) * hour);
     const points = [];
     for (let at = from; at < to; at += step) points.push(at);
     points.push(to);
     const series = db
-      .query<{ at: number; total: number; done: number; unknown: number }, [Bindings]>(`${scope}
-      SELECT p.value AS at, count(h.rowid) AS total, count(*) FILTER (WHERE h.state = 'done') AS done,
-        count(*) FILTER (WHERE h.state = 'unknown' OR (h.rowid IS NULL AND NOT EXISTS (
-          SELECT 1 FROM overview_work_snapshot c WHERE c.issue_key = i.issue_key AND c.created = 1
-            AND c.at <= $to AND c.observed_at <= $observedAt))) AS unknown
+      .query<{ at: number; total: number; done: number; unknown: number }, [Bindings]>(`${scope},
+      undated AS (
+        SELECT issue_key FROM work i WHERE NOT EXISTS (SELECT 1 FROM overview_work_snapshot c
+          WHERE c.issue_key = i.issue_key AND c.created = 1 AND c.at <= $to AND c.observed_at <= $observedAt)
+      )
+      SELECT p.value AS at,
+        count(*) FILTER (WHERE h.rowid IS NOT NULL OR u.issue_key IS NOT NULL) AS total,
+        count(*) FILTER (WHERE h.state = 'done') AS done,
+        count(*) FILTER (WHERE h.state = 'unknown' OR (h.rowid IS NULL AND u.issue_key IS NOT NULL)) AS unknown
       FROM json_each($points) p CROSS JOIN work i
+      LEFT JOIN undated u ON u.issue_key = i.issue_key
       LEFT JOIN overview_work_snapshot h ON h.rowid = ${snapshotAt("i.issue_key", "p.value")}
       GROUP BY p.value ORDER BY p.value`)
       .all({ ...bindings, points: JSON.stringify(points) });
@@ -370,10 +371,12 @@ export function readWorkFirst(work: WorkRead) {
  */
 export function readWorkPage(
   work: WorkRead,
-  after: string
-): IssuePage & { status: Work["forecast"]["status"] } {
+  after: string,
+  claims: WorkClaims
+): IssuePage & { status: ForecastStatus } {
+  if (claims.counts.state === "unknown") return { rows: [], last: null, status: "unavailable" };
   const { db, read, observedAt } = work;
-  const status = forecastStatus(work);
+  const status = claims.forecast.state === "unknown" ? "unavailable" : forecastStatus(work);
   const page = readIssuePage(work, after, (keys) =>
     status === "available" ? rangesAtCut(readStudy(db, read.to, observedAt, keys), keys) : new Map()
   );

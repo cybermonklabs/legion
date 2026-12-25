@@ -4,9 +4,7 @@ import { openModel } from "../../model";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import { migrations as pullsMigrations } from "../pulls";
-import { checkinCoverageSource } from "./checkin";
 import { checkinSchema } from "./checkin/contract";
-import { pullRequestsCoverageSource } from "./checkin/pulls";
 import { overviewSchema } from "./contract";
 import { migrations, routes } from "./index";
 
@@ -16,7 +14,7 @@ const store: StoreReader = () => {
   throw new Error("Overview must not read the source store from its HTTP handler.");
 };
 
-test("Overview requires identity, binds event and receipt time independently, and marks an unprepared source unknown", async () => {
+test("Overview requires identity, binds event and receipt time independently, and marks an unprepared source's figures unknown", async () => {
   const model = openModel(":memory:", [...pullsMigrations, ...migrations]);
   try {
     const from = Date.parse(window.from);
@@ -53,6 +51,9 @@ test("Overview requires identity, binds event and receipt time independently, an
     expect(result.observedAt).toBe("2026-12-23T20:50:00.000Z");
     expect(result.receipt.window.to).toBe("2026-12-23T21:00:00.000Z");
     expect(result.activity).toEqual({ issues: 1, linkedSessions: null });
+    expect(result.claims.sessions.state).toBe("unknown");
+    expect(result.work.counts).toBeNull();
+    expect(result.work.claims.counts.state).toBe("unknown");
     params.set("since", "2026-12-23T21:00:00Z");
     expect((await ask(params, true, `${local}/checkin`)).status).toBe(400);
     params.set("since", "2026-12-23T20:45:00Z");
@@ -69,12 +70,10 @@ test("Overview requires identity, binds event and receipt time independently, an
     expect(Date.parse(checkin.checkpoint.at)).toBe(Date.parse("2026-12-23T20:45:00Z"));
     expect(checkin.observedAt).toBe("2026-12-23T20:50:00.000Z");
     expect(checkin.counts).toBeNull();
-    expect(checkin.coverage[0]).toMatchObject({ source: checkinCoverageSource, state: "unknown" });
-    expect(checkin.coverage.length).toBeGreaterThan(1);
     expect(checkin.pullCounts).toBeNull();
-    expect(checkin.coverage).toContainEqual(
-      expect.objectContaining({ source: pullRequestsCoverageSource, state: "unknown" })
-    );
+    expect(checkin.claims.records.state).toBe("unknown");
+    expect(checkin.claims.merged.state).toBe("unknown");
+    expect(checkin.claims.checkpoint.state).toBe("unknown");
   } finally {
     model.close();
   }

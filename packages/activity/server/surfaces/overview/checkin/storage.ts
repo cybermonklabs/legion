@@ -188,23 +188,26 @@ function dispatchRow(raw: unknown) {
  * Prepares the check-in's Dispatch records. Issue states, asks, credit and deployments are few, and
  * earlier states and asks decide what is open at the cut, so a refresh reads them for all recorded
  * time. It reads comments and documents only for the retained window, a day of issue times per
- * store read so that a full read stays inside the store's time limit. After a kept write whose
- * window starts at or before this cut's, it reads only receipts since that write's own stamp, so a
- * failed refresh loses nothing.
+ * store read so that a full read stays inside the store's time limit. After a kept preparation
+ * (`context.last`) whose retained window starts at or before this cut's, it reads only receipts
+ * since that preparation was read, so a failed refresh loses nothing. `checkin_publication` keeps
+ * the retained window's start, which the check-in's early-checkpoint claims read.
  */
 export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal, { db }) {
+      async prepare(cut, signal, { db, last }) {
         const observedAt = cut.observedAt ?? cut.to;
-        const kept = db
-          .query<{ observed: number; retained_from: number }, []>(
-            "SELECT observed, retained_from FROM checkin_publication"
-          )
+        const retained = db
+          .query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication")
           .get();
-        const incremental = kept !== null && kept.retained_from <= cut.from;
-        const lower = incremental ? kept.observed - 120_000 : 0;
+        const since =
+          last?.observedAt != null && retained !== null && retained.retained_from <= cut.from
+            ? last.observedAt
+            : null;
+        const incremental = since !== null;
+        const lower = since === null ? 0 : since - 120_000;
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,

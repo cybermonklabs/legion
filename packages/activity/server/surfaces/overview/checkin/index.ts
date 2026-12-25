@@ -4,13 +4,17 @@ import { type Coverage, type Page, pageSize, timestampSchema } from "../../../..
 import { defineRoute, HttpError, type Route } from "../../../http";
 import type { ReadModel } from "../../../model";
 import { cursorParameter, identifier, param } from "../../../pages";
+import { type Bindings, iso, type SelectionRead, withSelection } from "../../../selection";
+import { selectionMembers } from "../activity";
 import {
-  type Bindings,
-  iso,
-  readHostCoverage,
-  type SelectionRead,
-  withSelection,
-} from "../../../selection";
+  claimContext,
+  claimsFor,
+  type OverviewSources,
+  pullsRefused,
+  readOverviewSources,
+  tablesObserved,
+} from "../claims";
+import type { Claims } from "../figures";
 import {
   type Checkin,
   type CheckinChange,
@@ -31,8 +35,6 @@ export type { PullHoldsReader } from "./pulls";
 export { checkinMigrations, checkinRefresh } from "./storage";
 
 const path = "/api/overview/checkin";
-/** The coverage source that describes the check-in's own Dispatch records. */
-export const checkinCoverageSource = "Dispatch check-in";
 const idSchema = z.string().min(1);
 const deployKinds = "'issue.deployed','deploy.recorded'";
 const statusKinds = "'issue.created','issue.updated','issue.closed'";
@@ -139,19 +141,39 @@ const decisionsCte = `decisions AS (
           AND (n.at,n.seq) > (d.at,d.seq) AND n.at < $to AND n.observed < $observed)
   )`;
 
+const sectionFigures = {
+  finished: "finished",
+  merged: "merged",
+  openPulls: "openPulls",
+  changes: "records",
+  summaries: "records",
+  decisions: "records",
+} as const satisfies Record<CheckinSection, keyof Claims>;
+
+function checkinHosts(selection: SelectionRead) {
+  const members = selectionMembers(selection);
+  return {
+    sql: `SELECT host, '' AS session_id FROM coverage WHERE source = 'transcripts' AND host IS NOT NULL
+      UNION SELECT host, session_id FROM (${members.sql})`,
+    bindings: members.bindings,
+  };
+}
+
 class CheckinRead {
   readonly observed: number;
-  readonly published: boolean;
-  private readonly retainedFrom: number | null;
   readonly checkpoint: Checkin["checkpoint"];
+  private readonly requested: number;
+  private readonly retainedFrom: number | null;
   private readonly bindings: Bindings;
   private readonly scope: string;
+  private sources: OverviewSources;
 
   constructor(
     private readonly db: Database,
     private readonly selection: SelectionRead,
     private readonly input: CheckinInput,
-    private readonly pullReader: PullHoldsReader
+    private readonly pullReader: PullHoldsReader,
+    hosts: boolean
   ) {
     if (input.observedAt !== undefined && input.observedAt > selection.observedAt)
       throw new HttpError(
@@ -159,17 +181,20 @@ class CheckinRead {
         "observation_not_ready",
         "The read model has not reached that observation time."
       );
-    const publication = db
-      .query<{ observed: number; retained_from: number }, [string]>(
-        "SELECT observed, retained_from FROM checkin_publication WHERE generation = ?"
-      )
-      .get(selection.receipt.generation);
-    const preparedThrough = publication?.observed ?? selection.observedAt;
-    this.observed = Math.min(preparedThrough, input.observedAt ?? preparedThrough);
-    if (!Number.isSafeInteger(this.observed) || Math.abs(this.observed) > 8.64e15)
+    this.requested = input.observedAt ?? selection.observedAt;
+    if (!Number.isSafeInteger(this.requested) || Math.abs(this.requested) > 8.64e15)
       throw new HttpError(400, "invalid_parameter", "Supply a valid observation time.");
-    this.published = publication !== null;
-    this.retainedFrom = publication?.retained_from ?? null;
+    this.sources = readOverviewSources(db, selection, {
+      observedAt: this.requested,
+      ...(hosts ? { hosts: checkinHosts(selection) } : {}),
+    });
+    this.observed = tablesObserved(this.sources, this.requested);
+    this.retainedFrom =
+      this.sources.overview.state === "missing"
+        ? null
+        : (db
+            .query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication")
+            .get()?.retained_from ?? null);
     this.scope = selection.scoped;
     this.bindings = { ...selection.bindings, observed: this.observed };
     const { since, caller, dispatchOrigin } = input;
@@ -186,17 +211,18 @@ class CheckinRead {
       this.bindings.since = start;
       return;
     }
-    const last =
-      publication &&
-      this.db
-        .query<CommentRow, Bindings>(`WITH ${this.scope}
+    const known = claimsFor(this.sources, claimContext(selection)).checkpoint.state !== "unknown";
+    const last = known
+      ? this.db
+          .query<CommentRow, Bindings>(`WITH ${this.scope}
       SELECT d.* FROM checkin_dispatch d JOIN scoped s USING (issue_key)
       WHERE d.kind = 'comment.created' AND d.actor_kind = 'user' AND d.actor = $caller
         AND d.object_id IS NOT NULL AND d.at < $to AND d.observed < $observed
         AND NOT EXISTS (SELECT 1 FROM checkin_dispatch n WHERE n.issue_key = d.issue_key AND n.object_id = d.object_id
           AND n.kind = 'comment.deleted' AND (n.at,n.seq) > (d.at,d.seq) AND n.at < $to AND n.observed < $observed)
       ORDER BY d.at DESC,d.seq DESC LIMIT 1`)
-        .get({ ...this.bindings, caller });
+          .get({ ...this.bindings, caller })
+      : null;
     this.bindings.since = last?.at ?? selection.from;
     this.checkpoint = last
       ? {
@@ -211,42 +237,16 @@ class CheckinRead {
       : { kind: "window_start", at: iso(selection.from), comment: null };
   }
 
-  coverage(): Coverage[] {
-    const { published, observed, input, selection, retainedFrom } = this;
-    const capped = input.observedAt !== undefined && input.observedAt > observed;
-    const early =
-      retainedFrom !== null && Date.parse(this.checkpoint.at) < retainedFrom
-        ? `The checkpoint is before ${iso(retainedFrom)}. The service keeps no earlier comments or documents. `
-        : "";
-    const note = !published
-      ? "No check-in source data was prepared for this generation."
-      : capped
-        ? "The requested observation time is after the prepared cut. "
-        : "";
-    return [
-      {
-        source: checkinCoverageSource,
-        host: null,
-        through: published ? iso(Math.min(selection.to, observed)) : null,
-        state: published ? "partial" : "unknown",
-        detail:
-          note +
-          early +
-          (published && retainedFrom !== null
-            ? `Public issue records stored before the observation cut. Comments and document approvals from ${iso(retainedFrom)}. Issue states, asks, credit and deployments for all recorded time. The list leaves out acceptance check states, comment deliveries and document versions. Issue-tree membership comes from the shared generation.`
-            : ""),
-      },
-    ];
+  claims(): Claims {
+    return claimsFor(this.sources, {
+      ...claimContext(this.selection),
+      checkpoint: Date.parse(this.checkpoint.at),
+      retainedFrom: this.retainedFrom,
+    });
   }
 
-  agentCoverage(): Coverage[] {
-    const hosts = {
-      sql: "SELECT DISTINCT host, '' AS session_id FROM coverage WHERE source = 'transcripts' AND host IS NOT NULL",
-      bindings: {},
-    };
-    return readHostCoverage(this.db, this.selection, hosts).filter(
-      ({ source }) => source === "transcripts"
-    );
+  hosts(): Coverage[] {
+    return this.sources.hosts.filter(({ source }) => source === "transcripts");
   }
 
   key(section: CheckinSection) {
@@ -272,7 +272,7 @@ class CheckinRead {
   }
 
   counts(): Checkin["counts"] {
-    if (!this.published) return null;
+    if (this.claims().records.state === "unknown") return null;
     const counts = this.db
       .query<
         {
@@ -299,18 +299,23 @@ class CheckinRead {
   }
 
   pulls(after: { open?: string; merged?: string } = {}) {
-    const since = Date.parse(this.checkpoint.at) + 1;
-    return readPulls(
+    if (this.claims().merged.state === "unknown") return null;
+    const current = this.sources.overview.state === "current";
+    const pulls = readPulls(
       this.db,
       this.selection,
       {
         reader: this.pullReader,
-        since,
-        observedAt: this.observed,
+        since: Date.parse(this.checkpoint.at) + 1,
+        observedAt: this.requested,
         dispatchOrigin: this.input.dispatchOrigin,
+        credits: current,
+        prerequisites: current,
       },
       after
     );
+    if (pulls === null) this.sources = pullsRefused(this.sources);
+    return pulls;
   }
 
   tokenFor(section: CheckinSection, position: Position | string) {
@@ -323,12 +328,16 @@ class CheckinRead {
   }
 
   merged(cursor?: Cursor): Page<CheckinMerged> {
-    const { merged } = this.pulls({ merged: positionToken(cursor) });
+    const pulls = this.pulls({ merged: positionToken(cursor) });
+    if (pulls === null) return emptyPage();
+    const { merged } = pulls;
     return { rows: merged.rows, next: merged.next && this.tokenFor("merged", merged.next) };
   }
 
   openPulls(cursor?: Cursor): Page<CheckinOpenPull> {
-    const { open } = this.pulls({ open: positionToken(cursor) });
+    const pulls = this.pulls({ open: positionToken(cursor) });
+    if (pulls === null) return emptyPage();
+    const { open } = pulls;
     return { rows: open.rows, next: open.next && this.tokenFor("openPulls", open.next) };
   }
 
@@ -340,7 +349,7 @@ class CheckinRead {
     cursor: Cursor | undefined,
     map: (row: Row) => Value
   ): Page<Value> {
-    if (!this.published) return emptyPage();
+    if (this.claims()[sectionFigures[section]].state === "unknown") return emptyPage();
     const after = cursor && Array.isArray(cursor[2]) ? cursor[2] : undefined;
     const filter = after ? `WHERE (at,page_id) ${ascending ? ">" : "<"} ($afterAt,$afterId)` : "";
     const order = ascending ? "ASC" : "DESC";
@@ -424,17 +433,17 @@ function positionToken(cursor: Cursor | undefined) {
 }
 
 /**
- * Reads the check-in for a selection inside its `withSelection` transaction.
+ * Reads the check-in for a selection inside its `withSelection` transaction, with each figure's
+ * claim. A list whose claim is unknown is empty and its count is null.
  * Every list starts strictly after the checkpoint: the explicit `since`, else the caller's last
  * surviving comment in scope, else the window start.
  * The lists leave out an ask that is open at the cut, and every comment in its thread, because
  * the ask waits in its recipient's Dispatch inbox with its replies.
- * The agent coverage names every host with transcript records, not only the hosts of linked
+ * The agent coverage names every host with transcript records and every host of the selection's
  * sessions, because an agent on any host can finish work in the scope, and a host whose records
  * stop before the cutoff hides that work.
  * A continuation is bound to its generation, section, scope, window selector, caller, checkpoint
  * and observation time; a pull request list wraps the Pulls reader's own continuation.
- * An experiment selection holds no issue records, so its issue lists are empty.
  */
 export function readCheckin(
   db: Database,
@@ -442,8 +451,9 @@ export function readCheckin(
   input: CheckinInput,
   pulls: PullHoldsReader
 ): Checkin {
-  const read = new CheckinRead(db, selection, input, pulls);
-  const { open, merged, counts, coverage } = read.pulls();
+  const read = new CheckinRead(db, selection, input, pulls, true);
+  const pullLists = read.pulls();
+  const claims = read.claims();
   const page = <Row>(section: CheckinSection, list: Page<Row>): Page<Row> => ({
     rows: list.rows,
     next: list.next && read.tokenFor(section, list.next),
@@ -452,12 +462,23 @@ export function readCheckin(
     checkpoint: read.checkpoint,
     asOf: iso(selection.to),
     observedAt: iso(read.observed),
-    coverage: [...read.coverage(), ...coverage, ...read.agentCoverage()],
+    claims: {
+      hosts: claims.hosts,
+      merged: claims.merged,
+      finished: claims.finished,
+      doneThrough: claims.doneThrough,
+      openPulls: claims.openPulls,
+      notMergedThrough: claims.notMergedThrough,
+      records: claims.records,
+      recordsThrough: claims.recordsThrough,
+      checkpoint: claims.checkpoint,
+    },
+    coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
     counts: read.counts(),
-    pullCounts: counts,
+    pullCounts: pullLists?.counts ?? null,
     finished: read.finished(),
-    merged: page("merged", merged),
-    openPulls: page("openPulls", open),
+    merged: pullLists ? page("merged", pullLists.merged) : emptyPage(),
+    openPulls: pullLists ? page("openPulls", pullLists.open) : emptyPage(),
     changes: read.changes(),
     summaries: read.summaries(),
     decisions: read.decisions(),
@@ -530,7 +551,7 @@ export function checkinRoutes({
       path: `${path}/page`,
       schema: checkinPageSchema,
       experiments: true,
-      summary: "Read the next page of one check-in section.",
+      summary: "Read the next page of one check-in section, with the claim of its figure.",
       parameters: [
         ...checkinParameters,
         cursorParameter,
@@ -555,7 +576,8 @@ export function checkinRoutes({
                 observedAt: observedAt === undefined ? undefined : Date.parse(observedAt),
                 window: selection.window,
               },
-              pulls
+              pulls,
+              false
             );
             if (cursor[1] !== read.key(section))
               throw new HttpError(
@@ -563,7 +585,9 @@ export function checkinRoutes({
                 "invalid_cursor",
                 "Use the cursor with the same check-in selection and section."
               );
-            return { section, page: read[section](cursor) };
+            const page = read[section](cursor);
+            const figure = sectionFigures[section];
+            return { section, claims: { [figure]: read.claims()[figure] }, page };
           },
           cursor[0]
         );
