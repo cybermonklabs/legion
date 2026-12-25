@@ -2671,8 +2671,13 @@ func crcEndedAndAnswered(t *testing.T, r *Rig, sid string) uint64 {
 	markApplied(t, r, sid, 1, 1)
 	seq := crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1).Seq
 	crcAwaitEndAnswer(t, r, "the answer to the end of "+sid, sid, crcEndKey(t, sid, false), 1)
+	answered := time.Now()
+	akey := crcAnsweredKey(t, sid)
 	testwait.Until(t, "the answered key of "+sid, func() (bool, bool) {
-		_, ok := r.FanoutAt(t, crcAnsweredKey(t, sid))
+		_, ok := r.FanoutAt(t, akey)
+		if !ok && time.Since(answered) > r.Settings.ReWake {
+			t.Fatalf("answered key %s for end sequence %d is absent %s after its answer, past one re-wake interval of %s; end key stands %t", akey, seq, time.Since(answered), r.Settings.ReWake, crcEndKeyStands(t, r, sid, seq))
+		}
 		return ok, ok
 	})
 	return seq
@@ -2780,10 +2785,13 @@ func TestMarksVCopy15CR71(t *testing.T) {
 			keep := r.AtScale(t, 30*time.Second)
 			f := r.StartFanout(t, 0, crcShortKeeps(r, "fanout-a", CopyHooks{}, keep, r.Settings.TombstoneKeep))
 			r.AwaitMarksOn(t, f)
-			const sid = "ses_cr71_past"
+			const sid, other = "ses_cr71_past", "ses_cr71_past_other"
 			crcContext(t, r, sid)
+			crcContext(t, r, other)
+			markApplied(t, r, other, 1, 1)
 			seq := crcEndedAndAnswered(t, r, sid)
 			f.Crash(t)
+			crcOwnerEnd(t, r, other, native.MarkEndCaseA, 1, 1)
 			testwait.Pause(keep + time.Second)
 			answers := len(r.EndAnswersOf(t, nativeaccounts.RigOwner, sid))
 			walk := newCRCStepHold("")
@@ -2797,13 +2805,19 @@ func TestMarksVCopy15CR71(t *testing.T) {
 			testwait.Receive(t, "the activation walk's answered listing held", walk.reached)
 			crcRequireNever(t, crcQuiet, "an answer stored while the activation walk is held", func() (string, bool) {
 				n := len(r.EndAnswersOf(t, nativeaccounts.RigOwner, sid))
-				return fmt.Sprintf("%d answers, want %d", n, answers), n != answers
+				fresh := r.EndAnswersOf(t, nativeaccounts.RigOwner, other)
+				msg, answered := r.FanoutAt(t, crcAnsweredKey(t, other))
+				return fmt.Sprintf("%d answers, want %d; fresh end of %s has answers %+v and answered key at revision %d (found %t)", n, answers, other, fresh, msg.Sequence, answered), n != answers || len(fresh) != 0 || answered
 			})
 			walk.Release()
 			released := time.Now()
 			testwait.Until(t, "the walk to delete the expired end key and purge its answer", func() (bool, bool) {
-				_, answered := r.FanoutAt(t, crcAnsweredKey(t, sid))
+				msg, answered := r.FanoutAt(t, crcAnsweredKey(t, sid))
 				stands := crcEndKeyStands(t, r, sid, seq)
+				if (stands || answered) && time.Since(released) > time.Minute {
+					end, _ := r.lastAt(t, "KV_"+native.EndsBucket, "$KV."+native.EndsBucket+"."+crcEndKey(t, sid, false))
+					t.Fatalf("the walk's cleanup still holds end key %s at sequence %d (stands %t, value %s) or answered key %s at revision %d (found %t, value %s) %s after its release, want within a minute", crcEndKey(t, sid, false), seq, stands, string(end.Data), crcAnsweredKey(t, sid), msg.Sequence, answered, string(msg.Data), time.Since(released))
+				}
 				return stands || answered, !stands && !answered
 			})
 			if took := time.Since(released); took > time.Minute {
@@ -2812,6 +2826,7 @@ func TestMarksVCopy15CR71(t *testing.T) {
 			if n := len(r.EndAnswersOf(t, nativeaccounts.RigOwner, sid)); n != answers {
 				t.Fatalf("the expired end was answered again (%d answers, want %d) before the walk removed it", n, answers)
 			}
+			crcAwaitEndAnswer(t, r, "the fresh end answered after the activation walk", other, crcEndKey(t, other, false), 1)
 		})
 	}
 }
@@ -3094,6 +3109,12 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		f = r.StartFanout(t, 0, crcShortKeeps(r, "fanout-b", CopyHooks{}, keep, r.Settings.TombstoneKeep))
 		answered := testwait.Until(t, "the unanswered end key at the named sequence answered", func() ([]time.Time, bool) {
 			got := crcEndAnswerTimes(t, r, sid)
+			if len(got) == 1 && !crcEndKeyStands(t, r, sid, again) {
+				got = crcEndAnswerTimes(t, r, sid)
+				if len(got) == 1 {
+					t.Fatalf("the unanswered end key at sequence %d was deleted before its own answer; current answers %v", again, got)
+				}
+			}
 			return got, len(got) == 2
 		})[1]
 		if !crcEndKeyStands(t, r, sid, again) {
