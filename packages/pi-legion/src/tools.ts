@@ -557,7 +557,7 @@ function toolSchema(pi: PiApi): unknown {
     giveUp: z
       .number()
       .describe(
-        "replay_give_up's and discard_give_up's one give-up, a message the daemon's intake gave up on: its record id, as the intake-gave-up notice names it. Name it, or consumer and throughSeq, never both"
+        "replay_give_up's and discard_give_up's one give-up, a message the daemon's intake gave up on: its record id, as the event-given-up notice or intake status names it. Name it, or consumer and throughSeq, never both"
       )
       .optional(),
     consumer: z
@@ -1210,7 +1210,7 @@ export function createLegionTool(deps: {
         "replay_give_up applies again give-ups, the messages the daemon's intake gave up on because their handling kept " +
         "failing or they did not decode, which the daemon keeps whole. The daemon runs each one through the handling a " +
         "live delivery takes and publishes nothing to the stream, so replay once the fix for a record's last error runs in " +
-        "the daemon. Name giveUp, one record's id, as the intake-gave-up notice names it, or consumer and throughSeq, every " +
+        "the daemon. Name giveUp, one record's id, as the event-given-up notice or intake status names it, or consumer and throughSeq, every " +
         "open record of that consumer at or below that stream sequence: read_state's summary gives each consumer's open " +
         "count and newest seq. By its id a replay takes a discarded record too, so a wrong discard can be undone. One call " +
         "takes at most 100 records, in stream order, and goes on past a record that fails. The answer is the daemon's: " +

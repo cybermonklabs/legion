@@ -99,17 +99,16 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 	}
 }
 
-var alertKinds = []record.ControllerNotice{
-	{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the write of the implementer's claim"},
-	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be asked"},
-	{Kind: "worker-stalled", Role: claim.RoleArchitect, Reason: "silent 3,600 s past its bound; the stop was not confirmed"},
-	{Kind: record.CoreObligationAlertNotice, Reason: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it",
-		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
-}
-
 func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 	t.Parallel()
-	for _, notice := range alertKinds {
+	for _, notice := range []record.ControllerNotice{
+		{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the implementer's claim write"},
+		{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be read"},
+		{Kind: "worker-stalled", Role: claim.RoleArchitect, Reason: "the worker did not stop"},
+		{Kind: record.CoreObligationAlertNotice, Reason: "the step is still open",
+			Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect's stalled tool call could not be recovered"},
+	} {
 		t.Run(string(notice.Kind), func(t *testing.T) {
 			t.Parallel()
 			var logged bytes.Buffer
@@ -118,89 +117,20 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			runner.alerts = alertRouteTo(t, &logged, topic)
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
 			id := noticeRowID(t, runner.pool)
-			key := fmt.Sprintf("outbox/%d/%d", id, rowCreatedAt(t, runner.pool, id).UnixMicro())
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the outbox: %v", err)
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
 			}
 			if got := listener.attemptedTopics(); len(got) != 0 {
-				t.Fatalf("published to %v, want an alert to reach no controller", got)
+				t.Errorf("published to %v, want no send to the controller", got)
 			}
-			_, messages := topic.state()
-			if len(messages) != 1 || messages[0]["summary"] == "" {
-				t.Fatalf("the alert topic took %v, want the alert once", messages)
+			if attempts, messages := topic.state(); attempts != 0 || len(messages) != 0 {
+				t.Errorf("the deployment alert topic got %d attempts and messages %v; want no send", attempts, messages)
 			}
-			if got := messages[0]["key"]; got != "legion/LEGION/"+key {
-				t.Errorf("the alert topic's message has the key %v, want legion/LEGION/%s: the row's id and created_at", got, key)
-			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
-				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
-			}
-			lines := alertLines(t, &logged)
-			if len(lines) != 1 {
-				t.Fatalf("logged the alert lines %v, want one", lines)
-			}
-			want := map[string]any{"level": "WARN", "project": "LEGION", "kind": string(notice.Kind), "issue": "LEGION-208", "key": key}
-			for key, value := range want {
-				if lines[0][key] != value {
-					t.Errorf("the alert line's %s is %v, want %v", key, lines[0][key], value)
-				}
-			}
-			if text, _ := lines[0]["text"].(string); !strings.Contains(text, notice.Reason) {
-				t.Errorf("the alert line's text is %q, want it to carry the reason %q whole", text, notice.Reason)
-			}
-			if notice.Role != "" && lines[0]["role"] != string(notice.Role) {
-				t.Errorf("the alert line's role is %v, want %s", lines[0]["role"], notice.Role)
+			if kept, found, err := store.PublishedControllerNotice(t.Context(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
+				t.Errorf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows once the alert was published, want none", rows)
-			}
-			if failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage); len(failed) != 0 {
-				t.Fatalf("logged %v, want no line that the alert reached no one: the topic took it", failed)
-			}
-		})
-	}
-}
-
-func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T) {
-	t.Parallel()
-	for _, notice := range alertKinds {
-		t.Run(string(notice.Kind), func(t *testing.T) {
-			t.Parallel()
-			var logged bytes.Buffer
-			runner, listener := routedOutbox(t, &logged, time.Now)
-			route, err := alertline.NewRoute(context.Background(), runner.log, "LEGION", "")
-			if err != nil {
-				t.Fatalf("NewRoute with no topic: %v", err)
-			}
-			runner.alerts = route
-			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
-			id := noticeRowID(t, runner.pool)
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the outbox: %v", err)
-			}
-			if got := listener.attemptedTopics(); len(got) != 0 {
-				t.Fatalf("published to %v, want a rebuilt project's alert to reach no controller", got)
-			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
-				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
-			}
-			lines := alertLines(t, &logged)
-			if len(lines) != 1 || lines[0]["kind"] != string(notice.Kind) {
-				t.Fatalf("logged the alert lines %v, want the alert's one", lines)
-			}
-			if text, _ := lines[0]["text"].(string); !strings.Contains(text, notice.Reason) {
-				t.Errorf("the alert line's text is %q, want it to carry the reason %q whole", text, notice.Reason)
-			}
-			failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage)
-			if len(failed) != 1 || failed[0]["level"] != "ERROR" || failed[0]["kind"] != string(notice.Kind) {
-				t.Fatalf("logged %v, want one line at ERROR that the alert reached no one", failed)
-			}
-			undelivered := loggedMessages(t, logged.String(), "outbox alert finished undelivered")
-			if len(undelivered) != 1 || undelivered[0]["level"] != "ERROR" || undelivered[0]["kind"] != string(notice.Kind) {
-				t.Fatalf("logged %v, want one line at ERROR that the row finished undelivered, a refused finish and not a delivery", undelivered)
-			}
-			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows after the alert reached no one, want the row ended, not held for a retry no topic answers", rows)
+				t.Errorf("outbox holds %d rows; want the retired row settled", rows)
 			}
 		})
 	}
@@ -214,8 +144,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		class  record.NoticeClass
 	}{
 		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
-		{"LEGION-4", record.ControllerNotice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect,
-			Reason: "the architect took nothing: LEGION-4 holds an untaken task"}, record.ClassWake},
 		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
 			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
 	} {

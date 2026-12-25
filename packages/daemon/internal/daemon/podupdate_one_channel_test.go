@@ -198,12 +198,12 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	rig.suspendByOperator(claim.RoleTester)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("at the bound %s the controller was told %+v, want one update-stalled notice", rig.clock.Now(), notices)
+	stalls := rig.stalls()
+	if len(stalls) != 1 {
+		t.Fatalf("at the bound %s the stall was logged %+v, want one line", rig.clock.Now(), stalls)
 	}
-	if got := notices[0].Update.Reasons; got != recordedReasons(podUpdateDrift) {
-		t.Errorf("the late-round notice names reasons %q, want the %q the round opened with", got, recordedReasons(podUpdateDrift))
+	if got := stalls[0].Reasons; got != recordedReasons(podUpdateDrift) {
+		t.Errorf("the stall names reasons %q, want the %q the round opened with", got, recordedReasons(podUpdateDrift))
 	}
 }
 

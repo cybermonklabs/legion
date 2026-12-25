@@ -1138,13 +1138,13 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	return shown.Status, err
 }
 
-func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
+func (r *doneByChecksRig) roleNotices(role claim.Token, kind string) []listenerPublish {
 	r.t.Helper()
 	var got []listenerPublish
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(role)) {
 		var payload record.Notice
 		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+			r.t.Fatalf("decode the notice %q: %v", published.Payload, err)
 		}
 		if string(payload.Kind) == kind {
 			published.Payload = payload.Reason
@@ -1278,6 +1278,20 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
+	routes.HandleFunc("GET "+repo+"/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
+		workflow := r.PathValue("workflow")
+		if standInCaller(r) != "dispatch" {
+			t.Errorf("the daemon read workflow metadata: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		switch workflow {
+		case ".github/workflows/deploy.yaml", ".github/workflows/ci.yaml":
+			g.write(w, http.StatusOK, map[string]string{"path": workflow})
+		default:
+			http.NotFound(w, r)
+		}
+	})
 	handle := routes.ServeHTTP
 	if options.timeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {

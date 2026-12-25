@@ -35,10 +35,11 @@ import (
 const strandedLine = "legion daemon started with claims nothing will wake"
 
 type previousRun struct {
-	issues []record.Issue
-	slots  []string
-	claims []supervise.Claim
-	rows   []record.OutboxRow
+	issues                []record.Issue
+	slots                 []string
+	claims                []supervise.Claim
+	rows                  []record.OutboxRow
+	spentArchitectRecheck string
 }
 
 func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
@@ -73,6 +74,12 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 		}
 		for _, row := range run.rows {
 			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		if key := run.spentArchitectRecheck; key != "" {
+			eventID := "architect-stall:" + key + ":" + key + ":1:" + string(record.ArchitectClaimUnreachable)
+			if _, err := records.MarkProcessed(ctx, tx, "architect-stall-recheck", eventID); err != nil {
 				return err
 			}
 		}
@@ -202,7 +209,8 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 			previousClaim(t, cfg, planning, planning, claim.RoleArchitect, supervise.StateFailed),
 			holdingTask(previousClaim(t, cfg, retired, retired, claim.RoleTester, supervise.StateRetired), phase.Testing, "Test it."),
 		},
-		rows: []record.OutboxRow{queuedStart, queuedPlan},
+		rows:                  []record.OutboxRow{queuedStart, queuedPlan},
+		spentArchitectRecheck: planning,
 	})
 	var logs syncBuffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})

@@ -182,31 +182,11 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
-			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
-		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
-		}
-	}()
+	w.log.Error("supervise: a root architect's turns keep ending in a provider error",
+		"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
 }
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {

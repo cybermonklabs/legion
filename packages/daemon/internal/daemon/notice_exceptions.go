@@ -162,7 +162,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if handled, err := r.retainFaultNotice(ctx, row, notice, payload.PublishKey(row), architect); handled {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -171,6 +171,17 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) retainFaultNotice(ctx context.Context, row record.OutboxRow, notice record.Notice, key string, recipient claim.Token) (bool, error) {
+	switch notice.Kind {
+	case record.EventGivenUpNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice, record.ProductionCheckHeldNotice:
+		_, err := r.publishKept(ctx, row, notify.RoleTopicPrefix+string(recipient),
+			noticeSummary(notice.Kind, row.Issue), notice, key)
+		return true, err
+	default:
+		return false, nil
+	}
 }
 
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
@@ -314,9 +325,6 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			stopped = !starts
 		}
 		if stopped {
-			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
-				return err
-			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")

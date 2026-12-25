@@ -41,15 +41,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 
 	servesNone := len(w.repositories.liveNames()) == 0
-
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
-		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
+		AckWait:  cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission:  w.reviewerCanWrite,
-		PrepareRepository: w.prepareRepository,
-		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		ReviewPermission:     w.reviewerCanWrite,
+		PrepareRepository:    w.prepareRepository,
+		EnqueueGivenUpNotice: w.records.Enqueue,
+		DispatchGivenUp:      w.wakeIssueReconcile,
+		DispatchGap:          w.wakeIssueRelist,
 		GitHubGap: func(ctx context.Context) error {
 			return store.TransactScoped(ctx, w.pool, "record owed reads after a GitHub consumer gap", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)

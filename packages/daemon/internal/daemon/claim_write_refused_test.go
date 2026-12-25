@@ -125,8 +125,11 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				if got := refusedWriteNotices(t, pool, record.OutboxKindNotice); got != architects {
 					t.Errorf("%s the outbox holds %d architect notices of the refusal, want %d", when, got, architects)
 				}
-				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 1 {
-					t.Errorf("%s the outbox holds %d controller notices of the refusal, want 1", when, got)
+				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 0 {
+					t.Errorf("%s the outbox holds %d controller notices of the refusal, want none", when, got)
+				}
+				if got := outboxRows(t, pool); got != architects {
+					t.Errorf("%s the outbox holds %d rows for a refusal, want only %d architect notices", when, got, architects)
 				}
 			}
 
@@ -150,10 +153,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 
 			first := refusalWorkflow(pool, log)
-			first.claimWriteRefused(refusal)
-			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
-				return refusedWriteNotices(t, pool, record.OutboxKindControllerNotice) == 1
-			})
+			toldNew(t, pool, first, refusal)
 			wantRows("after the first refusal")
 
 			toldAgain(t, pool, first, refusal)
@@ -181,25 +181,19 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 0 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want only the topics %v, no alert and no row left",
 					delivered, alerts, outboxRows(t, pool), topics)
 			}
-			lines := alertLines(t, &logged)
-			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
-				lines[0]["role"] != string(tc.role) {
-				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
+			if tc.architect == "" {
+				return
 			}
-			reason, _ := lines[0]["text"].(string)
-			if tc.architect != "" {
-				published := delivered[0]
-				notice, ok := published.payload.(record.Notice)
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
-					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
-				}
+			published := delivered[0]
+			notice, ok := published.payload.(record.Notice)
+			if !ok || published.topic != topics[0] || published.message != "claim-write-refused on "+tc.issue ||
+				notice.Kind != "claim-write-refused" || notice.Role != tc.role {
+				t.Fatalf("got %+v; want a refusal for %s on %s", published, tc.role, topics[0])
 			}
-			notice := record.Notice{Reason: reason}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {
@@ -221,9 +215,9 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
 			}
 			if tc.architect != "" {
-				if !strings.Contains(notice.Reason, "Architect: send the project's controller a message with the claim and this notice") ||
-					strings.Contains(notice.Reason, "Dispatch ask") || strings.Contains(notice.Reason, "escalate") || strings.Contains(notice.Reason, "probe interval") {
-					t.Errorf("the notice's reason does not send the architect straight to the controller in a message:\n%s", notice.Reason)
+				if !strings.Contains(notice.Reason, "If a person must decide, open a Dispatch ask") ||
+					strings.Contains(notice.Reason, "send the project's controller") || strings.Contains(notice.Reason, "escalate") || strings.Contains(notice.Reason, "probe interval") {
+					t.Errorf("the notice's reason does not leave the decision with the architect or the person:\n%s", notice.Reason)
 				}
 			}
 
@@ -312,7 +306,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 
 	testwait.Eventually(t, "the notices of the refusal to commit, or the workflow's line that it could not write them", func() bool {
-		return refusedWriteNotices(t, rig.pool, record.OutboxKindControllerNotice) == 1 || strings.Contains(workflowLog.String(), `"error":`)
+		return refusedWriteNotices(t, rig.pool, record.OutboxKindNotice) == 1 || strings.Contains(workflowLog.String(), `"error":`)
 	})
 	if strings.Contains(workflowLog.String(), `"error":`) {
 		t.Fatalf("the workflow could not tell the refusal:\n%s", workflowLog.String())
@@ -322,12 +316,12 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 	var reason string
 	if err := rig.pool.QueryRow(ctx, `select payload->>'reason' from outbox where kind = $1 and payload->>'kind' = $2`,
-		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
-		t.Fatalf("read the controller notice's reason: %v", err)
+		"notice", "claim-write-refused").Scan(&reason); err != nil {
+		t.Fatalf("read the architect notice's reason: %v", err)
 	}
 	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
 		if !strings.Contains(reason, words) {
-			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
+			t.Errorf("the architect notice's reason does not say %q:\n%s", words, reason)
 		}
 	}
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {

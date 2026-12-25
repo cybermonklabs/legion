@@ -259,9 +259,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	}
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the plan cannot be read", claim.RoleImplementer)
-	if notices := rig.podWaitHeldReasons(); len(notices) != 0 {
-		t.Fatalf("the sweeps that could not read the plan told the controller %q, want nothing", notices)
-	}
+	rig.wantNoControllerNotice("the sweeps that could not read the plan")
 
 	rig.s.planRole = read
 	rig.sweepsSettled(2)
@@ -270,20 +268,8 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	if row.ID != keyed {
 		t.Fatalf("the start of the checker queued on the issue is row %d, want the keyed agent's start, row %d", row.ID, keyed)
 	}
-	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
-		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the try of the keyed agent's start answered %v, want a wait for the pod that tells nobody", err)
 	}
-	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
-}
-
-func (r *podUpdateRig) podWaitHeldReasons() []string {
-	r.t.Helper()
-	var reasons []string
-	for _, notice := range r.notices() {
-		if notice.Kind == record.PodWaitHeldNotice {
-			reasons = append(reasons, notice.Reason)
-		}
-	}
-	return reasons
+	rig.wantNoControllerNotice("two sweeps once the plan reads and a try of the start at its fence")
 }

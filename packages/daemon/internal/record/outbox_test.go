@@ -21,11 +21,60 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
+
+func TestTheRetiredControllerSenderMatchesTheUpgrade(t *testing.T) {
+	t.Parallel()
+	const version = 20261225065604
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == version })
+	if m <= 0 {
+		t.Fatalf("migration %d has no predecessor in the embedded migrations", version)
+	}
+	ctx := t.Context()
+	st := emptyStore(t)
+	if _, err := st.Pool().PG().Migrate(ctx, all[:m]); err != nil {
+		t.Fatalf("apply the schema before the retirement: %v", err)
+	}
+	rows := make(map[NoticeKind]int64, len(controllerNoticeClasses))
+	var retired int
+	for kind := range controllerNoticeClasses {
+		if RetiredControllerNoticeKind(kind) {
+			retired++
+		}
+		issue := fmt.Sprintf("ACME-%d", len(rows)+1)
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('controller_notice', $1, jsonb_build_object('kind', $2::text), 1, now(), '')
+			returning id`, issue, kind).Scan(&id); err != nil {
+			t.Fatalf("queue the released %s controller notice: %v", kind, err)
+		}
+		rows[kind] = id
+	}
+	if retired != 17 || len(rows) == retired {
+		t.Fatalf("fixture queued %d kinds, with %d retired; want 17 retired kinds and a nonempty preserve control", len(rows), retired)
+	}
+	if applied, err := st.Pool().PG().Migrate(ctx, all[:m+1]); err != nil || applied != 1 {
+		t.Fatalf("apply only the retirement migration: applied %d, error %v", applied, err)
+	}
+	for kind, id := range rows {
+		var kept bool
+		if err := st.Pool().QueryRow(ctx, `select exists(select 1 from outbox where id = $1)`, id).Scan(&kept); err != nil {
+			t.Fatalf("read the migration's result for %s: %v", kind, err)
+		}
+		if want := !RetiredControllerNoticeKind(kind); kept != want {
+			t.Errorf("%s: migration kept=%t, sender keeps=%t", kind, kept, want)
+		}
+	}
+}
 
 func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	t.Parallel()
@@ -707,9 +756,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a start naming a wake detail and no wake kind", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
 		{name: "a suspend naming a wake detail", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeDetail: "head1 failed build"}, reason: "only a wake's start names one"},
 		{name: "an intake-gave-up notice counting none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, GiveUps: noticeGiveUps(1)}, reason: "counts one give-up or more"},
-		{name: "an intake-gave-up notice naming none", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1}, reason: "names between 1 and 1 of them, not 0"},
-		{name: "an intake-gave-up notice naming 101", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 150, GiveUps: noticeGiveUps(101)}, reason: "names between 1 and 100 of them, not 101"},
-		{name: "an intake-gave-up notice naming more than it counts", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: noticeGiveUps(2)}, reason: "names between 1 and 1 of them, not 2"},
 		{name: "an intake-gave-up notice naming a give-up with no id", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch"}}}, reason: "by its positive record id"},
 		{name: "an intake-gave-up notice to a role", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Role: claim.RoleArchitect, Count: 1, GiveUps: noticeGiveUps(1)}, reason: "carries no role"},
 		{name: "give-ups named on a tick", payload: ControllerNotice{Kind: TickNotice, GiveUps: noticeGiveUps(1)}, reason: "only an intake-gave-up notice does"},
@@ -1583,6 +1629,11 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: CoreObligationConfigNotice, Role: claim.RoleArchitect,
+			Reason:     "The deployment no longer defines the step's role.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect,
+			Reason: ArchitectSlowBeforeGate.Words() + ": no primary gate is registered"},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -1634,6 +1685,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
 			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person",
 			Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B"}},
+		{Kind: EventGivenUpNotice, Role: "grader", Claim: "legion-legion-legion-208-grader-2",
+			Reason: "Legion could not process this event. Read record 41 with `legion intake`."},
 		{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
 			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,

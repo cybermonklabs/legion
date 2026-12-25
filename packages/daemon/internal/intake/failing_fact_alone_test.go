@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 func TestAFailingGitHubFactHoldsUpNoFactStoredAfterIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1000, time.Hour)
@@ -28,7 +30,8 @@ func TestAFailingGitHubFactHoldsUpNoFactStoredAfterIt(t *testing.T) {
 	}))
 	defer stop()
 
-	failing := publish(t, js, "notifications.github.sjawhar.legion.push.branch.legion/LEGION-208", capturedGitHubEnvelope(t, "push.json"))
+	failing := publish(t, js, "notifications.github.sjawhar.legion.push.branch.legion/CAPTURE-208",
+		bytes.ReplaceAll(capturedGitHubEnvelope(t, "push.json"), []byte("LEGION-208"), []byte("CAPTURE-208")))
 	publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
 	testwait.Eventually(t, "the base push stored after the failing push applied", func() bool { return writeCount(t, pool) == 1 })
 	if open, ok := intakeRecordOf(t, pool, githubConsumerName(spec.Project), failing.Sequence); !ok || open.GivenUp() || open.EndedDelivery != 1 {

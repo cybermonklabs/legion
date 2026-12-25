@@ -472,7 +472,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 	}
 }
 
-func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFailedTheClaimOverAnUnconfirmedStop(t *testing.T) {
+func TestTheStallBackstopTellsOnlyTheOwnerOfATreeArchitectsStall(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
 	root := rig.claim(claim.RolePlanner, "LEGION-220", backstopBound+time.Hour, true)
@@ -498,23 +498,19 @@ func TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFaile
 		t.Fatal("the failed end of the architect's stall reports its owner untold, want it told")
 	}
 	rows = rig.written("LEGION-220")
-	if len(rows) != 3 {
-		t.Fatalf("rows after the failed end = %+v, want two more: the architect's notice and the controller's", rows)
+	if len(rows) != 2 {
+		t.Fatalf("rows after the failed end = %+v, want one more, the architect's alone", rows)
 	}
 	notice, isNotice := rows[1].(record.Notice)
-	controllers, isController := rows[2].(record.ControllerNotice)
-	if !isNotice || !isController || notice.Kind != "worker-stalled" {
-		t.Fatalf("rows = %+v, want a worker-stalled notice and the controller's copy of it", rows[1:])
-	}
-	if !reflect.DeepEqual(record.Notice(controllers), notice) {
-		t.Fatalf("the controller's copy = %+v, want the architect's own %+v", controllers, notice)
+	if !isNotice || notice.Kind != "worker-stalled" {
+		t.Fatalf("rows = %+v, want a worker-stalled notice to the architect", rows)
 	}
 
 	worker := rig.claim(claim.RoleTester, "LEGION-220", backstopBound+time.Hour, true)
 	rig.sweep(rig.supervising(worker))
 	rig.settled(worker)
 	rig.awaitNotices("LEGION-220", 3)
-	if rows := rig.written("LEGION-220"); len(rows) != 4 {
+	if rows := rig.written("LEGION-220"); len(rows) != 3 {
 		t.Fatalf("rows after the worker's stall = %+v, want one more, the architect's alone", rows)
 	}
 }
@@ -539,14 +535,10 @@ func failedArchitectStall(t *testing.T, unconfirmed bool) (record.Notice, []reco
 	return notice, rows
 }
 
-func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(t *testing.T) {
+func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsNotCopiedToTheController(t *testing.T) {
 	t.Parallel()
-	notice, rows := failedArchitectStall(t, true)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %+v, want two: the architect's notice and the controller's copy of a claim that failed over a stop the runtime did not confirm", rows)
-	}
-	if controllers, isController := rows[1].(record.ControllerNotice); !isController || !reflect.DeepEqual(record.Notice(controllers), notice) {
-		t.Fatalf("rows = %+v, want the controller's copy of the architect's notice second", rows)
+	if _, rows := failedArchitectStall(t, true); len(rows) != 1 {
+		t.Fatalf("rows = %+v, want only the architect's notice for an unconfirmed stop", rows)
 	}
 }
 

@@ -2,14 +2,11 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
@@ -26,242 +23,6 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 		r.issue.Key, r.issue.Tree, string(role),
 		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1", string(named)); err != nil {
 		t.Fatalf("queue the waiting start of %s: %v", role, err)
-	}
-}
-
-func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
-	t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		r.issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var reasons []string
-	for rows.Next() {
-		var reason string
-		if err := rows.Scan(&reason); err != nil {
-			t.Fatal(err)
-		}
-		reasons = append(reasons, reason)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return reasons
-}
-
-func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	t.Run("a start waits for the pod", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.w.records = rig.issues
-		rig.suspendedByOperator(t)
-		rig.startWaitsForPod(t, "checker")
-
-		rig.w.releaseUnownedPods(ctx)
-		notices := podWaitHeldNotices(t, rig)
-		if len(notices) != 1 {
-			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
-		}
-		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer " + string(rig.token) + " (suspended)."} {
-			if !strings.Contains(notices[0], want) {
-				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
-			}
-		}
-		if strings.Contains(notices[0], "The controller suspended") {
-			t.Errorf("the notice's reason %q names the controller, want the operator alone", notices[0])
-		}
-		if holds := rig.records(t).Holds; len(holds) != 1 {
-			t.Errorf("holds recorded = %+v, want the pass's one hold", holds)
-		}
-
-		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 1 {
-			t.Errorf("after a second pass the outbox holds %d pod-wait-held notices, want the first alone", len(notices))
-		}
-
-		if err := rig.st.EndPodHoldStreaks(ctx, "legion", rig.issue.Key); err != nil {
-			t.Fatal(err)
-		}
-		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 2 {
-			t.Errorf("after the streak ended and the hold read again the outbox holds %d pod-wait-held notices, want two", len(notices))
-		}
-	})
-	t.Run("the controller's suspension holds the pod", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.w.records = rig.issues
-		rig.suspendedAs(t, supervise.SuspendedByController)
-		rig.startWaitsForPod(t, "checker")
-
-		rig.w.releaseUnownedPods(ctx)
-		notices := podWaitHeldNotices(t, rig)
-		if len(notices) != 1 {
-			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-		}
-		if !strings.Contains(notices[0], "The controller suspended implementer "+string(rig.token)+" (suspended).") || strings.Contains(notices[0], "The operator suspended") {
-			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer and no operator", notices[0])
-		}
-	})
-	t.Run("no start waits", func(t *testing.T) {
-		rig := newIdleRig(t)
-		rig.w.records = rig.issues
-		rig.suspendedByOperator(t)
-		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 0 {
-			t.Errorf("a pass over a pod no start waits for queued %d pod-wait-held notices, want none", len(notices))
-		}
-	})
-}
-
-func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const pod = "pod-1"
-	const slot = "implementer-2, the slot of the claim's agent"
-	rig := newIdleRig(t)
-	rig.w.records = rig.issues
-	rig.suspendedByOperator(t)
-	rig.rt.mu.Lock()
-	rig.rt.lacks = map[claim.Role]string{"implementer-2": pod, checkerRole: pod}
-	rig.rt.mu.Unlock()
-	rig.rt.ScriptIssuePod(rig.issue.Key, pod)
-	rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
-	rig.startWaitsForPod(t, "checker")
-
-	rig.w.releaseUnownedPods(ctx)
-	notices := podWaitHeldNotices(t, rig)
-	if len(notices) != 1 {
-		t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-	}
-	for _, want := range []string{"implementer, checker of LEGION-208 cannot start.",
-		"was made without " + slot + ", and before the issue's plan named checker, and no role runs in it."} {
-		if !strings.Contains(notices[0], want) {
-			t.Errorf("the notice's reason %q does not say %q", notices[0], want)
-		}
-	}
-}
-
-func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const pod = "pod-1"
-	const unread = "without a slot or a role this start needs"
-	for _, tc := range []struct {
-		name      string
-		pod       string
-		lacks     map[claim.Role]string
-		second    bool
-		want, not []string
-	}{
-		{name: "the runtime names no pod",
-			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before the issue's plan named", "the slot of the claim's agent"}},
-		{name: "the runtime reads no lack of the start", pod: pod,
-			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before the issue's plan named", "the slot of the claim's agent"}},
-		{name: "beside a start whose slot the runtime reads the pod as lacking", pod: pod, lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
-			want: []string{"implementer, checker of LEGION-208 cannot start.",
-				"was made without implementer-2, the slot of the claim's agent, and " + unread + ", and no role runs in it."},
-			not: []string{"before the issue's plan named"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			rig.w.records = rig.issues
-			rig.suspendedByOperator(t)
-			rig.rt.mu.Lock()
-			rig.rt.lacks = tc.lacks
-			rig.rt.mu.Unlock()
-			if tc.pod != "" {
-				rig.rt.ScriptIssuePod(rig.issue.Key, tc.pod)
-			}
-			if tc.second {
-				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
-			}
-			rig.startWaitsForPodClaim(t, checkerRole, "")
-
-			rig.w.releaseUnownedPods(ctx)
-			notices := podWaitHeldNotices(t, rig)
-			if len(notices) != 1 {
-				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(notices[0], want) {
-					t.Errorf("the notice's reason %q does not say %q", notices[0], want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(notices[0], not) {
-					t.Errorf("the notice's reason %q says %q, want it not to", notices[0], not)
-				}
-			}
-		})
-	}
-}
-
-func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const pod = "pod-1"
-	const slot = "implementer-2, the slot of the claim's agent"
-	type start struct {
-		agent claim.Agent
-		role  claim.Role
-	}
-	for _, tc := range []struct {
-		name      string
-		lacks     map[claim.Role]string
-		starts    []start
-		want, not []string
-	}{
-		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod},
-			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}},
-			want:   []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
-			not:    []string{"before the issue's plan named"}},
-		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: pod},
-			starts: []start{{role: checkerRole}},
-			want:   []string{"checker of LEGION-208 cannot start.", "was made before the issue's plan named checker, and no role runs in it."},
-			not:    []string{"the slot of the claim's agent"}},
-		{name: "a slot and a role the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod},
-			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}, {role: checkerRole}},
-			want: []string{"implementer, checker of LEGION-208 cannot start.",
-				"was made without " + slot + ", and before the issue's plan named checker, and no role runs in it."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			rig.w.records = rig.issues
-			rig.suspendedByOperator(t)
-			rig.rt.mu.Lock()
-			rig.rt.lacks = tc.lacks
-			rig.rt.mu.Unlock()
-			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
-			for _, s := range tc.starts {
-				var named claim.Token
-				if s.agent != "" {
-					named = agentClaimToken(t, rig.issue.Key, s.agent)
-				}
-				rig.startWaitsForPodClaim(t, s.role, named)
-			}
-
-			rig.w.releaseUnownedPods(ctx)
-			notices := podWaitHeldNotices(t, rig)
-			if len(notices) != 1 {
-				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(notices[0], want) {
-					t.Errorf("the notice's reason %q does not say %q", notices[0], want)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(notices[0], not) {
-					t.Errorf("the notice's reason %q says %q, want it not to", notices[0], not)
-				}
-			}
-		})
 	}
 }
 
@@ -285,40 +46,22 @@ func refusePodHolds(t *testing.T, pool *store.Pool) (lift func()) {
 	}
 }
 
-func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
+func TestASuspensionHoldIsRecordedAfterTheStoreRecovers(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name   string
-		refuse func(*testing.T, *store.Pool) func()
-	}{
-		{name: "the store refuses the notice", refuse: refusePodWaitHeld},
-		{name: "the store refuses the hold record", refuse: refusePodHolds},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			rig.w.records = rig.issues
-			rig.suspendedByOperator(t)
-			rig.startWaitsForPod(t, "checker")
-			lift := tc.refuse(t, rig.pool)
+	rig := newIdleRig(t)
+	rig.suspendedByOperator(t)
+	rig.startWaitsForPod(t, "checker")
+	lift := refusePodHolds(t, rig.pool)
 
-			rig.w.releaseUnownedPods(ctx)
-			if notices := podWaitHeldNotices(t, rig); len(notices) != 0 {
-				t.Errorf("the pass whose write the store refused queued %d pod-wait-held notices, want none: the pass recorded no streak", len(notices))
-			}
-			if holds := rig.records(t).Holds; len(holds) != 0 {
-				t.Errorf("the pass whose write the store refused recorded the holds %+v, want none: the pass queued no notice", holds)
-			}
+	rig.w.releaseUnownedPods(t.Context())
+	if holds := rig.records(t).Holds; len(holds) != 0 {
+		t.Fatalf("the store refused the hold but recorded %+v", holds)
+	}
 
-			lift()
-			rig.w.releaseUnownedPods(ctx)
-			rig.w.releaseUnownedPods(ctx)
-			if notices := podWaitHeldNotices(t, rig); len(notices) != 1 {
-				t.Errorf("after the store took both writes, two passes queued %d pod-wait-held notices in all, want one", len(notices))
-			}
-			if holds := rig.records(t).Holds; len(holds) != 1 {
-				t.Errorf("after the store took both writes, two passes recorded the holds %+v, want one streak", holds)
-			}
-		})
+	lift()
+	rig.w.releaseUnownedPods(t.Context())
+	rig.w.releaseUnownedPods(t.Context())
+	if holds := rig.records(t).Holds; len(holds) != 1 {
+		t.Fatalf("after the store recovered, two passes recorded %+v; want one hold streak", holds)
 	}
 }

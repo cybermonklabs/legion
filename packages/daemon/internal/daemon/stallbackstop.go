@@ -96,7 +96,7 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 			"claim", c.Token, "issue", c.Issue, "record", found)
 		return true
 	}
-	written, err := s.enqueueStallNotice(ctx, c, stop, found)
+	written, err := s.enqueueStallNotice(ctx, c, found)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: tell the owner what the daemon's stall backstop did to a stalled turn; telling again at the next sweep",
@@ -114,13 +114,9 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 	return true
 }
 
-func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop, found string) (bool, error) {
+func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, found string) (bool, error) {
 	notice := record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: found}
-	rows := []record.OutboxPayload{notice}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
-		rows = append(rows, record.ControllerNotice(notice))
-	}
-	return s.plan.enqueue(ctx, c.Issue, rows...)
+	return s.plan.enqueue(ctx, c.Issue, notice)
 }
 
 const stallBackstopNotice = "worker-stalled"
