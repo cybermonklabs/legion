@@ -1115,6 +1115,59 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 	}
 }
 
+func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	insertWholeVersion(t, db, document, 1, task, 1)
+	insertWholeVersion(t, db, document, 2, task, 1)
+	convertToDelta(t, db, document, 1, task, task)
+	insertWholeVersion(t, db, document, 3, "", 1)
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1, 4, '\x0102', 'application/octet-stream', 2, 'abcd', '[]')`, document); err != nil {
+		t.Fatal(err)
+	}
+
+	trace := &storetest.StatementRecorder{}
+	traced := storetest.TracedStore(t, db, trace)
+	readsBodies := func(statements []string) bool {
+		return slices.ContainsFunc(statements, func(sql string) bool {
+			return strings.Contains(sql, "artifact_version_text(")
+		})
+	}
+	if filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool); err != nil || filled != 2 {
+		t.Fatalf("first fill wrote %d versions, want two nonempty text versions: %v", filled, err)
+	}
+	first := trace.Statements()
+	if !readsBodies(first) {
+		t.Fatal("trace did not observe the first fill reading stored text")
+	}
+
+	started := time.Now()
+	filled, err := store.FillReadableTaskRunStarts(ctx, traced.Pool)
+	t.Logf("repeat fill took %s", time.Since(started))
+	if err != nil || filled != 0 {
+		t.Fatalf("repeat fill wrote %d versions, want zero: %v", filled, err)
+	}
+	repeat := trace.Statements()[len(first):]
+	if len(repeat) == 0 {
+		t.Fatal("trace did not observe the repeat fill checking the database")
+	}
+	if readsBodies(repeat) {
+		t.Error("repeat fill queried stored text with every nonempty text version already filled")
+	}
+	if filled, err := store.FillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 0 {
+		t.Fatalf("strict fill wrote %d versions, want zero: %v", filled, err)
+	}
+	strict := trace.Statements()[len(first)+len(repeat):]
+	if !readsBodies(strict) {
+		t.Error("strict fill did not read prefilled stored text before cutover")
+	}
+}
+
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
