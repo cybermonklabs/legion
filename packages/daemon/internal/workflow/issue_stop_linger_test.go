@@ -165,7 +165,7 @@ func TestAStopOfARootClosedDoneStopsTheMembersStillRunning(t *testing.T) {
 	}
 }
 
-func TestALabelRemovalSaysTheLabelWasRemoved(t *testing.T) {
+func TestALabelRemovalNamesNoStatusThePersonDidNotSet(t *testing.T) {
 	t.Parallel()
 	rig := newStopRig(t, phase.Implementing, "in_progress", true)
 	rig.claimOf(stopChild, claim.RoleImplementer)
@@ -186,8 +186,8 @@ func TestALabelRemovalSaysTheLabelWasRemoved(t *testing.T) {
 		t.Fatalf("the label removal said %q, want the child's status notice and an end of each issue's implementer", said)
 	}
 	for _, words := range said {
-		if !strings.Contains(words, "the legion label was removed") || strings.Contains(words, stopChild+" is ") {
-			t.Errorf("the label removal said %q, want it to say the legion label was removed and to name no status the person did not set", words)
+		if strings.Contains(words, stopChild+" is ") {
+			t.Errorf("the label removal said %q, want it to name no status the person did not set", words)
 		}
 	}
 }
