@@ -2,7 +2,7 @@ import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { Coverage } from "../../../../shared/contract";
-import { checkpointFromInput, formatUtc, formatUtcFull, formatUtcTime } from "./present";
+import { checkpointFromInput, formatUtc, formatUtcFull, formatUtcTime, pageGaps } from "./present";
 
 const number = new Intl.NumberFormat("en-GB");
 export const formatCount = (value: number) => number.format(value);
@@ -30,18 +30,15 @@ export function Period({ from, to }: { from: string; to: string }) {
 
 /**
  * One Overview figure as the server's claim for it allows. An unknown claim shows "Unknown" and
- * its reason, and nothing of the figure. A partial one shows the figure with its gap on a line of
- * its own. A complete one shows the figure alone. A `quiet` figure is one that another figure of
- * its block already states: it shows nothing for an unknown claim and no gap for a partial one. A
- * `terse` figure sits in a heading whose block states its gap: it shows "Unknown" without the
- * reason, and no gap.
+ * its reason, and nothing of the figure. A partial or complete one shows the figure alone: the
+ * page states each gap once, in the line under its figures (`Gaps`). A `quiet` figure is one that
+ * another figure of the page already states: it shows nothing for an unknown claim.
  */
 export function Claimed<T>({
   figure,
   claim,
   value,
   quiet = false,
-  terse = false,
   block = false,
   children,
 }: {
@@ -49,31 +46,32 @@ export function Claimed<T>({
   claim: Coverage;
   value: T | null | undefined;
   quiet?: boolean;
-  terse?: boolean;
   block?: boolean;
   children: (value: T) => ReactNode;
 }) {
   const Element = block ? "div" : "span";
-  const gap = !quiet && !terse && claim.detail && (
-    <span className="overview-gap">{claim.detail}</span>
-  );
   if (claim.state === "unknown" || value === null || value === undefined)
     return quiet ? null : (
-      <Element data-figure={figure} data-claim="unknown" data-terse={terse || undefined}>
+      <Element data-figure={figure} data-claim="unknown">
         Unknown
-        {gap}
+        {claim.detail && <span className="overview-gap">{claim.detail}</span>}
       </Element>
     );
   return (
-    <Element
-      data-figure={figure}
-      data-claim={claim.state}
-      data-quiet={quiet || undefined}
-      data-terse={terse || undefined}
-    >
+    <Element data-figure={figure} data-claim={claim.state} data-quiet={quiet || undefined}>
       {children(value)}
-      {claim.state === "partial" && gap}
     </Element>
+  );
+}
+
+/** The one line under the figures that states each gap of the page's partial figures once. */
+export function Gaps({ claims }: { claims: readonly Coverage[] }) {
+  const gaps = pageGaps(claims);
+  if (gaps.length === 0) return null;
+  return (
+    <p className="overview-gaps overview-muted" data-gaps={gaps.length}>
+      {gaps.join(" ")}
+    </p>
   );
 }
 

@@ -3,7 +3,7 @@ import { lazy, Suspense } from "react";
 import { type Work, workPageSchema } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
-import { Card, Claimed, formatCount, NoRows, ReadThrough, Timestamp } from "./layout";
+import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
 import { formatUtc, formatUtcDate } from "./present";
 
@@ -37,6 +37,32 @@ export function rangeText(range: NonNullable<WorkRow["range"]>) {
   const from = formatUtcDate(range.from);
   const to = formatUtcDate(range.to);
   return from === to ? from : `${from} – ${to}`;
+}
+
+/** The third figure: the open issues with recorded activity, and how many of them are blocked. */
+export function OpenWorkFigure({ work }: { work: Work }) {
+  return (
+    <Kpi
+      label="Open work"
+      href="#open-work"
+      value={
+        <Claimed figure="counts" claim={work.claims.counts} value={work.counts}>
+          {({ open, blocked }) =>
+            `${formatCount(open)} open issues with recorded activity, ${formatCount(blocked)} blocked`
+          }
+        </Claimed>
+      }
+      detail={
+        <Claimed quiet figure="counts" claim={work.claims.counts} value={work.counts}>
+          {() => (
+            <>
+              at <Timestamp at={work.asOf} />
+            </>
+          )}
+        </Claimed>
+      }
+    />
+  );
 }
 
 function ForecastDetail({ forecast }: { forecast: Forecast }) {
@@ -168,7 +194,10 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
   );
 }
 
-/** The Open work and completion cards. Each figure shows what its claim allows. */
+/**
+ * The Open work and completion cards. Each figure shows what its claim allows. The list shows
+ * the blocked and in-progress issues, and the rest behind "Show all".
+ */
 export function WorkCards({
   work,
   receipt,
@@ -183,6 +212,7 @@ export function WorkCards({
   const { claims } = work;
   const coverage =
     work.forecast?.status === "available" ? coverageText(work.forecast.validation) : null;
+  const leading = work.issues.rows.filter(({ group }) => group !== "rest").length;
   return (
     <div className="overview-stack">
       <Card
@@ -190,12 +220,16 @@ export function WorkCards({
         title="Open work"
         aside={<ReadThrough figure="workThrough" claim={claims.workThrough} />}
       >
-        <Claimed block quiet figure="forecast" claim={claims.forecast} value={work.forecast}>
+        <Claimed block figure="forecast" claim={claims.forecast} value={work.forecast}>
           {(forecast) => <ForecastDetail forecast={forecast} />}
         </Claimed>
         <Claimed block figure="counts" claim={claims.counts} value={work.counts}>
           {(counts) => (
             <>
+              <p className="overview-section-note overview-muted" data-open-work-count>
+                Open issues with a Dispatch change or an agent session in the store. Issues with
+                neither are not counted.
+              </p>
               {work.prerequisiteChain.length > 0 && (
                 <div className="overview-section-note">
                   <h3 className="overview-item-title">One recorded prerequisite chain</h3>
@@ -231,6 +265,9 @@ export function WorkCards({
                 claim={claims.counts}
                 note={(shown) => <NoStatus rows={shown} />}
                 empty={counts.unknown ? "No issues known to be open" : "No open issues"}
+                more={`Show all ${formatCount(work.issues.total - leading)}`}
+                folded={({ group }) => group === "rest"}
+                all
                 reload={reload}
                 render={(issue) => (
                   <WorkIssue key={issue.key} issue={issue} asOf={work.asOf} coverage={coverage} />

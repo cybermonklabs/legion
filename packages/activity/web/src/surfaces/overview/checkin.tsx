@@ -19,6 +19,7 @@ import {
   CheckpointControl,
   Claimed,
   formatCount,
+  Kpi,
   NoRows,
   Period,
   ReadThrough,
@@ -227,63 +228,16 @@ function LaggingHosts({
   );
 }
 
-/**
- * The Since check-in panel. Each figure shows what its claim allows. It names each host whose agent
- * records stop before the cutoff, because work done there after that time is not shown. An
- * experiment selection has no issue records, so for one the panel says so and shows only those
- * hosts.
- */
-export function CheckinCard({
-  checkin,
-  error,
-  receipt,
-  selection,
-  since,
-  observedAt,
-  apply,
-  reload,
-}: {
-  checkin: Checkin | undefined;
-  error: Error | null;
-  receipt: Receipt;
-  selection: Selection;
-  since: string | null;
-  observedAt: string | null;
-  apply: (next: string | null) => void;
-  reload: () => void;
-}) {
-  if (!checkin)
-    return (
-      <Card id="check-in" title="Since check-in">
-        {error ? (
-          <LoadError error={error} reload={reload} action="Reload check-in" />
-        ) : (
-          <p role="status" className="overview-section-note overview-muted">
-            Loading changes…
-          </p>
-        )}
-      </Card>
-    );
-  const { checkpoint, counts, pullCounts, claims } = checkin;
-  const hosts = (
-    <Claimed block figure="hosts" claim={claims.hosts} value={checkin.coverage}>
-      {(coverage) => <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} />}
-    </Claimed>
-  );
-  if (receipt.scope.kind === "experiments")
-    return (
-      <Card id="check-in" title="Since check-in">
-        <p className="overview-section-note overview-muted" data-checkin="experiments">
-          <Claimed figure="records" claim={claims.records} value={counts}>
-            {() => null}
-          </Claimed>
-        </p>
-        {hosts}
-      </Card>
-    );
+/** The page route reader of one check-in list, and the props `PagedRows` takes for it. */
+function listReader(
+  receipt: Receipt,
+  since: string | null,
+  observedAt: string | null,
+  reload: () => void
+) {
   const query = { ...(since ? { since } : {}), ...(observedAt ? { observedAt } : {}) };
   const scopeKey = ["overview-checkin", receipt.generation, receipt.scope, receipt.window, query];
-  const reader =
+  const read =
     <S extends CheckinSection>(section: S, reason?: NotMergedReason) =>
     async (
       cursor: string,
@@ -302,65 +256,222 @@ export function CheckinCard({
       if (!claim) throw new Error("The server returned a check-in page without its claim.");
       return { page: result.page as SectionPage<S>, claim };
     };
-  const rows = <S extends CheckinSection>(
-    section: S,
-    first: Page<unknown>,
-    claim: Coverage,
-    reason?: NotMergedReason
-  ) => ({
-    first: first as SectionPage<S>,
-    claim,
-    queryKey: [...scopeKey, section, reason ?? null],
-    reload,
-    read: reader(section, reason),
-  });
+  return {
+    scopeKey,
+    rows: <S extends CheckinSection>(
+      section: S,
+      first: Page<unknown>,
+      claim: Coverage,
+      reason?: NotMergedReason
+    ) => ({
+      first: first as SectionPage<S>,
+      claim,
+      queryKey: [...scopeKey, section, reason ?? null],
+      reload,
+      read: read(section, reason),
+    }),
+  };
+}
+
+/** The first figure: what got done since the checkpoint, merged pull requests and issues done. */
+export function DoneFigure({
+  checkin,
+  pending,
+}: {
+  checkin: Checkin | undefined;
+  pending: boolean;
+}) {
+  const claims = checkin?.claims;
+  const known =
+    claims !== undefined &&
+    (claims.merged.state !== "unknown" || claims.finished.state !== "unknown");
   return (
-    <Card
-      id="check-in"
-      title="Since check-in"
-      aside={
-        <CheckpointControl
-          at={checkpoint.at}
-          end={receipt.window.to}
-          selected={since !== null}
-          apply={apply}
-        />
+    <Kpi
+      label="Done since the checkpoint"
+      href="#done"
+      value={
+        checkin && claims ? (
+          <>
+            <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
+              {({ merged }) => `${formatCount(merged)} pull requests merged`}
+            </Claimed>
+            ,{" "}
+            <Claimed figure="finished" claim={claims.finished} value={checkin.counts}>
+              {({ finished }) => `${formatCount(finished)} issues done`}
+            </Claimed>
+          </>
+        ) : pending ? (
+          "Loading…"
+        ) : (
+          "Unknown"
+        )
       }
-    >
-      <div className="overview-section-note overview-muted">
-        <Claimed figure="checkpoint" claim={claims.checkpoint} value={checkpoint}>
-          {(point) => (
-            <>
-              <Timestamp at={point.at} />
-              {point.kind === "comment" && point.comment ? (
-                <>
-                  {" "}
-                  ·{" "}
-                  <a className="text-link" href={point.comment.href}>
-                    Your last comment in this scope
-                  </a>
-                  . A comment does not show what you read.
-                </>
-              ) : point.kind === "window_start" ? (
-                " · Start of the window. No checkpoint comment in the available history."
-              ) : (
-                " · Selected checkpoint."
-              )}
-            </>
-          )}
-        </Claimed>
-      </div>
-      <section className="overview-subsection" aria-labelledby="done-heading">
-        <h3 id="done-heading" className="overview-item-title">
-          Done from <Period from={checkpoint.at} to={checkin.asOf} />:{" "}
-          <Claimed terse figure="merged" claim={claims.merged} value={pullCounts}>
-            {({ merged }) => `${formatCount(merged)} pull requests merged`}
+      detail={checkin && known && <Period from={checkin.checkpoint.at} to={checkin.asOf} />}
+    />
+  );
+}
+
+/** The second figure: the open pull requests, and under it each reason with its count, the largest first. */
+export function NotMergedFigure({
+  checkin,
+  pending,
+}: {
+  checkin: Checkin | undefined;
+  pending: boolean;
+}) {
+  return (
+    <Kpi
+      label="Not merged"
+      href="#not-merged"
+      value={
+        checkin ? (
+          <Claimed figure="openPulls" claim={checkin.claims.openPulls} value={checkin.notMerged}>
+            {({ total }) => `${formatCount(total)} open pull requests`}
           </Claimed>
-          ,{" "}
-          <Claimed terse figure="finished" claim={claims.finished} value={counts}>
-            {({ finished }) => `${formatCount(finished)} issues done`}
+        ) : pending ? (
+          "Loading…"
+        ) : (
+          "Unknown"
+        )
+      }
+      detail={
+        checkin && (
+          <Claimed
+            quiet
+            figure="openPulls"
+            claim={checkin.claims.openPulls}
+            value={checkin.notMerged}
+          >
+            {({ groups }) => (
+              <>
+                at <Timestamp at={checkin.pullsObservedAt} />
+                <ul
+                  className="overview-reasons"
+                  aria-label="Why the open pull requests are not merged"
+                >
+                  {groups.map(({ reason, label, count }) => (
+                    <li key={reason}>
+                      {label}{" "}
+                      <a
+                        className="text-link"
+                        href={`#not-merged-${reason}`}
+                        data-reason-count={reason}
+                      >
+                        {formatCount(count)}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </Claimed>
-        </h3>
+        )
+      }
+    />
+  );
+}
+
+type ColumnProps = {
+  checkin: Checkin | undefined;
+  error: Error | null;
+  receipt: Receipt;
+  selection: Selection;
+  since: string | null;
+  observedAt: string | null;
+  apply: (next: string | null) => void;
+  reload: () => void;
+};
+
+function CheckpointLine({ checkin }: { checkin: Checkin }) {
+  return (
+    <p className="overview-section-note overview-muted">
+      <Claimed figure="checkpoint" claim={checkin.claims.checkpoint} value={checkin.checkpoint}>
+        {(point) => (
+          <>
+            Since <Timestamp at={point.at} />
+            {point.kind === "comment" && point.comment ? (
+              <>
+                {" "}
+                ·{" "}
+                <a className="text-link" href={point.comment.href}>
+                  Your last comment in this scope
+                </a>
+                . A comment does not show what you read.
+              </>
+            ) : point.kind === "window_start" ? (
+              " · Start of the window. No checkpoint comment in the available history."
+            ) : (
+              " · Selected checkpoint."
+            )}
+          </>
+        )}
+      </Claimed>
+    </p>
+  );
+}
+
+/**
+ * Done and Not merged, side by side, Done first on a narrow screen. Done lists each issue that
+ * reached done or had a merge since the checkpoint, and names each host whose agent records stop
+ * before the cutoff, because work done there after that time is not shown. Not merged lists the
+ * open pull requests in their groups. An experiment selection has no issue records, so its Done
+ * card says so and shows only those hosts.
+ */
+export function CheckinColumns({
+  checkin,
+  error,
+  receipt,
+  selection,
+  since,
+  observedAt,
+  apply,
+  reload,
+}: ColumnProps) {
+  if (!checkin)
+    return (
+      <Card id="done" title="Done">
+        {error ? (
+          <LoadError error={error} reload={reload} action="Reload check-in" />
+        ) : (
+          <p role="status" className="overview-section-note overview-muted">
+            Loading changes…
+          </p>
+        )}
+      </Card>
+    );
+  const { claims } = checkin;
+  const hosts = (
+    <Claimed block figure="hosts" claim={claims.hosts} value={checkin.coverage}>
+      {(coverage) => <LaggingHosts coverage={coverage} checkpoint={checkin.checkpoint.at} />}
+    </Claimed>
+  );
+  if (receipt.scope.kind === "experiments")
+    return (
+      <Card id="done" title="Done">
+        <p className="overview-section-note overview-muted" data-checkin="experiments">
+          <Claimed figure="records" claim={claims.records} value={checkin.counts}>
+            {() => null}
+          </Claimed>
+        </p>
+        {hosts}
+      </Card>
+    );
+  const { rows } = listReader(receipt, since, observedAt, reload);
+  return (
+    <div className="overview-columns">
+      <Card
+        id="done"
+        title="Done"
+        aside={
+          <CheckpointControl
+            at={checkin.checkpoint.at}
+            end={receipt.window.to}
+            selected={since !== null}
+            apply={apply}
+          />
+        }
+      >
+        <CheckpointLine checkin={checkin} />
         <ReadThrough figure="doneThrough" claim={claims.doneThrough} />
         {hosts}
         <Claimed
@@ -381,27 +492,19 @@ export function CheckinCard({
             />
           )}
         </Claimed>
-      </section>
-      <section className="overview-subsection" aria-labelledby="open-pulls-heading">
-        <h3 id="open-pulls-heading" className="overview-item-title">
-          Not merged:{" "}
-          <Claimed figure="openPulls" claim={claims.openPulls} value={pullCounts}>
-            {({ open }) => (
-              <>
-                {formatCount(open)} open pull requests at <Timestamp at={checkin.pullsObservedAt} />
-              </>
-            )}
-          </Claimed>
-        </h3>
+      </Card>
+      <Card id="not-merged" title="Not merged">
         <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
-        {pullCounts !== null && pullCounts.unknown > 0 && claims.openPulls.state !== "unknown" && (
-          <p className="overview-muted" data-unknown-pulls={pullCounts.unknown}>
-            The state at <Timestamp at={checkin.pullsObservedAt} /> is not known for{" "}
-            {formatCount(pullCounts.unknown)} more credited pull request
-            {pullCounts.unknown === 1 ? "" : "s"}, so neither list shows{" "}
-            {pullCounts.unknown === 1 ? "it" : "them"}.
-          </p>
-        )}
+        {checkin.pullCounts !== null &&
+          checkin.pullCounts.unknown > 0 &&
+          claims.openPulls.state !== "unknown" && (
+            <p className="overview-muted" data-unknown-pulls={checkin.pullCounts.unknown}>
+              The state at <Timestamp at={checkin.pullsObservedAt} /> is not known for{" "}
+              {formatCount(checkin.pullCounts.unknown)} more credited pull request
+              {checkin.pullCounts.unknown === 1 ? "" : "s"}, so neither list shows{" "}
+              {checkin.pullCounts.unknown === 1 ? "it" : "them"}.
+            </p>
+          )}
         <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.notMerged}>
           {({ groups }) =>
             groups.length === 0 ? (
@@ -411,11 +514,13 @@ export function CheckinCard({
                 <section
                   key={group.reason}
                   id={`not-merged-${group.reason}`}
+                  className="overview-group"
                   data-not-merged={group.reason}
+                  aria-label={group.label}
                 >
-                  <h4 className="overview-item-title">
+                  <h3 className="overview-item-title">
                     {group.label} · {formatCount(group.count)}
-                  </h4>
+                  </h3>
                   <PagedRows
                     {...rows(
                       "notMerged",
@@ -438,9 +543,30 @@ export function CheckinCard({
             )
           }
         </Claimed>
-      </section>
-      <ReadThrough figure="recordsThrough" claim={claims.recordsThrough} />
-      <Claimed block figure="records" claim={claims.records} value={counts}>
+      </Card>
+    </div>
+  );
+}
+
+/** The changes since the checkpoint, the decisions requested in comments and the earlier summaries. */
+export function RecordsCard({
+  checkin,
+  receipt,
+  selection,
+  since,
+  observedAt,
+  reload,
+}: Omit<ColumnProps, "error" | "apply">) {
+  if (!checkin || receipt.scope.kind === "experiments") return null;
+  const { claims } = checkin;
+  const { rows, scopeKey } = listReader(receipt, since, observedAt, reload);
+  return (
+    <Card
+      id="records"
+      title="Changes since the checkpoint"
+      aside={<ReadThrough figure="recordsThrough" claim={claims.recordsThrough} />}
+    >
+      <Claimed block figure="records" claim={claims.records} value={checkin.counts}>
         {(known) => (
           <Tabs key={JSON.stringify(scopeKey)} defaultValue="changes">
             <TabList aria-label="Check-in records">

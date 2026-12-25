@@ -5,6 +5,26 @@ import type {
 import type { Coverage } from "../../../../shared/contract";
 import type { ChangeLink } from "../change-effect/link";
 
+const sentence = /(?<=[.!?])\s+(?=[A-Z0-9])/;
+
+/**
+ * The gap sentences of the page's partial claims, each once and in page order. A sentence that an
+ * unknown figure already gives as its reason, where it stands, is left out.
+ */
+export function pageGaps(claims: readonly Coverage[]) {
+  const said = new Set(
+    claims.flatMap(({ state, detail }) =>
+      state === "unknown" && detail ? detail.split(sentence) : []
+    )
+  );
+  const gaps: string[] = [];
+  for (const { state, detail } of claims)
+    if (state === "partial" && detail)
+      for (const text of detail.split(sentence))
+        if (!said.has(text) && !gaps.includes(text)) gaps.push(text);
+  return gaps;
+}
+
 /** A host whose transcript receipt is not complete, with its read time and the receipt's detail. */
 export type HostRead = { host: string; through: string | null; detail: string | null };
 

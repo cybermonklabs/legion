@@ -92,29 +92,26 @@ const claimsOf = ({ overview, checkin }: Page): Record<string, Coverage> => ({
   ...checkin.claims,
 });
 
+/**
+ * Each figure shows its claim's state. An unknown one says "Unknown" and its reason, with no
+ * number and no time; a known one never says "Unknown" and never carries its own gap, which the
+ * page states once in the line under its figures.
+ */
 function expectClaimed(container: HTMLElement, page: Page) {
-  const card = container.querySelector("#check-in")?.textContent ?? "";
   for (const [figure, claim] of Object.entries(claimsOf(page))) {
     for (const node of container.querySelectorAll(`[data-figure="${figure}"]`)) {
       const text = node.textContent ?? "";
-      const terse = node.hasAttribute("data-terse");
       expect([figure, node.getAttribute("data-claim")]).toEqual([figure, claim.state]);
-      if (terse && claim.state !== "complete" && claim.detail !== null) {
-        expect([figure, text.includes(claim.detail)]).toEqual([figure, false]);
-        expect([figure, card.includes(claim.detail)]).toEqual([figure, true]);
-      }
       if (claim.state === "unknown") {
         expect([figure, text.startsWith("Unknown")]).toEqual([figure, true]);
-        if (!terse) expect(text).toContain(claim.detail ?? expect.unreachable());
+        expect(text).toContain(claim.detail ?? expect.unreachable());
         const rest = text.replace(claim.detail ?? "", "");
         expect([figure, rest, /\d/.test(rest)]).toEqual([figure, rest, false]);
         expect([figure, node.querySelector("time")]).toEqual([figure, null]);
         expect(node.querySelector("[data-empty]")).toBeNull();
       } else {
         expect([figure, text.includes("Unknown")]).toEqual([figure, false]);
-        const quiet = node.hasAttribute("data-quiet");
-        if (claim.state === "partial" && claim.detail !== null && !quiet && !terse)
-          expect(text).toContain(claim.detail);
+        if (claim.detail) expect([figure, text.includes(claim.detail)]).toEqual([figure, false]);
       }
     }
   }
@@ -123,30 +120,107 @@ function expectClaimed(container: HTMLElement, page: Page) {
 const rendered = (container: HTMLElement, figure: string) =>
   container.querySelectorAll(`[data-figure="${figure}"]`).length;
 
-test("a ready page renders every figure through its claim, with no word about certainty", () => {
-  const container = show(pages.ready);
-  expectClaimed(container, pages.ready);
-  for (const figure of Object.keys(claimsOf(pages.ready)))
-    expect([figure, rendered(container, figure) > 0]).toEqual([figure, true]);
-  expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
-  expect(container.querySelector('[data-figure="sessions"]')?.textContent).toContain("2");
-  expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
-});
-
 const kpi = (container: HTMLElement, label: string) =>
   [...container.querySelectorAll<HTMLElement>(".overview-kpi")].find(
     (node) => node.querySelector("dt")?.textContent === label
   ) ?? expect.unreachable();
 
+const times = (node: Element | null | undefined) =>
+  [...(node?.querySelectorAll("time") ?? [])].map((time) => time.getAttribute("dateTime"));
+
+test("a ready page renders every figure through its claim, the session count only as data, with no word about certainty", () => {
+  const container = show(pages.ready);
+  expectClaimed(container, pages.ready);
+  for (const figure of Object.keys(claimsOf(pages.ready)))
+    expect([figure, rendered(container, figure) > 0]).toEqual([figure, figure !== "sessions"]);
+  expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
+    String(pages.ready.overview.activity.linkedSessions)
+  );
+  expect(container.querySelector('[data-hold="dependency"]')).not.toBeNull();
+});
+
+test("three figures come first, in order, then Done beside Not merged, then Open work and the changes", () => {
+  const container = show(pages.ready);
+  expect(
+    [...container.querySelectorAll(".overview-kpi dt")].map((node) => node.textContent)
+  ).toEqual(["Done since the checkpoint", "Not merged", "Open work"]);
+  const order = ["#done", "#not-merged", "#open-work", "#records"].map(
+    (id) => container.querySelector(id) ?? expect.unreachable()
+  );
+  for (const [before, after] of order.slice(0, -1).map((node, i) => [node, order[i + 1]] as const))
+    expect(before.compareDocumentPosition(after as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  const columns = container.querySelector(".overview-columns");
+  expect([...(columns?.children ?? [])].map((node) => node.id)).toEqual(["done", "not-merged"]);
+});
+
+test("the Not merged figure gives each reason with its count, the largest first, and each count links to its group", () => {
+  const container = show(pages.ready);
+  const { notMerged } = pages.ready.checkin;
+  const groups = notMerged?.groups ?? expect.unreachable();
+  const links = [
+    ...kpi(container, "Not merged").querySelectorAll<HTMLAnchorElement>("[data-reason-count]"),
+  ];
+  expect(links.map((link) => [link.dataset.reasonCount, link.textContent])).toEqual(
+    groups.map(({ reason, count }) => [reason, String(count)])
+  );
+  for (const link of links) {
+    const target = container.querySelector(link.getAttribute("href") ?? "");
+    expect(target?.getAttribute("data-not-merged") ?? null).toBe(link.dataset.reasonCount ?? null);
+  }
+  const total = notMerged?.total ?? expect.unreachable();
+  expect(groups.reduce((sum, { count }) => sum + count, 0)).toBe(total);
+});
+
+test("Done shows its first issues and then Show all N issues; a Not merged group shows its first rows and then Show all N", () => {
+  const { checkin } = pages.ready;
+  const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
+  const row = checkin.notMerged?.groups[0]?.rows[0] ?? expect.unreachable();
+  const container = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: { total: 12, rows: [issue], next: "done-cursor" },
+      notMerged: {
+        total: 9,
+        groups: [{ reason: "draft", label: "Draft", count: 9, rows: [row], next: "group-cursor" }],
+      },
+    },
+  });
+  const done = container.querySelector<HTMLElement>("#done") ?? expect.unreachable();
+  expect(within(done).getByRole("button", { name: /^Show all/ }).textContent).toBe(
+    "Show all 12 issues"
+  );
+  const group =
+    container.querySelector<HTMLElement>('[data-not-merged="draft"]') ?? expect.unreachable();
+  expect(within(group).getByRole("button", { name: /^Show all/ }).textContent).toBe("Show all 9");
+});
+
+test("open work shows its blocked and in-progress issues, and the rest only after Show all N", async () => {
+  const container = show(pages.ready);
+  const card = container.querySelector<HTMLElement>("#open-work") ?? expect.unreachable();
+  const { rows, total } = pages.ready.overview.work.issues;
+  const leading = rows.filter(({ group }) => group !== "rest").map(({ key }) => key);
+  expect(leading.length).toBeGreaterThan(0);
+  expect(leading.length).toBeLessThan(rows.length);
+  const shown = () =>
+    [...card.querySelectorAll<HTMLElement>("[data-work-issue]")].map(
+      (node) => node.dataset.workIssue
+    );
+  expect(shown()).toEqual(leading);
+  const button = within(card).getByRole("button", { name: /^Show all/ });
+  expect(button.textContent).toBe(`Show all ${total - leading.length}`);
+  fireEvent.click(button);
+  await waitFor(() => expect(shown()).toEqual(rows.map(({ key }) => key)));
+});
+
 test("every time on the page reads to the minute and keeps the time to the second in its title", () => {
   const container = show(pages.ready);
-  const times = [
-    ...container.querySelectorAll(
-      '[data-figure="issues"] time, .overview-kpis time, .overview-columns time'
-    ),
-  ];
-  expect(times.length).toBeGreaterThan(5);
-  for (const time of times) {
+  const all = [...container.querySelectorAll(".overview-kpis time, .overview-card time")];
+  expect(all.length).toBeGreaterThan(5);
+  for (const time of all) {
     expect([time.textContent, /\d\d:\d\d:\d\d/.test(time.textContent ?? "")]).toEqual([
       time.textContent,
       false,
@@ -154,7 +228,7 @@ test("every time on the page reads to the minute and keeps the time to the secon
     expect(time.getAttribute("title")).toMatch(/\d\d:\d\d:\d\d UTC$/);
   }
   for (const name of ["ready", "overviewBehind", "hostBeforeWindow", "hostGap"] as const) {
-    const text = [...show(pages[name]).querySelectorAll(".overview-kpis, .overview-columns")]
+    const text = [...show(pages[name]).querySelectorAll(".overview-kpis, .overview-card")]
       .map((node) => node.textContent)
       .join(" ");
     expect([name, text.match(/\d\d:\d\d:\d\d/)?.[0] ?? null]).toEqual([name, null]);
@@ -164,32 +238,23 @@ test("every time on the page reads to the minute and keeps the time to the secon
 test("each number states the time or period it covers", () => {
   const container = show(pages.ready);
   const { overview, checkin } = pages.ready;
-  const times = (node: Element | null | undefined) =>
-    [...(node?.querySelectorAll("time") ?? [])].map((time) => time.getAttribute("dateTime"));
   expect(times(container.querySelector('[data-figure="issues"]'))).toEqual([overview.work.asOf]);
-  expect(times(kpi(container, "Since check-in"))).toEqual([checkin.checkpoint.at, checkin.asOf]);
-  expect(times(kpi(container, "Forecast"))).toEqual([overview.work.asOf]);
-  expect(times(kpi(container, "Agent activity"))).toEqual([
-    overview.receipt.window.from,
-    overview.receipt.window.to,
-  ]);
-  expect(times(container.querySelector("#done-heading"))).toEqual([
+  expect(times(kpi(container, "Done since the checkpoint"))).toEqual([
     checkin.checkpoint.at,
     checkin.asOf,
   ]);
-  expect(times(container.querySelector("#open-pulls-heading"))).toEqual([checkin.pullsObservedAt]);
+  expect(times(kpi(container, "Not merged"))).toEqual([checkin.pullsObservedAt]);
+  expect(times(kpi(container, "Open work"))).toEqual([overview.work.asOf]);
 });
 
-test("finished work carries no attention colour: no merged pull request or done issue row has a hold mark", () => {
+test("finished work carries no attention colour: no done issue or merged pull request row has a hold mark", () => {
   const container = show(pages.ready);
-  const finished = container.querySelectorAll(
-    '[data-merged-pull], [aria-labelledby="done-heading"] .overview-item'
-  );
+  const finished = container.querySelectorAll("#done [data-done-issue], #done [data-merged-pull]");
   expect(finished.length).toBeGreaterThan(1);
   for (const row of finished) expect(row.querySelector(".overview-hold, [data-hold]")).toBeNull();
 });
 
-test("an open issue with no status leaves the label out, and one sentence above the list says for how many shown rows", () => {
+test("an open issue with no status leaves the label out, and one sentence above the list counts such rows", () => {
   const { overview } = pages.ready;
   const [first, ...rest] = overview.work.issues.rows;
   if (!first) expect.unreachable();
@@ -205,19 +270,17 @@ test("an open issue with no status leaves the label out, and one sentence above 
   });
   const card = container.querySelector("#open-work") ?? expect.unreachable();
   expect(card.textContent).not.toContain("Status unknown");
-  expect(card.querySelector("[data-no-status]")?.textContent).toContain(
-    `1 of the ${rest.length + 1} issues shown`
-  );
+  expect(card.querySelector("[data-no-status]")?.getAttribute("data-no-status")).toBe("1");
   expect(show(pages.ready).querySelector("[data-no-status]")).toBeNull();
 });
 
-test("each host line says its read time once, and the block says once what the lists leave out", () => {
+test("each host line says its read time once, and the page says once what the lists leave out", () => {
   const container = show(pages.hostBeforeWindow);
   const line = container.querySelector('[data-lagging-host="beta"]') ?? expect.unreachable();
-  expect(line.textContent).not.toContain("not shown");
+  expect(times(line)).toHaveLength(1);
   const detail = pages.hostBeforeWindow.checkin.claims.hosts.detail ?? expect.unreachable();
-  const card = container.querySelector("#check-in")?.textContent ?? "";
-  expect(card.split(detail).length - 1).toBe(1);
+  expect((container.textContent ?? "").split(detail).length - 1).toBe(1);
+  expect(container.querySelector("[data-gaps]")?.textContent).toContain(detail);
 });
 
 test("the forecast line is the server's reason, once, and its test summary does not repeat the numbers", () => {
@@ -255,7 +318,7 @@ test("the forecast line is the server's reason, once, and its test summary does 
 });
 
 for (const [name, figures] of [
-  ["staleSessions", ["sessions", "hosts"]],
+  ["staleSessions", ["hosts"]],
   [
     "overviewMissing",
     [
@@ -282,15 +345,18 @@ for (const [name, figures] of [
     expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
   });
 
-test("Pulls missing while the check-in is current: the Done line shows the check-in's time and names Pulls", () => {
+test("Pulls missing while the check-in is current: the Done line shows the check-in's time, and the reason stands only where a figure is unknown", () => {
   const container = show(pages.pullsMissing);
   const line = container.querySelector('[data-figure="doneThrough"]');
   expect(line?.getAttribute("data-claim")).toBe("partial");
-  expect(line?.querySelector("time")?.getAttribute("dateTime")).toBe(iso(fixtureCut.to));
-  expect(line?.textContent).toContain(pages.pullsMissing.checkin.claims.merged.detail ?? "");
+  expect(times(line)).toEqual([iso(fixtureCut.to)]);
+  const reason = pages.pullsMissing.checkin.claims.merged.detail ?? expect.unreachable();
+  expect(line?.textContent).not.toContain(reason);
+  expect(container.querySelector("[data-gaps]")?.textContent ?? "").not.toContain(reason);
+  expect(kpi(container, "Done since the checkpoint").textContent).toContain(reason);
 });
 
-test("older check-in and work data: each figure keeps its number and its gap, and a pull request with no hold is in the group whose reason is not known, its row with no label", () => {
+test("older check-in and work data: each figure keeps its number, and a pull request with no hold is in the group whose reason is not known, its row with no label", () => {
   const page = pages.overviewBehind;
   const container = show(page);
   expectClaimed(container, page);
@@ -330,15 +396,17 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
   expect(container.querySelector("[data-hold-age]")?.textContent).toBe("15 min before the cutoff");
 });
 
-test("a failed refresh: every read-through line says so beside its time", () => {
+test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
   const container = show(pages.refreshFailed);
   expectClaimed(container, pages.refreshFailed);
   const detail = pages.refreshFailed.checkin.claims.doneThrough.detail ?? expect.unreachable();
-  for (const line of ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"]) {
-    const node = container.querySelector(`[data-figure="${line}"]`);
-    expect([line, node?.textContent?.includes(detail)]).toEqual([line, true]);
-    expect(node?.querySelector("time")).not.toBeNull();
-  }
+  for (const line of ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"])
+    expect([line, times(container.querySelector(`[data-figure="${line}"]`)).length]).toEqual([
+      line,
+      1,
+    ]);
+  expect((container.textContent ?? "").split(detail).length - 1).toBe(1);
+  expect(container.querySelector("[data-gaps]")?.textContent).toContain(detail);
 });
 
 test("an experiment selection: open work, the check-in and the forecast say that experiments have no issue records, never 0", () => {
@@ -352,7 +420,9 @@ test("an experiment selection: open work, the check-in and the forecast say that
 test("a ready cohort with no sessions or pull requests renders its zeros as zeros", () => {
   const container = show(pages.empty);
   expectClaimed(container, pages.empty);
-  expect(container.querySelector('[data-figure="sessions"]')?.textContent).toMatch(/\b0\b/);
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
+    "0"
+  );
   expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(/\b0\b/);
   expect(container.querySelectorAll("[data-empty]").length).toBeGreaterThan(0);
 });
@@ -386,21 +456,23 @@ test("the hosts whose agent records end before the cutoff are folded under one s
   );
 });
 
-test("the Done heading gives its numbers without their gaps, which the block's own lines state", () => {
+test("the Done figure gives its numbers without their gaps, which the line under the figures states", () => {
+  let checked = 0;
   for (const page of [pages.overviewBehind, pages.pullsMissing]) {
     const container = show(page);
-    const heading = container.querySelector("#done-heading")?.textContent ?? expect.unreachable();
-    const card = container.querySelector("#check-in")?.textContent ?? expect.unreachable();
-    const details = (["merged", "finished"] as const).flatMap((figure) => {
-      const { detail } = page.checkin.claims[figure];
-      return detail === null ? [] : [detail];
+    const figure = kpi(container, "Done since the checkpoint").textContent ?? "";
+    const gaps = container.querySelector("[data-gaps]")?.textContent ?? "";
+    const partial = (["merged", "finished"] as const).flatMap((name) => {
+      const { state, detail } = page.checkin.claims[name];
+      return state === "partial" && detail !== null ? [detail] : [];
     });
-    expect(details.length).toBeGreaterThan(0);
-    for (const detail of details) {
-      expect([detail, heading.includes(detail)]).toEqual([detail, false]);
-      expect([detail, card.includes(detail)]).toEqual([detail, true]);
+    checked += partial.length;
+    for (const detail of partial) {
+      expect([detail, figure.includes(detail)]).toEqual([detail, false]);
+      expect([detail, gaps.includes(detail)]).toEqual([detail, true]);
     }
   }
+  expect(checked).toBeGreaterThan(0);
 });
 
 test("a host read through the cutoff whose receipt is not complete is listed with the receipt's detail", () => {
@@ -449,7 +521,7 @@ test("a later page keeps the claim its response gave: an unknown one shows its r
   expect(same.querySelector("[data-page-claim]")).toBeNull();
 });
 
-test("the check-in and open-work readers pass on the claim each later page's response gives", async () => {
+test("the changes and open-work readers pass on the claim each later page's response gives", async () => {
   const { overview, checkin } = pages.ready;
   const reason = "Example later reason.";
   const unknown = (claim: Coverage): Coverage => ({
@@ -489,9 +561,12 @@ test("the check-in and open-work readers pass on the claim each later page's res
       },
       checkin: { ...checkin, changes: { ...checkin.changes, next: "changes-cursor" } },
     });
-    for (const id of ["#check-in", "#open-work"]) {
+    for (const [id, name] of [
+      ["#records", /^Show more$/],
+      ["#open-work", /^Show all/],
+    ] as const) {
       const card = container.querySelector<HTMLElement>(id) ?? expect.unreachable();
-      fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
+      fireEvent.click(within(card).getByRole("button", { name }));
       await waitFor(() => expect(card.querySelector('[data-page-claim="unknown"]')).not.toBeNull());
       expect([id, card.querySelector("[data-page-claim]")?.textContent?.includes(reason)]).toEqual([
         id,

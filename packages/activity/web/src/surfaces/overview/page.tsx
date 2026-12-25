@@ -1,12 +1,35 @@
 import type { Checkin } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Overview } from "../../../../server/surfaces/overview/contract";
-import type { Selection } from "../../../../shared/contract";
+import type { Coverage, Selection } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
-import { CheckinCard } from "./checkin";
-import { Claimed, formatCount, Kpi, Period, Timestamp } from "./layout";
-import { forecastSummary, WorkCards } from "./work";
+import { CheckinColumns, DoneFigure, NotMergedFigure, RecordsCard } from "./checkin";
+import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { OpenWorkFigure, WorkCards } from "./work";
 
-/** The Overview page for one read of `/api/overview` and its check-in. Every figure shows its claim. */
+/** The claims of the figures the page shows, in page order, so the page can state each gap once. */
+function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | undefined) {
+  const experiments = receipt.scope.kind === "experiments";
+  const shown: Coverage[] = [experiments ? claims.sessions : claims.issues];
+  if (checkin) {
+    const { claims: done } = checkin;
+    shown.push(done.merged, done.finished, done.openPulls);
+  }
+  shown.push(work.claims.counts);
+  if (checkin) {
+    const { claims: done } = checkin;
+    shown.push(done.checkpoint, done.doneThrough, done.hosts, done.notMergedThrough);
+  }
+  shown.push(work.claims.workThrough, work.claims.forecast, work.claims.series);
+  if (checkin) shown.push(checkin.claims.recordsThrough, checkin.claims.records);
+  return shown;
+}
+
+/**
+ * The Overview page for one read of `/api/overview` and its check-in. Three figures come first:
+ * what got done since the checkpoint, the open pull requests by why each is not merged, and open
+ * work. One line under them states each gap once. Done and Not merged follow side by side, then
+ * Open work and the changes. Every figure shows its claim.
+ */
 export function OverviewPage({
   overview,
   checkin,
@@ -33,7 +56,7 @@ export function OverviewPage({
   const { activity, work, claims, receipt } = overview;
   const scope = receipt.scope;
   const title = scope.kind === "project" ? `${scope.project} project` : receipt.label;
-  const planned = work.forecast && work.counts && { forecast: work.forecast, counts: work.counts };
+  const lists = { checkin, receipt, selection, since, observedAt, reload };
   return (
     <main
       className="overview"
@@ -80,72 +103,14 @@ export function OverviewPage({
       </div>
       {error && <LoadError error={error} reload={reload} />}
       <dl className="overview-kpis">
-        <Kpi
-          label="Since check-in"
-          href="#check-in"
-          value={
-            checkin ? (
-              <Claimed figure="merged" claim={checkin.claims.merged} value={checkin.pullCounts}>
-                {({ merged }) => `${formatCount(merged)} pull requests merged`}
-              </Claimed>
-            ) : checkinPending ? (
-              "Loading…"
-            ) : (
-              "Unknown"
-            )
-          }
-          detail={checkin && <Period from={checkin.checkpoint.at} to={checkin.asOf} />}
-        />
-        <Kpi
-          label="Forecast"
-          href="#open-work"
-          value={
-            <Claimed figure="forecast" claim={work.claims.forecast} value={planned}>
-              {({ forecast, counts }) => forecastSummary(forecast, counts).value}
-            </Claimed>
-          }
-          detail={
-            <Claimed quiet figure="counts" claim={work.claims.counts} value={planned}>
-              {({ forecast, counts }) => {
-                const { work: open, coverage } = forecastSummary(forecast, counts);
-                return (
-                  <>
-                    {open} at <Timestamp at={work.asOf} />
-                    {coverage && ` · ${coverage}`}
-                  </>
-                );
-              }}
-            </Claimed>
-          }
-        />
-        <Kpi
-          label="Agent activity"
-          value={
-            <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
-              {(sessions) => `${formatCount(sessions)} sessions`}
-            </Claimed>
-          }
-          detail={
-            <>
-              <Period from={receipt.window.from} to={receipt.window.to} />, one per host and session
-              that belongs to the selection
-            </>
-          }
-        />
+        <DoneFigure checkin={checkin} pending={checkinPending} />
+        <NotMergedFigure checkin={checkin} pending={checkinPending} />
+        <OpenWorkFigure work={work} />
       </dl>
-      <div className="overview-columns">
-        <CheckinCard
-          checkin={checkin}
-          error={checkinError}
-          receipt={receipt}
-          selection={selection}
-          since={since}
-          observedAt={observedAt}
-          apply={apply}
-          reload={reload}
-        />
-        <WorkCards work={work} receipt={receipt} observedAt={observedAt} reload={reload} />
-      </div>
+      <Gaps claims={shownClaims(overview, checkin)} />
+      <CheckinColumns {...lists} error={checkinError} apply={apply} />
+      <WorkCards work={work} receipt={receipt} observedAt={observedAt} reload={reload} />
+      <RecordsCard {...lists} />
     </main>
   );
 }
