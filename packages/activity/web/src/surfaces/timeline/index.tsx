@@ -5,6 +5,7 @@ import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
+  type ComponentProps,
   lazy,
   memo,
   Suspense,
@@ -53,7 +54,22 @@ import {
 
 /** The chart's code, a separate chunk of about 500 KB. */
 export const minimapChunk = { load: () => import("./minimap") };
-const Minimap = lazy(() => minimapChunk.load());
+type MinimapModule = typeof import("./minimap");
+
+/** What the page shows where the chart would be, when its code does not load. */
+function ChartUnavailable(_: ComponentProps<MinimapModule["default"]>) {
+  return (
+    <p className="minimap-plot" role="note">
+      The activity chart could not load. Reload the page to try again.
+    </p>
+  );
+}
+
+/** The chart's code, or a note when it does not load: a failed chunk must not clear the page. */
+export function loadChart(): Promise<Pick<MinimapModule, "default">> {
+  return minimapChunk.load().catch(() => ({ default: ChartUnavailable }));
+}
+const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
 
