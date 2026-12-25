@@ -61,11 +61,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
   the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
   check there from any ruleset but 12331919, and a `merge_queue` or
@@ -612,6 +613,112 @@ compared, including attempts whose records differed. The `goal` audit reads
 only those attempts, applies the comparison again, and judges the remaining
 failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
 of using a newer attempt.
+
+## Check a build-service run
+
+```sh
+go run ./cmd/merge-bot-check build-run --run <staging id>/<push n> \
+  --cluster <build cluster> --project <its GCP project> --namespace <the Jobs' namespace> \
+  --principal <Dispatch's Google identity> --objects gs://<bucket>/out/legion/ \
+  --query-file query.json --query-run query-run.json \
+  --cache-first first-bep.json --cache-second second-bep.json --cache-target <planted test>
+go run ./cmd/merge-bot-check group-targets --build-run <staging id>/<push n> \
+  --objects gs://<bucket>/out/legion/ --query-file query.json --query-run query-run.json
+```
+
+A run is one push of a build-service staging: the staging's UUIDv7 and the push number. The
+checks find the staging in `GET /api/v2/merge-bot/staging` on the day of its ID or the next, and
+read the push's `build` field: its `jobs`, each with its `role` (`plan` or `part`), its `part`
+index, its `manager_uid` and its `end` (`running`, `complete` or `lost`), and its `result` with
+its `outcome`. A Job whose `end` is `complete` carries its evidence on the Job: `group_exit` and
+`objects`, each object with its `generation`. The parts' evidence is the objects of the part Jobs
+that ended `complete`. The checks read each object at its generation with
+`gcloud storage cat <objects><job name>/<object>#<generation>`. `pod.log` is never read. Each
+`gcloud` and `git` call has the same 2-minute limit as an HTTP read. A call with no answer in
+that time is UNKNOWN. The deployment's cluster, project, namespace and bucket come from the
+flags. They have no defaults, and `build-run` without `--cluster`, `--project` and
+`--namespace` is a usage error.
+
+`--query-file` is the output of `bazel query --output=streamed_jsonproto` over `//...` at the
+staging commit, run in a Job of its own. `--query-run` is that Job's own record of the query:
+`{"commit": "<the commit it queried>", "exit": <bazel query's exit>, "targets": <the rules it
+listed>}`. The list counts only when the query exited 0 at the staging commit and the file holds
+as many rules as the query listed. Otherwise, and without either file, every arm that needs the
+list is UNKNOWN. A test is a rule whose class ends in `_test`, and its `external` tag comes from
+the same file. Reading: a target tagged `manual` is left out of the list, because `bazel test
+//...` and `bazel build //...` skip it.
+
+`build-run` reads one group that the bot staged and landed:
+
+- Who made the Jobs: the create rows of each Job in the Cloud Audit Logs of `--cluster` in
+  `--project` (`gcloud logging read`, method `io.k8s.batch.v1.jobs.create` under
+  `batch/v1/namespaces/<namespace>/jobs`, from the staging's start). A row's Job and UID come
+  from `response.metadata`, or its name from the resource name. A row creates a Job of the
+  journal when its name is the Job's name or that name, a `-` and a server suffix (a
+  `generateName` create). The manager logs the create of a large Job truncated, with label
+  `audit.k8s.io/truncated` and no request or response: its Job and UID then come from labels
+  `build-jobs/job-name` and `build-jobs/job-uid`, which follow BuildDeploy's planned audit
+  annotation on the manager's creates in the build namespace. A truncated row without them is
+  UNKNOWN, and the collection's resource name never names a Job. The row with the journal's
+  manager UID must be `--principal`'s. Rows of another UID only, or of another principal, fail.
+  No row for a Job, or a row with no `response.metadata.uid`, is UNKNOWN.
+  No part index has two complete Jobs, and the evidence read comes from the run's complete part
+  Jobs alone. A complete part Job whose evidence the record lacks is UNKNOWN. A Job that did not
+  end `complete` fails a run read as passed or failed (the journal's end, below).
+- What they tested: each part's `bep.json` names the staging commit (build metadata
+  `COMMIT_SHA`) and the staging's base (`--repo_env=LEGION_BASE_SHA`). Each file in the part's
+  `part.json` `base_files` has the SHA-256 that `git cat-file blob <base>:<path>` gives in the
+  checkout (`BUILD_WORKSPACE_DIRECTORY` under `bazel run`). Fetch the base commit first. A path
+  that `git ls-tree` does not find at the base fails; a read that fails is UNKNOWN. Reading:
+  every part stages the same base files, so a part that lacks a file another part staged fails.
+- Coverage: the parts' BEPs test each test of the list and build each other target. A
+  `--test_size_filters` option in a part's command fails.
+- The cache: `--cache-first` and `--cache-second` are the BEPs of two runs of a planted commit,
+  and `--cache-target` is its fresh test. Both runs name the same remote cache. The first run
+  has `--remote_upload_local_results=true` and executes the test. The second takes it from the
+  remote cache (`cachedRemotely`) and does not execute it. Without the three flags the arm is
+  UNKNOWN.
+- The run of `main`: the last confirmed row of the staging in the merge journal names the landed
+  commit and its time; a journal day whose answer has no `entries` field is UNKNOWN. The
+  staging's `main_runs` must hold one full run of that commit with an outcome of `passed` or
+  `failed`; none fails, two or more are UNKNOWN, and a response with no `main_runs` field is
+  UNKNOWN. Each `main_runs` entry is `{"commit", "intended_at", "build"}`: the commit it ran, the
+  time Dispatch intended its launch, as a push's `intended_at`, and a `build` of a push's form.
+  Its `intended_at` is not before the landing's `confirmed_at`, and with none it is UNKNOWN.
+  `--principal` created its Jobs, and its complete part Jobs follow the rule above. Each part's
+  BEP is complete and names the landed commit. Its parts cover the list (the landed commit's tree
+  must be the staging's tree), and its outcome is the one its parts give.
+- The journal's end: the selected push must have an outcome of `passed` or `failed`; `none` is
+  UNKNOWN, because Dispatch accepted no result of it. Such an outcome needs every Job to end
+  `complete` and the parts to give it: a Bazel exit (the first field of `group.exit`) of 1 or 3,
+  or a test that the BEP reports as other than `PASSED` or `FLAKY`, is `failed`; all exits 0
+  with no such test is `passed`. Only part Jobs' `group.exit` objects count; their first
+  whitespace-separated field is the exit (`3 0` is 3), and an empty or non-integer one is UNKNOWN.
+- No GitHub Actions run exists on the push's ref under `automation/merge-bot-build/`. A response
+  whose `total_count` differs from the runs it lists is UNKNOWN.
+
+`group-targets` reads only each part's `bep.json` and `test.xml` objects, and the batches of
+target reports at the staging commit (`GET /api/v2/merge-bot/target-reports?repo=&commit=`). Each
+batch has a `run`, `<staging id>/<push n>` as `--build-run` gives it, and a `commit`. The check
+takes the batch of the run, and it must name the staging commit. A batch of another run at the
+commit fails; no batch, or an unread BEP, is UNKNOWN. Each test of the list has a report for each
+member at the staging's head for it. A test that ran or came from the cache reports the BEP's
+result and cache flag, and the cases of its `testlogs/<package>/<name>/test.xml` objects
+(`classname.name` and PASSED, FAILED or SKIPPED). A `test.xml` that is empty or holds no XML
+element is UNKNOWN. A test that an aborted or failed build kept from running reports no result
+and no case, and its `failure` is the BEP's: `<aborted reason>: <description>` from an aborted
+event, else the `failureDetail` message of its failed `targetCompleted` event, else `not built`.
+A test with no BEP result or no `test.xml` reports no result and `missing_output: true`. Each
+report's `external` field follows the target's tags. The selection report's `reached` set equals
+the list's tests.
+
+Dispatch's staging route serves `tester` and `build` in the form above only from pull request
+#13951, which is not merged. No route serves `main_runs` yet (plan task `t-main-full-run`), and
+Dispatch has no target-report route yet. The checks name the fields they will read; their tests
+use local stand-ins.
+No target-report writer or issue-check reader exists in `packages/envoy` yet, so the blocked-target
+and missing-output controls edit a recorded report. The controls that drive the real writer and
+reader belong to plan task `t-build-reports`.
 
 ## Record and replay
 
