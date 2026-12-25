@@ -16,7 +16,6 @@ export {
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,
-  LegionResumeAgentRequest,
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);

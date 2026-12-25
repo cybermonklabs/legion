@@ -248,7 +248,7 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
     expect(stderr).toContain("this session was not recorded")
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
     expect(stdout).toContain(
-      "Could not list open Dispatch asks you authored (too little of this hook's time was left to run a command)",
+      "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
     )
     expect(existsSync(marker)).toBe(false)
     const calls = existsSync(`${hookHanging}.calls`)
@@ -344,7 +344,7 @@ describe("the SessionStart hook's Dispatch error with no /proc and a ps that nev
       { ENVOY_CONFIG_FILE: config },
     )
     expect(exitCode).toBe(0)
-    expect(stdout).toContain("Could not list open Dispatch asks you authored: ")
+    expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
     expect(stdout).not.toContain("too little of this hook's time was left to run a command")
   })
 })
@@ -389,7 +389,7 @@ describe("the SessionStart hook with no /proc and a config read slower than the 
       expect(exitCode).toBe(0)
       expect(existsSync(marker)).toBe(false)
       expect(stdout).toContain(
-        "Could not list open Dispatch asks you authored (too little of this hook's time was left to run a command)",
+        "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
       )
     } finally {
       writer.kill("SIGKILL")

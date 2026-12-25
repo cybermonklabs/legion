@@ -1540,7 +1540,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if !ok || queued.Kind != kind.kind {
 					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
 				}
-				before, keyOf := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
+				before, key := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
 				var read store.NoReaderObservation
 				if kind.recipient != "" {
 					read = noReaderObservation(t, runner.pool)
@@ -1569,8 +1569,8 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					t.Fatalf("run row %d: %v", id, err)
 				}
 
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != keyOf(published[0].Message) {
-					t.Fatalf("publishes = %+v, want the row's one publish to %s under its key for its text", published, topic)
+				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic || published[0].DedupeKey != key {
+					t.Fatalf("publishes = %+v, want the row's one publish to %s under %s", published, topic, key)
 				}
 				refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
 				if answer.refusal == "" {
@@ -1736,7 +1736,7 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) string {
+func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var keyed int64
 	var kind record.OutboxKind
@@ -1746,9 +1746,7 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
-	key := record.OutboxPublishKey(keyed, createdAt)
-	switch kind {
-	case record.OutboxKindUpdateAsk:
+	if kind == record.OutboxKindUpdateAsk {
 		var ask record.UpdateAsk
 		if err := json.Unmarshal(payload, &ask); err != nil {
 			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
@@ -1756,12 +1754,9 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		if ask.Claim == "" {
 			t.Fatalf("the update ask of outbox row %d names no claim", id)
 		}
-		key := record.UpdateAskKey(ask.Claim, id, createdAt)
-		return func(string) string { return key }
-	case record.OutboxKindMergeQueueRemoval:
-		return func(message string) string { return heldKey(key, message) }
+		return record.UpdateAskKey(ask.Claim, id, createdAt)
 	}
-	return func(string) string { return key }
+	return record.OutboxPublishKey(keyed, createdAt)
 }
 
 func queuedRows(t *testing.T, pool *store.Pool) []string {
@@ -1940,10 +1935,9 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	id := rig.earlierControllerCopy(t)
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	listener.holds(legionController, "ses_controller")
-	return rig.runner, id, controllerRoleTopic
+	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
 }
 
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -3996,24 +3990,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {

@@ -50,7 +50,7 @@ type Options struct {
 	AwaitStream             func(ctx context.Context, token claim.Token)
 	StreamPoint             func(ctx context.Context) (intake.StreamPoint, error)
 	PodUpdateRounds         func() PodUpdateRounds
-	RequestPodUpdate        func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
+	RequestPodUpdate        func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	BootTokens              *BootTokens
 	Project                 string
 	DispatchProject         string
@@ -148,7 +148,7 @@ type server struct {
 	awaitStream               func(ctx context.Context, token claim.Token)
 	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
 	podUpdateRounds           func() PodUpdateRounds
-	requestPodUpdate          func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
+	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	bootTokens                *BootTokens
 	project                   string
 	dispatchProject           string

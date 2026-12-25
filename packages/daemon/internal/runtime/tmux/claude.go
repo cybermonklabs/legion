@@ -77,8 +77,7 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume,
-		PromptFile: promptFile, Model: spec.Model}
+	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
 	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir), nil
 }
 

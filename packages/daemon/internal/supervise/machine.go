@@ -602,14 +602,6 @@ var ErrHeldByController = wait.New("the suspension holds until the controller or
 
 var ErrOperatorHolds = errors.New("the operator's suspension holds the agent, and only the operator's resume lifts it")
 
-type ArchitectResumeHoldError struct {
-	By SuspendSource
-}
-
-func (e *ArchitectResumeHoldError) Error() string {
-	return fmt.Sprintf("the architect's resume does not lift a suspension by %q", e.By)
-}
-
 var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
@@ -1018,11 +1010,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
-	}
-	if request, ok := ev.(RequestResume); ok && request.Architect != "" {
-		if err := m.architectResumeHold(); err != nil {
-			return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
-		}
 	}
 	m.repair(ctx)
 	if m.refusal != nil {
@@ -1462,29 +1449,6 @@ func (m *Machine) current() Claim {
 	}
 	c.RegisteredPods = m.registeredPods.clone()
 	return c
-}
-
-func (m *Machine) architectResumeHold() error {
-	if m.held != nil {
-		if err := architectResumeHoldBy(m.held.By); err != nil {
-			return err
-		}
-	}
-	if m.claim.State == StateSuspended {
-		return architectResumeHoldBy(m.claim.SuspendedBy)
-	}
-	return nil
-}
-
-func architectResumeHoldBy(by SuspendSource) error {
-	switch by {
-	case SuspendedByDaemon, SuspendedByExit, SuspendedByReleased:
-		return nil
-	case SuspendedByOperator:
-		return ErrOperatorHolds
-	default:
-		return &ArchitectResumeHoldError{By: by}
-	}
 }
 
 func StoredClaim(c Claim) Claim {
@@ -2638,7 +2602,6 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
 	if plan.ReviewWorker(m.claim.Role, commits) {
-		m.launchedAtAnotherHead(spec.ReviewHead)
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}

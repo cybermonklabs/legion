@@ -16,7 +16,7 @@ description: "Use when searching Dispatch for existing work, recording accepted 
    Continue without a result. Do not retry or reword the failed search before continuing.
 
 2. **Reuse the issue that covers the work.**
-   Create an issue only when none covers the deliverable.
+   A new issue is only for a deliverable that no issue covers.
 
 3. **Fold duplicates into the issue with the spec.**
    Copy what only the duplicate holds, then close it with a link to the kept issue.

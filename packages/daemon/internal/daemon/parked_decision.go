@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -104,75 +103,42 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-const unheardPodNoticeSource = "workspace-kept-controller"
+const keptPodControllerSource = "workspace-kept-controller"
 
-func podNotice(kind record.NoticeKind) bool {
-	switch kind {
-	case record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
-		record.UpdateStalledNotice, record.PodWaitHeldNotice:
-		return true
-	}
-	return false
+func diskNotice(kind record.NoticeKind) bool {
+	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
-	if !podNotice(notice.Kind) {
+	if !diskNotice(notice.Kind) {
 		return nil
 	}
-	message, err := record.NewOutboxRow(issue, record.MessagePost{Body: unheardPodNoticeWords(issue, notice, architect, why)}, r.now().UTC())
+	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("the message of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
+		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, unheardPodNoticeSource, key)
+		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
 		if err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() {
 			if !fresh {
-				r.log.Info("outbox pod notice handled before under this key", args...)
+				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
 				return
 			}
-			r.log.Info("outbox pod notice written on its issue: its architect cannot take it", args...)
+			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
 		})
 		if !fresh {
 			return nil
 		}
-		return r.records.Enqueue(ctx, tx, message)
+		return r.records.Enqueue(ctx, tx, copied)
 	}); err != nil {
-		return fmt.Errorf("write the %s notice of %s on the issue: %w", notice.Kind, issue, err)
+		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
-}
-
-func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.Token, why string) string {
-	return fmt.Sprintf("The daemon did not give a %s notice of this issue's pod to the issue's architect %s. "+
-		"That architect cannot take it: %s. "+
-		"So the daemon writes the notice here, for a person.\n\n"+
-		"The notice is written for the architect. Do its steps in the place of the architect:\n"+
-		"- Where the notice says to ask a person, you are that person. Decide here.\n"+
-		"- If the architect is suspended, resume it: `legion claims resume --claim %s`. It then takes its notices again.\n"+
-		"- To record that the workspace of the pod may go, run `legion issue confirm-pod-release %s --pod-uid <uid> --reason '<why>' --operator-token-file <file>`. "+
-		"Do this only after the work on the pod is safe.\n"+
-		"- To have the pod replaced, ask the project's controller for a `replace_pod` of %s.\n"+
-		"- Do not delete the pod or its Sandbox.\n\n"+
-		"The notice:\n\n%s",
-		notice.Kind, architect, why, architect, issue, issue, notice.Reason)
-}
-
-func architectCannotTake(held supervise.ClaimView, issue string, notice record.Notice) string {
-	if !podNotice(notice.Kind) || held.Issue != issue {
-		return ""
-	}
-	if pod := podOf(held.AwaitsPod); pod != "" && (notice.Update == nil || notice.Update.Pod == "" || notice.Update.Pod == pod) {
-		return fmt.Sprintf("its own launch waits for the update round of the pod %s, and only that round lets it start", pod)
-	}
-	if held.State == supervise.StateSuspended && held.Holder().Holds() {
-		return fmt.Sprintf("the %s suspended it, and that suspension holds the update rounds of the pod", held.Holder())
-	}
-	return ""
 }
 
 func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, gave bool) error {

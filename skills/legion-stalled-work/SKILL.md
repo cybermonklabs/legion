@@ -51,9 +51,9 @@ The advice sets no limit, count or gate.
 ## A pull request at its third round
 
 Count each return of work after a test failure or request for changes as a round.
-Count from the record; the daemon does not count rounds.
+Use the recorded return count.
 
-Start no fourth round.
-After the third return, the planner, tester and reviewer write one new plan together on Envoy.
-The implementer, tester and reviewer then carry out that plan together in one pass, not another round of separate handoffs.
+After the third return, the planner, tester and reviewer write a repair plan together on Envoy.
+The implementer, tester and reviewer carry it out together.
+Keep recording verdicts and returning failures. Review later failures together and update the plan when they change the diagnosis.
 When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

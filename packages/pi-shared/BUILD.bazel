@@ -18,13 +18,9 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
     ),
-    data = _LANE_DATA + ["//:bun_install_inputs"],
-    git_index = "ids",
+    data = _LANE_DATA,
     script = "test:main",
-    tools = [
-        "git",
-        "jj",
-    ],
+    tools = ["jj"],
 )
 
 bun_test(

@@ -35,8 +35,8 @@ var controllerRows = []struct {
 	headless bool
 	parts    []string
 }{
-	{"started by the operator", false, []string{"controller.md", "controller-interactive.md"}},
-	{"launched by the daemon", true, []string{"controller.md", "controller-headless.md"}},
+	{"started by the operator", false, []string{"controller.md", "common.md", "controller-interactive.md"}},
+	{"launched by the daemon", true, []string{"controller.md", "common.md", "controller-headless.md"}},
 }
 
 func syntheticParts(t *testing.T) map[string][]byte {
@@ -129,7 +129,7 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
+func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	for _, row := range controllerRows {

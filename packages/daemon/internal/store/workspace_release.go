@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,9 +30,10 @@ func (a PodReleaseAct) valid() bool {
 const workspaceNoReaderKind = "workspace-no-reader"
 
 type WorkspaceNoReader struct {
-	Operation PodReleaseAct
-	Evidence  []string
-	Architect IdleReleaseRow
+	Operation  PodReleaseAct
+	Evidence   []string
+	Architect  IdleReleaseRow
+	Controller IdleReleaseRow
 }
 
 func (w WorkspaceNoReader) check(issue string) error {
@@ -42,6 +42,9 @@ func (w WorkspaceNoReader) check(issue string) error {
 	}
 	if err := noReaderNoticeRow(w.Architect, "notice"); err != nil {
 		return fmt.Errorf("the architect's notice of %s's pod that no path can read: %w", issue, err)
+	}
+	if err := noReaderNoticeRow(w.Controller, "controller_notice"); err != nil {
+		return fmt.Errorf("the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
 	return nil
 }
@@ -65,58 +68,40 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 	if evidence == nil {
 		evidence = []string{}
 	}
-	observed, told, err := observedPod(ctx, tx, project, issue, decline.PodUID)
+	observed, err := podObserved(ctx, tx, project, issue, decline.PodUID)
 	if err != nil {
 		return false, fmt.Errorf("read whether the pod %s of %s was observed before: %w", decline.PodUID, issue, err)
 	}
 	if observed {
-		later, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
+		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
 			where project = $1 and issue = $2 and pod_uid = $3 and observed_at < $4 and (last_read_at is null or last_read_at < $4)`,
-			project, issue, decline.PodUID, decline.At, evidence)
-		if err != nil {
+			project, issue, decline.PodUID, decline.At, evidence); err != nil {
 			return false, fmt.Errorf("record the later read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 		}
-		if later.RowsAffected() != 1 || slices.Equal(told, evidence) {
-			return false, nil
-		}
-		again, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations
-			set architect_outbox_id = $4, architect_outcome = null, architect_delivered_at = null
-			where project = $1 and issue = $2 and pod_uid = $3`, project, issue, decline.PodUID, again); err != nil {
-			return false, fmt.Errorf("record the architect's later notice of the pod %s of %s: %w", decline.PodUID, issue, err)
-		}
-		return true, nil
+		return false, nil
 	}
 	architect, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
 	if err != nil {
 		return false, err
 	}
+	controller, err := insertOutboxRow(ctx, tx, project, issue, read.Controller)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx, `insert into workspace_no_reader_observations
-		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id)
-		values ($1, $2, $3, $4, $5, $6, $7)`,
-		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect); err != nil {
+		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect, controller); err != nil {
 		return false, fmt.Errorf("record the read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 	}
 	return true, nil
 }
 
-func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, []string, error) {
-	var evidence, last []string
-	err := tx.QueryRow(ctx, `select evidence, last_evidence from workspace_no_reader_observations
-		where project = $1 and issue = $2 and pod_uid = $3 for update`, project, issue, pod).Scan(&evidence, &last)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
-	}
-	if err != nil {
-		return false, nil, err
-	}
-	if last != nil {
-		evidence = last
-	}
-	return true, evidence, nil
+func podObserved(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, error) {
+	var observed bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from workspace_no_reader_observations
+		where project = $1 and issue = $2 and pod_uid = $3)`, project, issue, pod).Scan(&observed)
+	return observed, err
 }
 
 type NoReaderRecipient string
@@ -159,14 +144,12 @@ func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecip
 }
 
 var (
-	ErrPodReleaseConsentMissing = errors.New("the confirmation does not name the pod, the reason, or, from the controller or the architect, the person and the reference to that person's word")
+	ErrPodReleaseConsentMissing = errors.New("the confirmation does not name the pod, the reason, or, from the controller, the person and the reference to that person's word")
 	ErrPodReleaseOtherProject   = errors.New("the issue is of another project")
 	ErrPodReleaseNotNoReader    = errors.New("the daemon does not keep this pod because no path can read its workspace")
 	ErrPodReleasePodMismatch    = errors.New("the decline on record names another pod of the issue")
 	ErrPodReleaseInTurn         = errors.New("a role of the issue is in a turn")
 )
-
-const PodReleaseByArchitect PauseActorKind = "architect"
 
 type PodReleaseRequest struct {
 	Issue         string
@@ -175,8 +158,6 @@ type PodReleaseRequest struct {
 	ConfirmedBy   string
 	Source        string
 	Reason        string
-	Architect     claim.Token
-	CheckOwner    func(context.Context, pgx.Tx) error
 	OutOfWorkflow func(status string) bool
 }
 
@@ -216,13 +197,10 @@ func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 		if r.ConfirmedBy == "" {
 			r.ConfirmedBy = string(PauseByOperator)
 		}
-	case PauseByController, PodReleaseByArchitect:
-		if r.By.Kind == PodReleaseByArchitect && (r.Architect == "" || r.CheckOwner == nil) {
-			return r, errors.New("an architect's pod release confirmation needs its claim and an ownership check")
-		}
+	case PauseByController:
 		if r.ConfirmedBy == "" || r.Source == "" {
-			return r, fmt.Errorf("%w: the %s's confirmation of %s's pod %q names the person %q and the reference %q",
-				ErrPodReleaseConsentMissing, r.By.Kind, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
+			return r, fmt.Errorf("%w: the controller's confirmation of %s's pod %q names the person %q and the reference %q",
+				ErrPodReleaseConsentMissing, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
 		}
 	default:
 		return r, fmt.Errorf("%w: the confirmation of %s's pod names no caller the records know (%q)", ErrPodReleaseConsentMissing, r.Issue, r.By.Kind)
@@ -261,14 +239,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		return PodReleaseConfirmationResult{}, fmt.Errorf("%w: %s is not of project %s: %w", ErrPodReleaseOtherProject, request.Issue, project, claim.ErrKeyOfAnotherProject)
 	}
 	err = TransactScoped(ctx, s.pool, "confirm pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		var ownTurn claim.Token
-		if request.By.Kind == PodReleaseByArchitect {
-			if err := request.CheckOwner(ctx, tx); err != nil {
-				return err
-			}
-			ownTurn = request.Architect
-		}
-		observed, _, err := observedPod(ctx, tx, project, request.Issue, request.PodUID)
+		observed, err := podObserved(ctx, tx, project, request.Issue, request.PodUID)
 		if err != nil {
 			return err
 		}
@@ -299,7 +270,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		var inTurn string
 		var started int64
 		var turn *time.Time
-		if err := tx.QueryRow(ctx, confirmationClaims, project, request.Issue, string(ownTurn), request.By.Session).Scan(&inTurn, &started, &turn); err != nil {
+		if err := tx.QueryRow(ctx, confirmationClaims, project, request.Issue).Scan(&inTurn, &started, &turn); err != nil {
 			return err
 		}
 		if s.afterConfirmationClaims != nil {
@@ -352,9 +323,7 @@ func pauseStopWarningTx(ctx context.Context, tx pgx.Tx, project string, request 
 }
 
 const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
-		filter (where locator is not null and ` + claimInTurn + `
-			and not (token = $3 and role = 'architect' and session = $4 and state = 'working'
-				and last_turn_start is not null and (last_turn_end is null or last_turn_start > last_turn_end))), ''),
+		filter (where locator is not null and ` + claimInTurn + `), ''),
 	coalesce(max(last_start_row), 0), max(last_turn_start)
 	from claims where project = $1 and issue = $2`
 
@@ -409,14 +378,14 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 }
 
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
-	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start, state, locator is not null from claims where project = $1 and issue = $2`, project, issue)
+	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {
 		return false, err
 	}
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pods.IdleClaim, error) {
 		var c pods.IdleClaim
 		var turn *time.Time
-		err := row.Scan(&c.LastStartRow, &turn, &c.State, &c.HasProcess)
+		err := row.Scan(&c.LastStartRow, &turn)
 		c.LastTurnStart = orZero(turn)
 		return c, err
 	})
@@ -490,7 +459,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		coalesce(w.controller_outbox_id, 0), c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
+		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
 		w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
 		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o

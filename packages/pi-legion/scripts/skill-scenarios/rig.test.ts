@@ -271,48 +271,6 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
-describe("role-replay smoke", () => {
-  function batch(scenario: string) {
-    return bash(
-      `${defs("fail", "scored_scenario", "cmd_batch_scored")}
-here=$1
-role_replay_case() { printf '%s\\n' "$SKILL_SCENARIOS_ROLE_REPLAY_CASE"; }
-load_label() { :; }
-require_label_texts() { :; }
-build_label_texts() { :; }
-run_name() { :; }
-lock_services() { :; }
-on_exit() { :; }
-services_up() { :; }
-batch_role_replay() { printf '%s %s %s\\n' "$@"; }
-cmd_batch_scored "$2" 1 old`,
-      [scenarios, scenario],
-      {
-        SKILL_SCENARIOS_SMOKE: "1",
-        SKILL_SCENARIOS_MODEL: "standin",
-        SKILL_SCENARIOS_CASES: "held-case",
-        SKILL_SCENARIOS_CASE_FAMILY: "claude",
-        SKILL_SCENARIOS_ROLE_REPLAY_CASE: "A01",
-      }
-    );
-  }
-
-  test("smoke accepts one held role-replay case on the stand-in", () => {
-    const result = batch("role-replay");
-    expect({ code: result.code, stdout: result.stdout.trim(), stderr: result.stderr }).toEqual({
-      code: 0,
-      stdout: "1 A01 old",
-      stderr: "",
-    });
-  });
-
-  test("smoke still refuses owner-cases", () => {
-    const result = batch("owner-cases");
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("smoke requires");
-  });
-});
-
 describe("safe_url", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   test("safe_url drops the password of a URL and keeps the rest", () => {

@@ -1,16 +1,11 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -57,8 +52,6 @@ var (
 		did:            "resumed",
 		refusesATurn:   true,
 		startsTheAgent: true,
-		architectOwns:  true,
-		ownAct:         "resumes the agents",
 		reaches:        "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
 	}
 )
@@ -91,29 +84,8 @@ func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 		if s.releaseRefused(w, r, "resume") || s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
-		issue, architect := target.issue, target.architect
-		resume := supervise.RequestResume{Claim: target.token, By: target.by, Architect: architect}
-		if architect != "" {
-			resume.AdmissionContext = func(ctx context.Context) context.Context {
-				return store.WithClaimAdmissionCheck(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return record.RequireOwningArchitect(ctx, s.records, tx, s.project, issue, architect)
-				})
-			}
-		}
-		return resume, true
+		return supervise.RequestResume{Claim: target.token, By: target.by}, true
 	})
-}
-
-const suspendedByController = "SUSPENDED_BY_CONTROLLER"
-
-func placerName(by supervise.SuspendSource) string {
-	switch by {
-	case supervise.SuspendedByController:
-		return "the project's controller"
-	case supervise.SuspendedByUnknown, "":
-		return "a placer this daemon's record does not name (a suspension older than that record), whom the operator or the controller stands for"
-	}
-	return fmt.Sprintf("the daemon (%s)", by)
 }
 
 func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
@@ -177,19 +149,9 @@ func (s *server) agentEventAction(w http.ResponseWriter, r *http.Request, op age
 
 func (s *server) refuseAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, err error, op agentAction) {
 	var refused *supervise.RefusedError
-	var architectHold *supervise.ArchitectResumeHoldError
-	var ownerRefused *record.ArchitectActRefused
 	switch {
-	case errors.As(err, &ownerRefused):
-		s.refusePodOwner(w, r, target.architect, target.issue, op.ownAct, " Nothing of the claim changed.", ownerRefused)
 	case holdRefusal(err):
-		s.refuseHoldOf(w, r, target.token, op, target.caller(), err, nothingChanged)
-	case errors.As(err, &architectHold):
-		placer := placerName(architectHold.By)
-		s.writeFailure(w, r, http.StatusConflict, suspendedByController, fmt.Sprintf(
-			"%s is held by a suspension that %s placed, which the architect's resume does not lift, so a resume by %s %s. "+
-				"The architect lifts only a suspension the daemon placed on its issue's agents; ask %s to resume it",
-			target.token, placer, target.caller(), nothingChanged, placer))
+		s.refuseHold(w, r, target.token, op, target.by, err, nothingChanged)
 	case op.refusesATurn && errors.As(err, &refused) && refused.State == supervise.StateWorking:
 		s.refuseClaimInATurn(w, r, target.token, op)
 	default:
@@ -204,20 +166,15 @@ func holdRefusal(err error) bool {
 
 func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
 	err error, outcome string) {
-	s.refuseHoldOf(w, r, token, op, callerName(by), err, outcome)
-}
-
-func (s *server) refuseHoldOf(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, caller string,
-	err error, outcome string) {
 	code, heldBy, lifts, held := holdSentences(token, err)
 	if !held {
 		s.logFailure("api: a refusal of a hold that no answer of the agent door decides", "claim", token, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
-			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, caller, token, err))
+			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err))
 		return
 	}
 	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, caller, outcome, lifts))
+		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts))
 }
 
 func holdSentences(token claim.Token, err error) (code, heldBy, lifts string, held bool) {
@@ -247,7 +204,7 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 	if view.State == supervise.StateSuspended {
 		answer.SuspendedBy = string(view.SuspendedBy)
 	}
-	s.log.Info("api: "+target.caller()+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
+	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "suspendedBy", answer.SuspendedBy, "suspensionHeldBy", answer.SuspensionHeldBy, "status", status,
 		"phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)

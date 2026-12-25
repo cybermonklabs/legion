@@ -200,14 +200,14 @@ func TestTheCacheOpeningNoticeKeepsItsAgeAcrossALimitedSweep(t *testing.T) {
 	if got := rig.s.podUpdateRoundsView().WaitingOnMaxOpenRounds; len(got) != 1 || got[0] != podUpdateIssue {
 		t.Fatalf("issues held by the limit = %v, want %s alone", got, podUpdateIssue)
 	}
-	if got := rig.podOpeningHoldReasons(); len(got) != 0 {
+	if got := rig.podWaitHeldReasons(); len(got) != 0 {
 		t.Fatalf("the controller got %q before the hold reached the grace period", got)
 	}
 
 	rig.clock.advance(time.Second)
 	rig.s.cfg.PodUpdateMaxOpenRounds = nil
 	rig.sweepsSettled(1)
-	if got := rig.podOpeningHoldReasons(); len(got) != 1 || !strings.Contains(got[0], wait.Error()) {
+	if got := rig.podWaitHeldReasons(); len(got) != 1 || !strings.Contains(got[0], wait.Error()) {
 		t.Fatalf("notices at the original hold's deadline = %q; want one naming the cache", got)
 	}
 }
@@ -248,12 +248,12 @@ func TestTheCacheOpeningNoticeStartsOverAfterBreakingDriftGoesAway(t *testing.T)
 		rig.sweepsSettled(1)
 		rig.clock.advance(podUpdateGrace - time.Second)
 		rig.sweepsSettled(1)
-		if got := rig.podOpeningHoldReasons(); len(got) != i {
+		if got := rig.podWaitHeldReasons(); len(got) != i {
 			t.Fatalf("notices before the returned drift has been held for the grace period = %q; want %d earlier notices", got, i)
 		}
 		rig.clock.advance(time.Second)
 		rig.sweepsSettled(2)
-		if got := rig.podOpeningHoldReasons(); len(got) != i+1 || !strings.Contains(got[i], wait.Error()) {
+		if got := rig.podWaitHeldReasons(); len(got) != i+1 || !strings.Contains(got[i], wait.Error()) {
 			t.Fatalf("notices at the new hold's deadline = %q; want %d with the last naming the cache", got, i+1)
 		}
 	}
@@ -280,17 +280,17 @@ func TestBreakingDriftWaitsForARepositoryAndTellsTheControllerWithoutAWaitingRol
 			rig.sweepsSettled(1)
 			rig.clock.advance(podUpdateGrace - time.Second)
 			rig.sweepsSettled(1)
-			if got := rig.podOpeningHoldReasons(); len(got) != 0 {
-				t.Fatalf("noticed an unread replacement repository before the grace period: %q", got)
+			if got := rig.podWaitHeldNotices(); len(got) != 0 {
+				t.Fatalf("noticed an unread replacement repository before the grace period: %+v", got)
 			}
 			rig.clock.advance(time.Second)
 			rig.sweepsSettled(2)
 			rig.wantNoRound("while the replacement repository is unread")
-			reasons := rig.podOpeningHoldReasons()
-			if len(reasons) != 1 {
-				t.Fatalf("notices at the repository read hold's deadline = %q; want one with no waiting role", reasons)
+			notices := rig.podWaitHeldNotices()
+			if len(notices) != 1 || notices[0].Role != "" {
+				t.Fatalf("notices at the repository read hold's deadline = %+v; want one with no waiting role", notices)
 			}
-			reason := reasons[0]
+			reason := notices[0].Reason
 			if !strings.Contains(reason, tc.want) || !strings.Contains(reason, podUpdatePod) || strings.Contains(reason, "cache check") {
 				t.Fatalf("notice %q should name the issue pod and the failed repository read, not the cache", reason)
 			}

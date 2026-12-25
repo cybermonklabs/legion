@@ -49,7 +49,7 @@ func TestTheInputShowsEachPartOfTheRecord(t *testing.T) {
 	if input := read.message(extra{}); !strings.Contains(input, `[{"label":"Ship"},{"label":"Hold"}]`) || strings.Contains(input, "b-2") {
 		t.Errorf("the input shows an option's id:\n%s", input)
 	}
-	if input := (Record{Text: Text{Kind: KindMessage, Body: "Hi."}}).message(extra{readerWords: true}); !strings.Contains(input, "<reader_words>\n") {
+	if input := (Record{Text: Text{Kind: KindMessage, Body: "Hi."}}).message(extra{readerWords: true}); !strings.Contains(input, "<reader_words>\nThe reader asked about no word before this text.\n</reader_words>") {
 		t.Errorf("a record with no reader words, reader_words on:\n%s", input)
 	}
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}, Project: "Project One"}.message(extra{})
@@ -67,10 +67,7 @@ func TestTheReaderWordsLeaveOutFunctionWords(t *testing.T) {
 		t.Errorf("the reader's words with function words among them:\n%s", input)
 	}
 	record.ReaderWords = []string{"we", "This", "a", "an", "are"}
-	input := record.message(extra{readerWords: true})
-	_, rest, opened := strings.Cut(input, "<reader_words>\n")
-	words, _, closed := strings.Cut(rest, "</reader_words>")
-	if !opened || !closed || strings.Contains("\n"+words, "\n- ") {
+	if input := record.message(extra{readerWords: true}); !strings.Contains(input, "<reader_words>\nThe reader asked about no word before this text.\n</reader_words>") {
 		t.Errorf("the reader's words of function words alone:\n%s", input)
 	}
 }

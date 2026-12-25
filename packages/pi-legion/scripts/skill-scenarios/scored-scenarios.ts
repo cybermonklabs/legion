@@ -44,6 +44,21 @@ export const SCORED = {
     timedCalls: false,
     labelSkill: null,
   },
+  "separate-pod": {
+    caseVariable: "SKILL_SCENARIOS_SEPARATE_POD_KIND",
+    caseReader: "separate_pod_case",
+    run: "run_separate_pod",
+    cell: "separate_pod_cell",
+    quota: "scored",
+    group: null,
+    arms: false,
+    gateway429: false,
+    labelFeatures: false,
+    panels: false,
+    replay: false,
+    timedCalls: false,
+    labelSkill: null,
+  },
   "controller-p0": {
     caseVariable: "SKILL_SCENARIOS_FAMILY",
     caseReader: "controller_p0_case",
@@ -89,34 +104,7 @@ export const SCORED = {
     timedCalls: false,
     labelSkill: null,
   },
-  "role-replay": {
-    caseVariable: "SKILL_SCENARIOS_ROLE_REPLAY_CASE",
-    caseReader: "role_replay_case",
-    run: "run_role_replay",
-    cell: "role_replay_cell",
-    quota: "scored",
-    group: "arm",
-    arms: true,
-    gateway429: true,
-    labelFeatures: false,
-    panels: false,
-    replay: false,
-    timedCalls: false,
-    labelSkill: null,
-  },
 } as const satisfies Record<string, ScoredFacts>;
-
-export const ROLE_REPLAY_GROUPS = ["shared", "architect", "controller", "workers"] as const;
-export type RoleReplayGroup = (typeof ROLE_REPLAY_GROUPS)[number];
-
-export function isRoleReplayGroup(value: unknown): value is RoleReplayGroup {
-  return ROLE_REPLAY_GROUPS.some((group) => group === value);
-}
-
-export function roleReplayControlArms(group: RoleReplayGroup) {
-  return [`ctl-${group}`, `loss-${group}`] as const;
-}
-
 export type ScoredScenario = keyof typeof SCORED;
 export const SCORED_SCENARIOS: readonly string[] = Object.keys(SCORED);
 export function isScoredScenario(scenario: string): scenario is ScoredScenario {

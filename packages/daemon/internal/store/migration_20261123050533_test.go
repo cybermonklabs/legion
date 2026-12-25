@@ -101,7 +101,6 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 		values ('legion', 'LEGION-1', 1, 18, 20, 22, 3, 'implementer', now(), now() - interval '1 hour')`)
 	t.Logf("the migration dropped workspace_bundles with its row and made idle_release_declines")
 
-	exec(wayBackOf(t, podNoticesToArchitectVersion, podNoticesToArchitectRelease))
 	exec(wayBackOf(t, workspaceNoReaderVersion, workspaceNoReaderRelease))
 	if exists("workspace_no_reader_observations") || exists("workspace_release_confirmations") {
 		t.Fatal("after its way back the records of a pod no path can read exist, want them dropped")
@@ -150,16 +149,11 @@ func TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace(t *testing.T) {
 	t.Logf("the way back made workspace_bundles again in the release before's shape, dropped idle_release_declines and turn_start and deleted the version row")
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 6 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way backs re-armed", applied, err)
+	if err != nil || applied != 5 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way backs re-armed", applied, err)
 	}
 	if !exists("workspace_no_reader_observations") || !exists("workspace_release_confirmations") {
 		t.Fatal("after the roll forward the records of a pod no path can read are missing, want them made again")
-	}
-	var takesNull string
-	if err := store.Pool().QueryRow(ctx, `select is_nullable from information_schema.columns where table_schema = 'public'
-		and table_name = 'workspace_no_reader_observations' and column_name = 'controller_outbox_id'`).Scan(&takesNull); err != nil || takesNull != "YES" {
-		t.Fatalf("after the roll forward workspace_no_reader_observations.controller_outbox_id takes null = %q, %v; want YES, as this release migrated it", takesNull, err)
 	}
 	if !exists("pod_replacements") || !holdColumn() {
 		t.Fatalf("after the roll forward pod_replacements exists = %t, pause_hold_id stands = %t; want the table made again with the column",

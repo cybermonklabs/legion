@@ -35,24 +35,15 @@ func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodRel
 	if err != nil {
 		t.Fatalf("encode the architect's notice: %v", err)
 	}
+	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, at)
+	if err != nil {
+		t.Fatalf("encode the controller's notice: %v", err)
+	}
 	return IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
 		NoReader: &WorkspaceNoReader{Operation: act,
-			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect: IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}
-}
-
-func earlierControllerCopy(t *testing.T, st *Store, pod string) int64 {
-	t.Helper()
-	var id int64
-	if err := st.Pool().QueryRow(context.Background(), `with copied as (
-			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-			values ('controller_notice', $1, $2, 0, now(), '', '') returning id)
-		update workspace_no_reader_observations set controller_outbox_id = (select id from copied)
-		where project = 'legion' and issue = $1 and pod_uid = $3 returning controller_outbox_id`,
-		rootIssue, `{"kind": "workspace-no-reader", "reason": "No path of pod `+pod+` can read the workspace."}`, pod).Scan(&id); err != nil {
-		t.Fatalf("queue the controller's copy of the notice of %s as an earlier release did: %v", pod, err)
-	}
-	return id
+			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect:  IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}
 }
 
 func noReaderNotices(t *testing.T, st *Store) []string {
@@ -78,23 +69,23 @@ func observedPods(records WorkspaceReleaseRecords) []string {
 	return observed
 }
 
-func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
+func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	t.Parallel()
 	if workspaceNoReaderKind != string(record.WorkspaceNoReaderNotice) {
-		t.Fatalf("the store checks the notice's kind as %q and record writes %q", workspaceNoReaderKind, record.WorkspaceNoReaderNotice)
+		t.Fatalf("the store checks the notices' kind as %q and record writes %q", workspaceNoReaderKind, record.WorkspaceNoReaderNotice)
 	}
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	notice := []string{"notice architect"}
+	pair := []string{"notice architect", "controller_notice -"}
 
 	told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose))
 	if err != nil || !told {
-		t.Fatalf("the first read of pod-a = %t, %v; want its notice queued", told, err)
+		t.Fatalf("the first read of pod-a = %t, %v; want its notices queued", told, err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after the first read = %v, want the architect's alone: %v", got, notice)
+	if got := noReaderNotices(t, st); !slices.Equal(got, pair) {
+		t.Fatalf("the notices after the first read = %v, want one for each recipient: %v", got, pair)
 	}
 	records := releaseRecordsOf(t, st)
 	if len(records.Observations) != 1 {
@@ -103,9 +94,9 @@ func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
 	observed := records.Observations[0]
 	ids := rowsAsText(t, st, `select id::text from outbox where issue = $1 and payload->>'kind' = 'workspace-no-reader' order by id`, rootIssue)
 	if observed.PodUID != "pod-a" || observed.Operation != PodReleaseLeftPodClose || !observed.ObservedAt.Equal(at) || len(observed.Evidence) != 2 ||
-		fmt.Sprint(observed.Architect.OutboxID) != ids[0] || !observed.Architect.Queued || observed.Architect.Outcome != "" ||
-		observed.Controller != (NoReaderDelivery{}) {
-		t.Fatalf("the observation = %+v, want pod-a, its act, its moment, its evidence, the architect's queued row %v with no outcome and no controller row", observed, ids)
+		fmt.Sprint(observed.Architect.OutboxID) != ids[0] || fmt.Sprint(observed.Controller.OutboxID) != ids[1] ||
+		!observed.Architect.Queued || !observed.Controller.Queued || observed.Architect.Outcome != "" || observed.Controller.Outcome != "" {
+		t.Fatalf("the observation = %+v, want pod-a, its act, its moment, its evidence and both queued rows %v with no outcome", observed, ids)
 	}
 	if got := rowsAsText(t, st, `select reason || ' ' || pod_uid || ' ' || commits::text || ' ' || changed::text
 		from idle_release_declines where issue = $1`, rootIssue); !slices.Equal(got, []string{"workspace_no_reader pod-a 0 false"}) {
@@ -121,8 +112,8 @@ func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
 	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(time.Hour), PodReleaseUpdateRound)); err != nil || told {
 		t.Fatalf("a second read of pod-a after the decline's delete = %t, %v; want nothing queued", told, err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after a second read of pod-a = %v, want the first notice alone", got)
+	if got := noReaderNotices(t, st); !slices.Equal(got, pair) {
+		t.Fatalf("the notices after a second read of pod-a = %v, want the first pair alone", got)
 	}
 
 	errRolledBack := errors.New("the caller's transaction fails after the decline")
@@ -136,8 +127,8 @@ func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
 	if !errors.Is(err, errRolledBack) {
 		t.Fatalf("the caller's transaction = %v, want its own failure", err)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, notice) {
-		t.Fatalf("the notices after a rolled-back read of pod-b = %v, want the first notice alone", got)
+	if got := noReaderNotices(t, st); !slices.Equal(got, pair) {
+		t.Fatalf("the notices after a rolled-back read of pod-b = %v, want the first pair alone", got)
 	}
 	if got := observedPods(releaseRecordsOf(t, st)); !slices.Equal(got, []string{"pod-a"}) {
 		t.Fatalf("the observations after a rolled-back read of pod-b = %v, want pod-a's alone", got)
@@ -161,20 +152,20 @@ func TestNoReaderObservationQueuesTheArchitectsNoticeAlone(t *testing.T) {
 		t.Fatalf("the concurrent reads of pod-c: %v", err)
 	}
 	if n := len(slices.DeleteFunc(slices.Clone(tolds), func(told bool) bool { return !told })); n != 1 {
-		t.Fatalf("the concurrent reads of pod-c queued %d notices (%v), want one", n, tolds)
+		t.Fatalf("the concurrent reads of pod-c queued %d pairs (%v), want one", n, tolds)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, append(slices.Clone(notice), notice...)) {
-		t.Fatalf("the notices after the concurrent reads of pod-c = %v, want two", got)
+	if got := noReaderNotices(t, st); !slices.Equal(got, append(slices.Clone(pair), pair...)) {
+		t.Fatalf("the notices after the concurrent reads of pod-c = %v, want two pairs", got)
 	}
 
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-d", at.Add(4*time.Hour), PodReleaseIdleRelease)); err != nil || !told {
-		t.Fatalf("the first read of the new pod pod-d = %t, %v; want its notice queued", told, err)
+		t.Fatalf("the first read of the new pod pod-d = %t, %v; want its notices queued", told, err)
 	}
 	if got := observedPods(releaseRecordsOf(t, st)); !slices.Equal(got, []string{"pod-d", "pod-c", "pod-a"}) {
 		t.Fatalf("the observations = %v, want pod-d, pod-c and pod-a, newest first", got)
 	}
-	if got := noReaderNotices(t, st); !slices.Equal(got, []string{"notice architect", "notice architect", "notice architect"}) {
-		t.Fatalf("the notices = %v, want three architect's notices, one for each pod", got)
+	if got := noReaderNotices(t, st); len(got) != 6 {
+		t.Fatalf("the notices = %v, want three pairs, one for each pod", got)
 	}
 }
 
@@ -184,7 +175,7 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	notice := []string{"notice architect"}
+	pair := []string{"notice architect", "controller_notice -"}
 	observation := func(pod string) NoReaderObservation {
 		t.Helper()
 		records := releaseRecordsOf(t, st)
@@ -197,7 +188,7 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 		return NoReaderObservation{}
 	}
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
-		t.Fatalf("the first read of pod-a = %t, %v; want its notice queued", told, err)
+		t.Fatalf("the first read of pod-a = %t, %v; want its notices queued", told, err)
 	}
 	if first := observation("pod-a"); !first.LastReadAt.IsZero() || first.LastEvidence != nil {
 		t.Fatalf("the observation after the first read of pod-a = %+v, want no last read", first)
@@ -206,12 +197,11 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	lastAt := at.Add(time.Hour)
 	later := noReaderDecline(t, "pod-a", lastAt, PodReleaseUpdateRound)
 	later.NoReader.Evidence = []string{"implementer: the shim refused workspace-work in a response frame"}
-	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, later); err != nil || !told {
-		t.Fatalf("the later read of pod-a = %t, %v; want its notice queued: its evidence is new", told, err)
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, later); err != nil || told {
+		t.Fatalf("the later read of pod-a = %t, %v; want nothing queued", told, err)
 	}
-	two := append(slices.Clone(notice), notice...)
-	if got := noReaderNotices(t, st); !slices.Equal(got, two) {
-		t.Fatalf("the notices after the later read of pod-a = %v, want %v", got, two)
+	if got := noReaderNotices(t, st); !slices.Equal(got, pair) {
+		t.Fatalf("the notices after the later read of pod-a = %v, want the first pair alone", got)
 	}
 	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) ||
 		!got.ObservedAt.Equal(at) || got.Operation != PodReleaseLeftPodClose || len(got.Evidence) != 2 {
@@ -227,7 +217,7 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	}
 
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseIdleRelease)); err != nil || !told {
-		t.Fatalf("the first read of pod-b = %t, %v; want its notice queued", told, err)
+		t.Fatalf("the first read of pod-b = %t, %v; want its notices queued", told, err)
 	}
 	if got := observation("pod-b"); !got.LastReadAt.IsZero() || got.LastEvidence != nil {
 		t.Fatalf("the observation of pod-b = %+v, want no last read: it is a first read", got)
@@ -235,8 +225,8 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) {
 		t.Fatalf("the observation of pod-a after the read of pod-b = %+v; want its last read at %s kept", got, lastAt)
 	}
-	if got, want := noReaderNotices(t, st), append(slices.Clone(two), notice...); !slices.Equal(got, want) {
-		t.Fatalf("the notices after the read of pod-b = %v, want %v: two of pod-a and one of pod-b", got, want)
+	if got := noReaderNotices(t, st); !slices.Equal(got, append(slices.Clone(pair), pair...)) {
+		t.Fatalf("the notices after the read of pod-b = %v, want a pair for each pod", got)
 	}
 }
 

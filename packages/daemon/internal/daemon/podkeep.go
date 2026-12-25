@@ -113,10 +113,7 @@ func (s *supervision) pauseStopKeptDecline(ctx context.Context, kept runtime.Kep
 func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := pods.IdleView{Issue: issue, PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
 	for _, c := range group {
-		view.Claims = append(view.Claims, pods.IdleClaim{
-			Role: c.Role, State: c.State, HasProcess: c.Locator != nil,
-			LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart,
-		})
+		view.Claims = append(view.Claims, pods.IdleClaim{Role: c.Role, State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart})
 	}
 	return view
 }
@@ -152,7 +149,7 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 		func(waiters []podWaiter) string {
 			return podWaitDeclinedRoundWords(issue, pod, waiters, declinedHold(declined))
 		},
-		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the issue's architect is told")
+		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the controller is told")
 }
 
 type podWaitKey struct {
@@ -244,11 +241,11 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 		return
 	}
 	roles := waiterRoles(pending)
-	notice := record.Notice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
+	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
 	wrote, err := s.plan.enqueue(ctx, issue, notice)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the issue's architect of a role whose pod's round is held back; telling again at the next sweep",
+			s.log.Error("supervise: tell the controller of a role whose pod's round is held back; telling again at the next sweep",
 				"issue", issue, "pod", pod, "roles", roles, "holder", holder.holder, "error", err)
 		}
 		return
@@ -293,7 +290,7 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 	hold := holds[standing]
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: pod, holder: fmt.Sprintf("pause hold %d", hold.ID), at: hold.HeldAt}, waiters,
 		func(waiters []podWaiter) string { return podWaitPauseHeldWords(issue, pod, waiters) },
-		"supervise: the hold of an ended pause keeps this issue's pod, and a role that waits on the pod's round is told to the issue's architect")
+		"supervise: the hold of an ended pause keeps this issue's pod, and a role that waits on the pod's round is told to the controller")
 }
 
 func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
@@ -313,7 +310,7 @@ func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, 
 		func(waiters []podWaiter) string {
 			return podWaitLimitHeldWords(issue, pod, waiters, limit, number)
 		},
-		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the issue's architect is told")
+		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the controller is told")
 }
 
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim,
@@ -338,13 +335,13 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	if read.allHeads {
 		decline := silentKeptDecline(pod, at, read.work, read.err)
 		if waiting := roundPodWaiters(group, round); len(waiting) > 0 {
-			message, err := record.NewOutboxRow(issue, record.Notice{Kind: record.UpdateStalledNotice, Role: claim.RoleArchitect,
+			message, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
 				Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
 				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
 			if err != nil {
-				return false, fmt.Errorf("encode the architect's notice of %s's kept pod: %w", issue, err)
+				return false, fmt.Errorf("encode the controller's notice of %s's kept pod: %w", issue, err)
 			}
-			decline.Role = store.LaunchWaitKeepRole
+			decline.Role = claim.RoleController
 			decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 		}
 		return s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, issue, decline)
@@ -354,7 +351,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	if live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(pod, reasons, read.work)}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
@@ -375,26 +372,20 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 }
 
 func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
-	const carry = "Ask a person to carry the work out of the pod by hand, as docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says. " +
-		askOnRootIssue
 	var found, remedy string
 	if failed != nil {
 		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open another round after %.0f minutes to read the disk again.",
 			readError(failed), pods.DeclineUnreadRetry.Minutes())
-		remedy = "If the launcher still cannot read the disk, no role can push the work, because each launch waits for the round. " + carry +
-			" Another round does not make the same read succeed."
+		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md. Repeating replace_pod will not make the same read succeed."
 	} else {
 		found = "The read found work that no branch or tag on origin holds. " +
 			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
-		remedy = "No role can run in the pod to push that work, because each launch waits for the round. " + carry +
-			" When that work is on origin, ask for another round yourself, with the `legion` tool's `replace_pod`. " +
-			"That round replaces the pod only if its read finds nothing that origin lacks."
+		remedy = "Before you request another round with replace_pod, have each role save its own work from the pod's disk. Tell each role: " + saveOwnWorkspaceWork + " " +
+			noReaderCarryWork + " That round replaces the pod only if the read finds nothing that origin lacks."
 	}
 	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
 		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
 }
-
-const askOnRootIssue = "Ask it in one dispatch ask on the root issue of the tree. If an architect is above you in the tree, open no ask. Send the question to that architect."
 
 func roundNoReaderFacts(round, reasons string, read workspaceRead, group []supervise.Claim) []string {
 	stays := "The pod and its disk stay, and the roles keep working in the pod on its old image and settings."
@@ -467,7 +458,7 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 	return turned
 }
 
-func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
+func podKeptMessage(pod, reasons string, work runtime.WorkspaceWork) string {
 	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
@@ -488,10 +479,11 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
 			"one hour after the read if the read failed, or when the pod moves. "+
 			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
-			"You can also ask for a round yourself, with the `legion` tool's `replace_pod`. "+
-			"Each round, the daemon's or yours, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
+			"The project's controller can also ask for a round. "+
+			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		keptWorkSteps(issue))
+		fmt.Sprintf("Have a role of %s in this pod save the work. If none runs, start one, for example with `legion claims resume` or `legion claims retry`. Tell that role: %s "+
+			"You are told this once for this pod.", issue, saveOwnWorkspaceWork))
 }
 
 func keptEnded(stays, reasons string) string {
@@ -565,7 +557,7 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 		took,
 		readFound(taken.Work, taken.Err, origin),
 		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, look on the branches " + origin + ". Fetch " + pushedWorkBranches + ".",
+		"To find pushed work, fetch each task's assigned branch " + origin + ". " + recoveryRefSource,
 		"You are told this once for this replacement.",
 	}, " ")
 }
@@ -576,7 +568,7 @@ func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
 		return fmt.Sprintf("No read of the workspace could be made before the replacement. The error of the read, in quotes, is: %s. The daemon does not know if the workspace held work %s.",
 			readError(failed), held)
 	}
-	found := append([]string{"Before the replacement, the daemon read the working copy of each task of the issue. The read found work " + held + "."},
+	found := append([]string{"Before the replacement, the daemon read the issue workspace. The read found work " + held + "."},
 		workSentences(work, "held", held)...)
 	return strings.Join(found, " ")
 }

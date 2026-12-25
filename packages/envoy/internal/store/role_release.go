@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// RoleReleaseAuthority is how a release of a session's role claims is authorised: the process
-// that asked for it, or an administrator's force. Registry.Remove takes one, stated by its
-// caller rather than inferred from the rest of the request, because the two routes that reach
-// Remove are authorised differently and nothing in the shape of a request says which: POST
-// /v1/interests/unsubscribe is a client handing back the roles its own process holds, and DELETE
-// /v1/interests/<session_id> is an operator removing a session's interests whoever holds them.
-//
-// The zero value frees nothing, and that is the point of the type: a session id names no
-// process, so a release that cannot say which process it is looks exactly like the release a
-// second process that resumed a live session's id would send, and the live holder's claim is
-// what that release would take.
 type RoleReleaseAuthority struct {
 	ClientInstanceID string
 	Force            bool

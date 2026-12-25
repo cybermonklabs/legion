@@ -90,9 +90,9 @@ func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	}
 	roles := promptrefs.New()
 	for file, prompt := range map[string]string{
-		"roles/planner.md":  "Consult `task(agent=\"oracle\")` on a hard tradeoff.\n",
-		"roles/reviewer.md": "Run `task(agent=\"thermonuclear-deep-review\")` after `skill://simplify-settled-diff`.\n",
-		"roles/tester.md":   "Follow skill://legion-worker.\n",
+		"roles/core/planner.md": "Consult `task(agent=\"oracle\")` on a hard tradeoff.\n",
+		"roles/reviewer.md":     "Run `task(agent=\"thermonuclear-deep-review\")` after `skill://simplify-settled-diff`.\n",
+		"roles/tester.md":       "Follow skill://legion-worker.\n",
 	} {
 		roles.Text(file, []byte(prompt))
 	}
@@ -100,7 +100,7 @@ func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
 	worker := filepath.Join("dist", "skills", "legion-worker", "SKILL.md")
 	want := promptrefs.Names{
 		promptrefs.TaskAgents: {
-			"oracle":                    {"roles/planner.md"},
+			"oracle":                    {"roles/core/planner.md"},
 			"scout":                     {worker},
 			"thermonuclear-deep-review": {worker, "roles/reviewer.md"},
 		},

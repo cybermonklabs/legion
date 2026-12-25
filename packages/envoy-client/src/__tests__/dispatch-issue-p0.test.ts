@@ -29,15 +29,8 @@ function refusalWords(method: string, body: Record<string, unknown>): string {
 
 const MOVES = /\bmov(?:e|es|ing)\b/i;
 const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
-const REQUIRES_P0 = /\b(?:needs?|requires?) (?:the )?p0 scope\b/i;
-const NEW_CHILD = [
-  /\binherit(?:s|ing)?\b/i,
-  /\bP0\b/,
-  REQUIRES_P0,
-  /\bunless\b/i,
-  /\bcontroller of the new issue's project\b/i,
-  /\bparent's managing architect\b/i,
-];
+const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
+const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
 
 interface Recorded {
   readonly method: string;
@@ -217,23 +210,13 @@ describe("a move, a clear or a new child that makes work P0 needs the p0 scope",
   });
 
   test.each([
-    ["issue-update", "--parent", "a move under it requires p0", [MOVES, REQUIRES_P0]],
-    [
-      "issue-update",
-      "--priority and --clear-priority",
-      "a clear requires p0",
-      [CLEARS, REQUIRES_P0],
-    ],
-    [
-      "issue",
-      "--parent",
-      "inheriting P0 requires p0 unless an authorized role files it",
-      NEW_CHILD,
-    ],
+    ["issue-update", "--parent", "a move under it needs p0", [MOVES, NEEDS_P0]],
+    ["issue-update", "--priority and --clear-priority", "a clear needs p0", [CLEARS, NEEDS_P0]],
+    ["issue", "--parent", "a new child of a P0 issue needs p0, but from its architect", NEW_CHILD],
     [
       "issue",
       "--priority",
-      "inheriting P0 requires p0 unless an authorized role files it",
+      "a new child of a P0 issue needs p0, but from its architect",
       NEW_CHILD,
     ],
   ] as const)("the help of %s, under %s, says that %s", async (command, flags, says, words) => {

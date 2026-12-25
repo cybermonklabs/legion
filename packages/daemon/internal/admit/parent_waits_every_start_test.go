@@ -244,7 +244,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 }
 
 const (
-	pwCommitAndPush    = "Stop work on %s. Push deliverable work to your task's branch only if your role permits it. Save the rest of your own work on a new recovery branch."
+	pwSaveWork         = "Stop work on %s. Push deliverable work to your assigned branch if safe and permitted. Save the rest of your own work on a new recovery branch."
 	pwNextTask         = "The daemon gives the issue its next task once its children are finished."
 	pwLeaveUncommitted = "leave whatever you have uncommitted"
 )
@@ -260,7 +260,7 @@ func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from ph
 	want := []string{
 		"the daemon ended your " + string(from) + " phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows.",
 		"A completion of " + string(from) + " is refused (HANDOFF_NOT_CURRENT_PHASE).",
-		fmt.Sprintf(pwCommitAndPush, from),
+		fmt.Sprintf(pwSaveWork, from),
 	}
 	for _, said := range append(want, pwNextTask, spChild+" (todo)") {
 		if !strings.Contains(message, said) {
@@ -595,10 +595,14 @@ func pwHoldsPath(t *testing.T, path pwPath) {
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	for _, move := range pwMoves(t) {
-		t.Run(move.name, func(t *testing.T) { pwHoldsMove(t, move) })
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			pwHoldsMove(t, move)
+		})
 	}
 
 	t.Run("the tester's fail at a conflicting head counts the backward move but fires no hook while the parent waits", func(t *testing.T) {
+		t.Parallel()
 		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: pwConflicting,
 			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester),
 				Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
@@ -607,12 +611,16 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	})
 
 	t.Run("each path into awaiting_children tells the worker if its phase ended", func(t *testing.T) {
+		t.Parallel()
 		paths := pwPaths(t)
 		if len(paths) != 14 {
 			t.Fatalf("the paths into awaiting_children = %d, want the 14 there are", len(paths))
 		}
 		for _, path := range paths {
-			t.Run(path.name, func(t *testing.T) { pwHoldsPath(t, path) })
+			t.Run(path.name, func(t *testing.T) {
+				t.Parallel()
+				pwHoldsPath(t, path)
+			})
 		}
 	})
 

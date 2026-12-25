@@ -72,16 +72,15 @@ type ActivityReport struct {
 }
 
 const (
-	noEnd             = ""
-	endRetired        = "the daemon retired it after its prompts came to nothing"
-	endStalePlugin    = "it ran an older plugin and was started again on the current one"
-	endDisplaced      = "its pod was replaced"
-	endFromOutside    = "its pod was ended from outside it"
-	endRepointed      = "its address changed"
-	endStopped        = "its claim was stopped"
-	endReviewHead     = "the head it reviews moved, and it was started again at the recorded head"
-	endReviewTurn     = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
-	endReviewHeadAway = "it ended, and the head it reviews moved before it was started again at the recorded head"
+	noEnd          = ""
+	endRetired     = "the daemon retired it after its prompts came to nothing"
+	endStalePlugin = "it ran an older plugin and was started again on the current one"
+	endDisplaced   = "its pod was replaced"
+	endFromOutside = "its pod was ended from outside it"
+	endRepointed   = "its address changed"
+	endStopped     = "its claim was stopped"
+	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
+	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 )
 
 func endDied(observation runtime.Observation) string {
@@ -166,7 +165,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	}
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
 	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
-	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) && !m.leftReviewHead(ctx, cause) {
+	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}
 	ended.At = m.deps.Clock.Now()

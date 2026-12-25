@@ -40,7 +40,7 @@ function stored(target: string): Record<string, unknown> {
   }
 }
 
-function keyTaken(target: string) {
+function keyTaken(target: string): Record<string, unknown> {
   return {
     event_id: "evt-alice",
     source: "",
@@ -56,6 +56,9 @@ function keyTaken(target: string) {
     duplicate: true,
   }
 }
+
+const KEY_TAKEN_LINE =
+  "not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
 
 function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage {
   if (result.keyTaken !== undefined) {
@@ -187,13 +190,10 @@ test("a send whose key another sender's message holds answers key taken, not a s
 
 test("envoy-send whose key another sender's message holds says it was not delivered and exits 1", async () => {
   requests.length = 0
-  const conflict = keyTaken("ses_receiver")
-  answers.push(() => Response.json(conflict))
+  answers.push(() => Response.json(keyTaken("ses_receiver")))
   const run = await runEnvoySend(["ses_receiver", "bob's words"])
   expect(run.stdout).toBe("")
-  expect(run.stderr).toMatch(/\bnot delivered\b/i)
-  expect(run.stderr).toContain(conflict.event_id)
-  expect(run.stderr).toContain("idempotency_key")
+  expect(run.stderr).toBe(`Claude Envoy send ${KEY_TAKEN_LINE}\n`)
   expect(run.code).toBe(1)
   expect(requests).toHaveLength(1)
 })

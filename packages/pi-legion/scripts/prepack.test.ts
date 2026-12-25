@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  copyFileSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -68,44 +61,6 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       collections.dispose();
     }
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
-
-    const consumer = path.join(work, "consumer");
-    mkdirSync(consumer);
-    writeFileSync(
-      path.join(consumer, "package.json"),
-      '{"name":"pi-legion-consumer","private":true}\n'
-    );
-    const install = Bun.spawnSync(
-      [process.execPath, "add", "--offline", "--ignore-scripts", "--linker=hoisted", tarball],
-      {
-        cwd: consumer,
-        env: {
-          ...process.env,
-          HOME: consumer,
-          BUN_INSTALL_CACHE_DIR: path.join(work, "empty-cache"),
-        },
-        stderr: "pipe",
-      }
-    );
-    expect({
-      exit: install.exitCode,
-      stderr: install.exitCode === 0 ? "" : install.stderr.toString(),
-    }).toEqual({ exit: 0, stderr: "" });
-    const installed = path.join(consumer, "node_modules/@sjawhar/pi-legion");
-    for (const skill of [
-      "compound-engineering/skills/ce-doc-review/SKILL.md",
-      "superpowers/skills/brainstorming/SKILL.md",
-    ]) {
-      const file = `node_modules/${skill}`;
-      const archived = Bun.spawnSync(["tar", "xzOf", tarball, `package/${file}`], {
-        stderr: "pipe",
-      });
-      expect({ exit: archived.exitCode, stderr: archived.stderr.toString() }).toEqual({
-        exit: 0,
-        stderr: "",
-      });
-      expect(readFileSync(path.join(installed, file)).equals(archived.stdout)).toBe(true);
-    }
   }, 120_000);
 
   test.each([

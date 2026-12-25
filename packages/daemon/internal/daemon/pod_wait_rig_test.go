@@ -114,11 +114,11 @@ func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 	r.t.Helper()
 	ctx := context.Background()
 	for _, statement := range []string{
-		`create table if not exists pod_wait_held_told (issue text not null, reason text not null, kind text not null)`,
+		`create table if not exists pod_wait_held_told (issue text not null, reason text not null)`,
 		`create or replace function pod_wait_held_told() returns trigger language plpgsql as $$
 		begin
-			if new.kind in ('notice', 'controller_notice') and new.payload->>'kind' = 'pod-wait-held' then
-				insert into pod_wait_held_told (issue, reason, kind) values (new.issue, coalesce(new.payload->>'reason', ''), new.kind);
+			if new.kind = 'controller_notice' and new.payload->>'kind' = 'pod-wait-held' then
+				insert into pod_wait_held_told (issue, reason) values (new.issue, coalesce(new.payload->>'reason', ''));
 			end if;
 			return new;
 		end $$`,
@@ -130,13 +130,9 @@ func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 		}
 	}
 	return func() int {
-		var told, controller int
-		if err := r.pool.QueryRow(ctx, `select count(*) filter (where kind = 'notice'), count(*) filter (where kind = 'controller_notice')
-			from pod_wait_held_told where issue = $1`, issue.key).Scan(&told, &controller); err != nil {
+		var told int
+		if err := r.pool.QueryRow(ctx, `select count(*) from pod_wait_held_told where issue = $1`, issue.key).Scan(&told); err != nil {
 			r.t.Fatal(err)
-		}
-		if controller != 0 {
-			r.t.Fatalf("the daemon queued %d controller notices of kind pod-wait-held for %s, want none: the issue's architect is told", controller, issue.key)
 		}
 		return told
 	}
@@ -281,7 +277,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 			}
 		}
 		if n := told(); n != 1 {
-			t.Errorf("the architect was told %d times of %s's pod, want once", n, issue.key)
+			t.Errorf("the controller was told %d times of %s's pod, want once", n, issue.key)
 		}
 	})
 }

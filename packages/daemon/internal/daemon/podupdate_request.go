@@ -6,25 +6,17 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const (
-	requestedPodUpdateReasons          = "the project's controller asked for the replacement of this pod"
-	architectRequestedPodUpdateReasons = "the issue's architect asked for the replacement of this pod"
-)
+const requestedPodUpdateReasons = "the project's controller asked for the replacement of this pod"
 
-func (s *supervision) requestPodUpdate(ctx context.Context, issue string, architect claim.Token) (api.PodUpdateResponse, error) {
-	answer, asked, err := s.postRequestedPodUpdate(ctx, issue, architect)
+func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, error) {
+	answer, asked, err := s.postRequestedPodUpdate(ctx, issue)
 	if err != nil || len(asked) == 0 {
 		return answer, err
 	}
@@ -34,7 +26,7 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string, archit
 	return answer, nil
 }
 
-func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, architect claim.Token) (api.PodUpdateResponse, []claim.Token, error) {
+func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)
@@ -115,28 +107,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now, holds[issue])
-	reasons, asker := requestedPodUpdateReasons, "the project's controller"
-	if architect != "" {
-		reasons, asker = architectRequestedPodUpdateReasons, "the issue's architect"
-	}
-	var step podOpeningStep
-	post := func(ctx context.Context) {
-		step = s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, reasons, built, clock)
-	}
-	if architect == "" {
-		post(ctx)
-	} else {
-		err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "post an architect's pod replacement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := record.RequireOwningArchitect(ctx, record.NewStore(), tx, s.plan.project, issue, architect); err != nil {
-				return err
-			}
-			post(ctx)
-			return nil
-		})
-		if err != nil {
-			return api.PodUpdateResponse{}, nil, err
-		}
-	}
+	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
@@ -145,8 +116,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
 	}
 	if step.opened {
-		s.log.Info("supervise: "+asker+" asked for the replacement of this issue's pod; its update round is posted",
-			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked), "architect", architect)
+		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
+			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
 	}
 	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
 }

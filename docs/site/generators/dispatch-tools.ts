@@ -12,7 +12,7 @@ import { fence, inline, writePage } from "./lib/markdown.ts";
 function render(): string {
   const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => `\`dispatch ${name}\``).join(", ");
   const lines = [
-    `Run \`dispatch <command> --help\` for a command's flags and an example. This reference lists all ${dispatchToolSpecs.length + COMMANDS_OUTSIDE_THE_SPECS.length} shell commands. See \`dispatch --help\` for the exit codes of Dispatch calls. The shell-only commands (${outside}) list their own exit codes below.`,
+    `Agents work in Dispatch through the \`dispatch\` command in their shell. It has ${dispatchToolSpecs.length + COMMANDS_OUTSIDE_THE_SPECS.length} commands, each with the flags and example \`dispatch <command> --help\` prints. A flag \`--<name>-file <path>\` reads the value from a file, and \`-\` reads stdin. Only one flag of a call may read stdin. The command refuses \`--<name> -\` for each text flag except \`dispatch artifact --path\`, whose value names a local file. A flag the command does not list is refused. A command that a spec defines exits 0 when it wrote or read. It exits 1 when Dispatch refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing. \`dispatch issue blocker add\` and \`dispatch issue blocker remove\` also exit 1 when Dispatch answers without \`needs_change\` (a Dispatch older than the command), or when their write's answer is lost. It exits 2 on a usage error, such as flags it refused before any request, and on a session or configuration it cannot use. Each command that no spec defines (${outside}) gives its exit statuses in its help, below.`,
     "",
   ];
   for (const spec of dispatchToolSpecs) {
@@ -46,7 +46,7 @@ function render(): string {
     lines.push(
       `## dispatch ${name}`,
       "",
-      `Run \`dispatch ${name} --help\` to print this help.`,
+      `No Dispatch spec defines \`dispatch ${name}\`. Its flags, its example and what it does are in its help, which \`dispatch ${name} --help\` prints:`,
       "",
       `${helpFence}text`,
       text,
@@ -60,7 +60,8 @@ function render(): string {
 writePage({
   path: "dispatch/reference/tools.md",
   title: "The dispatch command",
-  description: "Dispatch shell commands, flags and examples.",
+  description:
+    "Every dispatch command an agent runs: what it does, its flags, and an example command line.",
   sources: [
     "packages/contracts/src/dispatch-tools.ts",
     "packages/envoy-client/src/dispatch-command.ts",

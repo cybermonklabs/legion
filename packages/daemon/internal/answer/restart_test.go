@@ -215,6 +215,7 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 			}
 			prompt := promptIn(t, requests[0].body, questionMark(again.Question.ID))
 			for _, text := range []string{
+				"Do not answer that message from the start again.", "Finish the turn you were in",
 				"Call 1, `gh` with the arguments [\"pr\",\"view\",\"7\",\"--repo\",\"acme/widgets\"]: " + tc.want,
 			} {
 				if !strings.Contains(prompt, text) {
@@ -307,7 +308,15 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestRestartPromptsIncludeEarlierRecordsOnlyWhenPresent(t *testing.T) {
+func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
+	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
+		if !strings.Contains(recordedCallsIntro, want) {
+			t.Errorf("the list's opening does not say %q: %s", want, recordedCallsIntro)
+		}
+	}
+	if strings.Contains(recordedCallsIntro, "reply") {
+		t.Errorf("the list's opening speaks of the reply tool, which records nothing: %s", recordedCallsIntro)
+	}
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}
 	req := Request{Question: Question{ID: "q-1", Text: "Is it open?", Asker: "Sami", Where: "INFRA-9"}, Again: true, Earlier: earlier}
@@ -448,8 +457,8 @@ func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 		"Call 2, `gh` with the arguments [\"pr\",\"view\",\"9\"]: it ran and exited 1, with this output:\n<result>\nnot found\n</result>",
 		"Call 3, `gh` with the arguments [\"auth\",\"token\"]: it did not run:\n<result>\n" + refused + "\n</result>",
 		"Call 4, `dispatch` with the arguments [\"comment\",\"INFRA-9\"]: its outcome is unknown.",
-		"Call 5, `dispatch` with the arguments [\"comment\",\"INFRA-8\"]: it may have run. Recorded result:\n<result>\n" + unknown + "\n</result>",
-		"Call 6, `gh` with the arguments [\"pr\",\"comment\",\"7\"]: it may have run. Recorded result:\n<result>\n" + posted + "\n</result>",
+		"Call 5, `dispatch` with the arguments [\"comment\",\"INFRA-8\"]: it may have run. Legion recorded this of it:\n<result>\n" + unknown + "\n</result>",
+		"Call 6, `gh` with the arguments [\"pr\",\"comment\",\"7\"]: it may have run. Legion recorded this of it:\n<result>\n" + posted + "\n</result>",
 	} {
 		next := strings.Index(text, want)
 		if next < 0 || next < at {

@@ -45,6 +45,7 @@ go_test(
         "tasks_test.go",
         "write_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/going/eval/eval_test.tsv",
     embed = [":eval"],
     services = ["postgres"],
     deps = [
@@ -64,5 +65,4 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/going/eval/eval_test.tsv",
 )

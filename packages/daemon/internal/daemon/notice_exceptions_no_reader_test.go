@@ -41,33 +41,20 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
+	controller := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, rig.clock)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}); err != nil || !told {
-		t.Fatalf("record the read of pod-a = %t, %v; want its notice queued", told, err)
+			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
+		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
-		t.Fatalf("read when the row is due: %v", err)
+		t.Fatalf("read when the two rows are due: %v", err)
 	}
 	rig.clock = rig.clock.UTC()
 	return rig
-}
-
-func (rig *noReaderReholdRig) earlierControllerCopy(t *testing.T) int64 {
-	t.Helper()
-	copied := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: rig.notice.Reason}, rig.clock)
-	var id int64
-	if err := rig.pool.QueryRow(context.Background(), `with copied as (
-			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-			values ($1, 'LEGION-1', $2, 0, $3, '', '') returning id)
-		update workspace_no_reader_observations set controller_outbox_id = (select id from copied)
-		where issue = 'LEGION-1' and pod_uid = 'pod-a' returning controller_outbox_id`,
-		string(copied.Kind), string(copied.Payload), rig.clock).Scan(&id); err != nil {
-		t.Fatalf("queue the controller's copy as an earlier release did: %v", err)
-	}
-	return id
 }
 
 func (rig *noReaderReholdRig) observed(t *testing.T) store.NoReaderObservation {

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The Legion tool describes how to report a step, a production check, a retro, or a merge in plain words. The hook tool directs agents to use `legion` instead.
-time: 2026-12-23T00:41:48Z
-custom:
-    Issue: INFRA-3570

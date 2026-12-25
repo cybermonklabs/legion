@@ -260,7 +260,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the plan cannot be read", claim.RoleImplementer)
 	if notices := rig.podWaitHeldReasons(); len(notices) != 0 {
-		t.Fatalf("the sweeps that could not read the plan told the architect %q, want nothing", notices)
+		t.Fatalf("the sweeps that could not read the plan told the controller %q, want nothing", notices)
 	}
 
 	rig.s.planRole = read

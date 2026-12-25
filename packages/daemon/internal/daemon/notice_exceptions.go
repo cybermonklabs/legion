@@ -133,19 +133,11 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case errors.As(published, &refused):
-		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect,
-			"its session does not take the delivery mode of the notice"); err != nil {
-			return err
-		}
 		r.log.Warn("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
 			"not delivered: its architect's session does not take the notice's delivery mode")
 	case errors.As(published, &denied):
-		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect,
-			"the NATS grant of the listener denied the forward to it"); err != nil {
-			return err
-		}
 		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
@@ -173,7 +165,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, "it will not hold its role again: "+ended); err != nil {
+		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -286,8 +278,8 @@ func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue str
 }
 
 func (r *outbox) noReaderUnrecorded(issue string, observed int64, recipient store.NoReaderRecipient, outcome string) {
-	r.log.Info("outbox notice of a pod that no path can read names no record of that read: a later notice of the pod took its place, or the records were deleted",
-		"row", observed, "issue", issue, "recipient", recipient, "outcome", outcome)
+	r.log.Warn("outbox notice of a pod that no path can read names no record of that read", "row", observed, "issue", issue,
+		"recipient", recipient, "outcome", outcome)
 }
 
 func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, read *closeWaitRead, architect claim.Token) {
@@ -328,7 +320,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
-			if err := r.writeUnheardPodNotice(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
@@ -341,10 +333,6 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 			return r.spentKept(ctx, issue, reported.claims, key)
-		}
-		if err := r.writeUnheardPodNotice(ctx, issue, reported.row, notice, key, reported.architect,
-			fmt.Sprintf("the listener could not give it to its session (%s), and the daemon sent the notice again the most times it sends a notice", reason)); err != nil {
-			return err
 		}
 		return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark,
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))

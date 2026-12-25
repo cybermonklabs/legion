@@ -354,8 +354,6 @@ const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision 
 	"Check that a role independent of any neutral cleanup judged the carried results. Record passing checks before `sign_off`. " +
 	"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
 
-// WithOwnerAcceptanceGuidance adds current instructions without changing the plan text or
-// the daemon's suffix. A notice returned for redelivery may already include the instructions.
 func WithOwnerAcceptanceGuidance(task string) string {
 	before, _, _, hasPlanText := ownersPart(task)
 	if !hasPlanText {

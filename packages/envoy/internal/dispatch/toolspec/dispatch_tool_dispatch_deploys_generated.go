@@ -9,10 +9,10 @@ var tool_dispatch_deploys = dispatchToolEntry{
 	next: &tool_dispatch_merge_bot_shadow,
 	tool: DispatchTool{
 		Name:        "dispatch_deploys",
-		Description: "Read the current deployment of each program in a repository, sorted by program. The output lists the commit, deployment time, source and URL.",
+		Description: "Read the current deploy of each program in a repository, in program order, with its commit, deployment time, source and URL. --json prints the complete wire answer, including the writer and a known workflow attempt or null for an unknown attempt.",
 		Arguments: []ToolField{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The deployed repository, owner/repo."},
-			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON, including the writer. The workflow attempt is null if unknown."},
+			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
 		Example: json.RawMessage("{\"repo\":\"acme/widgets\"}"),
 	},

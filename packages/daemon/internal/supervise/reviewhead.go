@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -93,33 +91,6 @@ func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	if _, err := m.reviewHeadHolds(ctx, true); err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTurnHeadUnread)
 	}
-}
-
-func (m *Machine) leftReviewHead(ctx context.Context, cause string) bool {
-	if m.claim.Role != claim.RoleReviewer || HoldsTask(m.claim.Pending) {
-		return false
-	}
-	if cause == endReviewHead {
-		return true
-	}
-	if m.deps.ReviewHead == nil {
-		return false
-	}
-	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
-	return err == nil && head != "" && !m.launchedAt(head)
-}
-
-func (m *Machine) launchedAtAnotherHead(head string) {
-	before := m.claim.ReviewLaunchHead
-	if m.claim.Role != claim.RoleReviewer || HoldsTask(m.claim.Pending) || m.claim.EndedWork.Tells() ||
-		!reviewround.IsHead(before) || !reviewround.IsHead(head) || before == head {
-		return
-	}
-	m.log.Info("supervise: the reviewer holding no task is launched at another head than the process before it; its ready gives it the contract naming that head",
-		"launchedAt", before, "launchGeneration", m.claim.ReviewLaunchGeneration, "head", head, "generation", m.claim.Generation)
-	m.claim.EndedWork = EndedWork{At: m.deps.Clock.Now(), Cause: endReviewHeadAway, Generation: m.claim.ReviewLaunchGeneration,
-		Reported: true, SentAgain: m.claim.EndedWork.SentAgain}
-	m.carried.ended = false
 }
 
 var reviewTurnHeadUnread = storeFailureLines{

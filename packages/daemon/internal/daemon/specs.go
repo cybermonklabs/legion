@@ -670,7 +670,9 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		}
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
-			"since the session last ran. If it was, anything you had not pushed is gone, and %s "+
+			"since the session last ran. If it was, %s If the disk went with the pod, work stored only on it is gone. "+
+			"If the volume was kept and the repository moved, check the old workspace for work you did not push. "+
+			"Fetch any recovery branch separately using the repository, full ref and exact commit you recorded on the Dispatch task. "+
 			"Before you continue, check the workspace against what you remember doing, and read the last handoff recorded on %s again with "+
 			"`dispatch handoff-read --issue %s --phase <word>`; Dispatch keeps it, whatever the workspace holds.",
 			c.Session, copies, c.Issue, c.Issue)

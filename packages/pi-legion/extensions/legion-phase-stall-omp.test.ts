@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { wakeReportsAfter } from "../test/activity-wakes";
 import {
   COLD_PANE_GUARD_MS,
@@ -8,6 +9,7 @@ import {
   COMPLETE_ROUTE,
   calls,
   daemonRoutes,
+  legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
   OWED_ROUTE,
@@ -74,6 +76,8 @@ test.skipIf(skip)(
     const turns = pane.turns();
     expect(turns).toHaveLength(3);
     expect(toolNames(turns[0] as Request)).toContain("legion");
+    const offered = legionToolDescription(turns[0] as Request);
+    expect(namesMissing(offered, ["`verdict`", "pass|fail"])).toEqual([]);
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
     expect(userText(turns[1] as Request)).toContain("written as text");
     expect(userText(turns[1] as Request)).toContain(

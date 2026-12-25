@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A GitHub merge group fails, or a required check fails | `skill://systematic-debugging` |
+| A GitHub merge group fails, or a required CI job fails | Follow “Diagnosis” in the merger prompt and the route's instructions below |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
 ### Rules for `main`
@@ -34,7 +34,7 @@ Rules that require `merge-bot` skip this case regardless of the role. The merge 
 
 After you send a head, push nothing to it, not even a merge of `main`. Push again only after the train or a comment names a conflict or failed check for that head. The train merges the tested members and removes a member from the group if you move its head.
 
-Resolve a confirmed conflict by merging the base. For a failed check, read its log at the failing commit and the same check on the base. Rerun none of the train's jobs. If you push a fix, send the new head.
+Resolve a confirmed conflict by merging the base. For a failed CI job, read its log at the failing commit and the same check on the base. Rerun none of the train's jobs. If you push a fix, send the new head.
 
 If the change did not cause the failure, tell the architect once with the train's comment or message. Then declare the wait above.
 
@@ -43,7 +43,7 @@ If the change did not cause the failure, tell the architect once with the train'
 With `merge_queue`, GitHub squash-merges into `main` through its queue.
 
 1. **Enqueue an approved pull request at the back.** Labels do not change its place. Never set `jump: true` on `enqueuePullRequest` or ask anyone to jump the queue.
-2. **Read a refusal.** If GitHub refuses because a required check is pending, wait for that check. If a required check failed, read its log at the failing commit and the same check on the base.
+2. **Read a refusal.** Wait while a required merge check holds the head or required CI is pending. For a failed required CI job, read its log at the failing commit and the same check on the base. Tell the architect if only a person can give a required review.
 3. **Handle a queue removal.** The queue removes an entry that no longer merges onto the entries ahead of it. Merge `main` only if `git merge-tree` of the head onto the tip of `main` shows the conflict. Then queue it again.
 
 ### Dispatch merge bot
@@ -51,9 +51,10 @@ With `merge_queue`, GitHub squash-merges into `main` through its queue.
 When a `required_status_checks` rule names the `merge-bot` context, Dispatch's merge bot merges every pull request whose trunk is `main`. Take no queue step and merge nothing into `main`.
 
 1. **Check GitHub on each wake.** If GitHub confirms the pull request merged, report it with `handoff_complete`. Otherwise read the head's required checks and reviews. Read the issue's comments with `dispatch read --ref dispatch://<issue>/comments`.
-2. **Read failed checks and missing reviews.** The bot skips a head with a failed required check other than `merge-bot` or a missing required review. It also skips a head that caused its own staging removal. For a failed required check other than `merge-bot`, read its log at the failing commit and the same check on the base.
+2. **Read failed CI jobs and missing reviews.** Follow “Merge checks” in “In an issue's pod” when reading status. The bot holds a head for unmet merge checks, genuine required CI failures, missing required reviews or staging failures it attributes to that head. Stay in the merge wait for merge checks. For a genuine required CI failure, read its log at the failing commit and the same check on the base.
    - For a missing review on the issue's own pull request, ask its Legion reviewer.
    - For a side pull request that needs review, ask the architect to put the change in the issue's own pull request if it is open. If none is open, ask the architect to use `assign_review` for the side pull request if it is eligible.
+   - If only a person can give a required review, tell the architect.
 3. **Read a staging departure.** Match the issue comment starting `#<number> at <first 12 characters of the head> left merge bot staging` to the pull request and head. It includes a `Reason:` line. Any run it names is the bot's staging run. Rerun none of its jobs. Use the case that matches:
    - Match `Reason: the failed test reads a file that this pull request changes`, a line starting `Reason: its staging held only it`, or `This unit is held until a new head.` Read the failed run named in the comment. Compare the failed check with the same check on the base.
      If the change did not cause the failure, tell the architect once with the comment. Then declare the wait below. On each wake from that wait, reread the comments. Tell the architect again only if a comment names a different cause or a new head.

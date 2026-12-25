@@ -825,7 +825,7 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
-const mergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result. If you cannot safely update this branch, save your own work on a new recovery branch instead."
+const mergeBranchInputs = legacyMergeBranchInputs + " If you cannot safely update this branch, save your own work on a new recovery branch instead."
 const legacyMergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
 const keepFirstInput = " Read each ref once. Use the same first input commit for `--from` and the merge."
 

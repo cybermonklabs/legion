@@ -351,10 +351,10 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
 			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
-			notice := record.Notice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
+			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
 				Reason: podWaitHeldWords(issue, waiters, byOperator, byController, w.idlePeriod)}
 			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
-				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the issue's architect of it; the next pass tries both again",
+				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
 					"issue", issue, "hold", decision.Hold.String(), "error", err)
 			}
 			return decision.Hold, false
@@ -365,7 +365,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	return workflow.IdleHoldNone, true
 }
 
-func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.Notice, now time.Time) error {
+func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
 	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
@@ -408,18 +408,14 @@ func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byControlle
 	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""
 	if len(byOperator) > 0 {
-		held += fmt.Sprintf("The operator suspended %s. Only an operator can resume or stop that claim. "+
-			"To have it resumed or stopped, ask a person. %s ", strings.Join(byOperator, ", "), askOnRootIssue)
+		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
 	}
 	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. The controller's suspension stands against your resume. "+
-			"To have it resumed or stopped, ask the controller with the `legion` tool's `escalate`, naming issue %s and the role of that claim. "+
-			"Name issue %s in the reason. ",
-			strings.Join(byController, ", "), issue, issue)
+		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
-		"%sWhen that claim is resumed or stopped, the daemon replaces or removes the pod, and %s start in a new pod.",
+		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
 		roles, issue, issue, podMadeList(waiters), int(idle.Minutes()), held, roles)
 }
 

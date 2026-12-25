@@ -6,14 +6,9 @@ import {
   type FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
-import {
-  isScoredScenario,
-  ROLE_REPLAY_GROUPS,
-  roleReplayControlArms,
-  SCORED_SCENARIOS,
-  type ScoredScenario,
-} from "./scored-scenarios";
+import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
 
 export const BATCH_SCENARIOS = [
   "ask-on-message",
@@ -67,19 +62,14 @@ export const FORWARD_WORLDS: Readonly<
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "owner-walk": OWNER_WALK_CASES,
   "owner-cases": OWNER_CASES_CASES,
+  "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
   ...FORWARD_WORLDS,
 };
 
-export const ROLE_REPLAY_ARMS = [
-  "old",
-  "new",
-  ...ROLE_REPLAY_GROUPS.flatMap(roleReplayControlArms),
-] as const;
 export interface RunFields {
   readonly scenario: string;
   readonly case: string | undefined;
-
   readonly label: string;
   readonly n: number;
 }
@@ -95,14 +85,6 @@ export function runFields(name: string): RunFields | undefined {
   const scenario = SCENARIOS_LONGEST_FIRST.find((known) => stem.startsWith(`${known}-`));
   if (scenario === undefined) return undefined;
   const rest = stem.slice(scenario.length + 1);
-  if (scenario === "role-replay") {
-    const [, id = ""] = /^([ACIMPTVX][0-9]{2})-/.exec(rest) ?? [];
-    const arm = ROLE_REPLAY_ARMS.find((candidate) => rest.startsWith(`${id}-${candidate}-`));
-    if (!id || !arm) return { scenario, case: undefined, label: rest, n };
-    const replayCase = `${id}-${arm}`;
-    const label = rest.slice(replayCase.length + 1);
-    return { scenario, case: label ? replayCase : undefined, label, n };
-  }
   const cases = RUN_CASES[scenario];
   if (cases === undefined) return { scenario, case: "", label: rest, n };
   const runCase = longestFirst(cases).find(

@@ -70,7 +70,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
-	plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
 		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
@@ -81,7 +80,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	registered := kept.registered
 	registered.row, registered.plan = row, plan
-	registered.dropped, registered.leftOut, registered.controllerRuns = dropped, leftOut, runs
+	registered.dropped, registered.leftOut = dropped, leftOut
 	registered.unchanged = true
 	registered.epochChanged, registered.returning = false, false
 	registered.uncaptured = kept.uncaptured

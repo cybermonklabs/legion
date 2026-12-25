@@ -256,12 +256,43 @@ function priorityLines(stdout: string): string[] {
   return stdout.split("\n").filter((line) => line.startsWith("Priority:"));
 }
 
+const MOVES = /\bmov(?:e|es|ing)\b/i;
+const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
+const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
+const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
+
+function expectHelpSays(
+  help: string,
+  flags: readonly string[],
+  words: readonly RegExp[],
+  says: string
+): void {
+  const lines = help.split("\n");
+  const sentences = flags
+    .flatMap((flag) => {
+      const start = lines.findIndex(
+        (line) => line === `  ${flag}` || line.startsWith(`  ${flag} `)
+      );
+      const next = lines.findIndex((line, index) => index > start && /^ {2}--/.test(line));
+      return start === -1 ? [] : lines.slice(start + 1, next === -1 ? undefined : next);
+    })
+    .map((line) => line.trim())
+    .join(" ")
+    .split(/[.!?](?:\s+|$)/);
+  expect
+    .soft(
+      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
+      `the help under ${flags.join(" and ")} says that ${says}, among ${JSON.stringify(sentences)}`
+    )
+    .not.toEqual([]);
+}
+
 const ARCHITECT = "e2e-runner-architect";
 
 const REFUSED_CHILD = "Pin the toolchain checksum";
 const ARCHITECT_CHILD = "Write the escape incident timeline";
 
-// SLOW(>=2s): cold `bun` starts of the real `dispatch` command and one issue page read.
+// SLOW(>=2s): eleven cold `bun` starts of the real `dispatch` command around a role holder
 test("the command prints an inherited priority, and refuses a move, a clear and a new child of a P0 issue without p0", async ({
   page,
 }, testInfo) => {
@@ -290,6 +321,24 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
       `the row of ${tree.child} that issues --project CORE --priority 0 prints: ${listed.stdout}`
     )
     .toContain(`P0 (from ${tree.root})`);
+
+  const updateHelp = await runDispatch(["issue-update", "--help"], home);
+  expect(updateHelp.code, `issue-update --help: ${updateHelp.stderr}`).toBe(0);
+  expectHelpSays(updateHelp.stdout, ["--parent"], [MOVES, NEEDS_P0], "a move under it needs p0");
+  expectHelpSays(
+    updateHelp.stdout,
+    ["--priority", "--clear-priority"],
+    [CLEARS, NEEDS_P0],
+    "a clear needs p0"
+  );
+  const createHelp = await runDispatch(["issue", "--help"], home);
+  expect(createHelp.code, `issue --help: ${createHelp.stderr}`).toBe(0);
+  expectHelpSays(
+    createHelp.stdout,
+    ["--parent", "--priority"],
+    NEW_CHILD,
+    "a new child of a P0 issue needs p0, but from its architect"
+  );
 
   await putIssueRoleHolders(tree.ownP0, [{ role: "architect", session: ARCHITECT }]);
   for (const [what, argv] of [

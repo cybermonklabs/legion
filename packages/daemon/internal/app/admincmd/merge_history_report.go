@@ -76,7 +76,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 			return fail("config", err)
 		}
 	}
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		return fail("config", err)
 	}

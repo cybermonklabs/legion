@@ -1,12 +1,14 @@
-{{define "rewrite-question"}}Tell Dispatch what the reader needs to {{if .Ask}}answer{{else}}understand{{end}} your {{.Kind}} {{.ID}} without seeing your conversation. Dispatch rewrites from its record and may also use your reply.
+{{define "rewrite-question"}}A person asked Dispatch to write your {{.Kind}} {{.ID}} again, so that they can {{if .Ask}}answer it{{else}}understand it{{end}} without your conversation. Dispatch writes the new text from its record and from your answer to this question.
+
+What must the reader know to {{if .Ask}}answer the ask{{else}}understand the text{{end}}? Give these facts in plain words:
 {{- if .Ask}}
 
 {{template "ask-parts" true}}
 {{- end}}
 
-Give only facts you know. Use words the reader knows or explain unfamiliar words and names. Reply with the facts instead of editing the {{.Kind}}.
+If you use a word or a name that the reader cannot know, say what it means. Give only facts that you know. Do not change the {{.Kind}} yourself.
 
-Original {{.Kind}}:
+The {{.Kind}}:
 
 {{.Text}}
 {{end}}

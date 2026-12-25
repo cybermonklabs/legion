@@ -156,16 +156,12 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if handedOff != 0 || receipts != 1 || len(publishes) != 3 {
 				t.Fatalf("publishes=%d hand-offs=%d live receipts=%d, want 3 attempts, no hand-off and one receipt", len(publishes), handedOff, receipts)
 			}
-			wantKey := waitingKey
-			if role == claim.RoleMerger {
-				wantKey = heldKey(waitingKey, publishes[0].Message)
-			}
 			for _, sent := range publishes {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
 				}
-				if sent.DedupeKey != wantKey || sent.Message != publishes[0].Message {
-					t.Errorf("publish carried dedupe key %q, want %q on every attempt", sent.DedupeKey, wantKey)
+				if sent.DedupeKey != waitingKey {
+					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, waitingKey)
 				}
 			}
 		})

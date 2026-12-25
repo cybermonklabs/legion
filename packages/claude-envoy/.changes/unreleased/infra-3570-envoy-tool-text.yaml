@@ -1,5 +1,0 @@
-kind: Changed
-body: Explain how Claude Code and Codex agents use Envoy and Dispatch, including which Dispatch commands Codex can run.
-time: 2026-12-23T00:44:01Z
-custom:
-  Issue: INFRA-3570

@@ -268,8 +268,10 @@ func (c Claim) ReviewContract(comment bool) string {
 
 func MergingTask(task, issue string, comment bool) string {
 	names := "the pull request, the head and any review that a base merge of yours asked for"
+	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it. "
 	if comment {
 		names = "the pull request and the head"
+		freshReview = ""
 	}
 	return task + "\n\nRead GitHub for each assigned pull request. " +
 		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
@@ -279,33 +281,37 @@ func MergingTask(task, issue string, comment bool) string {
 		"If Legion cannot verify the merge on a current run, read GitHub again. " +
 		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n" +
 		"For an open pull request, read its head, base rules, checks and queue. " +
-		"Tell the architect if the change cannot build or run without another change.\n\n" +
+		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
+		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
 		"If the base requires `merge-window`, read its newest run from the required App, or any App if none is named. " +
-		"Wait if the read fails or the check has not passed. An advisory check adds no gate. " +
+		"If the read fails or the check has not passed, wait to merge. An advisory check adds no gate. " +
+		"`merge-window`, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
+		"Diagnose genuine required CI failures even while a merge check holds the head. " +
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
 		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
 		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
 		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
-		"End that wait if another required check fails or the bot removes the head from staging for a failure of that head. " +
-		"Read the bot's issue comment or the failed check. Diagnose the failure.\n\n" +
-		"If no deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
+		"End that wait to diagnose a genuine required CI failure or a staging failure the bot attributes to this head. " +
+		"Read the bot's issue comment or the failed CI job's log.\n\n" +
+		"If no repository or deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
 		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
 		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
-		"Before each merge, enqueue or submission to a deployment merge route, call `handoff_complete` with a summary that names " + names + ". " +
+		"Before each merge, enqueue or submission to a repository or deployment merge route, call `handoff_complete` with a summary that names " + names + ". " +
 		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
 		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n" +
-		"Use the deployment's route for this repository and base if it names one. Bind the submission to the exact head. " +
+		"If the repository or deployment names an alternative route for this base, use that route. Bind the submission to the exact head. " +
 		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
-		"On a base with a native merge queue, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
+		"If a native merge queue applies and the routing instructions permit enqueueing, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
 		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
 		"An enqueue is not a merge. Declare a wait on the queue entry.\n\n" +
-		"For a direct merge, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
+		"If direct merging applies and the routing instructions permit it, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
 		"Use the pull request title and number as the subject and an empty body. " +
 		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +
 		"On the default branch, prefer squash, then merge commit, then rebase. " +
 		"On other bases, prefer a merge commit first to preserve ancestry. If no method is allowed, tell the architect.\n\n" +
 		"Before pushing a base merge, check the merged tree. " +
-		"If a required check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
+		freshReview +
+		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
 		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
 		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
 }

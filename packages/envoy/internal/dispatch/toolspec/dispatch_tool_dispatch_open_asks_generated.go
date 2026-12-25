@@ -9,10 +9,10 @@ var tool_dispatch_open_asks = dispatchToolEntry{
 	next: &tool_dispatch_answers,
 	tool: DispatchTool{
 		Name:        "dispatch_open_asks",
-		Description: "List open asks by whose turn it is. Each group lists higher priority first, then older asks first. Check this list before reporting that you need a person's reply. Without --project, it lists only this session's own asks.",
+		Description: "List active unanswered asks, oldest first, with age and whose reply is needed. Omit project to see only this session's own authored asks (call before saying you are waiting for human input); supply project to see every open ask across that project's issues and documents, whoever authored them.",
 		Arguments: []ToolField{
-			{Name: "project", Kind: ToolFieldString, Description: "List all open asks on this project's issues and documents, regardless of author."},
-			{Name: "as_of", Kind: ToolFieldString, Description: "Read at a past RFC 3339 time, such as 2026-11-10T12:00:00Z. List the asks open at that time and measure their age from that time. The first line, \"Left out at <time>:\", lists what the read omitted or Dispatch could not supply. A credential restricted to one historical time always reads at that time, even without --as-of."},
+			{Name: "project", Kind: ToolFieldString, Description: "Project key; when supplied, lists every open ask in the project instead of only this session's own."},
+			{Name: "as_of", Kind: ToolFieldString, Description: "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it stood at that time. It lists the asks that were open at that time, and counts each age from that time. The first line, \"Left out at <time>:\", names each part that the command did not read and each field that Dispatch cannot give at that time. A token that carries a cut reads at its cut, and its cut replaces this time."},
 		},
 		Example: json.RawMessage("{}"),
 	},

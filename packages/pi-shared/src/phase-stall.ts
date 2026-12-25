@@ -33,35 +33,34 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
 
 export function owedReminder(work: string): string {
   return (
-    `Your turn ended with ${work} still owed. Legion's record holds it open for your role.\n\n` +
-    "Call `legion` with op `handoff_complete` now if the work is done. " +
-    "Use the fields in your role's instructions.\n\n" +
-    "For a production check waiting for deployment or evidence, follow the task's `handoff_complete` instructions for verdict `pending`. " +
-    "Set `wake_at` for the next look. Omit `wake_at` on the last look. " +
-    "A `pending` report on the last look closes the check as not run.\n\n" +
-    "Call `legion` once with op `declare_wait` if you need to wait during an open phase. " +
-    "Set `waiting_on` to what you need and `wake_at` to when to check again. " +
-    "The wait ends at `wake_at` or when new work arrives. The completion reminder pauses during the wait.\n\n" +
-    "On `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, stop work on the phase or step you tried to complete. " +
-    "Legion sends any next task.\n\n" +
-    "On `CHECK_NOT_OPEN`, drop the report unless the refusal says another production check is open. " +
-    "Use your newest task for that other check. Its `check_opened_at` must differ from the one you sent. " +
-    "Match the look number in the refusal too. " +
-    "Report on that check with `check_opened_at` and `look_id` from its task. " +
-    "Drop the report if you cannot identify a matching task. Legion sends any next task.\n\n" +
-    "On `CHECK_LOOK_NOT_OPEN`, use your newest task with the same `check_opened_at` you sent and the look number in the refusal. " +
-    "Retry `handoff_complete` only if that task gives a different `look_id` from the one you sent. " +
-    "Use both fields from that task. Otherwise drop the report. Legion sends any next task.\n\n" +
-    "On `HANDOFF_ALREADY_RECORDED`, your retry recorded no new completion. " +
-    "If this reminder still asks for the same step, read the record with `legion` op `read_record`. " +
-    "Check the original `handoff_complete` response for a refusal. Tell your architect if the step is still open.\n\n" +
-    "This reminder repeats at the end of every turn when Legion confirms you still owe work. " +
-    "Later reminders may arrive after a delay."
+    `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +
+    "role. If that work is done, call the `legion` tool now with op `handoff_complete` and the " +
+    "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
+    "person), call the `legion` tool once with op `declare_wait`, naming what you wait on in " +
+    "`waiting_on` and when to look again in `wake_at`: the wait ends at that time or when new " +
+    "work comes, and this reminder does not come while it stands. If the daemon refuses your " +
+    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, do nothing more for that work: the daemon " +
+    "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
+    "answer: when the answer says that the issue has no open production check, do nothing more " +
+    "for that report, and when the answer names an open check that opened at another time than " +
+    "the `check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
+    "newest task of that check's current look, which the answer names, or, if you hold no task " +
+    "of that look, do nothing more for that report, since the daemon sends you any next task of " +
+    "the check itself. If it refuses your " +
+    "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
+    "look: if your newest task of that check's current look, which the answer names, gives a " +
+    "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
+    "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
+    "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
+    "reminder still comes, it keeps the refusal of an earlier completion at the same commit and " +
+    "took none: read your record with the `legion` tool's `read_record` and the refusal your " +
+    "first completion got, and tell your architect. This reminder repeats at the end of every " +
+    "turn for as long as the daemon's record holds that work open."
   );
 }
 
 const TEXT_TOOL_CALL =
-  "If you meant to run the tool call written as text in your last message, make it a real tool call. Text alone runs nothing. ";
+  "Your last message holds a tool call written as text, so it did not run: make it a real tool call. ";
 
 export function reminderText(lastAssistantText: string, work: string): string {
   const reminder = owedReminder(work);

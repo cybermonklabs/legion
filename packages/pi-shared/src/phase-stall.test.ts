@@ -6,7 +6,6 @@ import {
   LAST_MESSAGE_LIMIT,
   owedReminder,
   phaseStallEntryFrom,
-  quietReminderText,
   reminderText,
   stepPhaseStall,
   turnEndOf,
@@ -202,58 +201,65 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
 });
 
 // If this test fails because it is brittle, delete it.
-test("the reminder distinguishes stale phase completions from stale production checks", () => {
+test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
-    const paragraphs = reminder.split("\n\n");
+    const sentences = reminder.split(/(?<=\.) /);
     expect(reminder.startsWith(`Your turn ended with ${work} still owed`)).toBe(true);
     expect(reminder).toContain("This reminder repeats at the end of every turn");
 
-    const stalePhase = paragraphs.filter((paragraph) =>
-      paragraph.includes("`HANDOFF_NOT_CURRENT_PHASE`")
+    const nothingMore = sentences.filter((sentence) =>
+      sentence.includes("`HANDOFF_NOT_CURRENT_PHASE`")
     );
-    expect(stalePhase).toHaveLength(1);
-    expect(stalePhase[0]).toContain("stop work on the phase or step");
-    expect(stalePhase[0]).toContain("Legion sends any next task");
+    expect(nothingMore).toHaveLength(1);
+    expect(nothingMore[0]).toContain(
+      "do nothing more for that work: the daemon sends you any next task itself"
+    );
     for (const other of ["CHECK_", "HANDOFF_ALREADY_RECORDED"]) {
-      expect(stalePhase[0]).not.toContain(other);
+      expect(nothingMore[0]).not.toContain(other);
     }
 
-    const staleCheck = paragraphs.filter((paragraph) => paragraph.includes("`CHECK_NOT_OPEN`"));
-    expect(staleCheck).toHaveLength(1);
-    expect(staleCheck[0]).toContain(
-      "drop the report unless the refusal says another production check is open"
+    const checkNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_NOT_OPEN`"));
+    expect(checkNotOpen).toHaveLength(1);
+    expect(checkNotOpen[0]).toContain(
+      "when the answer says that the issue has no open production check, do nothing more for that report"
     );
-    expect(staleCheck[0]).toContain("Its `check_opened_at` must differ");
-    expect(staleCheck[0]).toContain("`check_opened_at` and `look_id` from its task");
-    expect(staleCheck[0]).toContain("Drop the report if you cannot identify a matching task");
-    expect(staleCheck[0]).not.toContain("HANDOFF_");
-    expect(staleCheck[0]).not.toContain("`CHECK_LOOK_NOT_OPEN`");
-
-    const staleLook = paragraphs.filter((paragraph) => paragraph.includes("`CHECK_LOOK_NOT_OPEN`"));
-    expect(staleLook).toHaveLength(1);
-    expect(staleLook[0]).toContain(
-      "the same `check_opened_at` you sent and the look number in the refusal"
+    expect(checkNotOpen[0]).toEndWith(
+      "when the answer names an open check that opened at another time than the " +
+        "`check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
+        "newest task of that check's current look, which the answer names, or, if you hold no " +
+        "task of that look, do nothing more for that report, since the daemon sends you any next " +
+        "task of the check itself."
     );
-    expect(staleLook[0]).toContain("a different `look_id`");
-    expect(staleLook[0]).toContain("Use both fields from that task. Otherwise drop the report");
-    expect(staleLook[0]).not.toContain("HANDOFF_");
-    expect(staleLook[0]).not.toContain("`CHECK_NOT_OPEN`");
+    for (const other of ["`CHECK_LOOK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(checkNotOpen[0]).not.toContain(other);
+    }
 
-    expect(
-      paragraphs.filter((paragraph) => paragraph.includes("`HANDOFF_ALREADY_RECORDED`"))
-    ).toHaveLength(1);
+    const lookNotOpen = sentences.filter((sentence) => sentence.includes("`CHECK_LOOK_NOT_OPEN`"));
+    expect(lookNotOpen).toHaveLength(1);
+    for (const step of [
+      "the `look_id` you gave is not the id of the current look",
+      "if your newest task of that check's current look, which the answer names, gives a `look_id` other than the one you gave",
+      "report again with `check_opened_at` and `look_id` from that task",
+      "otherwise do nothing more for that report, since the daemon sends you any next task of the check itself",
+    ]) {
+      expect(lookNotOpen[0]).toContain(step);
+    }
+    for (const other of ["`CHECK_NOT_OPEN`", "HANDOFF_", "for that work"]) {
+      expect(lookNotOpen[0]).not.toContain(other);
+    }
+
+    const alreadyRecorded = sentences.filter((sentence) =>
+      sentence.includes("`HANDOFF_ALREADY_RECORDED`")
+    );
+    expect(alreadyRecorded).toHaveLength(1);
+
+    const textCall =
+      'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n</invoke>';
+    expect(reminderText(textCall, work)).toBe(
+      "Your last message holds a tool call written as text, so it did not run: make it a real " +
+        `tool call. ${reminder}`
+    );
+    expect(reminderText("Pushed the change.", work)).toBe(reminder);
   }
-});
-
-test("a text-shaped call adds the same correction the quiet wait sends by itself", () => {
-  const work = "the testing phase of LEGION-208";
-  const reminder = owedReminder(work);
-  const textCall =
-    'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n</invoke>';
-  const correction = quietReminderText(textCall);
-  expect(correction).toBeTruthy();
-  expect(reminderText(textCall, work)).toBe(`${correction} ${reminder}`);
-  expect(reminderText("Pushed the change.", work)).toBe(reminder);
-  expect(quietReminderText("Pushed the change.")).toBeUndefined();
 });

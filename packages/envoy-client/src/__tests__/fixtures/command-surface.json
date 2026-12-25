@@ -2129,7 +2129,7 @@
         "dispatch message was not called: 1 problem",
         "- in_reply_to dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1 names a block of an ask, but a message reply answers a block of a message (dispatch://KEY/message/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask 'dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1'",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body <text>"
+        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'"
       ]
     },
     {
@@ -2146,14 +2146,14 @@
         "dispatch message was not called: 1 problem",
         "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body <text>"
+        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'"
       ]
     },
     {
       "tool": "dispatch_message",
       "call": "valid",
       "args": {
-        "body": "Migration review complete. The report is attached to DSP-1.",
+        "body": "Implementation started.",
         "issue": "DSP-1"
       },
       "requests": [
@@ -2177,7 +2177,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "Migration review complete. The report is attached to DSP-1."
+            "body": "Implementation started."
           }
         }
       ],
@@ -2362,7 +2362,7 @@
       ],
       "outcome": "result",
       "text": [
-        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2; no human is asked to approve a plan. A later version makes this recorded approval stale. In Legion, skill://legion-plan-review says which reviewers to call again."
+        "The plan review approved plan.md (document id 01234567-0000-4000-8000-00000000000b) at version 2. Dispatch asks no person for approval. A later version makes this recorded approval stale. In Legion, skill://legion-plan-review says which reviewers to call again."
       ]
     },
     {

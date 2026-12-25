@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -71,100 +70,28 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 	return told[topic][0]
 }
 
-func TestPodUpdateTellsTheArchitectAloneOfTheControllersOrTheOperatorsHold(t *testing.T) {
+func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
 	implementer := holdName(t, claim.RoleImplementer)
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
-		lift  string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it.",
-			lift: "To have this lifted, ask a person."},
-		{by: supervise.SuspendedByController, words: "The controller suspended " + implementer + " (suspended). Only the controller can resume it.",
-			lift: "ask the controller to resume it with the `legion` tool's `escalate`"},
+		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it."},
+		{by: supervise.SuspendedByController, words: "The controller suspended " + implementer + " (suspended). The controller can resume it."},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)
 
-			if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
-				t.Fatalf("the sweep wrote %d controller notices, want none: the issue's architect is told of its round", len(rows))
+			if rows := rig.rows(record.OutboxKindNotice); len(rows) != 0 {
+				t.Fatalf("the sweep wrote %d architect notices, want none: the round's one hold is the %s's", len(rows), tc.by)
 			}
-			notice := toldOn(t, rig.stallDelivery(), architectTopic(t, podUpdateIssue))
-			if notice.Role != claim.RoleArchitect {
-				t.Errorf("the notice is of %q, want the architect, whose owner walk routes it", notice.Role)
-			}
-			for _, want := range []string{tc.words, tc.lift} {
-				if !strings.Contains(notice.Reason, want) {
-					t.Errorf("the architect's notice says %q, want it to say %q", notice.Reason, want)
-				}
+			notice := toldOn(t, rig.stallDelivery(), controllerRoleTopic)
+			if !strings.Contains(notice.Reason, tc.words) {
+				t.Errorf("the controller's notice says %q, want it to say %q", notice.Reason, tc.words)
 			}
 			wantWaiting(t, record.ControllerNotice(notice),
 				map[claim.Role]bool{claim.RoleArchitect: false, claim.RoleImplementer: false, claim.RoleTester: true})
-		})
-	}
-}
-
-func TestARoundItsRootArchitectsSuspensionHoldsIsWrittenOnTheIssue(t *testing.T) {
-	t.Parallel()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
-		t.Run(string(by), func(t *testing.T) {
-			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleArchitect, state: supervise.StateSuspended, session: true,
-					contract: api.DaemonAPIVersion(), suspendedBy: by},
-				readyWorker(claim.RoleImplementer),
-				readyWorker(claim.RoleTester),
-			)
-			rig.drifts(podUpdateDrift)
-			rig.tick()
-			rig.awaitRound(claim.RoleArchitect, podUpdateRound)
-			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
-			rig.signal(claim.RoleTester, "a1b2c3d")
-			rig.clockAt(podUpdateBound)
-			rig.tick()
-			if calls := rig.replacements(); len(calls) != 0 {
-				t.Fatalf("at the bound ReplacePod was called %d times under the architect's %s suspension", len(calls), by)
-			}
-			if rows := rig.rows(record.OutboxKindControllerNotice); len(rows) != 0 {
-				t.Fatalf("the sweep wrote %d controller notices, want none", len(rows))
-			}
-
-			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, podUpdateIssue))
-			runner := noticeRunner(t, rig, publisher)
-			stalled := 0
-			for _, row := range rig.rows(record.OutboxKindNotice) {
-				var notice record.Notice
-				if err := json.Unmarshal(row.Payload, &notice); err != nil {
-					t.Fatalf("decode notice row %d: %v", row.ID, err)
-				}
-				if notice.Kind != record.UpdateStalledNotice {
-					continue
-				}
-				stalled++
-				row.LeaseToken = leaseOutboxRow(t, rig.pool, row.ID)
-				if err := runner.execute(rig.ctx, row); err != nil {
-					t.Fatalf("run the update-stalled row %d: %v; want it written on the issue, since its architect's own suspension holds the round", row.ID, err)
-				}
-			}
-			if stalled != 1 {
-				t.Fatalf("the sweep wrote %d update-stalled notices, want one", stalled)
-			}
-			messages := podNoticeMessages(t, rig.pool, podUpdateIssue)
-			if len(messages) != 1 {
-				t.Fatalf("messages on %s = %q, want one", podUpdateIssue, messages)
-			}
-			architect := rig.tokens[claim.RoleArchitect]
-			for _, want := range []string{"update-stalled notice", "suspended architect " + string(architect) + " (suspended)", "legion claims resume --claim " + string(architect)} {
-				if !strings.Contains(messages[0], want) {
-					t.Errorf("the message on the issue %q does not say %q", messages[0], want)
-				}
-			}
-			if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-				t.Fatalf("the notice was published %+v, want nothing", delivered)
-			}
 		})
 	}
 }

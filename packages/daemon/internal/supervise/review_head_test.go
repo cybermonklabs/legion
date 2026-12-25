@@ -318,50 +318,6 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 	}
 }
 
-func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsHead(t *testing.T) {
-	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-	died := endDied(runtime.Observation{Kind: runtime.Gone})
-	for _, tc := range []struct {
-		name  string
-		moved bool
-		end   func(h *harness)
-		cause string
-	}{
-		{name: "the relaunch for a held message", moved: true, cause: endReviewHead, end: func(h *harness) {
-			if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
-				h.t.Fatalf("ReviewHeadHolds once the head moved = %t, %v; want it not to hold", holds, err)
-			}
-			h.m.Wait()
-		}},
-		{name: "a death after the head moved", moved: true, cause: died, end: func(h *harness) { h.observe(runtime.Gone) }},
-		{name: "a death at the launch's head", cause: died, end: func(h *harness) { h.observe(runtime.Gone) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, recorded := newReviewerHarness(t, launched)
-			h.reach(StateIdle)
-			h.reportActivity()
-			h.wantPrompts(1)
-			if tc.moved {
-				recorded.set(merged)
-				h.specs.setReviewHead(merged)
-			}
-			tc.end(h)
-			h.wantCalls("Resume", 1)
-			h.relaunched()
-			h.m.Wait()
-			if !tc.moved {
-				h.wantPrompts(1)
-				return
-			}
-			said := h.wantPrompts(2)[1].Message
-			want := reviewround.Contract(merged, false) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
-			if !strings.Contains(said, tc.cause) || !strings.HasSuffix(said, want) {
-				t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and then %q", said, want)
-			}
-		})
-	}
-}
-
 func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"

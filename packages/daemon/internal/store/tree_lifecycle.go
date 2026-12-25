@@ -89,20 +89,10 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 	return lifecycle, reopened, nil
 }
 
-type admissionCheckKey struct{}
-
-func WithClaimAdmissionCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
-	return context.WithValue(ctx, admissionCheckKey{}, check)
-}
-
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	check, _ := ctx.Value(admissionCheckKey{}).(func(context.Context, pgx.Tx) error)
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if check != nil {
-				return fmt.Errorf("%w: a project controller has no owning architect", supervise.ErrClaimAdmissionRefused)
-			}
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
 		})
@@ -127,11 +117,6 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
-			}
-			if check != nil {
-				if err := check(ctx, tx); err != nil {
-					return fmt.Errorf("%w: %w", supervise.ErrClaimAdmissionRefused, err)
-				}
 			}
 			c.TreeEpoch = epoch
 			return s.putClaim(ctx, tx, c)

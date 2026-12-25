@@ -9,7 +9,7 @@ var tool_dispatch_spec_source = dispatchToolEntry{
 	next: &tool_dispatch_open_asks,
 	tool: DispatchTool{
 		Name:        "dispatch_spec_source",
-		Description: "List the repositories that supply a project's approved spec files. Use dispatch config set or unset spec-sources/<owner>/<repo> to change sources.",
+		Description: "List the repositories whose approved spec a project holds. Use dispatch config set or unset spec-sources/<owner>/<repo> to change sources.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "list the sources.", Values: []string{"list"}},
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose spec sources to list, such as CORE."},

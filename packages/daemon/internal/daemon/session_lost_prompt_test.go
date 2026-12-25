@@ -67,6 +67,9 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 			if got := strings.Contains(told, "Your working copy of "); tc.own == "" && got || tc.own != "" && !strings.Contains(told, tc.own) {
 				t.Errorf("the resumed agent is told %q, want its own task copy named only as %q", told, tc.own)
 			}
+			if want := "Fetch any recovery branch separately using the repository, full ref and exact commit you recorded on the Dispatch task."; !strings.Contains(told, want) {
+				t.Errorf("the resumed agent is told %q, want it to say %q", told, want)
+			}
 		})
 	}
 }

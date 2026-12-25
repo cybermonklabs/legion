@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:exclude generate.go
-
 # keep
 exports_files(
     ["skill/LICENSE"],
@@ -13,9 +11,11 @@ exports_files(
 
 go_library(
     name = "plainwords",
-    srcs = [
-        "plainwords.go",
-        "skill_generated.go",
+    srcs = ["plainwords.go"],
+    embedsrcs = [
+        "skill/SKILL.md",
+        "skill/references/patterns.md",
+        "skill/references/terminology.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,9 +25,5 @@ go_test(
     name = "plainwords_test",
     srcs = ["plainwords_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/writingcheck/plainwords/plainwords_test.tsv",
-    data = [
-        "skill/LICENSE",
-        "//skills:plain_words_sources",
-    ],
     embed = [":plainwords"],
 )

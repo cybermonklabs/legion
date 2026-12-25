@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndAQueuedControllerCopyStillDecodes(t *testing.T) {
+func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T) {
 	t.Parallel()
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)

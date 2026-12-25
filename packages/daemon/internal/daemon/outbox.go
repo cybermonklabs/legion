@@ -349,9 +349,6 @@ func (r *outbox) logger() *slog.Logger {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if err == errHeldPublicationReplaced {
-		return
-	}
 	if err != nil {
 		var leftAdmitted designGateReminderLeftAdmitted
 		if errors.As(err, &leftAdmitted) {
@@ -2059,21 +2056,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
-	}
-	if why := architectCannotTake(held, row.Issue, payload); why != "" {
-		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, why); err != nil {
-			return err
-		}
-		r.log.Info("outbox notice finished undelivered: its architect cannot take it until what it reports lifts",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", why)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
-			fmt.Sprintf("not delivered: its architect %s cannot take it: %s", architect, why))
 	}
 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
 		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)
@@ -4819,11 +4807,11 @@ func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
 }
 
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	record.Notice, bool, error,
+	record.ControllerNotice, bool, error,
 ) {
 	w, err := r.readPodStartWait(ctx, issue, role, pod)
 	if err != nil || !w.idleReleaseOff && w.decline == workflow.IdleHoldNone {
-		return record.Notice{}, false, err
+		return record.ControllerNotice{}, false, err
 	}
 	holdCheck := w.holdsCheck(mayHoldCheck)
 	var reason string
@@ -4832,7 +4820,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	} else {
 		reason = podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
 	}
-	return record.Notice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
+	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
 }
 
 func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
@@ -4882,37 +4870,33 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 	return hold
 }
 
-const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the issue's architect is told: "
+const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
 func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string, holdCheck bool) string {
-	steps := ""
+	wait := ""
 	if !holdCheck {
-		steps = fmt.Sprintf(" The start of %s waits until an operator acts. To have the pod replaced, ask a person. %s", role, askOnRootIssue)
+		wait = fmt.Sprintf("The start of %s waits until an operator acts. ", role)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
-		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. "+
-		"The disk of that pod can hold work that a role did not push.%s", role, issue, pod, issue, made, steps)
+		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. %s"+
+		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, wait)
 }
 
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		notice := "The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice."
-		if holdCheck {
-			notice = "The daemon sends the workspace-no-reader notice of this pod to the issue's architect. " +
-				"If the architect cannot receive it, the daemon writes it on the issue. The notice says what the read found and what to do."
-		}
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"%s %s", role, issue, pod, issue, made, notice, noReaderRules)
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
+			role, issue, pod, issue, made, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("Tell a role of %s in this pod to push that work.", issue)
+	ends := "Have each role save the work it wrote. Tell each role: " + saveOwnWorkspaceWork
 	if !holdCheck {
 		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
 	}
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role.", issue, issue)
+		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)

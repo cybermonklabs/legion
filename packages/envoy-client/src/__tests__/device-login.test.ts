@@ -339,9 +339,10 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
   }
   expect(stub.authorizations).toHaveLength(0);
   expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
-  const scopeHelp = loginHelp().split("  --scope <list>\n")[1]?.split("\n  --reason")[0] ?? "";
-  const listedScopes = [...scopeHelp.matchAll(/^ {8}([a-z0-9-]+) {2,}/gm)].map((match) => match[1]);
-  expect(listedScopes).toEqual([...DISPATCH_SIGN_IN_SCOPES]);
+  const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
+  expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
+    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+  );
 });
 
 test("dispatch login --device --scope says when the broker serves no Dispatch sign-in", async () => {

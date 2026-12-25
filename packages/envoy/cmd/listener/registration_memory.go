@@ -32,6 +32,7 @@ const (
 	causeDeleteRepairReadFailed
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
+	causeInterestRowHeld
 )
 
 type causeReach uint8
@@ -64,8 +65,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "those writers of the interest bucket", reaches: reachRevision},
 	{cause: causeKnownRecordNotStored, what: "the known record not stored: ErrRecordStands or ErrKnownSessionsUnavailable at the last full registration, or a principal an earlier build left unrecorded",
 		arises: "answerRegistration, handoverRefusal", reaches: reachLocal | reachDecision | reachRevision},
-	{cause: causePlanDiffers, what: "the plan from the cache differs: a controller lane lost by a freed claim, a private-subject topic, a left-out topic, the edge's hold, the hold of a controller's default-branch run topics",
-		arises: "store.Registry's planning (controllerLaneRoles, mergeForUpsert), planWithoutLeftOut, edgeTopicHold.holdPlan, withholdControllerRuns", reaches: reachDecision},
+	{cause: causePlanDiffers, what: "the plan from the cache differs: a controller lane lost by a freed claim, a private-subject topic, a left-out topic, the edge's hold",
+		arises: "store.Registry's planning (controllerLaneRoles, mergeForUpsert), planWithoutLeftOut, edgeTopicHold.holdPlan", reaches: reachDecision},
 	{cause: causeReturnFromUnresponsive, what: "a return from unresponsive",
 		arises: "the session copy's Lookup", reaches: reachDecision},
 	{cause: causeGrantRefused, what: "the delivery grant refused",
@@ -92,6 +93,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
+		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 }
 
 type subscribeFieldClass int
@@ -110,7 +113,6 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"registration_proof":        fieldNoChange,
 	"dir":                       fieldFullPathCause,
 	"topics":                    fieldFullPathCause,
-	"role_topics":               fieldFullPathCause,
 	"port":                      fieldRefusedBeforeEitherPath,
 	"title":                     fieldFullPathCause,
 	"capabilities":              fieldFullPathCause,
@@ -231,7 +233,6 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
 	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
 	return slices.Equal(k.body.Topics, body.Topics) &&
-		(k.body.RoleTopics == nil) == (body.RoleTopics == nil) && slices.Equal(k.body.RoleTopics, body.RoleTopics) &&
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&

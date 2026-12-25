@@ -35,7 +35,7 @@ import pkg from "../package.json";
 const { setup } = ompNatsGuard();
 
 const START_MESSAGE =
-  "Legion controller start: read the issue board and the live state. Then end the turn.";
+  "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
 
 const START_MESSAGE_JSON = JSON.stringify(START_MESSAGE).slice(1, -1);
 

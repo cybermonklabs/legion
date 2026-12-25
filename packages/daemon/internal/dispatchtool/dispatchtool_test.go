@@ -246,8 +246,8 @@ func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	} {
 		seq := i + 1
 		got := f.run(seq, "", argv...)
-		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, store.RefusedPrefix) {
-			t.Errorf("dispatch %q = %+v; want a refusal", argv, got)
+		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, "holds no claim") {
+			t.Errorf("dispatch %q = %+v; want a refusal naming why", argv, got)
 		}
 		if f.ran() {
 			t.Errorf("dispatch %q ran the command", argv)
@@ -275,8 +275,8 @@ func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
 	} {
 		seq := i + 1
 		got := f.run(seq, c.stdin, c.argv...)
-		refused := "refused: `dispatch " + c.argv[0] + "` is not allowed here. "
-		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "Writes: comment, resolve-comment.") {
+		refused := "refused: `dispatch " + c.argv[0] + "` is none of the commands this tool runs. "
+		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "the writes comment, resolve-comment") {
 			t.Errorf("dispatch %q = %+v, ran %t; want it refused before it ran, naming the writes the tool runs", c.argv, got, f.ran())
 			continue
 		}
@@ -301,8 +301,8 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 		{"comment", "--issue", "LEGION-9", "--body", "See.", "--image=/etc/hostname"},
 	} {
 		got := f.run(i+1, "", argv...)
-		if got.Ran || !strings.HasPrefix(got.Output, store.RefusedPrefix) {
-			t.Errorf("dispatch %q = %+v; want a refusal", argv, got)
+		if got.Ran || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, "file of the daemon's host") {
+			t.Errorf("dispatch %q = %+v; want a refusal naming the host's file", argv, got)
 		}
 		if f.ran() {
 			t.Errorf("dispatch %q ran the command", argv)
@@ -374,7 +374,7 @@ func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 			}
 			continue
 		}
-		limit, most := fmt.Sprint(EventBodyMax), fmt.Sprint(room)
+		limit, most := fmt.Sprintf("the %d characters a Dispatch event carries", EventBodyMax), fmt.Sprintf("at most %d characters", room)
 		if got.Ran || f.ran() || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, limit) || !strings.Contains(got.Output, most) {
 			t.Errorf("call %d (%s) = %+v, ran %t; want it refused before dispatch starts, naming %q and %q", seq, c.argv[0], got, f.ran(), limit, most)
 		}
@@ -756,8 +756,9 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 		for _, call := range c.refused {
 			seq++
 			got := f.run(seq, call.stdin, call.argv...)
-			if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, store.RefusedPrefix) || !strings.Contains(got.Output, "`reply`") {
-				t.Errorf("%s: dispatch %q (stdin %q) = %+v, ran %t; want it refused with the alternative tool named", c.kind, call.argv, call.stdin, got, f.ran())
+			if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, "refused: ") ||
+				!strings.Contains(got.Output, "the daemon posts your reply") || !strings.Contains(got.Output, "in your reply") {
+				t.Errorf("%s: dispatch %q (stdin %q) = %+v, ran %t; want it refused before it ran, saying the daemon posts the reply there", c.kind, call.argv, call.stdin, got, f.ran())
 				continue
 			}
 			row, ok := f.calls.row(seq)

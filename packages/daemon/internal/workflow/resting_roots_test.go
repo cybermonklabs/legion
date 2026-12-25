@@ -333,7 +333,7 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		}
 
 		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 1)
-		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says" + wantGatedCatchUp
+		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says"
 		if got := lastCatchUpReason(t, pool); got != want {
 			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
 		}

@@ -27,18 +27,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `export ENVOY_CONFIG_FILE='<path>'` (the session's envoy.json, below) to `CLAUDE_ENV_FILE` once
   each, which Claude Code sources into every later Bash command of the session, records the current
   session id for the channel server, and puts the session's open Dispatch asks into the model's
-  context under `Dispatch authored-ask summary:`. If the read fails, it reports why.
-  The hook prints no summary when Dispatch is off. It mentions `~/.config/opencode/envoy.json`
-  only if that file exists and the missing session `envoy.json` is why Dispatch is off. If a
-  checkout turns Dispatch off, the hook omits the old-file notice.
-  For `~/.config/legion/envoy.json`, the notice gives advice on moving the old file. For a separate
-  profile path, such as `$CLAUDE_CONFIG_DIR/envoy.json`, it says to copy or link the old file to
-  that path, or create a new file there. For `$XDG_CONFIG_HOME/legion/envoy.json` under a relocated
-  `XDG_CONFIG_HOME`, it says the old file is not read and gives no file migration instructions.
-  Other paths get no old-file notice. When the hook shows the notice and the environment sets
-  `DISPATCH_TOKEN_FILE` but not `DISPATCH_URL`, the notice starts by telling you to export
-  `DISPATCH_URL`.
-  Whether Dispatch is on or off, a checkout's
+  context (`Dispatch authored-ask summary:`; `unavailable: <reason>` when Dispatch cannot be
+  reached; nothing when Dispatch is not configured or a file sets `dispatch.enabled` to false,
+  unless the session's missing file is what turns it off while `~/.config/opencode/envoy.json`,
+  which is not read, is there: then `unavailable: <notice>`, the notice naming what to do with
+  it, after the lost-`DISPATCH_URL` text when `DISPATCH_TOKEN_FILE` is set). Before that, whether
+  Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
   line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
   `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set (`dispatch login` reads none, and
@@ -289,8 +283,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   with user info of any length, say) the URL is never printed; either way only the key is printed,
   with how to resend the original. A resend under a key exits 75 on any failure, since the send
   before it may have arrived. A send whose idempotency key another sender's message already holds
-  stored nothing. The command names the other message's event ID on stderr and exits 1.
-  Run again without the key to use a new one. Any other refusal, one for the
+  stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
+  and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
   sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
   exits 1 and is not sent again; so does a listener that refused the connection or whose name did
   not resolve.
@@ -878,7 +872,7 @@ prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
 `@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
 `ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
 otherwise take to refuse it to the role.
-Each built-in role loads its own row.
+Each role loads its own row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 

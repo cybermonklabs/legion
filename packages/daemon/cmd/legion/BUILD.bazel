@@ -13,10 +13,7 @@ go_library(
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/api:__pkg__",
-    ],  # keep
+    visibility = ["//packages/daemon/internal/api:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/backoff",
@@ -142,6 +139,7 @@ go_test(
     args = [
         "-test.parallel=4",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + [
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
@@ -271,7 +269,6 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
-    case_caps = {"legion_test": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv", "legion_test_shard_10": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_10.tsv", "legion_test_shard_11": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_11.tsv", "legion_test_shard_12": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_12.tsv", "legion_test_shard_2": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_2.tsv", "legion_test_shard_3": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_3.tsv", "legion_test_shard_4": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_4.tsv", "legion_test_shard_5": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_5.tsv", "legion_test_shard_6": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_6.tsv", "legion_test_shard_7": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_7.tsv", "legion_test_shard_8": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_8.tsv", "legion_test_shard_9": "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test_shard_9.tsv"},
 )
 
 # keep
@@ -308,7 +305,7 @@ exports_files(
 # keep
 exports_files(
     ["testdata/gh-help/VERSION"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

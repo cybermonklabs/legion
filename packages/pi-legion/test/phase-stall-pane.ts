@@ -245,6 +245,13 @@ function sessionOf(requests: readonly Request[]): string {
 
 export const COLD_PANE_GUARD_MS = 300_000;
 
+/**
+ * The 60 s case cap of a row that bazel/test-case-exceptions.tsv does not list. The row passes
+ * the literal 60_000 as Bun's guard, as the cap's timeout check requires; its shared waits give up
+ * by name 3 s before it, far inside bun_test_plugin's 300 s Bazel deadline.
+ */
+export const PANE_ROW_GUARD_MS = 60_000;
+
 export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
@@ -272,6 +279,18 @@ export function toolNames(request: Request): string[] {
   return tools.map((tool: unknown) =>
     typeof tool === "object" && tool !== null && "name" in tool ? String(tool.name) : ""
   );
+}
+
+export function legionToolDescription(request: Request): string {
+  const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
+  const tool = tools.find(
+    (candidate: unknown) =>
+      typeof candidate === "object" &&
+      candidate !== null &&
+      "name" in candidate &&
+      candidate.name === "legion"
+  );
+  return String(tool?.description ?? "");
 }
 
 interface PaneOptions

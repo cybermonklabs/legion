@@ -73,13 +73,6 @@ if [ "$name" = "@sjawhar/pi-envoy" ]; then
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else
-  jq '
-    reduce .bundledDependencies[] as $dep (.;
-      if (.dependencies[$dep] // "" | startswith("file:") and endswith(".tgz"))
-      then .dependencies[$dep] = "file:./node_modules/\($dep)"
-      else . end)
-  ' package.json > "$metafiles/package.json"
-  cat "$metafiles/package.json" > package.json
   bun run build --metafile="$metafiles/extension.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
 fi

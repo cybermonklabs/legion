@@ -34,10 +34,10 @@ const SessionStateSchema = z.enum(["live", "unresponsive", "gone"]);
 export type SessionState = z.infer<typeof SessionStateSchema>;
 
 export const UNRESPONSIVE_RULE =
-  "An unresponsive session is not gone. Envoy stores direct messages while the session is not responding. " +
-  "Wait for it to register again instead of starting a replacement. Leave its role claims in place. " +
-  "A gone session's issue claim can be taken. If the holder is unresponsive, wait until " +
-  `\`last_seen\` (its last registration) is more than ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes old before taking its issue claim.`;
+  "An unresponsive session is not dead: it keeps its role claims and its issue claims, and a " +
+  "message sent to it is stored until it answers. Start no replacement for it and take no claim " +
+  `from it until it is gone, or until ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000} minutes ` +
+  "have passed since its last_seen, the time of its last registration.";
 
 const WireStateSchema = SessionStateSchema.default("live");
 
@@ -378,7 +378,6 @@ export type SubscribeInput = {
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly place?: TmuxPlace;
-  readonly roleTopics?: readonly string[];
   readonly fenced?: () => boolean;
 };
 
@@ -421,14 +420,6 @@ export function expandSubscriptionTopics(
     expanded.add(topic);
   }
   return [...expanded];
-}
-
-function roleWireTopics(input: SubscribeInput): readonly string[] {
-  const roleTopics = new Set(input.roleTopics);
-  const own = new Set(
-    expandSubscriptionTopics(input.topics.filter((topic) => !roleTopics.has(topic)))
-  );
-  return expandSubscriptionTopics(input.roleTopics ?? []).filter((form) => !own.has(form));
 }
 
 export type MessageSource = "agent" | "human";
@@ -972,7 +963,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
     delivery: input.delivery,
     ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
-    ...(input.roleTopics === undefined ? {} : { role_topics: roleWireTopics(input) }),
     host: machineID(),
     machine_label: machineLabel(),
     ...(input.place === undefined ? {} : { tmux_place: input.place }),

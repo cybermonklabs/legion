@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. " +
+	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref."
+
 func ReleaseTask(round string, deletesAt time.Time) string {
 	at := deletesAt.UTC().Format(time.RFC3339)
 	return fmt.Sprintf(`The daemon releases every pod of this project. It deletes the pod that runs this issue's roles at %[1]s (UTC), and the disk goes with the pod. The disk holds your workspace. The daemon pushes nothing for you. Work that you do not push before %[1]s is lost with the pod.
@@ -14,12 +17,12 @@ The ask is %[2]s. If every asked role of this pod answers, the daemon can delete
 
 This message can arrive while you are in a turn. Do these four steps now:
 
-1. Push deliverable work to your assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. Record the repository, branch and commit. Fetch the exact recovery ref into `+"`$LEGION_WORKSPACE`"+` if that copy does not track it.
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[1]s. Save the resulting work the same way.
+1. `+saveWorkBeforePodEnds+`
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[1]s. Save your own work as in step 1 and have each subagent save its own work.
 3. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[2]s".
 4. End your turn.
 
-If a subagent or a background job finishes after you answer, save the resulting work the same way before you end that turn.
+If a subagent or a background job finishes after you answer, follow step 2 before you end that turn.
 
 If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 2 now. Then end your turn. The daemon deletes the pod at %[1]s whatever you do.
 

@@ -10,7 +10,6 @@ import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-
 import {
   type ClaimCapability,
   executePhaseOp,
-  legionToolDescription,
   PHASE_OPS,
   PhaseOpArguments,
   type PhaseOpRuntime,
@@ -347,36 +346,6 @@ test("the phase ops' fields, as a host declares them, are every field of every o
   expect(Object.keys(phaseOpParameters(z)).sort()).toEqual([...fields].sort());
 });
 
-test("the description sets the host's texts before and after handoff_complete's contract, and ends on the host's Envoy publish tool", () => {
-  const before = "planted-before-7d31. ";
-  const after = "planted-after-7d31. ";
-  const publish = "planted_publish_7d31";
-  const bare = legionToolDescription({ envoyPublish: publish });
-  const placed = legionToolDescription({ envoyPublish: publish, before, after });
-  expect(bare).not.toContain(before);
-  expect(bare).not.toContain(after);
-  for (const op of ["read_record", "request_backward_move"]) {
-    expect(bare).not.toContain(op);
-  }
-  const at = placed.indexOf(before);
-  const later = placed.indexOf(after);
-  expect(at, "the description holds no `before`").toBeGreaterThan(-1);
-  expect(later, "the description holds no `after` after `before`").toBeGreaterThan(at);
-  const without = placed.replace(before, "").replace(after, "");
-  expect(without, "without the host's two texts it is not the bare description").toBe(bare);
-  const contract = at + before.length;
-  const op = placed.indexOf("handoff_complete", at);
-  expect(op, "handoff_complete's contract does not follow `before`").toBe(contract);
-  const update = placed.indexOf("ready_for_update", contract);
-  expect(update, "ready_for_update's part is not after the contract").toBeGreaterThan(contract);
-  expect(update, "ready_for_update's part is not before `after`").toBeLessThan(later);
-  const updatePart = placed.slice(update, later);
-  expect(updatePart).toContain("`round`");
-  const tool = placed.lastIndexOf(publish);
-  expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
-  expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
-});
-
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
   const { ops, routes } = runtime();
   const refusals = [
@@ -538,13 +507,7 @@ test("handoff_complete reads the issue's phase, works out the commit for it, the
 
 test("handoff_complete posts the report it is given, with the head it names as the commit, and reaches nothing but the daemon", async () => {
   const head = "b".repeat(40);
-  const fields = {
-    head,
-    implementerProof: { verdict: "rejected", how: "The implementer's log omitted the empty case." },
-    failures: [],
-    failed: 0,
-  };
-  const report = JSON.stringify({ ...fields, note: "The tests cover the empty case." });
+  const report = JSON.stringify({ head, note: "The tests cover the empty case." });
   const tester: ClaimCapability = {
     ...implementer,
     role: "tester",

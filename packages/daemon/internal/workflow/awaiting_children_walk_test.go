@@ -48,7 +48,7 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 		t.Fatalf("%s holds the start of %s, want reviewing", waiting.Key, waiting.ChildrenWait.Start)
 	}
 	told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "resumes automatically at the step it was waiting to start") {
+	if len(told) != 1 || !strings.Contains(told[0].Reason, "goes back to the start it held by itself, on a task") {
 		t.Fatalf("the awaiting-children notices = %+v, want one that says the parent goes back to the start it held", told)
 	}
 	refused := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))

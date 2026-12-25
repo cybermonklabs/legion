@@ -20,12 +20,11 @@ You are done when the required local checks pass and you see the changed behavio
 - **Writable paths.** Edit only files within the writable paths in your assignment.
   Other workers may be editing other files. Report changes needed outside your scope.
 
-- **History and pull request.** Your caller reads the diff, makes delivery commits and owns the pull request.
-  Do not commit, move a bookmark or change the checked-out commit in the assigned copy. Keep inherited edits and leave shared branches, history and the pull request unchanged.
-  If you cannot safely leave your own work there, commit only that work in a separate copy on a new branch outside `legion/`.
-  With Git, require a new remote ref: `git push --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`.
-  If it already exists, choose a different name. Keep the task's permissions. Use your own credentials and the normal push hooks.
-  Give your caller the repository, branch and exact commit. A recovery push is not delivery.
+- **History and pull request.** Your caller reads the diff, makes delivery commits and owns the pull request. Leave the assigned copy's history, branch, bookmark and inherited edits alone.
+  If you cannot safely leave your work there, use a separate checkout of a commit already pushed to the task's repository. Apply only your own changes and choose a new branch outside `legion/`.
+  Confirm that `origin` has one push destination and that it is the task's repository. Keep the assignment's permissions and approvals. Use your own credentials and the normal push hooks.
+  Run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. Check for `*` for a new ref. If the ref exists, including when Git reports it up to date, choose another name.
+  Give the caller the repository, full ref `refs/heads/<branch>` and exact commit to record on the Dispatch task. Keep the recovery branch out of the pull request, review and handoff.
 
 ## Workflow
 

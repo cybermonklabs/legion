@@ -242,6 +242,9 @@ func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 			t.Errorf("call %s reached the model as %s (error %t); want it to hold %q, error %t", want.id, content, isError, want.holds, want.refused)
 		}
 	}
+	if !strings.Contains(bodies[0], "Legion has paused your project") {
+		t.Errorf("the prompt does not say the project is paused:\n%s", bodies[0])
+	}
 	if spent, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || spent <= 0 {
 		t.Errorf("spend = %v, %v; want the answer's cost counted", spent, err)
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.T) {
+func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -23,7 +23,7 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 		lingers       bool
 		absent        bool
 		failedForward bool
-		written       int
+		controller    int
 	}{
 		{"its_architect_failed", supervise.StateFailed, "", false, true, false, 1},
 		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, 1},
@@ -80,49 +80,45 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 			}
 			if tc.source == supervise.SuspendedByProjectRelease {
 				if attempts, _ := publisher.snapshot(); attempts != 0 {
-					t.Fatalf("published %d times, want no publish to the project-released architect's old registration", attempts)
+					t.Fatalf("published %d times before delivering to the controller, want no publish to the project-released architect's old registration", attempts)
 				}
 				if !strings.Contains(logs.String(), `because="it stopped with its finished tree"`) {
-					t.Fatalf("notice routing log %q, want the issue fallback to name the finished tree", logs.String())
+					t.Fatalf("notice routing log %q, want the controller handoff to name the finished tree", logs.String())
 				}
 			}
-			count := func(query string) int {
-				t.Helper()
-				var n int
-				if err := pool.QueryRow(ctx, query).Scan(&n); err != nil {
-					t.Fatalf("count %q: %v", query, err)
-				}
-				return n
+			var queued int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'controller_notice'
+				and payload->>'kind' = 'workspace-kept'`).Scan(&queued); err != nil {
+				t.Fatalf("count the controller's rows: %v", err)
 			}
-			const written = `select count(*) from outbox where kind = 'dispatch_message' and issue = 'LEGION-1'
-				and payload->>'body' like '%workspace-kept notice%' and payload->>'body' like '%pod pod-a%'`
-			if n := count(written); n != tc.written {
-				t.Fatalf("messages on the issue with the notice's words = %d, want %d", n, tc.written)
+			if queued != tc.controller {
+				t.Fatalf("workspace-kept rows for the controller = %d, want %d", queued, tc.controller)
 			}
-			if n := count(`select count(*) from outbox where kind = 'controller_notice'`); n != 0 {
-				t.Fatalf("controller notices queued = %d, want none: the controller is no relay of a pod's disk", n)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain the outbox: %v", err)
 			}
-			toArchitect := 0
-			_, delivered := publisher.snapshot()
-			for _, published := range delivered {
-				if published.topic == controllerRoleTopic {
-					t.Fatalf("the notice reached the controller's role topic, want the architect or the issue")
-				}
+			publisher.mu.Lock()
+			defer publisher.mu.Unlock()
+			toController, toArchitect := 0, 0
+			for _, published := range publisher.delivered {
 				notice, ok := published.payload.(record.Notice)
 				if !ok || notice.Kind != record.WorkspaceKeptNotice || notice.Reason != kept.Reason {
 					continue
 				}
-				if published.topic != architectTopic(t, "LEGION-1") {
-					t.Fatalf("the notice reached %s, want the issue's architect", published.topic)
+				switch published.topic {
+				case controllerRoleTopic:
+					toController++
+				case architectTopic(t, "LEGION-1"):
+					toArchitect++
 				}
-				toArchitect++
 			}
 			wantArchitect := 0
-			if tc.written == 0 {
+			if tc.controller == 0 {
 				wantArchitect = 2
 			}
-			if toArchitect != wantArchitect {
-				t.Fatalf("the notice reached the architect %d times, want %d", toArchitect, wantArchitect)
+			if toController != tc.controller || toArchitect != wantArchitect {
+				t.Fatalf("the notice reached the controller %d times and the architect %d times, want %d and %d",
+					toController, toArchitect, tc.controller, wantArchitect)
 			}
 		})
 	}

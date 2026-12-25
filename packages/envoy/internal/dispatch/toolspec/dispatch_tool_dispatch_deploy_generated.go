@@ -9,14 +9,14 @@ var tool_dispatch_deploy = dispatchToolEntry{
 	next: &tool_dispatch_deploys,
 	tool: DispatchTool{
 		Name:        "dispatch_deploy",
-		Description: "Record a deployed program's build. Use a credential without a project restriction. Dispatch records the writer from that credential. For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. Recording the current commit again leaves the deployment and its time unchanged. DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time.",
+		Description: "Record a deployed program's build. Dispatch records the credential's writer; the body cannot choose one. A repeat of the current commit changes nothing, including its time. An older time at another commit is DEPLOY_NOT_NEWEST and names the current build. The repository must hold the commit. A project-scoped credential cannot write a deployment-wide fact. --dry-run checks the arguments and sends nothing; --json prints the complete wire answer.",
 		Arguments: []ToolField{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The deployed repository, owner/repo."},
 			{Name: "program", Kind: ToolFieldString, Required: true, Description: "The deployed program, 1 to 64 lowercase letters, digits or hyphens."},
 			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The deployed build, 40 lowercase hex characters, or 64 for a SHA-256 repository."},
-			{Name: "deployed_at", Kind: ToolFieldString, Description: "Deployment time in RFC 3339 format. Omit to use the server's clock. The time cannot be more than five minutes ahead."},
+			{Name: "deployed_at", Kind: ToolFieldString, Description: "The deployment time in RFC3339. Omit it for the server's clock; a time over five minutes ahead is refused."},
 			{Name: "url", Kind: ToolFieldString, Description: "The deployment's URL, if it has one."},
-			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON."},
+			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
 		Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"program\":\"worker\",\"commit\":\"1111111111111111111111111111111111111111\"}"),
 	},

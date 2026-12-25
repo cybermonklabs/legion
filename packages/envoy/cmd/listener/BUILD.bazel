@@ -32,7 +32,6 @@ go_library(
         "connection_probe.go",
         "consumer_hold.go",
         "consumer_naming.go",
-        "controller_workflow_hold.go",
         "delivery.go",
         "delivery_identity.go",
         "delivery_outcomes.go",
@@ -43,6 +42,7 @@ go_library(
         "edge_repositories.go",
         "followed_wake.go",
         "gap_notice.go",
+        "interest_row_held.go",
         "issuer_health.go",
         "legacy_subjects_log.go",
         "legion_agents.go",
@@ -266,6 +266,7 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
+    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 # keep
@@ -384,9 +385,19 @@ go_binary(
 
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
+    "observation_fast_health": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.selfHealthIntervalBuild", "250ms"),
+    ],
     "observation_role_keep": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
+    ],
+    "observation_paced_moves": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.selfHealthIntervalBuild", "1s"),
+        ("main.sessionAckWaitBuild", "12s"),
+        ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
 
@@ -398,6 +409,24 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_fast_health",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_fast_health"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_moves",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
 )
 
 # keep
@@ -448,6 +477,8 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
+    ":listener_test_observation_fast_health",
+    ":listener_test_observation_paced_moves",
     ":listener_test_observation_role_keep",
     ":listener_test_prompt",
     ":listener_test_short_budget",
@@ -509,7 +540,6 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
-        "controller_workflow_hold_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
@@ -611,11 +641,13 @@ go_test(
         "host_stream_test.go",
         "hub_entrance_test.go",
         "interest_key_refused_list_test.go",
+        "interest_kv_reach_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",
         "interest_record_size_test.go",
         "interest_record_unreadable_answer_test.go",
         "interest_record_unreadable_write_test.go",
+        "interest_row_held_test.go",
         "interest_subject_list_test.go",
         "interest_subject_query_test.go",
         "issuer_health_test.go",
@@ -799,6 +831,8 @@ go_test(
         "role_handoff_copy_behind_test.go",
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
+        "role_handover_pending_counter_test.go",
+        "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
@@ -891,6 +925,8 @@ go_test(
         "session_delivery_drain_test.go",
         "session_delivery_test.go",
         "session_deregister_test.go",
+        "session_filter_held_counter_test.go",
+        "session_filter_held_test.go",
         "session_filter_left_out_test.go",
         "session_filter_narrowed_test.go",
         "session_filter_reduction_test.go",
@@ -968,6 +1004,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
@@ -1067,7 +1104,6 @@ go_test(
         "@com_github_pires_go_proxyproto//:go-proxyproto",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = {"listener_test": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv", "listener_test_shard_10": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_10.tsv", "listener_test_shard_11": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_11.tsv", "listener_test_shard_12": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_12.tsv", "listener_test_shard_13": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_13.tsv", "listener_test_shard_14": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_14.tsv", "listener_test_shard_15": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_15.tsv", "listener_test_shard_16": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_16.tsv", "listener_test_shard_17": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_17.tsv", "listener_test_shard_18": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_18.tsv", "listener_test_shard_19": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_19.tsv", "listener_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_2.tsv", "listener_test_shard_20": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_20.tsv", "listener_test_shard_21": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_21.tsv", "listener_test_shard_22": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_22.tsv", "listener_test_shard_23": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_23.tsv", "listener_test_shard_24": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_24.tsv", "listener_test_shard_3": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_3.tsv", "listener_test_shard_4": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_4.tsv", "listener_test_shard_5": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_5.tsv", "listener_test_shard_6": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_6.tsv", "listener_test_shard_7": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_7.tsv", "listener_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_8.tsv", "listener_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_9.tsv"},
 )
 
 _NATSLIVE_BINARIES = json.encode({
@@ -1088,6 +1124,7 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
@@ -1095,7 +1132,6 @@ go_tagged_test(
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
 )
 
 # keep
@@ -1103,22 +1139,19 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
     tags = [],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
 )
 
 # keep
 listener_test_parts(
     name = "listener_group1_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
     cases = GROUPS[0],
     parts = 8,
-    case_caps = {
-        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
-        for label in ["listener_group1_test"] + ["listener_group1_test_shard_%d" % i for i in range(2, 9)]
-    },
 )
 
 # keep
@@ -1137,19 +1170,16 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
-    shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
+    shared = True,
 )
 
 # keep
 listener_test_parts(
     name = "listener_group4_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
     cases = GROUPS[3],
     parts = 6,
-    case_caps = {
-        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
-        for label in ["listener_group4_test"] + ["listener_group4_test_shard_%d" % i for i in range(2, 7)]
-    },
 )
 
 # keep
@@ -1174,6 +1204,7 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
     data = _LISTENER_TEST_DATA,
     deadline = 180,
     env = {
@@ -1183,7 +1214,6 @@ go_test_part(
         "clickhouse",
         "nats_event_store",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
 )
 
 # keep

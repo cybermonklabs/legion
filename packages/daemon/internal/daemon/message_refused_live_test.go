@@ -83,14 +83,6 @@ type refusedRow struct {
 	kind  record.OutboxKind
 	topic string
 	key   string
-	held  bool
-}
-
-func (row refusedRow) publishedUnder(key string) bool {
-	if row.held {
-		return strings.HasPrefix(key, row.key+":")
-	}
-	return key == row.key
 }
 
 func (p *refusalProof) supervising(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
@@ -240,14 +232,11 @@ func (p *refusalProof) setUp() {
 	}
 	p.rows = p.rows[:0]
 	for at, row := range rows {
-		key, held := record.OutboxPublishKey(ids[at], created[at]), false
-		switch payload := large[at].payload.(type) {
-		case record.UpdateAsk:
-			key = record.UpdateAskKey(payload.Claim, ids[at], created[at])
-		case record.MergeQueueRemoval:
-			held = true
+		key := record.OutboxPublishKey(ids[at], created[at])
+		if ask, ok := large[at].payload.(record.UpdateAsk); ok {
+			key = record.UpdateAskKey(ask.Claim, ids[at], created[at])
 		}
-		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key, held: held})
+		p.rows = append(p.rows, refusedRow{id: ids[at], kind: row.Kind, topic: large[at].topic, key: key})
 		p.note("row %d (%s), its padded field %d bytes, publishes to %s", ids[at], row.Kind, large[at].padded, large[at].topic)
 	}
 }
@@ -258,7 +247,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	testwait.Holds(refusedWithin, time.Second, func() bool {
 		for _, row := range p.rows {
-			if len(p.publishes.of(row.publishedUnder)) == 0 {
+			if len(p.publishes.of(row.key)) == 0 {
 				return false
 			}
 		}
@@ -266,7 +255,7 @@ func (p *refusalProof) refusedOnce() {
 	})
 	var missing []string
 	for _, row := range p.rows {
-		if len(p.publishes.of(row.publishedUnder)) == 0 {
+		if len(p.publishes.of(row.key)) == 0 {
 			missing = append(missing, p.rowState(row))
 		}
 	}
@@ -276,7 +265,7 @@ func (p *refusalProof) refusedOnce() {
 	}
 	var last time.Time
 	for _, row := range p.rows {
-		first := p.publishes.of(row.publishedUnder)[0]
+		first := p.publishes.of(row.key)[0]
 		switch {
 		case first.topic != row.topic:
 			p.fails("topic", "row %d (%s) was published to %s, want %s", row.id, row.kind, first.topic, row.topic)
@@ -298,7 +287,7 @@ func (p *refusalProof) refusedOnce() {
 	p.keepPublishes()
 	var again []string
 	for _, row := range p.rows {
-		seen := p.publishes.of(row.publishedUnder)
+		seen := p.publishes.of(row.key)
 		if len(seen) == 1 {
 			continue
 		}
@@ -398,7 +387,7 @@ func (p *refusalProof) smallDelivered() {
 		p.fails("session", "%s names session %s now, not %s, the session whose transcript the step read", p.merger, now, held.Session)
 	}
 	p.note("the transcript of %s's session %s holds the message once:\n%s", p.merger, held.Session, indentOutput(cards[0]))
-	for _, seen := range p.publishes.of(refusedRow{key: record.OutboxPublishKey(id, createdAt)}.publishedUnder) {
+	for _, seen := range p.publishes.of(record.OutboxPublishKey(id, createdAt)) {
 		p.note("its publish to %s was answered %d at %s", seen.topic, seen.status, clockAt(seen.at))
 	}
 }
@@ -429,7 +418,7 @@ func (p *refusalProof) keepPublishes() {
 	}
 	var all []kept
 	for _, row := range p.rows {
-		for _, seen := range p.publishes.of(row.publishedUnder) {
+		for _, seen := range p.publishes.of(row.key) {
 			all = append(all, kept{Row: row.id, Kind: string(row.kind), Topic: seen.topic, At: seen.at.UTC().Format(time.RFC3339Nano),
 				RequestBytes: seen.size, Status: seen.status, Answer: seen.answer})
 		}
@@ -499,12 +488,12 @@ func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) 
 	return response, nil
 }
 
-func (f *rigPublishes) of(under func(key string) bool) []rigPublish {
+func (f *rigPublishes) of(key string) []rigPublish {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []rigPublish
 	for _, seen := range f.seen {
-		if under(seen.key) {
+		if seen.key == key {
 			out = append(out, seen)
 		}
 	}

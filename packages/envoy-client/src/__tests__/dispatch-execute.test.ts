@@ -791,19 +791,14 @@ describe("executeDispatchTool", () => {
       "unknown flag --message",
       "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
     ]);
-    expect(
-      replying.message.replace(
-        /^(- Example: dispatch message --issue DSP-1 --body ).+$/m,
-        "$1<text>"
-      )
-    ).toBe(
+    expect(replying.message).toBe(
       [
         "dispatch message was not called: 3 problems",
         "- --body is required (string)",
         "- unknown flag --message",
         "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body <text>",
+        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
       ].join("\n")
     );
 
@@ -5915,7 +5910,9 @@ describe("executeDispatchTool", () => {
           exec: repoExec("owner/repo"),
           fetchImpl,
         })
-      ).rejects.toThrow(ToolInputError);
+      ).rejects.toThrow(
+        /status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note/
+      );
     }
   });
 
@@ -13928,7 +13925,7 @@ describe("executeDispatchTool", () => {
         args: { project: "CORE" },
         ...shared,
       })
-    ).rejects.toThrow(ToolInputError);
+    ).rejects.toThrow("with project, artifact names the document");
     await expect(
       executeDispatchTool({
         tool: "dispatch_doc_read",
@@ -14518,12 +14515,14 @@ describe("executeDispatchTool", () => {
     [
       "both path and content",
       { issue: "DSP-42", name: "spec.md", path: "spec.md", content: "# Spec\n" },
+      "Give at most one of path and content.",
     ],
     [
-      "neither path nor content under a name that is not Markdown",
+      "neither path nor content under a name that is not a Markdown name",
       { issue: "DSP-42", name: "rows.jsonl" },
+      '"rows.jsonl" is not a Markdown name.',
     ],
-  ])("rejects an artifact call with %s", async (_name, args) => {
+  ])("rejects an artifact call with %s", async (_name, args, refusal) => {
     await expect(
       executeDispatchTool({
         tool: "dispatch_artifact",
@@ -14535,7 +14534,7 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: (async () => response({})) as unknown as typeof fetch,
       })
-    ).rejects.toThrow(ToolInputError);
+    ).rejects.toThrow(refusal);
   });
 
   test.each([
@@ -14565,7 +14564,9 @@ describe("executeDispatchTool", () => {
           return response({});
         }) as unknown as typeof fetch,
       })
-    ).rejects.toThrow(/^dispatch artifact was not called: 1 problem\n- [^\n]*--path\b/);
+    ).rejects.toThrow(
+      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`
+    );
     expect(requests).toEqual([]);
   });
 
@@ -14901,11 +14902,19 @@ describe("executeDispatchTool", () => {
 
     expect(failure).toBeInstanceOf(ToolInputError);
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    expect(failure.problems).toHaveLength(1);
-    expect(failure.problems[0]).toContain("--path");
-    expect(failure.problems[0]).toContain("\n--- the text Dispatch stores ---\n- one\n");
-    expect(failure.problems[0]).toContain('the word "*" at character 1');
-    expect(failure.problems[0]).toContain('Dispatch stores the word "-"');
+    expect(failure.problems).toEqual([
+      'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
+        " Send the text Dispatch stores, which is between the two marker lines below." +
+        " To keep the text as you wrote it, send it as a file with path (--path <file>), which" +
+        " stores the file as its bytes, unchanged, under a name whose extension is not .md or" +
+        " .markdown, whatever the path, and under a name with no extension when the path, as the" +
+        " command resolves it, does not end in .md or .markdown (a name whose extension is .md or" +
+        " .markdown makes the upload Markdown whatever its path; a name's trailing extensions of" +
+        " the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as" +
+        " no extension)." +
+        "\n--- the text Dispatch stores ---\n- one\n" +
+        "--- end of the text Dispatch stores ---",
+    ]);
   });
 
   test("cuts a long stored text in the refusal and says what it cut", async () => {
@@ -21676,7 +21685,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
     });
 
   await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
-    ToolInputError
+    "message stands alone and names a whole conversation, which keeps no history of its own"
   );
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(
     "--history lists the bodies an edit of one comment or issue message replaced"

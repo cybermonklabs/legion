@@ -379,7 +379,7 @@ func (l *Loop) wakeAgent(ctx context.Context, conv store.AgentConversation, iden
 }
 
 func wakeMessage(o Origin) string {
-	return fmt.Sprintf("Message from %s in %s (%s) while you were stopped:\n%s", o.Asker, o.Where, o.Ref, o.Text)
+	return fmt.Sprintf("%s sent you, in %s (%s), while you were stopped:\n%s", o.Asker, o.Where, o.Ref, o.Text)
 }
 
 func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
@@ -406,11 +406,12 @@ func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 			words = event.Payload.Body
 		}
 	}
-	return env.DedupeKey, fmt.Sprintf("Message from %s in %s while you were stopped:\n%s", sender, where, words)
+	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
 }
 
 func answeredNote(o Origin) string {
-	return fmt.Sprintf("\n\nLegion posted your answer in %s (%s). Do not answer this message again.", o.Where, o.Ref)
+	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
+		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
 }
 
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {

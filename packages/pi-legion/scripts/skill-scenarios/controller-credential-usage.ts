@@ -715,6 +715,7 @@ export interface ShellOperands {
 function shellOptions(words: readonly ShellWord[], first: number) {
   let start = first + 1;
   let readsCommand = false;
+  let readsStdin = false;
   for (; start < words.length; start++) {
     const option = literalWord(words[start]);
     if (option === "--" || option === "-") {
@@ -727,9 +728,16 @@ function shellOptions(words: readonly ShellWord[], first: number) {
     }
     if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
     readsCommand ||= /^-[a-zA-Z]*c/.test(option);
+    readsStdin ||= /^-[a-zA-Z]*s/.test(option);
     if (!option.startsWith("--")) start += option.match(/[oO]/g)?.length ?? 0;
   }
-  return { start, readsCommand };
+  return { start, readsCommand, readsStdin };
+}
+
+export function shellReadsStdin(words: readonly ShellWord[], first: number): boolean {
+  if (!isShell(plainWord(words[first]))) return false;
+  const { start, readsCommand, readsStdin } = shellOptions(words, first);
+  return !readsCommand && (readsStdin || start === words.length);
 }
 
 export function shellOperands(

@@ -470,8 +470,8 @@ func writesNote(writes []record.AgentQuestionWrite, dispatchWrites []dispatchtoo
 	if lists == "" {
 		return ""
 	}
-	return "\n\nCheck these writes Legion recorded for this message before you act." + lists +
-		" Do not repeat a recorded write. Check the destination if the outcome is uncertain."
+	return "\n\nThe Legion daemon's answer loop had already run these writes in your name for this message." + lists +
+		" Do not repeat them: for one with no exit status, read what it did first."
 }
 
 func exitText(exit *int) string {
@@ -776,10 +776,9 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload := forwardPayload{Kind: "agent-question", Question: origin.Text, ID: q.ID, Asker: origin.Asker, Where: origin.Where, Ref: origin.Ref}
 	var text strings.Builder
-	fmt.Fprintf(&text, "Answer where %s asked (%s, %s). This message arrived while you were stopped:\n\n%s", origin.Asker, origin.Where, origin.Ref, origin.Text)
+	fmt.Fprintf(&text, "A question reached you while you were stopped, from %s (%s, %s):\n\n%s\n\nAnswer it there yourself.", origin.Asker, origin.Where, origin.Ref, origin.Text)
 	if len(calls) > 0 {
-		text.WriteString("\n\nUse these earlier tool results. Do not repeat a recorded write. " +
-			"If its outcome is uncertain, check the destination. If you cannot check it, report the uncertainty in your reply:\n")
+		text.WriteString(" The daemon's answer loop already ran these tool calls for it; do not repeat a write:\n")
 	}
 	for _, call := range calls {
 		payload.Calls = append(payload.Calls, forwardCall{Seq: call.Seq, Tool: call.Tool, Args: call.Args, Result: call.Result, Exit: call.Exit})
@@ -813,14 +812,14 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 
 func changeNote(issue string, facts IssueFacts) string {
 	if !facts.Recorded {
-		return "Legion has no record of " + issue + "."
+		return "The daemon holds no record of " + issue + ", so it cannot say what changed on it since you stopped."
 	}
 	var note strings.Builder
-	fmt.Fprintf(&note, "%s: Dispatch status %s. Legion phase %s.", issue, facts.DispatchStatus, facts.Phase)
+	fmt.Fprintf(&note, "Since you stopped: Dispatch shows %s as %s, and the daemon has it in phase %s.", issue, facts.DispatchStatus, facts.Phase)
 	if pr := facts.PullRequest; pr != nil {
-		fmt.Fprintf(&note, " Pull request #%d is %s at %s.", pr.Number, pr.State, pr.Head)
+		fmt.Fprintf(&note, " Its pull request #%d is %s, its head %s.", pr.Number, pr.State, pr.Head)
 	} else {
-		note.WriteString(" Legion records no pull request.")
+		note.WriteString(" The daemon records no pull request for it.")
 	}
 	return note.String()
 }

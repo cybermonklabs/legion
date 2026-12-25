@@ -1,7 +1,7 @@
 # lib/controller-rig.sh
 
 What the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
-[`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) and [`lib/role-profile-controls.sh`](../../lib/role-profile-controls.sh) for a control's scratch copy.
+[`role-prompt-rule.sh`](../role-prompt-rule.md#role-prompt-rulesh) for a control's scratch copy.
 Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
 
 ```sh

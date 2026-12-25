@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -144,49 +142,6 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s opened", podUpdateLogLine, lines, podUpdateIssue, podUpdateRound)
-	}
-}
-
-func TestPodUpdateTheArchitectAsksForNamesTheArchitectInItsReasons(t *testing.T) {
-	t.Parallel()
-	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
-	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt}
-	architect := rig.claimOf(claim.RoleArchitect).Token
-
-	stale := mustClaimToken(t, "LEGION-991", claim.RoleArchitect)
-	answer, err := rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, stale)
-	var denied *record.ArchitectActRefused
-	if !errors.As(err, &denied) || denied.Owner != architect || !denied.Recorded || answer != (api.PodUpdateResponse{}) {
-		t.Fatalf("former architect's request = %+v, %v; want refusal naming current owner %s", answer, err, architect)
-	}
-	for _, role := range asked {
-		if got := rig.claimOf(role).UpdateRound; got != "" {
-			t.Fatalf("the refused request opened round %q on %s", got, role)
-		}
-	}
-	if got := rig.asks(); len(got) != 0 {
-		t.Fatalf("the refused request queued asks: %v", got)
-	}
-
-	answer, err = rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, architect)
-	if want := (api.PodUpdateResponse{Round: podUpdateRound, Reasons: architectRequestedPodUpdateReasons, Opened: true}); err != nil || answer != want {
-		t.Fatalf("the architect's request answered %+v, %v; want %+v", answer, err, want)
-	}
-	for _, role := range asked {
-		if c := rig.awaitRound(role, podUpdateRound); c.UpdateReasons != architectRequestedPodUpdateReasons {
-			t.Errorf("the %s records the reasons %q, want %q", role, c.UpdateReasons, architectRequestedPodUpdateReasons)
-		}
-		rig.awaitAsked(role, podUpdateRound)
-	}
-	text := supervise.UpdateTask(podUpdateRound, architectRequestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
-	for _, ask := range rig.asks() {
-		if ask.Text != text {
-			t.Errorf("the ask to the %s says:\n%s\nwant:\n%s", ask.Role, ask.Text, text)
-		}
-	}
-	if !keepsItsTermsAtBoot(architectRequestedPodUpdateReasons) {
-		t.Error("a round the architect asked for does not keep its terms at boot, want it kept as the controller's is")
 	}
 }
 

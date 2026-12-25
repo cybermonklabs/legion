@@ -176,18 +176,6 @@ func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found 
 
 func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[string]any {
 	r.t.Helper()
-	kept := r.wantStoppedPodReadKept(found, reads...)
-	if notices := r.rows(record.OutboxKindNotice); len(notices) != 0 {
-		r.t.Errorf("the keep queued %d notices, want none: no launch waits for the round", len(notices))
-	}
-	if notices := r.notices(); len(notices) != 0 {
-		r.t.Errorf("the keep told %+v, want no update-stalled notice", notices)
-	}
-	return kept
-}
-
-func (r *podUpdateRig) wantStoppedPodReadKept(found string, reads ...string) map[string]any {
-	r.t.Helper()
 	if made := r.podDeletions(); len(made) != 0 {
 		r.t.Fatalf("the runtime deleted the pod by %q, want P kept: a project's pause stopped a role in it", made)
 	}
@@ -202,8 +190,8 @@ func (r *podUpdateRig) wantStoppedPodReadKept(found string, reads ...string) map
 		r.t.Errorf("the keep's line is %+v, want pod %s and the cause pause_stopped_round_keep", kept[0], podUpdatePod)
 	}
 	wantRead(r.t, "the keep's line", kept[0], podUpdatePod, "allHeads", found)
-	if messages := r.rows(record.OutboxKindRoleMessage); len(messages) != 0 {
-		r.t.Errorf("the keep queued %d role messages, want none: it does not wake a phase worker", len(messages))
+	if notices, messages := r.rows(record.OutboxKindNotice), r.rows(record.OutboxKindRoleMessage); len(notices) != 0 || len(messages) != 0 {
+		r.t.Errorf("the keep queued %d notices and %d role messages, want none: the keep wakes no role", len(notices), len(messages))
 	}
 	return kept[0]
 }
@@ -411,27 +399,27 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 					t.Fatalf("the sweeps said %+v that the decline holds the round back, want once each, naming P", held)
 				}
 				if notices := rig.notices(); len(notices) != 0 {
-					t.Errorf("the architect was told %+v, want nothing: no claim waits for the round", notices)
+					t.Errorf("the controller was told %+v, want nothing: no claim waits for the round", notices)
 				}
 				return
 			}
 
 			rig.tick()
 			if held := loggedMessages(t, rig.logs.String(), stoppedPodKeptOpensNoRoundLine); len(held) != 0 {
-				t.Fatalf("the sweep held the round back over the launch's silent keep %+v, want the round opened: the tester waits for it, and only its keep tells the architect", held)
+				t.Fatalf("the sweep held the round back over the launch's silent keep %+v, want the round opened: the tester waits for it, and only its keep tells the controller", held)
 			}
 			rig.awaitSwept(tester, "the round to read every head of P's disk and keep P", func(c supervise.Claim) bool {
 				return len(rig.readScopes()) == 1 && c.UpdateRound == ""
 			})
-			rig.wantStoppedPodReadKept("found work", "launcher, every head")
+			rig.wantStoppedPodKept("found work", "launcher, every head")
 			notices := rig.notices()
 			if len(notices) != 1 {
-				t.Fatalf("the architect was told %d times after the round's keep, want once: %+v", len(notices), notices)
+				t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
 			}
 			if notice := notices[0]; notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
 				notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
 				notice.Update.Waiting[0].Claim != string(rig.tokens[tester]) || !strings.Contains(notice.Reason, stoppedPodCommit) {
-				t.Fatalf("the architect's notice is %+v, want an update-stalled notice of P's round naming the waiting tester and the commit %s",
+				t.Fatalf("the controller's notice is %+v, want an update-stalled notice of P's round naming the waiting tester and the commit %s",
 					notice, stoppedPodCommit)
 			}
 
@@ -440,7 +428,7 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 			rig.tick()
 			rig.settleAll()
 			if c := rig.claimOf(tester); c.UpdateRound != "" {
-				t.Fatalf("the sweep after the round's keep opened the round %q, want none: its decline already told of the keep", c.UpdateRound)
+				t.Fatalf("the sweep after the round's keep opened the round %q, want none: its decline told the controller", c.UpdateRound)
 			}
 			if got := rig.readScopes(); len(got) != 1 {
 				t.Errorf("P's workspace was read %q after the next sweep, want the round's one read of every head", got)
@@ -449,13 +437,13 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 				t.Errorf("the next sweep said %+v that the decline holds the round back, want one more line naming P", lines[held:])
 			}
 			if notices := rig.notices(); len(notices) != 1 {
-				t.Errorf("the architect was told %d times after the next sweep, want once", len(notices))
+				t.Errorf("the controller was told %d times after the next sweep, want once", len(notices))
 			}
 		})
 	}
 }
 
-func TestALaunchsSilentKeepOfTheToldWorkDoesNotRepeatTheNotice(t *testing.T) {
+func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore(t *testing.T) {
 	t.Parallel()
 	const architect = claim.RoleArchitect
 	rig := roundOpenAgainOverTheToldWork(t)
@@ -466,29 +454,29 @@ func TestALaunchsSilentKeepOfTheToldWorkDoesNotRepeatTheNotice(t *testing.T) {
 	rig.awaitSwept(architect, "the round to read every head of P's disk again and keep P", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.wantPKeptByBothRounds()
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the architect was told %d times, want once: the second round kept the same work: %+v", len(notices), notices)
+		t.Fatalf("the controller was told %d times, want once: the second round's keep found the pod and the work it was told of: %+v", len(notices), notices)
 	}
 }
 
-func TestALaunchsSilentKeepOverAToldFailedReadTakesTheRowBack(t *testing.T) {
+func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *testing.T) {
 	t.Parallel()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
 	rig := roundOpenAgainOverTheToldWork(t)
 	rig.rt.FailWorkspaceWork(podUpdateIssue, errNotAffirmed)
 	rig.answeredRoundEnds(architect, podUpdateRound)
 	if notices := rig.notices(); len(notices) != 2 || !strings.Contains(notices[1].Reason, "could not be made") {
-		t.Fatalf("the architect was told %+v after the second round's keep, want the work and then the read that failed", notices)
+		t.Fatalf("the controller was told %+v after the second round's keep, want of the work and then of the read that could not be made", notices)
 	}
-	if decline := rig.issueDecline("after the failed read"); decline.Reason != pods.DeclineWorkspaceUnread || !decline.Work || !decline.LaunchWaitTold ||
+	if decline := rig.issueDecline("after the failed read"); decline.Reason != pods.DeclineWorkspaceUnread || !decline.Work || !decline.ControllerTold ||
 		decline.PodUID != podUpdatePod {
-		t.Fatalf("the decline after the failed read is %+v, want P's failed read recorded as told, keeping the work the earlier read found", decline)
+		t.Fatalf("the issue's decline after the failed read is %+v, want the controller's row of P's failed read, which keeps the work the read before it found", decline)
 	}
 
 	rig.rt.FailWorkspaceWork(podUpdateIssue, nil)
 	rig.turnOpensRound("the round over P to open a third time while the architect's turn runs")
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
-	if decline := rig.issueDecline("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.LaunchWaitTold {
-		t.Errorf("the decline after the tester's silent keep is %+v, want a new untold keep of the work", decline)
+	if decline := rig.issueDecline("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.ControllerTold {
+		t.Errorf("the issue's decline after the tester's silent keep is %+v, want the keep's own row of the work, which told the controller nothing", decline)
 	}
 
 	rig.answeredRoundEnds(architect, podUpdateRound)
@@ -500,13 +488,13 @@ func TestALaunchsSilentKeepOverAToldFailedReadTakesTheRowBack(t *testing.T) {
 	}
 	notices := rig.notices()
 	if len(notices) != 3 {
-		t.Fatalf("the architect was told %d times, want three: the third round found work after the notice about the failed read: %+v",
+		t.Fatalf("the controller was told %d times, want three times: the third round's keep found the work, and the controller was last told of the failed read: %+v",
 			len(notices), notices)
 	}
 	if notice := notices[2]; notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
 		len(notice.Update.Waiting) != 1 || notice.Update.Waiting[0].Claim != string(rig.tokens[tester]) ||
 		!strings.Contains(notice.Reason, stoppedPodCommit) || strings.Contains(notice.Reason, "could not be made") {
-		t.Errorf("the architect's third notice is %+v, want an update-stalled notice of P naming the waiting tester and the work, the commit %s",
+		t.Errorf("the controller's third notice is %+v, want an update-stalled notice of P naming the waiting tester and the work, the commit %s",
 			notice, stoppedPodCommit)
 	}
 }
@@ -523,9 +511,9 @@ func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	rig.diesRefused(tester)
 
 	rig.answeredRoundEnds(architect, podUpdateRound)
-	rig.wantStoppedPodReadKept("found work", "launcher, every head")
+	rig.wantStoppedPodKept("found work", "launcher, every head")
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the architect was told %d times after the round's keep, want once: %+v", len(notices), notices)
+		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
 	}
 
 	rig.turnOpensRound("the round over P to open again while the architect's turn runs")
@@ -541,13 +529,13 @@ func (r *podUpdateRig) turnOpensRound(what string) {
 	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
 }
 
-func silentFailedReadAfterToldWork(t *testing.T) *podUpdateRig {
+func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := roundOpenAgainOverTheToldWork(t)
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{}, errNotAffirmed)
 	if decline := rig.issueDecline("after the tester's silent keep of a failed read"); decline.Reason != pods.DeclineWorkspaceUnread ||
-		!decline.LaunchWaitTold || decline.PodUID != podUpdatePod {
-		t.Fatalf("the decline after the tester's silent keep of a failed read is %+v, want P as unread but still marked as told", decline)
+		!decline.ControllerTold || decline.PodUID != podUpdatePod {
+		t.Fatalf("the issue's decline after the tester's silent keep of a failed read is %+v, want the controller's row of P, moved to the failed read and still told", decline)
 	}
 	return rig
 }
@@ -586,40 +574,40 @@ func (r *podUpdateRig) wantPKeptByBothRounds() {
 	}
 }
 
-func TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheArchitect(t *testing.T) {
+func TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheControllerOfIt(t *testing.T) {
 	t.Parallel()
-	rig := silentFailedReadAfterToldWork(t)
+	rig := silentFailedReadOverTheControllersRow(t)
 	rig.rt.FailWorkspaceWork(podUpdateIssue, errNotAffirmed)
 	rig.answeredRoundEnds(claim.RoleArchitect, podUpdateRound)
 	rig.wantPKeptByBothRounds()
 	if notices := rig.notices(); len(notices) != 2 || !strings.Contains(notices[1].Reason, "could not be made") {
-		t.Fatalf("the architect was told %+v, want the work and then the failed read",
+		t.Fatalf("the controller was told %+v, want of the work and then of the round's read that could not be made: it was told of the work alone before",
 			notices)
 	}
 }
 
-func TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadIsSilent(t *testing.T) {
+func TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadTellsTheControllerNothingMore(t *testing.T) {
 	t.Parallel()
-	rig := silentFailedReadAfterToldWork(t)
+	rig := silentFailedReadOverTheControllersRow(t)
 	rig.answeredRoundEnds(claim.RoleArchitect, podUpdateRound)
 	rig.wantPKeptByBothRounds()
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the architect was told %d times, want once: the second round kept the same work: %+v", len(notices), notices)
+		t.Fatalf("the controller was told %d times, want once: the second round's keep found the pod and the work it was told of: %+v", len(notices), notices)
 	}
 }
 
-func TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadKeepsTheNoticeRecord(t *testing.T) {
+func TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadLeavesTheControllerToldOfIt(t *testing.T) {
 	t.Parallel()
-	rig := silentFailedReadAfterToldWork(t)
+	rig := silentFailedReadOverTheControllersRow(t)
 	rig.turnOf(claim.RoleArchitect)
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
-	if decline := rig.issueDecline("after the tester's silent keep of the work"); decline.Reason != pods.DeclineUnpushedWork || !decline.LaunchWaitTold {
-		t.Errorf("the decline after the tester's silent keep of the work is %+v, want the work already recorded as told", decline)
+	if decline := rig.issueDecline("after the tester's silent keep of the work"); decline.Reason != pods.DeclineUnpushedWork || !decline.ControllerTold {
+		t.Errorf("the issue's decline after the tester's silent keep of the work is %+v, want the controller's row of the work, still told", decline)
 	}
 	rig.answeredRoundEnds(claim.RoleArchitect, podUpdateRound)
 	rig.wantPKeptByBothRounds()
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the architect was told %d times, want once: the second round kept the same work: %+v", len(notices), notices)
+		t.Fatalf("the controller was told %d times, want once: the second round's keep found the pod and the work it was told of: %+v", len(notices), notices)
 	}
 }
 
@@ -718,12 +706,8 @@ func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *tes
 			}
 			architect := rig.architectNotices(record.WorkspaceNoReaderNotice)
 			var controller []record.ControllerNotice
-			for _, row := range rig.rows(record.OutboxKindControllerNotice) {
-				notice, err := record.DecodeOutboxPayload(row)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if notice := notice.(record.ControllerNotice); notice.Kind == record.WorkspaceNoReaderNotice {
+			for _, notice := range rig.notices() {
+				if notice.Kind == record.WorkspaceNoReaderNotice {
 					controller = append(controller, notice)
 				}
 			}
@@ -733,24 +717,27 @@ func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *tes
 						rows, architect, controller, records.Observations)
 				}
 			} else {
-				if rows := noReaderRows(t, rig.pool, podUpdateIssue); rows != 1 {
-					t.Fatalf("workspace-no-reader rows after two keeps of P = %d, want one notice to the architect", rows)
+				if rows := noReaderRows(t, rig.pool, podUpdateIssue); rows != 2 {
+					t.Fatalf("workspace-no-reader rows after two keeps of P = %d, want the architect's and the controller's, queued once", rows)
 				}
 				observed := records.Observations
 				if len(observed) != 1 || observed[0].PodUID != podUpdatePod || observed[0].Operation != store.PodReleaseUpdateRound ||
-					observed[0].Architect.OutboxID == 0 || observed[0].Controller.OutboxID != 0 {
-					t.Fatalf("the records of reads that found no reader = %+v, want one of P by the update round's act, with only its architect notice", observed)
+					observed[0].Architect.OutboxID == 0 || observed[0].Controller.OutboxID == 0 {
+					t.Fatalf("the records of reads that found no reader = %+v, want one of P by the update round's act, with both notices", observed)
 				}
-				if len(architect) != 1 || len(controller) != 0 {
-					t.Fatalf("workspace-no-reader notices queued = %d to the architect and %d to the controller, want one to the architect only", len(architect), len(controller))
+				if len(architect) != 1 || len(controller) != 1 {
+					t.Fatalf("workspace-no-reader notices queued = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
 				}
-				reason := architect[0].Reason
-				if !strings.Contains(reason, noReaderStopCoveredWords) {
-					t.Errorf("the notice of P does not explain the pause stop: %q", reason)
+				for _, reason := range []string{architect[0].Reason, controller[0].Reason} {
+					if !strings.Contains(reason, noReaderStopCoveredWords) {
+						t.Errorf("the notice of P does not take the stop-covered case (noReaderStopCovered): %q", reason)
+					}
 				}
 				launch := "The launch of " + string(rig.tokens[tester])
-				if !strings.Contains(reason, launch) {
-					t.Errorf("the notice reads %q, want it to name the launch: %q", reason, launch)
+				for _, reason := range []string{architect[0].Reason, controller[0].Reason} {
+					if !strings.Contains(reason, launch) {
+						t.Errorf("the notice reads %q, want it to name the launch: %q", reason, launch)
+					}
 				}
 			}
 

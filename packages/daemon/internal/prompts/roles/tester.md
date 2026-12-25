@@ -23,7 +23,7 @@ For each new run of a non-CI `before_merge` check, run a negative control first.
 4. **Evidence.** Record each non-CI `before_merge` result for the current head as `run` or `carry`. Judge the implementer's evidence separately. Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Assess each head with the reviewer. Give your own verdict. Send each finding and its reproduction to the implementer as soon as you find it. Return both roles' findings together.
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions.
-   An open defect prevents a pass. Report `fail` for an open defect unless “Three rounds, then a step back” in “In an issue's pod” calls for joint repair.
+   Report `fail` for an open defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
 For a production-check assignment:
 
@@ -33,6 +33,6 @@ For a production-check assignment:
 ## Working with Legion
 
 - For failures and flaky tests, use `skill://systematic-debugging`.
-- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce a failure on a recovery branch without changing the head under test.
+- To show a behavior defect, use `skill://test-driven-development`. Use an existing test if it shows the defect. Otherwise, add or extend a failing test. You may reproduce the failure on a recovery branch while keeping the head under test fixed.
 - Before a pass, use `skill://verification-before-completion`.
 - For browser flows, use `skill://ce-dogfood`. Put its report on the issue in Dispatch.

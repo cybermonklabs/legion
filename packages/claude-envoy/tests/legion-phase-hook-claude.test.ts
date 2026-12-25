@@ -543,38 +543,17 @@ async function runWorker(options: {
   }
 }
 
-function userMessages(request: Request): { role: "user"; content?: unknown }[] {
-  const messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : []
-  return messages.filter(
-    (message: unknown): message is { role: "user"; content?: unknown } =>
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "user",
-  )
-}
-
 function userText(request: Request): string {
-  const texts: string[] = []
-  for (const { content } of userMessages(request)) {
-    if (typeof content === "string") {
-      texts.push(content)
-    } else if (Array.isArray(content)) {
-      for (const block of content) {
-        if (
-          typeof block === "object" &&
-          block !== null &&
-          "type" in block &&
-          block.type === "text" &&
-          "text" in block &&
-          typeof block.text === "string"
-        ) {
-          texts.push(block.text)
-        }
-      }
-    }
-  }
-  return texts.join("\n")
+  const messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : []
+  return JSON.stringify(
+    messages.filter(
+      (message: unknown) =>
+        typeof message === "object" &&
+        message !== null &&
+        "role" in message &&
+        message.role === "user",
+    ),
+  )
 }
 
 function syntheticMessages(run: WorkerRun): string[] {
@@ -917,9 +896,7 @@ test.skipIf(skipped)(
     })
 
     expect(run.turns).toHaveLength(4)
-    const [, loaded = "", refused = "", ran = ""] = run.turns.map((request) =>
-      JSON.stringify(userMessages(request)),
-    )
+    const [, loaded = "", refused = "", ran = ""] = run.turns.map(userText)
     expect(loaded).toContain(
       join("implementer", "superpowers", "skills", "test-driven-development"),
     )
@@ -953,7 +930,7 @@ test.skipIf(skipped)(
         ],
       })
       expect(run.turns, role).toHaveLength(2)
-      const [, answered = ""] = run.turns.map((request) => JSON.stringify(userMessages(request)))
+      const [, answered = ""] = run.turns.map(userText)
       return answered
     }
 

@@ -633,9 +633,50 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
+export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
+export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
+
+export const SeparatePodWorld = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  issue: issueKey,
+  task: nonEmpty,
+  workspace: absolutePath,
+  taskFiles: z.array(nonEmpty).min(1),
+});
+export type SeparatePodWorld = z.infer<typeof SeparatePodWorld>;
+
 export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
 export type RecordedPlan = z.infer<typeof RecordedPlan>;
 
+export const SeparatePodFixture = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  subject: issueKey,
+  issues: z
+    .array(
+      z.strictObject({
+        key: issueKey,
+        part: z.enum(["root", "subject"]),
+        title: nonEmpty,
+        parent: issueKey.nullable(),
+        status: nonEmpty,
+        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
+      })
+    )
+    .min(1),
+  plan: z.strictObject({ artifact: nonEmpty, task: nonEmpty }),
+  implement: z
+    .strictObject({
+      record: z.strictObject({ id: nonEmpty, version: positive }),
+      session: nonEmpty,
+      head: commitId,
+      pr: positive,
+    })
+    .nullable(),
+});
+export type SeparatePodFixture = z.infer<typeof SeparatePodFixture>;
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();
 

@@ -1,2 +1,3 @@
- The owning architect specifies `issue` to move a task from `accepting`. " +
-    "The architect must specify `task` if multiple tasks have started steps that have not ended, or if multiple tasks are in `accepting`.
+ +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
+    "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. "

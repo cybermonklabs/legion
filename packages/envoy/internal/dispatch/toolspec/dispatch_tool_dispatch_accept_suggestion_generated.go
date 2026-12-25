@@ -9,7 +9,7 @@ var tool_dispatch_accept_suggestion = dispatchToolEntry{
 	next: &tool_dispatch_reject_suggestion,
 	tool: DispatchTool{
 		Name:        "dispatch_accept_suggestion",
-		Description: "Apply the suggested replacement and resolve its thread. Dispatch saves a new document version named after the suggestion. Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread. A successful accept can warn that the replacement is missing or unconfirmed. Reread the document instead of accepting again.",
+		Description: "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place of the quoted text, as a new version of the document named after the suggestion, and resolves its thread, as this session's write. Any session or human may decide any suggestion on an open issue or project document, once: a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is no suggestion 400 INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted text the document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch resolve-comment), and one on a closed issue 409 ISSUE_CLOSED. The result says so when a change made at the same time has already taken the accepted text out of the live document.",
 		Arguments: []ToolField{
 			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 		},

@@ -241,9 +241,7 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
-  "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
-  "Load the `using-dispatch` skill for the workflow."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250

@@ -837,9 +837,16 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread, comment bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
-	want := supervise.MergingTask(record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo), issue.key, comment)
-	if len(delivered) != 1 || delivered[0].Message != want {
-		t.Fatalf("the merger's topic was delivered %v, want exactly one message, %q", delivered, want)
+	if len(delivered) != 1 {
+		t.Fatalf("the merger's topic was delivered %v, want exactly one message", delivered)
+	}
+	event := record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo)
+	guidance, found := strings.CutPrefix(delivered[0].Message, event+"\n\n")
+	if !found || !strings.Contains(guidance, "`merged_pull_request`") {
+		t.Fatalf("the merger received %q, want the removal followed by its merge reporting instructions", delivered[0].Message)
+	}
+	if freshReview := strings.Contains(guidance, "ask the reviewer for a fresh review"); freshReview == comment {
+		t.Fatalf("comment mode %t, fresh-review instructions present %t: %q", comment, freshReview, guidance)
 	}
 }
 

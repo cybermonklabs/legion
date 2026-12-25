@@ -9,7 +9,7 @@ var tool_dispatch_limits = dispatchToolEntry{
 	next: &tool_dispatch_api,
 	tool: DispatchTool{
 		Name:        "dispatch_limits",
-		Description: "Read the server's limits for write bodies, ask questions and options, event bodies, requests, documents and handoffs. The server refuses writes that exceed the write limits. The event-body limit cuts only the event copy. Read the original comment or message for the full body. For the separate command-line question limit, run dispatch ask --help.",
+		Description: "Print the server's limits for write bodies, ask wording and options, requests, documents, and handoffs. The server refuses a write that exceeds a limit and names the field or block. For the separate command-line question limit, run dispatch ask --help.",
 		Arguments:   []ToolField{},
 		Example:     json.RawMessage("{}"),
 	},

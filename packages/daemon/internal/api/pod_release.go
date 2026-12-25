@@ -43,14 +43,14 @@ type PodReleaseRecordsView struct {
 }
 
 type NoReaderObservationView struct {
-	PodUID           string              `json:"podUid"`
-	Operation        string              `json:"operation"`
-	Evidence         []string            `json:"evidence"`
-	ObservedAt       time.Time           `json:"observedAt"`
-	LastReadAt       *time.Time          `json:"lastReadAt,omitempty"`
-	LastEvidence     []string            `json:"lastEvidence,omitempty"`
-	ArchitectNotice  NoReaderNoticeView  `json:"architectNotice"`
-	ControllerNotice *NoReaderNoticeView `json:"controllerNotice,omitempty"`
+	PodUID           string             `json:"podUid"`
+	Operation        string             `json:"operation"`
+	Evidence         []string           `json:"evidence"`
+	ObservedAt       time.Time          `json:"observedAt"`
+	LastReadAt       *time.Time         `json:"lastReadAt,omitempty"`
+	LastEvidence     []string           `json:"lastEvidence,omitempty"`
+	ArchitectNotice  NoReaderNoticeView `json:"architectNotice"`
+	ControllerNotice NoReaderNoticeView `json:"controllerNotice"`
 }
 
 type NoReaderNoticeView struct {
@@ -87,13 +87,9 @@ func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRe
 		if evidence == nil {
 			evidence = []string{}
 		}
-		observation := NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
+		view.Observations = append(view.Observations, NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
 			Evidence: evidence, ObservedAt: o.ObservedAt.UTC(), LastReadAt: record.KnownTime(o.LastReadAt), LastEvidence: o.LastEvidence,
-			ArchitectNotice: noReaderNoticeViewOf(o.Architect)}
-		if o.Controller.OutboxID > 0 {
-			observation.ControllerNotice = new(noReaderNoticeViewOf(o.Controller))
-		}
-		view.Observations = append(view.Observations, observation)
+			ArchitectNotice: noReaderNoticeViewOf(o.Architect), ControllerNotice: noReaderNoticeViewOf(o.Controller)})
 	}
 	for _, c := range records.Confirmations {
 		view.Confirmations = append(view.Confirmations, PodReleaseConfirmationView{ID: c.ID, PodUID: c.PodUID,
@@ -133,24 +129,14 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 		field{"podUid", req.PodUID}, field{"reason", req.Reason}, field{"confirmedBy", req.ConfirmedBy}, field{"source", req.Source}) {
 		return
 	}
-	actor, ok := s.podActorOf(w, r, req.GrantID,
-		"A confirmation of the release of an issue pod requires a controller grant or the grant of the architect that owns the issue."+podReleaseNothing)
+	by, ok := s.controllerActor(w, r, req.GrantID, "a confirmation of the release of an issue pod requires a controller grant. Nothing is recorded.")
 	if !ok {
-		s.log.Info("api: refused a confirmation of the release of an issue pod: its grant is no controller or architect grant that redeems",
+		s.log.Info("api: refused a confirmation of the release of an issue pod: its grant is no controller grant that redeems",
 			"issue", req.Issue, "pod", req.PodUID)
 		return
 	}
-	if actor.architect != "" {
-		refuse := func(status int, code, message string, _ ...any) {
-			s.writeFailure(w, r, status, code, message+podReleaseNothing)
-		}
-		if !s.podReleaseIssue(req.Issue, refuse) || !s.podOwner(w, r, actor, req.Issue, "confirms the release of the pod", podReleaseNothing) {
-			return
-		}
-	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: actor.by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason,
-		OutOfWorkflow: record.OutOfWorkflow}, actor.architect)
+		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason, OutOfWorkflow: record.OutOfWorkflow})
 }
 
 func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +149,7 @@ func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *h
 	}
 	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
 		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason,
-		OutOfWorkflow: record.OutOfWorkflow}, "")
+		OutOfWorkflow: record.OutOfWorkflow})
 }
 
 func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue, pod string, fields ...field) bool {
@@ -177,7 +163,7 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 	return true
 }
 
-func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest, architect claim.Token) {
+func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
 	refuse := func(status int, code, message string, args ...any) {
 		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
 			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session, "code", code}, args...)...)
@@ -213,12 +199,6 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 			request.PodUID, request.Issue, current), "current_pod", current)
 		return
 	}
-	if architect != "" {
-		request.Architect = architect
-		request.CheckOwner = func(ctx context.Context, tx pgx.Tx) error {
-			return record.RequireOwningArchitect(ctx, s.records, tx, s.project, request.Issue, architect)
-		}
-	}
 	var result store.PodReleaseConfirmationResult
 	var records store.WorkspaceReleaseRecords
 	err := store.TransactScoped(r.Context(), s.pool, "confirm a pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -229,13 +209,10 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		records, err = store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, request.Issue)
 		return err
 	})
-	var ownerRefused *record.ArchitectActRefused
 	switch {
-	case errors.As(err, &ownerRefused):
-		s.refusePodOwner(w, r, architect, request.Issue, "confirms the release of the pod", podReleaseNothing, ownerRefused)
 	case errors.Is(err, store.ErrPodReleaseConsentMissing):
 		refuse(http.StatusBadRequest, "MISSING_FIELD", fmt.Sprintf(
-			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller or the architect the person and the reference to that person's word.",
+			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller the person and the reference to that person's word.",
 			request.Issue, request.PodUID), "error", err)
 	case errors.Is(err, store.ErrPodReleaseOtherProject):
 		refuse(http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(

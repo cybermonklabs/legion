@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const controllerStart = "Legion controller start: read the issue board and the live state. Then end the turn."
+const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 func controllerUp(t *testing.T) *harness {
 	t.Helper()

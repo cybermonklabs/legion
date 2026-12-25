@@ -67,8 +67,7 @@ func TestHandoffCompleteJudgesNoPullRequestOfTheRepositoryItsIssueLeft(t *testin
 				return
 			}
 			message := refused(t, answer, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-			want := "no open pull request on acme/gadgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again." +
-				noCommitAheadRemedy("LEGION-208", `"$LEGION_WORKSPACE"`)
+			want := "no open pull request on acme/gadgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."
 			if message != want {
 				t.Fatalf("refusal = %q, want %q", message, want)
 			}

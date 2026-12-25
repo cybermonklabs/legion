@@ -62,7 +62,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
 	} {
-		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); got != MergingTask(d.Task, "LEGION-208", false) || got == d.Task {
+		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); !strings.HasPrefix(got, d.Task+"\n\n") ||
+			!strings.Contains(got, "`merged_pull_request`") {
 			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
 		}
 	}
@@ -79,9 +80,6 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 	if approve == "" || reviewround.Contract(launched, true) != "" {
 		t.Fatal("the reviewer contract must be present only in approve mode")
 	}
-	if MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
-		t.Fatal("the merger rules are the same under comment and approve")
-	}
 	for _, comment := range []bool{false, true} {
 		review, _ := task.message(reviewer, comment)
 		if strings.Contains(review, approve) == comment {
@@ -90,8 +88,9 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 		if !strings.Contains(review, reviewround.LaunchHeadLabel+": "+launched+".") {
 			t.Errorf("under comment=%t the reviewer is sent %q without its recorded head", comment, review)
 		}
-		if merge, _ := merging.message(merger, comment); merge != MergingTask(merging.Task, "LEGION-208", comment) {
-			t.Errorf("under comment=%t the merger is sent %q, want the rules before a merge of that setting", comment, merge)
+		merge, _ := merging.message(merger, comment)
+		if freshReview := strings.Contains(merge, "ask the reviewer for a fresh review"); freshReview == comment {
+			t.Errorf("under comment=%t the merger is sent %q, want fresh-review instructions only in approve mode", comment, merge)
 		}
 	}
 }

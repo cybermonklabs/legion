@@ -193,13 +193,13 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-1. Push deliverable work to the assigned branch if safe and permitted. Otherwise save your own work on a new recovery branch. Record the repository, branch and commit. Fetch the exact recovery ref into `+"`$LEGION_WORKSPACE`"+` if that copy does not track it.
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Save the resulting work the same way.
+1. `+saveWorkBeforePodEnds+`
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Save your own work as in step 1 and have each subagent save its own work.
 3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
-If a subagent or a background job finishes after you answer, save the resulting work the same way. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
+If a subagent or a background job finishes after you answer, follow step 2. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
 
 A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
 
@@ -275,10 +275,8 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 }
 
 type RequestResume struct {
-	Claim            claim.Token
-	By               SuspendSource
-	Architect        claim.Token
-	AdmissionContext func(context.Context) context.Context
+	Claim claim.Token
+	By    SuspendSource
 }
 
 type ResumePause struct {
@@ -1537,9 +1535,6 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
 		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
 			m.logRunInOpenTurn()
-			m.clearTurnUndo()
-			m.claim.LastTurnStart = m.deps.Clock.Now()
-			return m.persist(ctx)
 		}
 		m.turnStartRead = true
 		return nil
@@ -2034,8 +2029,7 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func resume(m *Machine, ctx context.Context, ev Event) error {
-	request := ev.(RequestResume)
-	by := request.By
+	by := ev.(RequestResume).By
 	if err := askedBy(m, "resume", by); err != nil {
 		return err
 	}
@@ -2045,13 +2039,7 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	if request.Architect == "" {
-		return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
-	}
-	if request.AdmissionContext == nil {
-		return errors.New("supervise: an architect's resume needs an ownership check at admission")
-	}
-	return m.reviveAtAdmission(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil, request.AdmissionContext)
+	return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
 }
 
 func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {

@@ -501,28 +501,6 @@ test("reads the daemon's state over a bodyless GET", async () => {
   ]);
 });
 
-test("a state whose issue carries the records of a pod no path could read, as this release writes them, is read whole", async () => {
-  const fixture = daemonFixture("state.json") as {
-    issues: Record<string, Record<string, unknown>>;
-  };
-  const state = {
-    ...fixture,
-    issues: {
-      ...fixture.issues,
-      "LEGION-208": {
-        ...fixture.issues["LEGION-208"],
-        podReleaseRecords: daemonFixture("pod-release-confirmation.json"),
-      },
-    },
-  };
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json(state)).fetch,
-  });
-
-  await expect(client.state(READER)).resolves.toEqual(state as never);
-});
-
 function credentialRecorder(answer: (url: URL) => Response): {
   readonly fetch: typeof fetch;
   readonly seen: { path: string; authorization: string | null; claim: string | null }[];

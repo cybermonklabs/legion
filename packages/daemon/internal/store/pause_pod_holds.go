@@ -272,7 +272,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				`, declineLaunchWaitTold, `, dc.id, dc.started_row, dc.turn_start
+				`, declineControllerTold, `, dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
 			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h
 			cross join lateral (select * from project_pauses p where p.id = h.pause_id offset 0) p
@@ -301,9 +301,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			var rolesOnly, kept []string
 			var reason, declinePod *string
 			var startedRow, confirmation, confirmedRow *int64
-			var work, launchWaitTold *bool
+			var work, controllerTold *bool
 			h, err := scanOwedPausePodHold(row, &letOut, &unused, &rolesOnlySince, &rolesOnly, &claimsOnly, &kept,
-				&declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &launchWaitTold,
+				&declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &controllerTold,
 				&confirmation, &confirmedRow, &confirmedTurn)
 			if err != nil {
 				return PausePodHold{}, err
@@ -321,7 +321,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				}
 				if declinedAt != nil {
 					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
-						StartedRow: *startedRow, PodUID: *declinePod, Work: *work, LaunchWaitTold: *launchWaitTold,
+						StartedRow: *startedRow, PodUID: *declinePod, Work: *work, ControllerTold: *controllerTold,
 						Confirmation: confirmationOfDecline(*declinePod, confirmation, confirmedRow, confirmedTurn)}
 				}
 			}

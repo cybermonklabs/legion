@@ -13,12 +13,6 @@ export async function jjBinary(dir: string): Promise<string> {
 }
 
 export async function gitBinary(dir: string): Promise<string> {
-  const declared = process.env["LEGION_TEST_GIT"];
-  if (declared) {
-    const wrapper = path.resolve(declared);
-    await stat(wrapper);
-    return wrapper;
-  }
   return await runningBinary("git", ["-c", `alias.binary=!${PARENT_EXE}`, "binary"], dir, {
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",

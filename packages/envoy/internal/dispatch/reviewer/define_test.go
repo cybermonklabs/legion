@@ -46,7 +46,7 @@ func TestDefineDefinesEachSelection(t *testing.T) {
 	request := stand.Requests()[0].Text
 	for _, want := range []string{
 		"<words>\n- store\n- the node\n- &lt;words>\n</words>",
-		"<question_to_writer>\n" + embedded(question) + "\n</question_to_writer>",
+		"<question_to_writer>\nA person reads your ask a-1. They selected these words in it and asked what they mean:\n\n- store\n- the node",
 		"<writer_answer>\nBy the node I mean the test server.\n</writer_answer>",
 		"<reader_words>\n- store\n</reader_words>",
 	} {

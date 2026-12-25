@@ -9,11 +9,11 @@ var tool_dispatch_merge_bot_staging = dispatchToolEntry{
 	next: &tool_dispatch_results,
 	tool: DispatchTool{
 		Name:        "dispatch_merge_bot_staging",
-		Description: "Read the merge bot's stagings that started on a UTC day, oldest first. Each staging lists its verdict, ordered members, intended and sent pushes, links to CI runs and cancellation counts. Each member departure lists its reason and any test and issue comment link. Tests and links are empty for projects you cannot see.",
+		Description: "Read the merge bot's stagings started on one UTC day, oldest first. Each staging shows its verdict, ordered members, sent and intended pushes, runs, cancellation counts and member departures with their reasons, tests and issue comment links. Tests and comment links are empty for projects the caller cannot see. This command writes nothing. --json prints the complete wire answer.",
 		Arguments: []ToolField{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The repository, owner/name."},
 			{Name: "day", Kind: ToolFieldString, Required: true, Description: "The UTC day to read, YYYY-MM-DD."},
-			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON."},
+			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the complete wire answer as JSON."},
 		},
 		Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"day\":\"2026-12-07\"}"),
 	},

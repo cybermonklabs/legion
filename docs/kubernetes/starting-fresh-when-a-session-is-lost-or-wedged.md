@@ -80,14 +80,11 @@ The project's own controller claim is the one exception: the fresh session refus
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
 The compaction refuses three more: a claim that is suspended, failed or retired, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
-The daemon serves compaction, fresh session, stop, retry, suspend and resume to the project's controller.
-Only resume also accepts the grant of the architect that owns the issue.
-The other five routes refuse a non-controller grant with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
+The daemon serves compaction, fresh session, stop, retry, suspend and resume to the project's controller alone.
+The routes refuse every other grant, including an architect's, with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 For all six controller actions, pass the agent token from `read_state` as `claim`.
 The daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
-For the owning architect's `resume_agent`, pass `issue` and `role`, and pass the exact `claim` when the issue has more than one claim for that role.
-The route refuses another architect with `403 ISSUE_NOT_OWNED` and a phase worker with `403 CONTROLLER_OR_ARCHITECT_REQUIRED`.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.

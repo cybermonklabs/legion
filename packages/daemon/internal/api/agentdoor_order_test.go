@@ -40,13 +40,8 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 				ask := func(grant string) ClaimRequest {
 					return ClaimRequest{GrantID: grant, Issue: "LEGION-209", Role: string(claim.RoleImplementer), Claim: named}
 				}
-				if op.name == "resume" {
-					refusedSaying(t, h.request(http.MethodPost, op.route, ask(architectGrant), nil),
-						http.StatusInternalServerError, "RECORD_UNAVAILABLE", "The daemon could not read the architect that owns LEGION-209. Nothing of the claim changed.")
-				} else {
-					refusedSaying(t, h.request(http.MethodPost, op.route, ask(architectGrant), nil),
-						http.StatusForbidden, "CONTROLLER_REQUIRED", op.as.name+" requires a controller grant")
-				}
+				refusedSaying(t, h.request(http.MethodPost, op.route, ask(architectGrant), nil),
+					http.StatusForbidden, "CONTROLLER_REQUIRED", op.as.name+" requires a controller grant")
 				recorder := h.request(http.MethodPost, op.route, ask(controllerGrantID), nil)
 				if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), "CLAIM_TOKEN_FAILED") {
 					t.Fatalf("the controller's %s on a daemon that cannot read the record = %d %s, want 500 CLAIM_TOKEN_FAILED: the lookup runs once the grant passes",

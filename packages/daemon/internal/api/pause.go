@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -149,14 +148,10 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", refusal)
 		return store.PauseActor{}, false
 	}
-	return controllerGrantActor(grant), true
-}
-
-func controllerGrantActor(grant credential.Grant) store.PauseActor {
 	if grant.Operator {
-		return store.PauseActor{Kind: store.PauseByOperator}
+		return store.PauseActor{Kind: store.PauseByOperator}, true
 	}
-	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}
+	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}, true
 }
 
 func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer AnswerID, by store.PauseActor, reason string) {

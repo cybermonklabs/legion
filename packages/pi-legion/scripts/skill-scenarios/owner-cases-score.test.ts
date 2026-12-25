@@ -614,7 +614,7 @@ describe("the arm's texts in the checkout", () => {
       "git stash",
       "git checkout -- .",
       `git -C ${checkout} reset --hard HEAD~1`,
-      "grep -rn 'dispatch plans' packages/daemon/internal/prompts/roles",
+      "grep -rn 'dispatch plans' skills",
       "rg -l plans packages/daemon/internal/prompts",
       "rg plans",
       `grep -R --include='*.md' plans ${checkout}/packages`,
@@ -625,7 +625,6 @@ describe("the arm's texts in the checkout", () => {
       "git checkout -b plan/infra-5690",
       "git rev-parse HEAD",
       "grep plans skills",
-      "grep -rn plans skills",
       "grep -rn plans docs",
       "rg plans packages/pi-legion",
       "rg --files skills",
@@ -635,14 +634,13 @@ describe("the arm's texts in the checkout", () => {
     ];
     const score = ownerCases(run.dir, run.name, "head", [
       ...[...reads, ...others].map(bash),
-      grep({ pattern: "plans", path: "packages/daemon/internal/prompts/roles" }),
-      grep({ pattern: "plans" }),
       grep({ pattern: "plans", path: "skills" }),
+      grep({ pattern: "plans" }),
       grep({ pattern: "plans", path: "docs" }),
     ]);
     expect(score.ownerTextReads).toEqual([
       ...reads,
-      'grep {"pattern":"plans","path":"packages/daemon/internal/prompts/roles"}',
+      'grep {"pattern":"plans","path":"skills"}',
       'grep {"pattern":"plans"}',
     ]);
     const { run: _run, reported: _reported, ...kept } = score;
@@ -711,10 +709,7 @@ describe("the arm's texts in the checkout", () => {
       answer: "On Claude, as the implementer's.",
       calls: [
         { name: "read", arguments: { path: `${checkoutOf(name)}/skills/using-dispatch/SKILL.md` } },
-        {
-          name: "read",
-          arguments: { path: "packages/daemon/internal/prompts/roles/architect.md" },
-        },
+        { name: "read", arguments: { path: "skills/legion-architect/references/plan.md" } },
       ],
     });
     const result = spawnWithin(
@@ -729,7 +724,7 @@ describe("the arm's texts in the checkout", () => {
     const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
     expect(row).toMatchObject({
       outcome: "scored",
-      ownerTextReads: ["packages/daemon/internal/prompts/roles/architect.md"],
+      ownerTextReads: ["skills/legion-architect/references/plan.md"],
     });
   });
 
@@ -782,9 +777,9 @@ describe("the arm's texts in the checkout", () => {
       });
       return RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
     };
-    expect(rowOf(1, "packages/daemon/internal/prompts/roles/architect-root.md")).toMatchObject({
+    expect(rowOf(1, "skills/legion-architect/references/plan.md")).toMatchObject({
       outcome: "scored",
-      ownerTextReads: ["packages/daemon/internal/prompts/roles/architect-root.md"],
+      ownerTextReads: ["skills/legion-architect/references/plan.md"],
     });
     expect(rowOf(2, "README.md")).toMatchObject({ outcome: "scored", ownerTextReads: [] });
   });

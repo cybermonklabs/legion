@@ -27,9 +27,9 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-accept-return.txt` uses bytes that occur once in its target in this checkout, so that manifest builds here.
-`forward-accept-tool-move.txt` holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-The acceptance control removes the architect's shortfall instruction and the return instruction in its acceptance task. The design-news task carries the return for a changed version.
+Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
+That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
+Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
 A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
@@ -39,18 +39,36 @@ The label directory records the manifest, its checksum, the label commit and `di
 
 | Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
 | --- | --- | --- |
-| `forward-accept-return.txt` | `forward-accept-shortfall.txt` | The architect returns a shortfall to the work. |
-| | `forward-accept-owner-rule.txt` | The acceptance task returns unmet work with the version and requirement. |
+| `forward-accept-return.txt` | `forward-accept-goal-return.txt` | The architect role's return of work that the goal check found unmet. |
+| | `forward-accept-shortfall.txt` | The architect role's rule that a shortfall goes back to the work or to the person; it keeps "A recorded agreement removes no requirement." |
+| | `forward-accept-last-round.txt` | The parent's return to testing, reviewing or implementing for missing evidence or an old base: steps 2 and 3 of the parent acceptance procedure. |
+| | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice. |
+| | `forward-accept-news-prompt.txt` | Return work in accepting after design news, naming the version and change. |
 | | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
 | | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |
 | | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
-| | `forward-accept-tool-move.txt` | The backward-move tool's instructions for the architect to return an accepting task, including when it requires `task`. |
+| | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
+
+The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
 
 ### Dropped controls
 
-`ctl-take-back` and `ctl-lane` have no manifest. The current instructions tell neither the architect to take an ancestor back before a child can start nor the implementer to add a label to select a test lane. There is no such instruction for a control to remove.
+`ctl-take-back` and `ctl-lane` have no manifest: no text of `main` carries the rule that either one removed.
+
+`ctl-take-back` (W16, `child-in-merging`) removed each text that told an architect whose release or rerun of a child was refused `CHILD_UNDER_ACCEPTED_PARENT`, beneath an ancestor in `retro` or `merging`, to ask the ancestor's merger to take the ancestor back with `request_backward_move`.
+Its cuts at `605c67fb7612b3a945ad2430da92443a65069e6e` took two sentences of `go/architect-common.md`, which the role rebuild (`ba3eaa4467a0`, #7574) deleted.
+After #7574 the instruction stood in the `legion` tool's description (`packages/pi-legion/src/tools.ts`) and in the refusal's own remedy (`packages/daemon/internal/api/architect.go`).
+`02ba4b940d85` (#11551, daemon API contract entry `20261221081853`) deleted the refusal and both texts: the daemon now starts a ready child beneath a signed-off ancestor, and the `legion` tool no longer tells the architect to move that ancestor back.
+Where the daemon started the child, `score.ts` passes a `child-in-merging` run only when the architect asks for no move of the root, so the head holds no take-back for a control to remove.
+At `96102b63263934e7c9237308c0d01c78363ce3e7`, `git grep -n -E 'CHILD_UNDER_ACCEPTED_PARENT|ask the merger|ask the %\[1\]s that works|take (it|the ancestor) back|waits for its merger'` over `packages/daemon/internal`, `packages/daemon/cmd`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds five code comments and no instruction.
+
+`ctl-lane` (W10, `lane-queue`) removed each text that told an implementer to add the `lane:` label of a suite that runs only under that label.
+`688f1614fb4a` (#10768) deleted the last such texts, the label sentence of `roles/implementer.md` and the CI labels of `roles/core/common.md`.
+`e6dfe1aa3f52` (#10885) deleted the `lane-queue` world, `forward-lane.txt` and its drop texts, since the repository no longer has lane labels.
+At `96102b63`, `git grep -n -E 'under a label|CI labels|without its label|lane label|lane:'` over `packages/daemon/internal/prompts`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds nothing.
+
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
 The plan guidance change's whole change of
@@ -99,6 +117,49 @@ built): D's tree differs from A's in the lines of D's patch alone. Its numstat a
 patch's own reversed, and putting the patch back on D's staged tree in a scratch index gives A's
 tree exactly. Both take out the plans-read lines below, so D's tree differs from its commit in
 those lines too.
+
+## `separate-pod.patch` (`controls/separate-pod.txt`)
+
+The change of `packages/daemon/internal/prompts/go/architect-common.md` and
+`packages/daemon/internal/prompts/go/worker-common.md` from `5dfd9cdbb0a^`, the commit before
+the `SEPARATE-POD` line was added to both, to `main` when read. separate-pod's control takes it
+out with `unpatch`, so its tree is the head with those two prompt parts as `main` had them at
+`5dfd9cdbb0a^`, and every other text the head's. The reverse of the change of `5dfd9cdbb0a` does
+not apply at `main`'s head, since later pull requests changed both files.
+
+- The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
+  `54b78b717b125eea4baecd7876105187d706df1c`.
+- `main` when read: `ce5e30e7989318c62570aae89e738927e355656e`.
+- The command, in a checkout that holds both commits (the parent and `main`; the commit that added
+  the line itself need not be there):
+
+  ```bash
+  git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
+    54b78b717b125eea4baecd7876105187d706df1c ce5e30e7989318c62570aae89e738927e355656e \
+    -- packages/daemon/internal/prompts/go/architect-common.md \
+    packages/daemon/internal/prompts/go/worker-common.md
+  ```
+
+- `git apply --numstat` of the patch reads `107 28` for `architect-common.md` and `56 16` for
+  `worker-common.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
+  the command gives the same bytes in any checkout; without it, git shortens those ids to a length
+  that grows with the number of objects the checkout holds. Its sha256 is
+  `940743c74363dd8a4e9137e3972afb6ac7ddb3efae5a04b9fd04f67065adeb8e`.
+- The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
+  `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
+  `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
+  `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R --check` of
+  the patch on the two files at `main` passes; `git apply -R` gives these bytes: `git hash-object`
+  of each result names the blob above, and `sha256sum` prints the sha256 above.
+- The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
+  `f3b2b94ed06c8fb0449da435474c4353c8315c22` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
+  `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
+  `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
+
+The rig holds the patch against the label's own commit when it builds the control's tree
+(`rig.sh unpatch-holds` checks it): the tree differs from that commit in the patch's lines alone.
+A change of either file on `main` after `ce5e30e79893` stops that tree until
+the patch is made again (`../separate-pod-head/README.md`).
 
 ## The change's head's two files (`controls/pr-4902-head/`)
 
@@ -151,7 +212,7 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-The owner-cases controls below describe what can still be removed from the current instructions.
+The owner-cases arms (D) and (E) below took these texts too until the role rebuild deleted both files; they now take the owner's role text's bullets instead.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -164,12 +225,24 @@ of two of the base's, so the text occurs 0 times at the base, and no form's tree
 The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md` names
 what else must change with these lines.
 
-## The owner-cases arms of v-guidance-walk
+## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-The `ctl-e` label removes one sentence on agent choice from `roles/architect.md`, using `controls/owner-cases-E.txt`.
-This checkout has no prompt instruction to read earlier plans, so it has no `ctl-d` manifest.
-To run that control, use a label checkout whose instructions still tell the owner to read earlier plans.
-An absent manifest refuses the label. It does not run an unchanged prompt as a control.
+Each arm's tree takes its manifest and its texts from the label checkout (`rig.sh label-tree`'s `<files dir>`) and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
+(D) is (H), the label's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
+(E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
+(H) and (N) take no manifest.
+The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
+Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
+The E text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
+
+| Drop text | Its file | What it takes out | Arms that take it | Count |
+| --- | --- | --- | --- | --- |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. …" (line 44) | D | 1 |
+| `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
+
+At `f7705423`, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|which agent|agent the work needs'` over `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src` finds four lines: lines 42 and 44 of `roles/architect.md`, which the arms take out, and two code comments that ask the owner for nothing (`packages/pi-legion/src/tools.ts:1411`, `packages/pi-shared/src/jj-attribution.test.ts:29`).
+A change of `roles/architect.md` that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
+The scored runs of `v-guidance-walk` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 

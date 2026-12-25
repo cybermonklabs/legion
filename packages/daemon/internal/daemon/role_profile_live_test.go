@@ -271,6 +271,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
+		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -340,6 +341,7 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
+	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
 }
 
@@ -357,15 +359,6 @@ func roleProfileDialable(address string, within time.Duration) bool {
 
 func (r *roleProfileRun) startListener() {
 	t := r.t
-	provision := r.natsURL
-	if !r.tmux {
-		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
-		if err != nil {
-			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
-		}
-		provision = "nats://" + net.JoinHostPort("127.0.0.1", port)
-	}
-	testbuild.ProvisionFixtureBuckets(t, provision)
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
@@ -701,9 +694,6 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
 			continue
 		}
-		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
-			continue
-		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
@@ -711,6 +701,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 			c.issue = l.issue(role.issue)
 			if c.token, err = claim.NewToken(l.ptoken, c.issue, role.role); err != nil {
 				t.Fatal(err)
+		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
+			continue
+		}
 			}
 			if r.tmux && role.role == claim.RoleImplementer {
 				c.backend = runtime.BackendClaude
@@ -1778,24 +1771,22 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		paths := l.launchPaths(w)
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
-		if w.role == claim.RoleController {
-			for _, part := range []string{"common.md", "pod.md"} {
-				body, err := os.ReadFile(l.expected.Part(part))
-				if err != nil || len(body) == 0 {
-					r.t.Fatalf("read the issue prompt part %s: %v (%d bytes)", part, err, len(body))
-				}
-				if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
-					c.failFor(w, "%s's first request contains the issue prompt part %s", w.token, part)
-				}
-			}
-		}
-		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))
+		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)
 		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
 		if err != nil {
 			c.failFor(w, "%s's first request does not carry the rebuilt composition of the %s: %v", w.token, w.slug, err)
 			switch daemon := l.composed(paths); {
 			case w.promptFile == "":
 				c.note("%s: the daemon's prompt file for this launch could not be read", w.slug)
+		if w.role == claim.RoleController {
+			body, err := os.ReadFile(l.expected.Part("pod.md"))
+			if err != nil || len(body) == 0 {
+				r.t.Fatalf("read the issue prompt part pod.md: %v (%d bytes)", err, len(body))
+			}
+			if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
+				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
+			}
+		}
 			case strings.Contains(w.promptFile, daemon):
 				c.note("%s: the daemon's prompt file holds the rebuilt composition; the harness's request does not", w.slug)
 			default:
@@ -1860,7 +1851,7 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 
 func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileRequest) string {
 	system := first.req.systemText()
-	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w)); err == nil {
+	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w), !l.run.tmux && w.role != claim.RoleController); err == nil {
 		system = strings.Replace(system, found.text, "", 1)
 	}
 	var text strings.Builder

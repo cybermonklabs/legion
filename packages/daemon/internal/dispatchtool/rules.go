@@ -27,11 +27,17 @@ type Place struct {
 	Session  string
 }
 
-const commandRefusal = "Reads: %s. Writes: %s. If the message asks for an unavailable write, say so in your reply."
+const commandRefusal = "the daemon runs only these dispatch commands for a stopped agent: the reads %s; and the writes %s. " +
+	"Your session holds no claim now, so a status write, a claim, an ask or a document edit would stand as a person's move, " +
+	"and the daemon writes only replies in your name. A request for such a write is work your tools cannot do now: say so in your reply."
 
-const fileRefusal = "`%s` cannot read a host file. Pass the value in `stdin` with `--<field>-file -`."
+const fileRefusal = "`%s` hands dispatch a file of the daemon's host, and the daemon hands it none: " +
+	"give the text as the call's stdin and write `--<field>-file -`, which reads it."
 
-const placeRefusal = "`%s` would make `dispatch %s` post a second reply %s. Include that text in your `reply` call instead."
+const PlaceAdvice = "Put what you would post there in your reply: the daemon posts it there."
+
+const placeRefusal = "`%s` aims this `dispatch %s` where the daemon posts your reply to this question itself, %s, " +
+	"so it would be a second reply there. " + PlaceAdvice
 
 const EventBodyMax = 32000
 
@@ -43,8 +49,9 @@ func Units16(s string) int {
 	return n
 }
 
-const eventRefusal = "This body is %d UTF-16 units. With the answer loop's mark it exceeds the %d-unit limit. " +
-	"Shorten the body to at most %d UTF-16 units."
+const eventRefusal = "this body is %d characters (UTF-16 units, as Dispatch counts them), and with the daemon's mark added it passes " +
+	"the %d characters a Dispatch event carries of a body whole, so the event would lose the mark that tells the daemon the post is its own. " +
+	"Post a body of at most %d characters."
 
 func refusal(argv []string) string {
 	if len(argv) == 0 || !slices.Contains(ReadCommands, argv[0]) && !slices.Contains(WriteCommands, argv[0]) {
@@ -52,7 +59,7 @@ func refusal(argv []string) string {
 		if len(argv) > 0 {
 			command += " " + argv[0]
 		}
-		return fmt.Sprintf("`%s` is not allowed here. ", command) +
+		return fmt.Sprintf("`%s` is none of the commands this tool runs. ", command) +
 			fmt.Sprintf(commandRefusal, strings.Join(ReadCommands, ", "), strings.Join(WriteCommands, ", "))
 	}
 	for i := 1; i < len(argv); i++ {
@@ -62,7 +69,7 @@ func refusal(argv []string) string {
 		}
 		switch {
 		case name == "--image":
-			return fmt.Sprintf("`%s` cannot upload an image here. Use text instead.", argv[i])
+			return fmt.Sprintf(fileRefusal, argv[i])
 		case strings.HasSuffix(name, "-file") && (!ok || value != "-"):
 			given := argv[i]
 			if ok && !inline {
@@ -201,7 +208,7 @@ func withMark(argv []string, stdin, mark string) ([]string, string, int) {
 	return run, stdin, longest
 }
 
-const UnknownOutcome = "Legion has no result for this call. Confirm in Dispatch that a write did not take effect before retrying."
+const UnknownOutcome = "The daemon stopped while this call ran; what it did is unknown. Read Dispatch before you repeat a write."
 
 type Write struct {
 	Seq     int

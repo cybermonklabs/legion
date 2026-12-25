@@ -17,8 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ControllerStartMessage is the controller's first task after a launch.
-const ControllerStartMessage = "Legion controller start: read the issue board and the live state. Then end the turn."
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 const ControllerStartCommand = "/legion-controller-start"
 

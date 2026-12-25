@@ -251,7 +251,7 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 	}
 }
 
-func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheArchitectIsTold(t *testing.T) {
+func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
 	t.Parallel()
 	work := roundUnpushed.Commits[0]
 	unread := errRoundRead.Error()
@@ -271,7 +271,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheArchitectIsTold(t *testing
 		{name: "a_silent_keep_of_the_pod_stands_first", before: func(rig *podUpdateRig) {
 			rig.declines(silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil))
 		}, read: findsWork, found: work},
-		{name: "the_workspace_kept_notice_of_the_pod_went_first", before: func(rig *podUpdateRig) {
+		{name: "the_architect_was_told_of_the_pod_first", before: func(rig *podUpdateRig) {
 			decline := silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil)
 			told, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
 				Body: "the architect's workspace-kept notice of this pod"}, rig.clock.Now())
@@ -304,15 +304,14 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheArchitectIsTold(t *testing
 				t.Helper()
 				notices := rig.notices()
 				if len(notices) != len(found) {
-					t.Fatalf("%s: the architect was told %d times, want %d: %+v", when, len(notices), len(found), notices)
+					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
 				}
 				for i, notice := range notices {
-					if notice.Kind != record.UpdateStalledNotice || notice.Role != claim.RoleArchitect || notice.Update == nil ||
-						notice.Update.Pod != podUpdatePod ||
+					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
 						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
 						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
 						!strings.Contains(notice.Reason, found[i]) {
-						t.Fatalf("%s: the architect's notice %d = %+v, want an update-stalled notice of the architect, of pod %s, naming the waiting implementer and %q",
+						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
 							when, i, notice, podUpdatePod, found[i])
 					}
 				}

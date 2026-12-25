@@ -206,7 +206,7 @@ func (h podHolds) keptForWaitingLaunch(view pods.IdleView, now time.Time) bool {
 		if checked.Before(decline.At) {
 			checked = decline.At
 		}
-		told := decline.LaunchWaitTold || decline.Reason == pods.DeclineWorkspaceNoReader
+		told := decline.ControllerTold || decline.Reason == pods.DeclineWorkspaceNoReader
 		return hold.EndedAt.IsZero() && !hold.ClaimsOnlySince.IsZero() && hold.UnusedSince.Equal(hold.ClaimsOnlySince) &&
 			told && !decline.At.IsZero() && (decline.PodUID == "" || decline.PodUID == view.PodUID) &&
 			!checked.Before(hold.ClaimsOnlySince) && !decline.RetryDue(now) && !decline.Confirmed(view)
@@ -564,7 +564,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			}
 			return nil
 		}
-		if stands && (declined.LaunchWaitTold || declined.Reason == pods.DeclineWorkspaceNoReader ||
+		if stands && (declined.ControllerTold || declined.Reason == pods.DeclineWorkspaceNoReader ||
 			!slices.ContainsFunc(group, func(c supervise.Claim) bool { return awaitsRoundPod(c, round) })) {
 			s.logStoppedPodKept(issue, pod, declined, drift.reasons, terms)
 			return nil
@@ -591,7 +591,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			func(waiters []podWaiter) string {
 				return podWaitLead(issue, pod, waiters) +
 					" The daemon cannot read the repository the replacement will use: " + readError(step.repositoryUnread) + "."
-			}, "supervise: an unread repository holds back the round a role waits for; the architect is told")
+			}, "supervise: an unread repository holds back the round a role waits for; the controller is told")
 	case step.cacheWait != nil:
 		s.log.Info("supervise: the pod update round waits for the replacement repository cache before opening",
 			"issue", issue, "pod", pod, "reason", step.cacheWait)
@@ -605,7 +605,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 				return podWaitLead(issue, pod, waiters) +
 					" The daemon waits for the replacement repository cache before it opens the update round. " +
 					"The cache check returned: " + readError(step.cacheWait) + "."
-			}, "supervise: a repository cache holds back the round a role waits for; the architect is told")
+			}, "supervise: a repository cache holds back the round a role waits for; the controller is told")
 	case step.held != "":
 		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
 	case step.opened:
@@ -616,7 +616,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 
 const roundOpensLine = "supervise: an update round opens over this issue's pod for drift that breaks it or that a start waits on"
 
-const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the issue's architect was told when the round kept it"
+const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
 
 const stoppedPodKeptOpensNoRoundLine = "supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes"
 
@@ -656,11 +656,11 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 }
 
 func keepsItsTermsAtBoot(reasons string) bool {
-	return roundOnRequest(reasons) || runtime.Breaks(reasons)
+	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
 }
 
-func roundOnRequest(reasons string) bool {
-	return reasons == requestedPodUpdateReasons || reasons == architectRequestedPodUpdateReasons
+func controllerAskedRound(reasons string) bool {
+	return reasons == requestedPodUpdateReasons
 }
 
 func (s *supervision) takeBootRound(round string) bool {
@@ -1280,17 +1280,10 @@ func (r workspaceRead) attrs() []any {
 
 const boundPastReason = "The bound of the update round is past. "
 
-const askAPersonSteps = "To have this lifted, ask a person. " + askOnRootIssue
-
-const daemonLiftsIt = " The daemon lifts this hold itself. Do nothing for it."
-
-const treeEndsIt = " Your tree ends this hold when its next step starts a role of the issue."
-
 var (
-	noProcessReason = fixedReason(boundPastReason + "No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through." + treeEndsIt)
-	twoPodsReason   = fixedReason(boundPastReason + "The claims of the issue record two pods. A replacement is in flight, and the round waits for it." + daemonLiftsIt)
-	unreadPodReason = fixedReason(boundPastReason + "The daemon cannot read the pod of the round from the runtime. The round waits until the daemon can read the pod. " +
-		"Only an operator can find why the runtime does not answer. " + askAPersonSteps)
+	noProcessReason = fixedReason(boundPastReason + "No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through.")
+	twoPodsReason   = fixedReason(boundPastReason + "The claims of the issue record two pods. A replacement is in flight, and the round waits for it.")
+	unreadPodReason = fixedReason(boundPastReason + "The daemon cannot read the pod of the round from the runtime. The round waits until the daemon can read the pod.")
 )
 
 func holdReason(held []supervise.Claim) string {
@@ -1300,14 +1293,9 @@ func holdReason(held []supervise.Claim) string {
 var holdWords = []struct {
 	by                               supervise.SuspendSource
 	suspended, resumes, suspensionOf string
-	lift                             func(them string) string
 }{
-	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension",
-		func(string) string { return askAPersonSteps }},
-	{supervise.SuspendedByController, "The controller suspended", "Only the controller can resume", "the controller's suspension",
-		func(them string) string {
-			return "If your tree needs that work now, ask the controller to resume " + them + " with the `legion` tool's `escalate`."
-		}},
+	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension"},
+	{supervise.SuspendedByController, "The controller suspended", "The controller can resume", "the controller's suspension"},
 }
 
 func holdSentences(held []supervise.Claim) string {
@@ -1326,7 +1314,7 @@ func holdSentences(held []supervise.Claim) string {
 		if len(of) > 1 {
 			them = "them"
 		}
-		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s. %s", holder.suspended, roleStates(of), holder.resumes, them, holder.lift(them)))
+		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s.", holder.suspended, roleStates(of), holder.resumes, them))
 	}
 	return strings.Join(sentences, " ")
 }
@@ -1346,16 +1334,14 @@ func holdNames(held []supervise.Claim) []string {
 func failedReplacementReason(err error) stallReason {
 	return func() string {
 		return boundPastReason + "The pod replacement failed. The runtime can fail after it suspended the pod. So the pod may be gone, " +
-			"and if it is, the daemon ends the round as that replacement at a later sweep. The error of the runtime, in quotes, is: " + readError(err) + ". " +
-			"The daemon tries the replacement again at each sweep. Only an operator can fix a runtime that keeps refusing it. " +
-			askAPersonSteps + " Quote the error in the question."
+			"and if it is, the daemon ends the round as that replacement at a later sweep. The error of the runtime, in quotes, is: " + readError(err) + "."
 	}
 }
 
 func busyMemberReason(err error) stallReason {
 	return func() string {
 		return boundPastReason + "The pod replacement waits for a role's machine, which was deciding something when the replacement tried to hold the role's process. " +
-			"The daemon tries again at each sweep. The refusal, in quotes, is: " + readError(err) + "." + daemonLiftsIt
+			"The daemon tries again at each sweep. The refusal, in quotes, is: " + readError(err) + "."
 	}
 }
 
@@ -2270,7 +2256,7 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 func podlessReason(held []supervise.Claim) string {
 	const noPod = boundPastReason + "No claim of this issue records a process in a pod. "
 	if len(held) == 0 {
-		return noPod + "The round waits for a claim of the issue to run again." + treeEndsIt
+		return noPod + "The round waits for a claim of the issue to run again."
 	}
 	return noPod + holdSentences(held) + " The round waits for a resume of one of these agents."
 }
@@ -2386,7 +2372,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	if limit, set, held := sweep.holds(issue); held {
 		return podOpeningStep{held: limit, heldSet: set}
 	}
-	if !roundOnRequest(reasons) {
+	if !controllerAskedRound(reasons) {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)
 		if wait != nil || unread != nil {
 			return podOpeningStep{cacheWait: wait, repositoryUnread: unread}
@@ -2462,28 +2448,27 @@ func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) 
 	}
 	reason := stall.reason()
 	if s.plan.enqueue == nil {
-		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to tell the issue's architect through",
+		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to tell the controller through",
 			"issue", stall.issue, "round", stall.round, "reason", reason)
 		return
 	}
-	written, err := s.plan.enqueue(ctx, stall.issue, record.Notice{
+	written, err := s.plan.enqueue(ctx, stall.issue, record.ControllerNotice{
 		Kind:   record.UpdateStalledNotice,
-		Role:   claim.RoleArchitect,
 		Reason: reason,
 		Update: &record.UpdateStalled{Round: stall.round, Pod: stall.pod, Reasons: stall.reasons, Waiting: stall.waiting},
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the issue's architect that an update round is held past its bound; telling again at the next sweep",
+			s.log.Error("supervise: tell the controller that an update round is held past its bound; telling again at the next sweep",
 				"issue", stall.issue, "round", stall.round, "error", err)
 		}
 		return
 	}
 	if written {
-		s.log.Warn("supervise: an update round is held past its bound; the issue's architect is told",
+		s.log.Warn("supervise: an update round is held past its bound; the controller is told",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	} else {
-		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so nobody is told and this line is the whole of the telling",
+		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so the controller is told nothing and this line is the whole of the telling",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	}
 	s.markUpdateTold(ctx, stall.group, stall.round)
@@ -3389,20 +3374,20 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 		round, roundOpenedFor(reasons), roleStates(lost), disk, pushedWorkMessage(moved))
 }
 
-const pushedWorkBranches = "each task's assigned branch and any recovery branch its worker recorded on the Dispatch task"
+const recoveryRefSource = "Fetch any recovery ref separately from the repository recorded with it on the Dispatch task."
 
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "To find pushed work, fetch " + pushedWorkBranches + " at origin."
+		return "To find pushed work, fetch each task's assigned branch at origin. " + recoveryRefSource
 	case moved.unread():
 		return fmt.Sprintf("The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To find pushed work in the repository `%s`, fetch "+pushedWorkBranches+".",
+			"To find pushed work, fetch each task's assigned branch from the repository `%s`. "+recoveryRefSource,
 			moved.from)
 	}
 	return fmt.Sprintf("In the new pod, origin is the repository `%[2]s`. "+
-		"To find pushed work in the repository `%[1]s`, fetch "+pushedWorkBranches+".",
+		"To find pushed work, fetch each task's assigned branch from the repository `%[1]s`. "+recoveryRefSource,
 		moved.from, moved.to)
 }
 
@@ -3414,7 +3399,7 @@ func podOrigin(moved repositoryMove) string {
 }
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
-	const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Ask it to record the repository, branch and commit."
+	const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
 	if moved != (repositoryMove{}) {
 		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {

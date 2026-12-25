@@ -232,36 +232,20 @@ test.skipIf(skip)(
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "gives architects the plan roles, models and production check, with the design gate only at the root",
+  "addresses the launched roles and gives the design gate only to the root architect",
   () => {
-    const roles = String.raw`Legion's built-in step roles and their types: planner \(planning\), implementer \(implementation\), tester \(testing\), reviewer \(review\), acceptance \(review\); and a file \.legion/roles/<role>\.md of the issue's repository defines a role of its own\.`;
-    const models = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      new RegExp(
-        String.raw`\n\nLegion addressing: your role topic is [^\n]* ${roles} ${models} Design gate steps: [^\n]+\. Production check: tester\.$`
-      )
+      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
     );
 
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
-    expect(childAddressing).toMatch(
-      new RegExp(String.raw`${roles} ${models} Production check: tester\.$`)
-    );
     expect(childAddressing).not.toContain("Design gate steps: ");
 
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    expect(reviewer).toMatch(
-      /\n\nLegion addressing: your role topic is `[^`]*-reviewer`;[^\n]*\.$/
-    );
-    const reviewerAddressing = reviewer.slice(reviewer.lastIndexOf("\n\nLegion addressing: "));
-    for (const text of [
-      "Legion's built-in step roles",
-      "This deployment lists no model",
-      "Design gate steps: ",
-      "Production check: ",
-    ]) {
-      expect(reviewerAddressing).not.toContain(text);
+    for (const prompt of [child, reviewer]) {
+      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
     }
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);

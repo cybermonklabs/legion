@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -14,10 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -175,20 +173,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	if contracted := r.supervisedClaim(m.token); contracted.Role == claim.RoleReviewer {
-		message += contracted.ReviewContract(r.commentReviews())
+	if r.supervisedClaim(m.token).Role == claim.RoleReviewer {
+		message += reviewround.Contract("", r.commentReviews())
 	}
 	if m.mergeRules {
 		message = supervise.MergingTask(message, m.issue.Key, r.commentReviews())
 	}
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	if message != m.message {
-		key = heldKey(key, message)
-	}
-	if first := row.FirstPublish; first != nil && first.DedupeKey != key {
-		return r.replaceHeldPublication(ctx, row, m.token)
-	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, key, m.role)
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -211,30 +202,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
 
-var errHeldPublicationReplaced = errors.New("the held message's changed contract was queued as a new publication")
-
-func (r *outbox) replaceHeldPublication(ctx context.Context, row record.OutboxRow, token claim.Token) error {
-	var successor int64
-	if err := store.TransactScoped(ctx, r.pool, "replace a held message publication", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
-			return err
-		}
-		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-			return err
-		}
-		var err error
-		successor, err = r.records.EnqueueID(ctx, tx, record.OutboxRow{
-			Kind: row.Kind, Issue: row.Issue, Payload: row.Payload, NextAt: r.nowFor(row.Kind),
-		})
-		return err
-	}); err != nil {
-		return fmt.Errorf("replace held publication of outbox row %d: %w", row.ID, err)
-	}
-	r.releaseReviewHold(row.Issue, token, row.ID)
-	r.log.Info("outbox held publication replaced without sending the old text again", "row", row.ID, "successor", successor, "issue", row.Issue)
-	return errHeldPublicationReplaced
-}
-
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
 	if r.supervisor == nil {
 		return nil
@@ -253,11 +220,6 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 		return wait.Errorf("%s waits for its %s to be started again at the head its record holds, the one head that process can read", m.what, m.role)
 	}
 	return nil
-}
-
-func heldKey(key, message string) string {
-	sum := sha256.Sum256([]byte(message))
-	return key + ":" + hex.EncodeToString(sum[:6])
 }
 
 func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {

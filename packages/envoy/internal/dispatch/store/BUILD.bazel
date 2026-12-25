@@ -52,6 +52,7 @@ go_test(
         "-test.skip",
         anchored(ISOLATED.values()),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
@@ -66,7 +67,11 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    tools = ["postgresql"],  # keep
+    # stored_order_export_delta_test.go's bash runs jq.
+    tools = [
+        "jq",
+        "postgresql",
+    ],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -116,6 +121,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
@@ -142,7 +148,6 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
-    case_caps = {"store_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv", "store_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_10.tsv", "store_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_11.tsv", "store_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_12.tsv", "store_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_13.tsv", "store_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_14.tsv", "store_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_15.tsv", "store_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_16.tsv", "store_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_17.tsv", "store_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_18.tsv", "store_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_19.tsv", "store_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_2.tsv", "store_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_20.tsv", "store_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_21.tsv", "store_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_22.tsv", "store_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_23.tsv", "store_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_24.tsv", "store_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_25.tsv", "store_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_26.tsv", "store_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_27.tsv", "store_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_28.tsv", "store_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_29.tsv", "store_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_3.tsv", "store_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_30.tsv", "store_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_4.tsv", "store_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_5.tsv", "store_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_6.tsv", "store_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_7.tsv", "store_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_8.tsv", "store_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test_shard_9.tsv"},
 )
 
 # keep

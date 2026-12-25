@@ -141,7 +141,7 @@ func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string 
 	r.t.Helper()
 	notices := r.podWaitHeldNotices()
 	if len(notices) != 1 {
-		r.t.Fatalf("%s: the architect was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
+		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
 	if notices[0].Role != role {
 		r.t.Errorf("%s: the notice is of %q, want %q", what, notices[0].Role, role)
@@ -157,7 +157,7 @@ func (r *podUpdateRig) wantPodWaitToldOnce(what string, role claim.Role) string 
 func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitHeldNotices(); len(notices) != 0 {
-		r.t.Errorf("%s: the architect was told %+v, want nothing", what, notices)
+		r.t.Errorf("%s: the controller was told %+v, want nothing", what, notices)
 	}
 }
 
@@ -193,7 +193,7 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 				rig.sweepsSettled(2)
 				rig.noRoundOver("while a decline read after the wait began stands", claim.RoleImplementer)
 				told := rig.wantPodWaitToldOnce("two sweeps while the decline stands", checkerRole)
-				for _, want := range []string{"work that no branch or tag on origin holds", "starts or runs a turn"} {
+				for _, want := range []string{"work that no branch or tag on origin holds", "starts or runs a turn", "save your own work on a new recovery branch"} {
 					if !strings.Contains(told, want) {
 						t.Errorf("the notice %q does not name %q", told, want)
 					}
@@ -443,7 +443,7 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 					t.Fatalf("the %s try of the checker's start answered %v, want a wait for the pod", attempt, err)
 				}
 				if told := strings.HasPrefix(err.Error(), startWaitToldPrefix); told == (tc.idleReleases && !tc.declined) {
-					t.Fatalf("the %s try answered %v, a wait whose text marks the architect told = %t, want %t", attempt, err, told, !told)
+					t.Fatalf("the %s try answered %v, a wait whose text marks the controller told = %t, want %t", attempt, err, told, !told)
 				}
 			}
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -608,7 +608,7 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
 	notices := rig.podWaitHeldNotices()
 	if len(notices) != 2 {
-		t.Fatalf("the architect was told %d pod-wait-held notices (%+v), want two: one of each wait the limit held back", len(notices), notices)
+		t.Fatalf("the controller was told %d pod-wait-held notices (%+v), want two: one of each wait the limit held back", len(notices), notices)
 	}
 	for i, notice := range notices {
 		if notice.Role != checkerRole || !strings.Contains(notice.Reason, "pod_update_max_open_rounds (1)") {
@@ -637,7 +637,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
 	if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != checkerRole {
-		t.Fatalf("after the checker's claim began waiting the architect was told %+v, want two notices, the second of the checker", notices)
+		t.Fatalf("after the checker's claim began waiting the controller was told %+v, want two notices, the second of the checker", notices)
 	}
 
 	rig.startTried(criticRow, "Dispatch is down", false)
@@ -645,7 +645,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer, checkerRole)
 	notices := rig.podWaitHeldNotices()
 	if len(notices) != 2 {
-		t.Fatalf("after the critic's wait ended the architect was told %d pod-wait-held notices (%+v), want two: the checker's wait never ended", len(notices), notices)
+		t.Fatalf("after the critic's wait ended the controller was told %d pod-wait-held notices (%+v), want two: the checker's wait never ended", len(notices), notices)
 	}
 	for i, want := range []claim.Role{criticRole, checkerRole} {
 		if notices[i].Role != want || !strings.Contains(notices[i].Reason, "pod_update_max_open_rounds (1)") {
@@ -663,15 +663,12 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	enqueue := rig.s.plan.enqueue
 	var refused atomic.Bool
 	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		if notice, ok := payloads[0].(record.Notice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
+		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
 			return false, nil
 		}
 		return enqueue(ctx, issue, payloads...)
 	}
 	rig.sweepsSettled(1)
-	if !refused.Load() {
-		t.Fatal("the first sweep did not attempt to write an architect's pod-wait-held notice")
-	}
 	rig.wantPodWaitToldNothing("a sweep whose notice the store wrote nothing of")
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)

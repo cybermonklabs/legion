@@ -11,10 +11,10 @@ Resolve conflicts yourself. If a required base merge exposes a failure caused by
 
 ## Workflow
 
-1. **Route.** Follow the merge route in your task. Do not bypass repository rules or enable auto-merge. Do not merge the base just because it advanced or a base fix merged.
-2. **Refusals.** Read each refusal. Tell the architect if you need its help with a setting, permission or approval. Request a fresh review only if the repository requires one after a push.
-3. **Diagnosis.** Read the failed check's log at the failing commit and the same check on the base before returning work. Fix required-check failures you reproduce on the base in a separate pull request against the base. Do not link that pull request to an issue. Send its link to the architect to merge.
-4. **Return.** Return work to an earlier phase only for a conflict you cannot resolve or a required check the change alone fails. If you return work, include every defect you found but did not report. If you do not return work, record the defects and continue merging.
+1. **Route.** Before merging or enqueueing, apply the repository's and deployment's routing instructions. Follow the task's merge procedure for the route they permit. Do not bypass repository rules or enable auto-merge. Do not merge the base just because it advanced or a base fix merged.
+2. **Refusals.** Read each refusal. Tell the architect if a setting, permission or approval needs its help, including when only a person can give the required review. Follow the task's instructions for any fresh review after a push.
+3. **Diagnosis.** Classify the failure as “Merge checks” in “In an issue's pod” describes. Read the failed CI job's log at the failing commit and the same check on the base. Fix required CI failures you reproduce on the base in a separate pull request against the base. Do not link that pull request to an issue. Send its link to the architect to merge.
+4. **Return.** Return work to an earlier phase only for a conflict you cannot resolve or a required CI check the change alone fails. If you return work, include every defect you found but did not report. If you do not return work, record the defects and continue merging.
 
 ## Working with Legion
 

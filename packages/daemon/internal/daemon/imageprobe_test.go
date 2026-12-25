@@ -625,7 +625,7 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 			home := imageHome(t, testCase.legion)
 			claudeRoot := capabilitiestest.ClaudeRoot(t, testCase.claude)
 			names := promptrefs.New()
-			names.Text("roles/planner.md", []byte(testCase.prompt))
+			names.Text("roles/core/planner.md", []byte(testCase.prompt))
 			var logged bytes.Buffer
 
 			err := ProbeImage(context.Background(), ImageProbe{

@@ -57,16 +57,10 @@ const SessionStartInput = z.object({
 })
 
 export const CODEX_DISPATCH_NOTE =
-  "Use the `dispatch` tool on the `envoy` server for Dispatch commands instead of the shell. " +
-  "Put each argument after `dispatch` in its own `args` element. " +
-  'For `dispatch search --query \'release notes\'`, use `args: ["search", "--query", "release notes"]`. ' +
-  "Pass standard input, such as a here-document's text, as `stdin`. " +
-  "Check the tool description for restrictions on commands and options. " +
-  "The tool runs as this session and returns the command's output and exit code."
+  "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands off the network. Wherever a skill shows `dispatch <command> <flags>`, call the `dispatch` tool with `args` set to the words after `dispatch`, as a list, and `stdin` set to what the command would read on standard input (a here-document's text). It runs the same command, as this session, and answers with what the command prints and its exit code."
 
 const NO_TRANSCRIPT_NOTE =
-  "This session keeps no transcript. It receives no Envoy messages and does not appear on Dispatch's Agents page. " +
-  "You can use the `dispatch` tool without a transcript."
+  "This Codex session keeps no transcript (a fork such as /side or /btw, or an ephemeral session), so the Envoy plugin does not register it with Envoy: it receives no Envoy messages and does not show on Dispatch's Agents page. Its `dispatch` tool works, acting as this session."
 
 const SessionEndInput = z.object({ session_id: z.string().min(1) })
 
@@ -220,7 +214,7 @@ async function sessionStart(raw: unknown): Promise<void> {
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
       const why = commandKept ? " (too little of this hook's time was left to run a command)" : ""
-      process.stdout.write(`Could not list open Dispatch asks you authored${why}: ${dispatch.error}\n`)
+      process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
     }
     return
   }
@@ -228,7 +222,7 @@ async function sessionStart(raw: unknown): Promise<void> {
   const asksMs = Math.min(OPEN_ASKS_TIMEOUT_MS, timeLeft(deadline))
   if (asksMs === 0) {
     process.stdout.write(
-      "Could not list open Dispatch asks you authored: this hook's time ran out before it could read the open asks\n",
+      "Dispatch authored-ask summary unavailable: this hook's time ran out before it could read the open asks\n",
     )
     return
   }
@@ -248,7 +242,7 @@ async function sessionStart(raw: unknown): Promise<void> {
   process.stdout.write(
     "snapshot" in read
       ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: read.asOf })}\n`
-      : `Could not list open Dispatch asks you authored: ${read.reason}\n`,
+      : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
   )
 }
 

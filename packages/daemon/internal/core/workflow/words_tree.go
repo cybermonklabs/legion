@@ -84,12 +84,12 @@ func startNamed(t Task, place int64) string {
 func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild) string {
 	words := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
-	back := " at the step it was waiting to start"
+	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
-		back = fmt.Sprintf(" at %s if its own pull request has not merged during the wait, or at %s if it has", startNamed(t, place), startNamed(t, t.At))
+		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
-		" Then %[1]s resumes automatically%[4]s. The task names each finished child whose own pull request merged during the wait. Resuming does not require a separate merge of the base branch into the task branch. Each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
+		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)

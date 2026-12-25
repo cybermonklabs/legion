@@ -17,9 +17,8 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
-		t.Fatalf("the read of pod-a = %t, %v; want its notice queued", told, err)
+		t.Fatalf("the read of pod-a = %t, %v; want its notices queued", told, err)
 	}
-	earlierControllerCopy(t, st, "pod-a")
 	ids := releaseRecordsOf(t, st).Observations[0]
 	reopen := func(row int64) (bool, error) {
 		var reopened bool
