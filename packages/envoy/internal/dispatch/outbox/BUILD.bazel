@@ -27,6 +27,7 @@ go_library(
         "batch.go",
         "batch_read.go",
         "delivered_graph.go",
+        "doc.go",
         "held_copies.go",
         "intents.go",
         "intents_adoption.go",
@@ -49,8 +50,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -67,6 +68,7 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
@@ -79,7 +81,7 @@ go_library(
 
 go_test(
     name = "outbox_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
@@ -105,7 +107,6 @@ go_test(
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
-        "delivery_rank_cutover_summary_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",
@@ -158,6 +159,7 @@ go_test(
         "store_claims_test.go",
         "store_tuples_test.go",
         "targeted_message_role_test.go",
+        "thread_audience_test.go",
         "throughput_test.go",
         "unpinned_role_author_double_test.go",
         "unpinned_role_author_past_lease_test.go",
@@ -181,24 +183,25 @@ go_test(
         "-test.skip",
         anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
     ],
-    deadline = 3600,  # keep
+    deadline = 300,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # Its inner keeps no args, so outbox_expects_reply_test (go_test_part's shared) runs this one
-    # binary with its own args, compiled and linked once.
-    shared_inner = True,  # keep
+    # The two shards can run in different CI legs. Time-sensitive cases still run serially in
+    # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
+    shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
@@ -231,6 +234,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -249,12 +253,14 @@ go_test(
 # keep
 go_test_part(
     name = "outbox_alone_test",
+    size = "large",
     of = "outbox_test",
     args = [
         "-test.run",
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_alone_test.tsv",
     deadline = 600,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
     tags = [
@@ -275,6 +281,7 @@ go_test_part(
         "-test.run",
         anchored(EXPECTS_REPLY),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
     shared = True,

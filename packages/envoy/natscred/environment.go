@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The variables a process names its NATS credential with: its user's nkey seed, as a file holding
-// the seed or as the seed itself, or a service's platform identity token for a hub whose
-// connections the auth service admits (internal/cipher/natscallout), as a file holding the token
-// (a projected Kubernetes ServiceAccount token) or as the audience this VM's Google identity token
-// is minted for. They are exported for what writes or checks a process's environment.
 const (
 	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
@@ -23,10 +18,6 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-// FromEnvironment is the NATS credential the environment names, and its keeper when it is a
-// service credential. It reads credential files but never connects, starts a keeper or asks an
-// issuer for a token. A service variable beside any other credential is an error naming both;
-// the two seed variables keep their file-first rule. Neither set is no credential.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
 	set := func(names ...string) []string {
 		var named []string
@@ -66,19 +57,6 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 	return option, nil, err
 }
 
-// nkeyCredential is the nkey user FromEnvironment names when no service token is set: the trimmed
-// contents of the file NATS_NKEY_SEED_FILE names, else NATS_NKEY_SEED. A set variable is
-// authoritative, and the file pointer wins over the seed: an empty pointer, or a missing,
-// unreadable or blank file, is an error naming the variable, never a fallback to NATS_NKEY_SEED or
-// to no credential (Legion's X_FILE rule, the Legion daemon's config.ReadSecretPointer); so is a
-// blank NATS_NKEY_SEED, and a seed that is not a user nkey seed. A file that could not be read is
-// named by the variable and the system's reason alone (redact.File), never by its path or the
-// error's own text, which repeats it: the path is where a person who pasted the seed itself put
-// it. A file that was read is named by its path too. Neither set is a nil option. No error carries
-// the seed.
-// Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
-// the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
-// nkey ("nats: nkeys not supported by the server") rather than connecting without it.
 func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	var seed, source string
 	if file, set := lookup(NkeySeedFileEnvVar); set {
@@ -117,12 +95,6 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	return nats.Nkey(public, user.Sign), nil
 }
 
-// CredentialName names the NATS user the environment names its credential as (FromEnvironment), for
-// the line an operator reads to find the user a server refused: "nkey user" and the public key of
-// a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that names a service's token, "no
-// credential" when none is set, and the reason a credential is unusable. It never carries a seed
-// or a token: nats.Nkey keeps the public key in the options it sets, which is all this reads of
-// the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
 	option, _, err := FromEnvironment(environment)
 	switch {

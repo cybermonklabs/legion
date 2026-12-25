@@ -1,28 +1,3 @@
-// Package revieworder holds the rule that a statement that reads artifact_reviews and orders its
-// rows orders them by docs.ReviewOrder (internal/dispatch/docs/approval_review.go), the order the
-// reviews' events committed, in each order-by clause that names created_at or id and in one
-// clause at least.
-//
-// artifact_reviews.created_at is its transaction's start and its id is random, so ordering by
-// the two returns a review that committed first ahead of one that committed after it (an
-// approval committed while a version write was open ahead of the approval that write's own carry
-// made, for one), and a reader of the newest review then reads the wrong verdict. Migration 0120
-// added event_seq and ReviewOrder for that.
-//
-// One read is held to another order: the method readMyReviews in MyReviewsFile, the history of a
-// person's reviews across owners (/me/reviews); another reader of that file, and a readMyReviews
-// of another file, are held to ReviewOrder. An owner's event sequence orders that owner's verdicts
-// and no history across owners, so each statement of readMyReviews that reads artifact_reviews
-// orders its rows in one clause, by recorded time, global event id, then the review's id
-// (myReviewsOrder), and in no other order. A readMyReviews that reads artifact_reviews nowhere is
-// reported at its declaration, so the exception goes with its read.
-//
-// The rule reads each statement as package sqltext folds it, in every non-test file of the
-// module. A statement that orders no rows is outside it, as are the migrations, which no Go
-// analyzer reads, and test files, which hold the previous release's statements on purpose. One
-// edge is outside it too: a newest-row pick written with no order-by clause at all, such as a
-// where clause comparing created_at to a max of it, reads the table without ordering its rows;
-// a reviewer catches it.
 package revieworder
 
 import (
@@ -38,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each statement that reads artifact_reviews and orders its rows otherwise than
-// docs.ReviewOrder, or, in readMyReviews, otherwise than myReviewsOrder.
 var Analyzer = &analysis.Analyzer{
 	Name:     "revieworder",
 	Doc:      "reports a statement of a non-test file that reads artifact_reviews and orders its rows otherwise than docs.ReviewOrder (internal/dispatch/docs/approval_review.go), a statement of readMyReviews (revieworder.MyReviewsFile) that orders them otherwise than by recorded time, global event id, then the review's id, and a readMyReviews that reads artifact_reviews nowhere",
@@ -47,9 +20,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// MyReviewsFile is the file, within packages/envoy, of the one read of artifact_reviews held to
-// another order than docs.ReviewOrder: myReviewsFunction, the history of a person's reviews
-// across owners.
 const MyReviewsFile = "internal/dispatch/api/reviews_mine.go"
 
 const (

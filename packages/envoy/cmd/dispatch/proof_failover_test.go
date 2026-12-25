@@ -1,37 +1,5 @@
 //go:build failover
 
-// The DPoP proof-spend failover drill: each broker-token proof is spent once across a failover of
-// Dispatch's database, and a proof store that does not answer refuses with a code and a log line of
-// its own. It runs in a Job, never in a
-// pod beside other agents, with
-//
-//	go test -tags failover,multiprocess -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
-//
-// from packages/envoy: multiprocess builds the broker-token and proof helpers the drill shares with
-// the multiprocess rows (broker_rig_test.go). The two drills start Postgres servers of their own
-// with initdb and pg_ctl of Postgres 18 (failoverPostgresBin) and pg_basebackup from the PATH:
-// Dispatch's database, as a primary with a synchronous standby where the drill fails one over, and
-// a separate server for the secrets broker (ciphertest.NewRig), so the broker outlives the
-// failover. A program that is missing, or a test run as root, which initdb and pg_ctl refuse,
-// fails the drill: it never skips, since a skip would read as a pass in the Job's log.
-//
-// Dispatch's servers are each test's own: each data directory of theirs is under t.TempDir(),
-// each socket in a directory of testtmp's, and a cleanup of the test stops each server with
-// pg_ctl. The broker's server is one per test binary, which the first drill test that needs it
-// starts and every later one reuses, because storetest (internal/cipher/store/storetest) opens one
-// admin pool per binary from BROKER_TEST_DATABASE_URL (openAdminPool): a second server, at a URL
-// of its own, would leave that pool on the first. Its data, socket and log are in one directory,
-// which testtmp.Place makes with room for the server's socket (startFailoverBrokerServer), and
-// TestMain stops it and removes that directory once the tests have ended (stopFailoverBroker). A
-// test binary killed before its cleanups and its TestMain leaves its servers running, the broker's
-// among them, and the broker's directory in place, which the test that started it logs, with
-// Place's line when the directory fell back to /tmp: pg_ctl -D <data> -m immediate stop ends one.
-//
-// Each verdict goes into the log as a line that starts "failover verdict:", which the Job copies
-// out as it is produced. The drill's own judgment of the replay is failoverReplayProblems, and its
-// control, TestAMemoryProofStoreAcceptsTheReplayAfterARestart, holds that judgment to failing a
-// spend store that keeps its spends in process memory.
-
 package main
 
 import (
@@ -66,37 +34,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failoverPostgresBin is where the Legion worker image keeps Postgres 18's server programs, initdb
-// and pg_ctl among them, off the PATH as Debian keeps them; pg_basebackup is on the PATH.
 const failoverPostgresBin = "/usr/lib/postgresql/18/bin"
 
-// failoverPort is the port every server of the drill is told. It binds no TCP port, since each
-// server listens on no TCP address: it names the server's socket file, .s.PGSQL.5432, in a
-// directory no other server uses, so every server can have the same one.
 const failoverPort = "5432"
 
-// failoverLockFile is the longest path a server of the drill makes in its socket's directory,
-// written relative to it: the lock file beside the socket.
 const failoverLockFile = ".s.PGSQL." + failoverPort + ".lock"
 
-// failoverRoute is the route each presentation calls: a read that resolves its caller and writes
-// nothing, so its answer is the credential's check and no more.
 const failoverRoute = "/api/v1/whoami"
 
-// failoverWindow is how long after its 'iat' a proof is accepted (ciphertoken.ProofClockSkew and
-// ciphertoken.ProofLifespan): a replay answered later is refused for its age, whatever the store
-// holds, so its refusal proves nothing about the spend.
 const failoverWindow = ciphertoken.ProofLifespan + ciphertoken.ProofClockSkew
 
-// Dispatch's two log lines of a broker-token presentation it could not judge (api's
-// brokerTokenActor): its own proof store's, and the secrets broker's.
 const (
 	failoverProofStoreLine = "dispatch: the DPoP proof store could not record a proof"
 	failoverBrokerLine     = "dispatch: the secrets broker could not be reached to check an access token"
 )
 
-// failoverServer is one Postgres server of the drill's own: its data directory, the directory of
-// its one unix socket, and the file pg_ctl writes the server's output to.
 type failoverServer struct {
 	name    string
 	data    string
@@ -104,8 +56,6 @@ type failoverServer struct {
 	log     string
 }
 
-// failoverProgram is the path of the Postgres program name: in failoverPostgresBin, or on the PATH
-// for pg_basebackup. A program that is missing is an error naming it.
 func failoverProgram(name string) (string, error) {
 	if name == "pg_basebackup" {
 		found, err := exec.LookPath(name)
@@ -121,10 +71,6 @@ func failoverProgram(name string) (string, error) {
 	return path, nil
 }
 
-// failoverCommand runs a Postgres program, at its failoverProgram path, and answers what it wrote
-// in its error when it fails. Its environment is the process's without any PG variable, so a
-// PGHOST, PGUSER or PGPASSWORD of the pod it runs in reaches no server of the drill's. It takes no
-// t, so TestMain stops the broker's server with it too (stopFailoverBroker).
 func failoverCommand(program string, args ...string) error {
 	path, err := failoverProgram(program)
 	if err != nil {
@@ -142,7 +88,6 @@ func failoverCommand(program string, args ...string) error {
 	return nil
 }
 
-// failoverRun is failoverCommand in a test: it fails t with the error.
 func failoverRun(t *testing.T, program string, args ...string) {
 	t.Helper()
 	if err := failoverCommand(program, args...); err != nil {
@@ -150,9 +95,6 @@ func failoverRun(t *testing.T, program string, args ...string) {
 	}
 }
 
-// newFailoverServer makes a server named name for t alone: its data directory under t.TempDir(),
-// its socket in a directory of testtmp's, and its data and settings as initdb makes them. extra
-// are more settings, one "name = value" line each. It starts nothing.
 func newFailoverServer(t *testing.T, name string, extra ...string) *failoverServer {
 	t.Helper()
 	server := &failoverServer{
@@ -167,12 +109,6 @@ func newFailoverServer(t *testing.T, name string, extra ...string) *failoverServ
 	return server
 }
 
-// initdb makes the server's data directory with initdb, with trust authentication, UTF8 and the C
-// locale, and writes its settings: no TCP address, its one socket in its sockets directory, and
-// JIT off, as Cloud SQL, which Dispatch runs on, has no JIT. extra are more settings, one
-// "name = value" line each. It starts nothing. It takes no t, so each test's servers
-// (newFailoverServer) and the broker's server of the test binary (startFailoverBrokerServer) are
-// made by this one path.
 func (s *failoverServer) initdb(extra ...string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("the failover drill runs as root, and initdb and pg_ctl refuse to run as root")
@@ -189,8 +125,6 @@ func (s *failoverServer) initdb(extra ...string) error {
 	}, extra...)...)
 }
 
-// configure adds settings, one "name = value" line each, to the end of the server's
-// postgresql.conf, where a later line of a name wins over an earlier one.
 func (s *failoverServer) configure(settings ...string) error {
 	settings = append(settings, "unix_socket_directories = '"+s.sockets+"'")
 	conf, err := os.OpenFile(filepath.Join(s.data, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0)
@@ -207,9 +141,6 @@ func (s *failoverServer) configure(settings ...string) error {
 	return nil
 }
 
-// start starts the server (launch). A cleanup stops it with pg_ctl's immediate shutdown when the
-// test ends, unless it is stopped already, and prints what it wrote when the test failed
-// (logIfFailed).
 func (s *failoverServer) start(t *testing.T) {
 	t.Helper()
 	if err := s.launch(); err != nil {
@@ -223,13 +154,10 @@ func (s *failoverServer) start(t *testing.T) {
 	})
 }
 
-// launch starts the server with pg_ctl and waits, for up to 120 seconds, until it takes
-// connections.
 func (s *failoverServer) launch() error {
 	return failoverCommand("pg_ctl", "-D", s.data, "-l", s.log, "-w", "-t", "120", "start")
 }
 
-// stopImmediately stops the server as a crash does (halt), and fails t when it does not stop.
 func (s *failoverServer) stopImmediately(t *testing.T) {
 	t.Helper()
 	if err := s.halt(); err != nil {
@@ -237,14 +165,10 @@ func (s *failoverServer) stopImmediately(t *testing.T) {
 	}
 }
 
-// halt stops the server as a crash does: pg_ctl's immediate shutdown, which writes no shutdown
-// checkpoint.
 func (s *failoverServer) halt() error {
 	return failoverCommand("pg_ctl", "-D", s.data, "-m", "immediate", "-w", "stop")
 }
 
-// stopIfRunning halts the server unless it is stopped already: a server that runs has a
-// postmaster.pid in its data directory, which its stop removes.
 func (s *failoverServer) stopIfRunning() error {
 	if _, err := os.Stat(filepath.Join(s.data, "postmaster.pid")); err != nil {
 		return nil
@@ -252,7 +176,6 @@ func (s *failoverServer) stopIfRunning() error {
 	return s.halt()
 }
 
-// logIfFailed logs what the server wrote when t failed.
 func (s *failoverServer) logIfFailed(t *testing.T) {
 	if !t.Failed() {
 		return
@@ -262,21 +185,16 @@ func (s *failoverServer) logIfFailed(t *testing.T) {
 	}
 }
 
-// url is the URL of the server's postgres database as its superuser, postgres, over its socket:
-// no host in its authority and the socket's directory in its host pair, which pgx reads as a unix
-// socket's directory.
 func (s *failoverServer) url() string {
 	own := url.URL{
-		Scheme: "postgres",
-		User:   url.User("postgres"),
-		Path:   "/postgres",
-		// url.QueryEscape writes a space as a plus, which pgx, as libpq, reads as a plus.
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		Path:     "/postgres",
 		RawQuery: "host=" + strings.ReplaceAll(url.QueryEscape(s.sockets), "+", "%20") + "&port=" + failoverPort,
 	}
 	return own.String()
 }
 
-// query runs sql with args on the server's postgres database, scanning its one row into into.
 func (s *failoverServer) query(t *testing.T, into []any, sql string, args ...any) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -290,12 +208,6 @@ func (s *failoverServer) query(t *testing.T, into []any, sql string, args ...any
 	}
 }
 
-// startFailoverPair starts Dispatch's database as a primary with a synchronous standby: the primary
-// waits for the standby's flush of every commit (synchronous_standby_names = '*', synchronous_commit
-// = on), as Cloud SQL writes each commit to its standby's zone, and the standby is a base backup of
-// it that streams its WAL (pg_basebackup -R -X stream). The standby's own synchronous_standby_names
-// is empty, so once promoted it commits with no standby of its own. It returns once the primary
-// reports the standby synchronous, and logs the settings the drill ran under.
 func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	t.Helper()
 	primary = newFailoverServer(t, "primary",
@@ -338,23 +250,12 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	return primary, standby
 }
 
-// failoverBroker is the broker's server of this test binary, which the first drill test that needs
-// it starts (startFailoverBroker) and every later one reuses: server is nil until its directory is
-// made, and err is what its start failed with, which fails every later test with no second start.
 var failoverBroker struct {
 	once   sync.Once
 	server *failoverServer
 	err    error
 }
 
-// startFailoverBrokerServer makes the broker's server of this test binary and starts it: its data
-// in <dir>/data, its socket in <dir> itself and its log at <dir>/server.log, dir being the
-// directory testtmp.Place makes with room for the server's lock file (failoverLockFile), with each
-// test's servers' initdb and settings (initdb). It sets stopFailoverBroker as soon as dir is made,
-// before initdb runs, so TestMain removes the directory even when the start fails; a Place that
-// fails leaves no directory to remove. It answers the server once dir is made, beside what failed,
-// and Place's line saying dir fell back to /tmp, empty where it did not, for the test that started
-// the server to log.
 func startFailoverBrokerServer() (*failoverServer, string, error) {
 	placed, err := testtmp.Place(failoverLockFile)
 	if err != nil {
@@ -380,16 +281,6 @@ func startFailoverBrokerServer() (*failoverServer, string, error) {
 	return server, placed.Fallback, server.launch()
 }
 
-// startFailoverBroker starts the secrets broker on the broker's server of this test binary
-// (failoverBroker), which outlives every stop of Dispatch's and every test of the binary:
-// ciphertest.NewRig reads BROKER_TEST_DATABASE_URL, which the drill sets to that server itself, so
-// the rig never skips for the variable's absence. The URL is the same in every test of the
-// binary, so the one admin pool storetest opens from it (openAdminPool) and the template storetest
-// keeps by it stay on a server that runs. The first test to call it starts the server and logs
-// where its data is, with testtmp.Place's line when the server's directory fell back to /tmp; a
-// start that failed fails that test with what failed, and every later test at once. Each test that
-// reaches the server, the one whose start failed among them, logs what the server wrote when that
-// test failed, as start does for a test's own server.
 func startFailoverBroker(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	first, fallback := false, ""
@@ -417,8 +308,6 @@ func startFailoverBroker(t *testing.T) *ciphertest.Rig {
 	return ciphertest.NewRig(t)
 }
 
-// failoverDispatchOptions are the options of every Dispatch the drill starts: it checks broker
-// tokens at rig's broker, presenting rig's own account token, and proofs against revokeOrigin.
 func failoverDispatchOptions(t *testing.T, rig *ciphertest.Rig) dispatchOptions {
 	t.Helper()
 	return dispatchOptions{Env: map[string]string{
@@ -428,16 +317,12 @@ func failoverDispatchOptions(t *testing.T, rig *ciphertest.Rig) dispatchOptions 
 	}}
 }
 
-// failoverProof is one presentation of an access token with a fresh proof of its key for
-// failoverRoute: its headers, and the proof's 'jti' and 'iat' as the proof carries them.
 type failoverProof struct {
 	header http.Header
 	jti    string
 	issued time.Time
 }
 
-// newFailoverProof signs a fresh proof of key for GET failoverRoute at revokeOrigin, bound to
-// presented by its 'ath'.
 func newFailoverProof(t *testing.T, key *ecdsa.PrivateKey, presented string) failoverProof {
 	t.Helper()
 	header := brokerHeaders(t, key, presented, http.MethodGet, failoverRoute)
@@ -446,8 +331,6 @@ func newFailoverProof(t *testing.T, key *ecdsa.PrivateKey, presented string) fai
 	return signed
 }
 
-// failoverClaims are the 'jti' and 'iat' of proof, a compact JWS, read without checking its
-// signature.
 func failoverClaims(t *testing.T, proof string) (string, time.Time) {
 	t.Helper()
 	parts := strings.Split(proof, ".")
@@ -468,8 +351,6 @@ func failoverClaims(t *testing.T, proof string) (string, time.Time) {
 	return claims.JTI, time.Unix(claims.IAT, 0)
 }
 
-// failoverAnswer is what one presentation was answered: its status, its code, its Retry-After, and
-// how long after its proof's 'iat' the answer came.
 type failoverAnswer struct {
 	status      int
 	code        string
@@ -481,7 +362,6 @@ func (a failoverAnswer) String() string {
 	return fmt.Sprintf("%d %s (Retry-After %q, %s after the proof's iat)", a.status, a.code, a.retryAfter, a.sinceIssued.Round(time.Millisecond))
 }
 
-// presentFailoverProof sends proof's presentation to process and answers what it was answered.
 func presentFailoverProof(t *testing.T, process *dispatchProcess, proof failoverProof) failoverAnswer {
 	t.Helper()
 	answer := process.send(t, http.MethodGet, failoverRoute, "", proof.header)
@@ -493,11 +373,6 @@ func presentFailoverProof(t *testing.T, process *dispatchProcess, proof failover
 	}
 }
 
-// failoverReplayProblems is the drill's judgment of a proof presented again after the restart, the
-// same proof a server accepted before it: each problem with the answer, none where it holds. A
-// replay accepted is the failure the drill exists to find, a proof spent twice across the restart.
-// A refusal of any other code, or one that came after the proof's window (failoverWindow), when its
-// age alone would refuse it, proves nothing about the spend.
 func failoverReplayProblems(replay failoverAnswer) []string {
 	var problems []string
 	switch {
@@ -512,11 +387,6 @@ func failoverReplayProblems(replay failoverAnswer) []string {
 	return problems
 }
 
-// failoverStoreProblems is the drill's judgment of a fresh proof presented while Dispatch's
-// database is stopped, with logged the lines Dispatch wrote from the presentation on: each problem
-// with the answer or log, none where it holds. The answer is the proof store's own refusal, 503
-// PROOF_STORE_UNAVAILABLE with Retry-After, and the log line names the proof store and not the
-// secrets broker, which answered.
 func failoverStoreProblems(answer failoverAnswer, logged string) []string {
 	var problems []string
 	if answer.status != http.StatusServiceUnavailable || answer.code != apicode.ProofStoreUnavailable.Name() {
@@ -534,8 +404,6 @@ func failoverStoreProblems(answer failoverAnswer, logged string) []string {
 	return problems
 }
 
-// reportFailover logs each problem as an error of t and a verdict line, or the one verdict line of
-// a pass.
 func reportFailover(t *testing.T, what string, answer failoverAnswer, problems []string) {
 	t.Helper()
 	if len(problems) == 0 {
@@ -547,13 +415,6 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 	}
 }
 
-// Proof spend across a database failover: a proof spent on the primary of a synchronous pair is
-// refused after the standby is promoted and Dispatch restarted on it, inside the proof's window.
-// The broker runs on a server of its own, so the token is still live after the failover, and a
-// fresh proof of it is served on the promoted standby: the refusal is the spend's, not the
-// token's or the server's. Dispatch is stopped first, with SIGTERM as a deploy stops it, and
-// waited for, so only one process serves the drill's database at a time; the primary then stops
-// as a crash does.
 func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	primary, standby := startFailoverPair(t)
@@ -593,10 +454,6 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	}
 }
 
-// Proof spend with the proof store stopped: a fresh proof presented while Dispatch's database
-// is down is refused 503 PROOF_STORE_UNAVAILABLE with Retry-After, and Dispatch's log line names
-// its proof store and not the secrets broker, which runs on a server of its own and answered. A
-// fresh proof before the stop is served, so the refusal is the stop's.
 func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.T) {
 	// Not parallel: it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 	database := newFailoverServer(t, "dispatch")
@@ -618,8 +475,6 @@ func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.
 	refused := presentFailoverProof(t, process, newFailoverProof(t, key, presented))
 	logged := process.Output.String()[from:]
 	if refused.code == apicode.ProofStoreUnavailable.Name() {
-		// Dispatch writes the line before it answers, but the test reads it from the process's
-		// output pipe, which can lag the answer: wait for it before judging what it says.
 		logged = testwait.Until(t, "Dispatch to log the proof store's line", func() (string, bool) {
 			logged := process.Output.String()[from:]
 			return logged, strings.Contains(logged, failoverProofStoreLine)
@@ -628,8 +483,6 @@ func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.
 	reportFailover(t, "a fresh proof while Dispatch's database is stopped", refused, failoverStoreProblems(refused, logged))
 }
 
-// failoverMemorySpends is a DPoP replay store that keeps its spends in process memory, for the
-// negative control: what one holds is gone when its process is, so a new one is a restart.
 type failoverMemorySpends struct {
 	mu    sync.Mutex
 	spent map[string]bool
@@ -644,11 +497,6 @@ func (s *failoverMemorySpends) CheckAndSetDPoPProofUsed(_ context.Context, jti, 
 	return used, nil
 }
 
-// failoverMemoryServer is the control's in-process server: the verifier Dispatch builds
-// (brokerTokenVerifier), asking broker, with a new failoverMemorySpends as its replay store, behind
-// a handler that answers what Dispatch answers of the outcomes the control meets: 200 for a caller
-// it admits, 401 BROKER_TOKEN_PROOF_INVALID for a proof that did not verify, and 500 naming any
-// other outcome. Each call is a new process.
 func failoverMemoryServer(t *testing.T, broker *ciphertokentest.StubBroker) http.Handler {
 	t.Helper()
 	verifier, err := ciphertoken.New(ciphertoken.Options{
@@ -679,7 +527,6 @@ func failoverMemoryServer(t *testing.T, broker *ciphertokentest.StubBroker) http
 	})
 }
 
-// presentInProcess sends proof's presentation to server and answers what it was answered.
 func presentInProcess(t *testing.T, server http.Handler, proof failoverProof) failoverAnswer {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, failoverRoute, nil)
@@ -700,12 +547,6 @@ func presentInProcess(t *testing.T, server http.Handler, proof failoverProof) fa
 	}
 }
 
-// Negative control: the drill's sequence on an in-process server whose
-// replay store keeps its spends in memory, restarted as a new server with a new store. The store
-// forgets the spend with its process, so the replay is accepted, and the drill's own judgment
-// (failoverReplayProblems) reports it as the failure. A server that keeps one store and is not
-// restarted refuses the replay, so the control's acceptance is the restart's. It starts no
-// Postgres: the broker is a stub.
 func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -719,6 +560,7 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		Projects:     []string{"EXAMPLE"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})

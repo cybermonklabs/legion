@@ -42,7 +42,6 @@ var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|\bfrom\s+"([^"]+)"
 
 func IsIdent(s string) bool { return identPattern.matches(s) }
 
-// LeanTheoremName returns the declaration name if the line begins a theorem.
 func LeanTheoremName(line string) string {
 	if m := theorem.FindStringSubmatch(line); m != nil {
 		return m[1]
@@ -202,13 +201,11 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	return resolved, nil
 }
 
-// Within reports lexical containment (including equality). Resolve symlinks first if needed.
 func Within(parent, path string) bool {
 	rel, err := filepath.Rel(parent, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// ReadSource reads UTF-8 source and normalizes CRLF and lone CR to LF.
 func ReadSource(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -231,7 +228,6 @@ func ReadSource(path string) ([]byte, error) {
 
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
-// NormalizeLines treats CRLF and lone CR as LF.
 func NormalizeLines(text string) string {
 	if strings.ContainsRune(text, '\r') {
 		return lineEndings.Replace(text)
@@ -239,7 +235,6 @@ func NormalizeLines(text string) string {
 	return text
 }
 
-// Lines reads LF, CRLF and CR lines without their terminators.
 func Lines(text string) iter.Seq[string] {
 	text = NormalizeLines(text)
 	return func(yield func(string) bool) {
@@ -440,9 +435,12 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 		}
 		return c, defs, nil
 	}
-	c, err := v.fields(m.get(kind), kind, "exe proofs axioms_script exe_env", "")
+	c, err := v.fields(m.get(kind), kind, "exe proofs axioms_script exe_env", "cgo")
 	if err != nil {
 		return c, nil, err
+	}
+	if _, ok := c.get("cgo").(bool); c.has("cgo") && !ok {
+		return c, nil, v.error("lean.cgo", "expected a boolean")
 	}
 	if !binaryPattern.matches(c.get("exe")) {
 		return c, nil, v.error("lean.exe", "expected a binary name")
@@ -792,8 +790,13 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 			}
 			mode = "file"
 		case "go-test-data":
+		case "lean-source":
+			if facts.kind != "lean" {
+				return v.error(field+".use", "lean-source needs a Lean model")
+			}
+			mode = "file"
 		default:
-			return v.error(field+".use", "expected quint-test or go-test-data")
+			return v.error(field+".use", "expected quint-test, go-test-data or lean-source")
 		}
 		if _, err := v.path(in.get("path"), field+".path", "", mode); err != nil {
 			return err
@@ -805,12 +808,8 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 	return nil
 }
 
-// OutsideImport is a Quint import of a file outside a model's directory: the importing file, the
-// import as written, and the imported file, both relative to the repository root.
 type OutsideImport struct{ From, Spec, Path string }
 
-// QuintImportsOutside lists each Quint file outside dir that a Quint file under dir imports, and
-// each file those import in turn, in the order found. A file it cannot read imports nothing.
 func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {

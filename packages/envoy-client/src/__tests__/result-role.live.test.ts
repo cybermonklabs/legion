@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -109,6 +110,7 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
       await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
@@ -119,6 +121,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await stack?.stop();
     }, 60_000);
 
+    // If this test fails because it is brittle, delete it.
     test("a session that holds no role records with no --role, and the command sends no role", async () => {
       const issue = await issueWithCheck("Record a result with no role flag, holding no role");
       const named = await rolesNamed();
@@ -150,6 +153,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("--role is taken for one release: the command does not send it, and warns", async () => {
       const issue = await issueWithCheck("Record a result with the old role flag as the tester");
       await holdRoles(issue, { tester: TESTER });

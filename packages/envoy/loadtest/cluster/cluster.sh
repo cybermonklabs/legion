@@ -8,7 +8,7 @@
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
-#       Refuses, before it creates anything, a commit with no ghcr.io envoy:<commit> image (naming
+#       Refuses, before it creates anything, a commit with no released or candidate image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
 #       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
 #       digest, a stored-order checker it cannot build (below: a --dispatch-commit that this
@@ -397,7 +397,7 @@ ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
@@ -606,6 +606,7 @@ registry_digest() {
     headers=$(printf 'Authorization: Bearer %s' "$token" | curl -sSI --max-time 30 -H @- -H "Accept: $MANIFEST_TYPES" "$url" | tr -d '\r') || return 1
     first=${headers%%$'\n'*}
   fi
+  [[ ! $first =~ ^HTTP/[0-9.]+\ 404 ]] || return 3
   [[ $first =~ ^HTTP/[0-9.]+\ 200 ]] || return 1
   sed -n 's/^docker-content-digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\).*$/\1/Ip' <<<"$headers" | grep -m1 .
 }
@@ -616,15 +617,17 @@ resolve_image() {
     note "image '$ref' is not registry/repository:tag or registry/repository@sha256:<digest>"
     return 1
   fi
-  local registry=${BASH_REMATCH[1]} repo=${BASH_REMATCH[3]} tag=${BASH_REMATCH[5]} digest=${BASH_REMATCH[7]} got
+  local registry=${BASH_REMATCH[1]} repo=${BASH_REMATCH[3]} tag=${BASH_REMATCH[5]} digest=${BASH_REMATCH[7]} got status=0
   if [ -z "$tag$digest" ]; then
     note "image '$ref' names neither a tag nor a digest"
     return 1
   fi
-  if ! got=$(registry_digest "$registry" "$repo" "${digest:-$tag}"); then
-    note "image '$ref' does not resolve: $registry answered no manifest for it, or could not be reached"
-    return 1
-  fi
+  got=$(registry_digest "$registry" "$repo" "${digest:-$tag}") || status=$?
+  case $status in
+    0) ;;
+    3) note "image '$ref' does not resolve: $registry holds no manifest for it"; return 3 ;;
+    *) note "image '$ref' does not resolve: could not read its manifest from $registry"; return 1 ;;
+  esac
   if [ -n "$digest" ] && [ "$got" != "$digest" ]; then
     note "image '$ref' resolves to $got, not to the digest it names"
     return 1
@@ -633,8 +636,17 @@ resolve_image() {
 }
 
 image_for_commit() {
-  local commit=$1 image c i
-  if image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit" 2>/dev/null); then
+  local commit=$1 image c i status=0
+  image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit") || status=$?
+  [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
+    die "could not read the production image for $commit"
+  if [ "$status" -eq 3 ]; then
+    status=0
+    image=$(resolve_image "$ENVOY_IMAGE_REPO:test-$commit") || status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 3 ] ||
+      die "could not read the candidate image for $commit"
+  fi
+  if [ "$status" -eq 0 ]; then
     printf '%s\n' "$image"
     return 0
   fi
@@ -644,10 +656,10 @@ image_for_commit() {
       die "no image $ENVOY_IMAGE_REPO:$commit, and gh api could not read commit $c of $LEGION_REPO"
     [[ $c =~ ^[0-9a-f]{40}$ ]] || die "no image $ENVOY_IMAGE_REPO:$commit, and no first-parent ancestor of it on $LEGION_REPO within $i commits has one"
     if resolve_image "$ENVOY_IMAGE_REPO:$c" >/dev/null 2>&1; then
-      die "no image $ENVOY_IMAGE_REPO:$commit (a main commit that touches packages/envoy gets one on push, and a branch head once a run of release-envoy-listener.yaml on its branch ends green, pushed by image-candidate.yaml); the newest first-parent ancestor on $LEGION_REPO main that has one is $c: pass --dispatch-commit $c, or publish an image of $commit"
+      die "no production or candidate image for $commit; the newest first-parent ancestor with a production image is $c: pass --dispatch-commit $c or publish an image of $commit"
     fi
   done
-  die "no image $ENVOY_IMAGE_REPO:$commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has one"
+  die "no production or candidate image for $commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has a production image"
 }
 
 production_file() {
@@ -1594,6 +1606,7 @@ reset_copy() {
   if [ "$template" = "$REPLAY_TEMPLATE" ]; then
     checksum=$(replay_checksum dispatch) || die "loadgen replay-checksum of database dispatch failed"
   fi
+  psql_write dispatch "$(<"$here/../commit-trigger.sql")" >/dev/null || die "could not install commit-trigger.sql on database dispatch"
   NATS_BOX_POD=$(find_pod nats-box 2>/dev/null || true)
   nats_purge
   start_copy

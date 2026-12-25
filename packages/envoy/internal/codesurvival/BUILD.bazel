@@ -32,7 +32,6 @@ go_test(
     ],
     deadline = 55,  # keep
     embed = [":codesurvival"],
-    # go list reads this package from the declared source tree and uses the pinned SDK.
     tags = ["x86_64"],  # keep
     tools = [
         "git",

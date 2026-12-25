@@ -9,7 +9,9 @@ go_library(
 
 go_test(
     name = "hosttool_test",
+    size = "medium",
     srcs = ["hosttool_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/hosttool/hosttool_test.tsv",
     deps = [
         ":hosttool",
         "//packages/envoy/testexec",

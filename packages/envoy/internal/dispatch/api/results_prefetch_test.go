@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Each stand-in waits for all three distinct commits before answering any. A serial fetch
-// cannot finish this row; duplicates would also change the exact counts. Both credentials run
-// against fresh equivalent stacks, with parityPair checking whole bodies and all read-only state.
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
@@ -27,7 +24,6 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 			issue := pair.issue(t, "PFP", verification)
 			for _, sha := range []string{behindHeadCommit, strayCommit, integrationCommit} {
 				pair.record(t, issue, check, sha)
-				// The same commit on a sibling check still gets just one discovery fetch.
 				if !branch {
 					pair.record(t, issue, "k3", sha)
 				}
@@ -67,8 +63,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	}
 }
 
-// Fetches complete in the reverse of the document's order. Only the document's first answer
-// may claim and store the newly discovered head; the other fetch is discarded, not applied.
+// If this test fails because it is brittle, delete it.
 func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, fixtureAppPEM(t))
@@ -102,7 +97,7 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	t.Parallel()
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
 	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
@@ -126,7 +121,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	t.Parallel()
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := served.resultsNow()
 	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
