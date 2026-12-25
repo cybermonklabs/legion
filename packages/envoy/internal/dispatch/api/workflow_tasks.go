@@ -88,7 +88,13 @@ func taskWriteError(err error) error {
 }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	writer, err := s.requestWriter(r, nil)
+	var writer issueWriter
+	var err error
+	if personAllowed {
+		writer, err = s.requestWriter(r, nil)
+	} else {
+		writer, err = s.runReportWriter(r)
+	}
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

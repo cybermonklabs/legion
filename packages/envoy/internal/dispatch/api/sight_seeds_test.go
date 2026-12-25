@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -49,6 +50,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.ask(t, issue)
 	tour.decision(t, issue)
 	tour.writeTwoTasks(t, issue)
+	seedHiddenReportReads(t, tour, f)
 	tour.publishRoleHolders(t, issue, tourHolders)
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -127,6 +129,39 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	for _, seed := range sightWalkSeeds {
 		seed(t, tour, f)
 	}
+}
+
+func seedHiddenReportReads(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	issue := createdIssue(t, "file HIDDEN's work for a bound worker", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightHidden, "title": "HIDDEN's work for a bound worker"}))
+	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: issue.Key},
+		daemon: outageByItsDaemon(t, tour, sightHidden, nil).As}
+	rig.setPlan(t, map[string]any{"id": "launch", "role": "implementer"},
+		map[string]any{"id": "report", "role": "implementer"})
+	worker := rig.worker(t, "session-of-HIDDEN-reports")
+	team := uuid.NewString()
+	launch := rig.take(t, "launch", team)
+	rig.confirm(t, launch, team, worker)
+	reported := rig.take(t, "report", team)
+	binding := rig.confirm(t, reported, team, worker)
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "record the bound worker's report",
+		rig.submit(t, reported, binding, worker, report.Facts{Summary: "HIDDEN's report", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))
+	f.walkMarkers = append(f.walkMarkers, issue.Key, receipt.ID)
+	const prefix = "GET /api/v2/issues/{key}/runs/{run}"
+	f.walkReadAs = map[string]tourCaller{
+		prefix + "/launches/{number}": worker,
+		prefix + "/report":            worker,
+		prefix + "/reports/{receipt}": worker,
+	}
+	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}"} {
+		f.walkValues[route+" {key}"] = issue.Key
+		f.walkValues[route+" {run}"] = reported
+	}
+	f.walkValues[prefix+"/reports/{receipt} {receipt}"] = receipt.ID
+	f.walkValues[prefix+"/launches/{number} {key}"] = issue.Key
+	f.walkValues[prefix+"/launches/{number} {run}"] = launch
+	f.walkValues[prefix+"/launches/{number} ?"] = "task=launch"
 }
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
