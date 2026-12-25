@@ -309,7 +309,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		defer retries.close()
 	}
 	began := time.Now()
-	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
+	c.startCallout(t, &runAccount{name: fmt.Sprintf("RUN%02d", len(c.accounts)+1)}, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
 	starts := r.starts
 	if starts == 0 {

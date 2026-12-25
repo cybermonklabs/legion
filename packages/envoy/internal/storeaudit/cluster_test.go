@@ -82,6 +82,7 @@ func startCluster(t testing.TB, name string, runs int) *cluster {
 		statics = append(statics, public)
 		accounts = append(accounts, fmt.Sprintf("  %q {\n    jetstream: enabled\n    users = [ { nkey: %q, %s } ]\n  }", name, public, everything))
 	}
+	accounts = append(accounts, fmt.Sprintf("  %q {\n    jetstream: enabled\n  }", fmt.Sprintf("RUN%02d", runs+1)))
 	quoted := make([]string, len(statics))
 	for i, key := range statics {
 		quoted[i] = fmt.Sprintf("%q", key)
