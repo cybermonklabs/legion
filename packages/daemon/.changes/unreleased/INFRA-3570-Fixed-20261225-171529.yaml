@@ -1,8 +1,11 @@
 kind: Fixed
 body: >-
-  If the daemon cannot read the pull requests for a multi-task implementation handoff,
-  it returns `HANDOFF_PULL_REQUEST_UNAVAILABLE` before recording the handoff.
-  Run `handoff_complete` again with the same report when the read recovers.
+  Multi-task implementation handoffs check the pull request head for the served entry,
+  even after the task moves past implementation.
+  If the daemon cannot read the pull requests, or a late run has no recorded pull request and
+  several are open on its branch, it returns `HANDOFF_PULL_REQUEST_UNAVAILABLE` before recording
+  the handoff. Run `handoff_complete` again with the same report after the read recovers or the
+  branch has one open pull request.
   Contract entry `20261225171543`.
 time: 2026-12-25T17:15:29Z
 custom:

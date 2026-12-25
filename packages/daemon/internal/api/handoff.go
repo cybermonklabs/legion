@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -338,7 +339,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID, false); !goesOn {
 				return
 			}
 		}
@@ -362,6 +363,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		}
 	}
 	if recordBacked {
+		if of == phase.Implementing && stands != phase.Implementing && !position.lingers && position.plan != nil && len(position.plan.Tasks) > 1 {
+			if confirmed, _ := s.implementationPullRequest(w, r, position, req.Commit, eventID, true); !confirmed {
+				return
+			}
+		}
 		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID)
 		if refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -606,7 +612,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
 }
 
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string, readOnly bool) (goesOn, unread bool) {
 	issue, branch, recorded := position.issue, position.branch, position.pullRequest
 	ctx := githubrate.WithCaller(r.Context(), HandoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
@@ -648,7 +654,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
 	var at intake.StreamPoint
-	if s.streamPoint != nil {
+	if !readOnly && s.streamPoint != nil {
 		if at, err = s.streamPoint(ctx); err != nil {
 			return onReadFailure(fmt.Errorf("read the notification stream's position before the read of %s's open pull requests on %s: %w", repository, branch, err))
 		}
@@ -657,8 +663,24 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return onReadFailure(err)
 	}
+	if readOnly && recorded == nil && len(pulls) > 1 {
+		s.writeFailure(w, r, http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE",
+			"your run has no recorded pull request and more than one open pull request uses its branch; nothing was recorded. Call handoff_complete again with the same report once the branch has one open pull request")
+		return false, false
+	}
+	if readOnly && recorded != nil {
+		pulls = slices.DeleteFunc(pulls, func(pull githubrest.PullRequest) bool {
+			return pull.Number != recorded.Number || !s.renames.Same(issue.GitHubRepo, recorded.Repo)
+		})
+	}
 	if len(pulls) == 0 {
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
+			if readOnly && recorded.HeadSHA != commit {
+				s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
+					"pull request %s#%d merged at %s, not at this completion's commit %s; nothing was recorded. Send the report for the work at the merged head",
+					recorded.Repo, recorded.Number, recorded.HeadSHA, commit))
+				return false, false
+			}
 			return true, false
 		}
 		var message string
@@ -697,6 +719,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`.",
 			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, working, working, jjrevset.OneOriginShell(branch), pull.Head.SHA, commit, working, issue.Key))
 		return false, false
+	}
+	if readOnly {
+		return true, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
 		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false

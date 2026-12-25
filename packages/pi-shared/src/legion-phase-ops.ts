@@ -462,7 +462,8 @@ export function legionToolDescription(host: {
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names. For implementation work, push the reported `@-` to your task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch). " +
-    "For a reported implementation on an issue with several tasks, the daemon checks the head using the entry your claim serves. " +
+    "For a reported implementation on an issue with several tasks, the daemon checks the pull request head for the entry your claim serves, even if the task has moved on. " +
+    "Check that the report still matches your local `@-` before sending it. The daemon reads the pull request and has no view of newer local work. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
     "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, or an implement report naming no head. ` +
@@ -498,6 +499,7 @@ export function legionToolDescription(host: {
     "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
     "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
     "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
+    "HANDOFF_PULL_REQUEST_UNAVAILABLE (the daemon could not read pull requests or could not identify one for a late report: follow the refusal's instructions to send the same report again), " +
     "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
     "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
     "completing), " +

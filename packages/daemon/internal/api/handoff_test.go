@@ -698,20 +698,39 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 			t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 still merged", at, row, pr, headSHA)
 		}
 	})
-	t.Run("served task with a different merged pull request", testMergedHandoffOfServedTask)
+	t.Run("served task with a different merged pull request", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, false, false)
+	})
+}
+
+func TestALateImplementationHandoffChecksTheServedPullRequest(t *testing.T) {
+	t.Parallel()
+	t.Run("merged pull request with a newer open pull on the same branch", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, true, false)
+	})
+	t.Run("open pull request", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, true, true)
+	})
 }
 
 var HandoffProjectionForTest func(string) StateSource
 
-func testMergedHandoffOfServedTask(t *testing.T) {
+func testHandoffOfServedImplementation(t *testing.T, late, open bool) {
+	t.Helper()
 	const (
 		key, repo        = "LEGION-208", "acme/widgets"
 		own, sibling     = "work", "combine"
 		ownBranch        = "legion/LEGION-208.work"
 		ownPR, siblingPR = 41, 42
+		newerPR          = 43
 	)
 	var lists atomic.Int32
 	var unavailable atomic.Bool
+	var ambiguous atomic.Bool
+	livePR, liveHead := ownPR, headSHA
+	if !open {
+		livePR, liveHead = newerPR, pushedSHA
+	}
 	github := &handoffGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/repos/"+repo+"/pulls" ||
 			r.URL.Query().Get("head") != "acme:"+ownBranch || r.URL.Query().Get("state") != "open" {
@@ -722,6 +741,18 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 		lists.Add(1)
 		if unavailable.Load() {
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if late {
+			pull := func(number int, head string) string {
+				return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":%q}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
+					number, repo, ownBranch, head, repo)
+			}
+			if ambiguous.Load() {
+				_, _ = fmt.Fprintf(w, "[%s,%s]", pull(livePR, liveHead), pull(newerPR, pushedSHA))
+				return
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", pull(livePR, liveHead))
 			return
 		}
 		_, _ = io.WriteString(w, "[]")
@@ -772,10 +803,12 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 				return err
 			}
 			started := given.Add(time.Duration(pull.entry) * time.Second)
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: pull.number,
-				Branch: branch, Base: "main", HeadSHA: pull.head, State: record.PullRequestMerged, Generation: 1,
-				HeadUpdatedAt: started, MergedAt: started, MergedAsOwn: true}); err != nil {
-				return err
+			if pull.task != own || !open {
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: pull.number,
+					Branch: branch, Base: "main", HeadSHA: pull.head, State: record.PullRequestMerged, Generation: 1,
+					HeadUpdatedAt: started, MergedAt: started, MergedAsOwn: true}); err != nil {
+					return err
+				}
 			}
 			if _, err := records.StartRun(ctx, tx, task, step, record.RunStart{Claim: worker, StartedAt: started,
 				Entry: record.RunEntry{Entry: pull.entry, Task: "Implement " + pull.task + "."},
@@ -799,14 +832,19 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 	implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement-work", Task: "Implement " + own + ".",
 		Phase: phase.Implementing, Generation: 1, Entry: 1, Role: claim.RoleImplementer, PlanTask: own})
 
-	response := h.operator(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("issue record = %d: %s", response.Code, response.Body)
+	readRecord := func() Issue {
+		t.Helper()
+		response := h.operator(http.MethodGet, "/legion/v1/issues/"+key+"/record?claim="+string(worker), nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("issue record = %d: %s", response.Code, response.Body)
+		}
+		var view Issue
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode the issue record: %v", err)
+		}
+		return view
 	}
-	var view Issue
-	if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
-		t.Fatalf("decode the issue record: %v", err)
-	}
+	view := readRecord()
 	assertPull := func(where string, got *PullRequestView, number int, head string) {
 		t.Helper()
 		if got == nil || got.Repo != repo || got.Number != number || got.Head != head || got.State != "merged" {
@@ -822,7 +860,39 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 		if at < 0 {
 			t.Fatalf("issue record has no task %q", pull.task)
 		}
-		assertPull(pull.task, view.Tasks[at].PullRequest, pull.number, pull.head)
+		if pull.task == own && open {
+			if view.Tasks[at].PullRequest != nil {
+				t.Fatalf("the open pull request is not recorded yet, got %+v", view.Tasks[at].PullRequest)
+			}
+		} else {
+			assertPull(pull.task, view.Tasks[at].PullRequest, pull.number, pull.head)
+		}
+	}
+
+	assertPhase := func(view Issue, want phase.Phase) {
+		t.Helper()
+		at := slices.IndexFunc(view.Tasks, func(task TaskView) bool { return task.ID == own })
+		if at < 0 || view.Tasks[at].Phase != string(want) || view.CompletionPhase != phase.Implementing {
+			t.Fatalf("record = completion %s and tasks %+v, want an implementation completion for %q at %s",
+				view.CompletionPhase, view.Tasks, own, want)
+		}
+	}
+	assertPhase(view, phase.Implementing)
+	if late {
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			run, found, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: own, Kind: step.Kind, Place: step.Position})
+			if err != nil || !found {
+				return fmt.Errorf("read the served implementation run (found %t): %v", found, err)
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+			task := storedTaskID(t, tx, records, key, 1, own)
+			return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		}); err != nil {
+			t.Fatalf("move the served task to testing: %v", err)
+		}
+		assertPhase(readRecord(), phase.Testing)
 	}
 
 	assertHandoffs := func(commit, handoffID string) {
@@ -880,14 +950,44 @@ func testMergedHandoffOfServedTask(t *testing.T) {
 	}
 	assertHandoffs("", "")
 
+	wantReads := int32(3)
+	if open {
+		ambiguous.Store(true)
+		refused(t, submit(headSHA), http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE")
+		if lists.Load() != 3 || len(h.handoffs.written) != 0 {
+			t.Fatalf("ambiguous pull requests: reads = %d, writes = %d, want 3 reads and no writes",
+				lists.Load(), len(h.handoffs.written))
+		}
+		assertHandoffs("", "")
+		ambiguous.Store(false)
+		wantReads = 4
+	}
+
 	completion(t, submit(headSHA))
-	if got := lists.Load(); got != 3 {
-		t.Fatalf("GitHub lists after the corrected completion = %d, want 3", got)
+	if got := lists.Load(); got != wantReads {
+		t.Fatalf("GitHub lists after the corrected completion = %d, want %d", got, wantReads)
 	}
 	if len(h.handoffs.written) != 1 {
 		t.Fatalf("the corrected handoff wrote %+v to Dispatch, want one write", h.handoffs.written)
 	}
 	assertHandoffs(headSHA, h.writtenRecord(fmt.Sprintf(`{"head":%q}`, headSHA)).ID)
+	if late {
+		assertPhase(readRecord(), phase.Testing)
+		refused(t, submit(headSHA), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+		if lists.Load() != wantReads || len(h.handoffs.written) != 1 {
+			t.Fatalf("the duplicate read GitHub or wrote a handoff: reads = %d, writes = %d", lists.Load(), len(h.handoffs.written))
+		}
+
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			pr, err := records.PullRequestByNumber(ctx, tx, repo, livePR)
+			if err == nil && pr != nil {
+				return fmt.Errorf("the late comparison recorded an open pull request: %+v", pr)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {

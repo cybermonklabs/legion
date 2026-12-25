@@ -58,8 +58,9 @@ func (p pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.St
 	return observed, nil, err
 }
 
-func (pullRequestsState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
-	return supervise.Claim{}, false, nil
+func (pullRequestsState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	current, err := store.ClaimTx(ctx, tx, token)
+	return current, current.Token == token, err
 }
 
 func pullRequestsEntry(t *testing.T) int {
