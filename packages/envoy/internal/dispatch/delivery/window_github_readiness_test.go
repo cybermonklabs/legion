@@ -933,6 +933,13 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 		t.Fatalf("a wake right after an unanswered read: err %v, reads %d, next pass in %v; want no read and the next pass within %v",
 			err, reads()-before, next, windowReadinessUnknownRetry)
 	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	before = reads()
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || reads()-before != 1 {
+		t.Fatalf("a wake after main moved past the last attempt: err %v, reads %d; want the member read at once", err, reads()-before)
+	}
 }
 
 // TestGitHubReadinessDoesNotWriteAcrossASettlementChange keeps the earlier
