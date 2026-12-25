@@ -178,9 +178,13 @@ func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo stri
 }
 
 func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
-		`update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
-			where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after, at)
+	tag, err := tx.Exec(ctx, `update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
+		where lower(repo) = lower($1) and number = $2`, repo, number, after, at)
+	if err != nil {
+		return fmt.Errorf("record that the base of pull request %s#%d moved to %s: %w", repo, number, after, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,

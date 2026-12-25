@@ -1,9 +1,14 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,6 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var basePushPhases = map[string]phase.Phase{
@@ -97,6 +105,175 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
+func TestABasePushDoesNotMakeAnUnrelatedFactWaitForWorkPerPullRequest(t *testing.T) {
+	t.Parallel()
+	const openPullRequests = 754
+	const controlBase = "release/1.0"
+	pool := migratedPool(t)
+	push := intake.BasePush{Repo: "sjawhar/legion", Branch: "main", Before: headOne, After: headTwo}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
+			with fixture as (
+				select n, 'LEGION-' || n as issue from generate_series(1, $1::integer + 1) n
+			), seeded as (
+				insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
+				select issue, issue, 'LEGION', issue, 'reviewing', 1, 'needs_review', n::text, 1, $2, $2, $3
+				from fixture returning key
+			)
+			insert into pull_requests (issue, repo, number, branch, base, head_sha, head_updated_at, failing, check_runs,
+				generation, snapshot, fix_attempts, blocked_attempts, head_counted, merge_state)
+			select issue, $2, n, 'legion/' || issue, case when n <= $1 then $3 else $4 end, $5, now(), '[]', '[]',
+				1, '', 0, 0, '', $6
+			from fixture join seeded on seeded.key = fixture.issue`,
+			openPullRequests, push.Repo, push.Branch, controlBase, headThree, record.MergeStateClean)
+		return err
+	})
+
+	cfg := pool.Config()
+	trace := &basePushWorkTrace{QueryTracer: cfg.ConnConfig.Tracer, BatchTracer: cfg.ConnConfig.Tracer.(pgx.BatchTracer)}
+	cfg.ConnConfig.Tracer = trace
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	counted, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(counted.Close)
+	facts := testpg.ForProject(counted).(*store.Pool)
+	release, err := facts.FactGate(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	startFact := func(ctx context.Context, source, id string, fact intake.Fact, handler intake.Handler) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			result, err := intake.ApplyFact(ctx, facts, source, id, fact, handler, admissionStub{})
+			if err == nil && (result.Refusal != nil || result.Duplicate || result.Unspent || result.OutdatedBy != 0) {
+				err = fmt.Errorf("unexpected result: %+v", result)
+			}
+			done <- err
+		}()
+		return done
+	}
+	waitForQueue := func(id string, queued int, done <-chan error) {
+		t.Helper()
+		testwait.Eventually(t, id+" to queue on the fact gate", func() bool {
+			select {
+			case err := <-done:
+				t.Fatalf("%s returned before queuing on the fact gate: %v", id, err)
+			default:
+			}
+			return facts.FactGateWaiting() == queued
+		})
+	}
+
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var owed []BaseRead
+	var wrongTarget string
+	engine.cfg.ReadBaseMergeStates = func(repo, base string, reads []BaseRead) {
+		if repo != push.Repo || base != push.Branch {
+			wrongTarget = repo + " " + base
+		}
+		owed = append(owed, reads...)
+	}
+	pushDone := startFact(context.WithValue(ctx, basePushWorkTraceKey{}, facts), "github", "base-push", push, basePushSettler{engine})
+	waitForQueue("the base push", 1, pushDone)
+	peer := intake.DispatchIssue{Key: "LEGION-9000", Type: "issue.updated", Seq: 1, Status: "backlog"}
+	peerDone := startFact(ctx, "dispatch", "unrelated-issue", peer, testEngine(config.DesignGateRootIssues, nil))
+	waitForQueue("the Dispatch fact for "+peer.Key, 2, peerDone)
+	release()
+
+	if err := testwait.Receive(t, "the base push to finish", pushDone); err != nil {
+		t.Fatalf("apply the base push: %v", err)
+	}
+	if err := testwait.Receive(t, "the unrelated fact to finish", peerDone); err != nil {
+		t.Fatalf("apply the Dispatch fact for %s: %v", peer.Key, err)
+	}
+	var updated, control, total, processed int
+	err = pool.QueryRow(ctx, `
+		select count(*) filter (where repo = $1 and base = $2 and state = 'open'
+					and number between 1 and $5 - 1 and base_moved = $3 and merge_read_fence = $6),
+		       count(*) filter (where repo = $1 and number = $5 and base = $4 and state = 'open'
+					and base_moved = '' and merge_read_fence = $7),
+		       count(*),
+		       (select count(*) from processed_events where source = 'dispatch' and event_id = 'unrelated-issue')
+		from pull_requests`,
+		push.Repo, push.Branch, push.After, controlBase, openPullRequests+1, engine.Now(), time.Time{}).
+		Scan(&updated, &control, &total, &processed)
+	if err != nil {
+		t.Fatalf("read the committed base updates and unrelated fact: %v", err)
+	}
+	if updated != openPullRequests || control != 1 || total != openPullRequests+1 || processed != 1 {
+		t.Fatalf("after pushing %s to %s, got %d pull requests at the new base and fence, %d unchanged on %s, %d total rows and %d processed unrelated facts; want %d, 1, %d and 1",
+			push.After, push.Branch, updated, control, controlBase, total, processed, openPullRequests, openPullRequests+1)
+	}
+	if wrongTarget != "" {
+		t.Fatalf("the base push requested a recheck for %s, want %s %s", wrongTarget, push.Repo, push.Branch)
+	}
+	if len(owed) != openPullRequests {
+		t.Fatalf("the base push requested %d rechecks, want %d", len(owed), openPullRequests)
+	}
+	seen := make([]bool, openPullRequests+1)
+	for _, read := range owed {
+		if read.Repo != push.Repo || read.Number < 1 || read.Number > openPullRequests {
+			t.Fatalf("the base push requested a recheck for %s#%d, outside the open pull requests on %s", read.Repo, read.Number, push.Branch)
+		}
+		if seen[read.Number] {
+			t.Fatalf("the base push requested multiple rechecks for %s#%d", read.Repo, read.Number)
+		}
+		if read.Once {
+			t.Fatalf("the base push limited the recheck for reviewing pull request %s#%d to one attempt", read.Repo, read.Number)
+		}
+		seen[read.Number] = true
+	}
+	if trace.sent.Load() == 0 {
+		t.Fatal("the traced pool saw no database calls for the base push")
+	}
+	t.Logf("verified %d updated base rows and rechecks, one unchanged release row and the committed fact for %s", updated, peer.Key)
+	if got := trace.settlingWhileWaiting.Load(); got >= openPullRequests {
+		t.Errorf("settling the base push made %d PostgreSQL calls while the Dispatch fact for %s waited on the fact gate, want fewer than one settlement call per open pull request (%d)",
+			got, peer.Key, openPullRequests)
+	}
+}
+
+type basePushSettlingKey struct{}
+
+type basePushSettler struct{ *Engine }
+
+func (settler basePushSettler) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	return settler.Engine.SettleFact(context.WithValue(ctx, basePushSettlingKey{}, true), tx)
+}
+
+type basePushWorkTraceKey struct{}
+
+type basePushWorkTrace struct {
+	pgx.QueryTracer
+	pgx.BatchTracer
+	sent                 atomic.Int64
+	settlingWhileWaiting atomic.Int64
+}
+
+func (trace *basePushWorkTrace) count(ctx context.Context) {
+	if facts, ok := ctx.Value(basePushWorkTraceKey{}).(*store.Pool); ok {
+		trace.sent.Add(1)
+		if ctx.Value(basePushSettlingKey{}) == true && facts.FactGateWaiting() > 0 {
+			trace.settlingWhileWaiting.Add(1)
+		}
+	}
+}
+
+func (trace *basePushWorkTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	trace.count(ctx)
+	return trace.QueryTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (trace *basePushWorkTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	trace.count(ctx)
+	return trace.BatchTracer.TraceBatchStart(ctx, conn, data)
+}
+
 func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -169,8 +346,8 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
 	}
 	pushed := "sjawhar/legion main " + read.HeadSHA + "..main-2"
-	if len(told) == 0 || slices.ContainsFunc(told, func(base string) bool { return base != pushed }) {
-		t.Fatalf("the push onto main told the base pushes %q, want each told as %q", told, pushed)
+	if want := []string{pushed}; !slices.Equal(told, want) {
+		t.Fatalf("the push onto main told the base pushes %q, want exactly %q", told, want)
 	}
 }
 
