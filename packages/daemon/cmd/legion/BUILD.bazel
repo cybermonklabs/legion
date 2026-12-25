@@ -256,6 +256,7 @@ go_test(
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",

@@ -37,7 +37,10 @@ bun_test(
         name = "bun_test_models_" + lane,
         size = "small",
         srcs = ["test/attempt-orders-models.ts"],
-        bun_args = ["-t", pattern] if pattern else [],
+        bun_args = [
+            "-t",
+            pattern,
+        ] if pattern else [],
         data = [
             "test/attempt-orders-reference.ts",
             ":test_support",

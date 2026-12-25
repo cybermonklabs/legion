@@ -238,14 +238,23 @@ _CODEX_ADMISSION_SLOW = [
         name = "bun_test_codex_admission_" + part,
         size = "small",
         srcs = [_CODEX_ADMISSION],
-        bun_args = ["-t", "\"%s\"" % pattern],
+        bun_args = [
+            "-t",
+            "\"%s\"" % pattern,
+        ],
         data = _TEST_DATA,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
-    for part, pattern in [("other", "^(?!%s)" % "|".join([p for _, p in _CODEX_ADMISSION_SLOW]))] +
-                         [(part, "^" + prefix) for part, prefix in _CODEX_ADMISSION_SLOW]
+    for part, pattern in [(
+                             "other",
+                             "^(?!%s)" % "|".join([p for _, p in _CODEX_ADMISSION_SLOW]),
+                         )] +
+                         [(
+                             part,
+                             "^" + prefix,
+                         ) for part, prefix in _CODEX_ADMISSION_SLOW]
 ]
 
 _CODEX_NO_PROC_SLOW = [
@@ -258,14 +267,23 @@ _CODEX_NO_PROC_SLOW = [
         name = "bun_test_codex_no_proc_" + part,
         size = "small",
         srcs = [_CODEX_NO_PROC],
-        bun_args = ["-t", "\"%s\"" % pattern],
+        bun_args = [
+            "-t",
+            "\"%s\"" % pattern,
+        ],
         data = _TEST_DATA,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
-    for part, pattern in [("other", "^(?!%s)" % "|".join([p for _, p in _CODEX_NO_PROC_SLOW]))] +
-                         [(part, "^" + prefix) for part, prefix in _CODEX_NO_PROC_SLOW]
+    for part, pattern in [(
+                             "other",
+                             "^(?!%s)" % "|".join([p for _, p in _CODEX_NO_PROC_SLOW]),
+                         )] +
+                         [(
+                             part,
+                             "^" + prefix,
+                         ) for part, prefix in _CODEX_NO_PROC_SLOW]
 ]
 
 bun_test(
