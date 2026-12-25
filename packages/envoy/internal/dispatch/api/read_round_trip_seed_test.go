@@ -348,7 +348,7 @@ func seedRoundTripBlockKinds(t *testing.T, handler http.Handler, issue, question
 	return ask.ID
 }
 
-func testExtraRoundTripRows(t *testing.T, rig readWireRig, corpus threadCorpus, cut asof.Cut, n int, extras []string,
+func testExtraRoundTripRows(t *testing.T, rig readWireRig, corpus threadCorpus, cut asof.Cut, n int, trees func(roundTripRoute) bool, extras []string,
 	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	atCut := !cut.Time().IsZero()
@@ -395,13 +395,18 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, corpus threadCorpus, 
 			})
 		}
 	})
-	run("display-trees", func(t *testing.T) {
-		for _, row := range roundTripRoutes {
-			t.Run(row.label(), func(t *testing.T) {
-				runDisplayTreeRow(t, rig, table, row, targetAt(row.target(corpus)), n, when, names, descriptions, counts)
-			})
-		}
-	})
+	if trees != nil {
+		t.Run("display-trees", func(t *testing.T) {
+			for _, row := range roundTripRoutes {
+				if !trees(row) {
+					continue
+				}
+				t.Run(row.label(), func(t *testing.T) {
+					runDisplayTreeRow(t, rig, table, row, targetAt(row.target(corpus)), n, when, names, descriptions, counts)
+				})
+			}
+		})
+	}
 	run("missing-roots", func(t *testing.T) {
 		for _, fixture := range []struct{ pattern, target string }{
 			{singleAskRoute, "/api/v1/asks/" + missingReadID}, {v2AskRoute, "/api/v2/asks/" + missingReadID},

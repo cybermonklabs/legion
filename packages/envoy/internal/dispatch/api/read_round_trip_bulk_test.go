@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,49 @@ var roundTripSum = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
 
 const roundTripStoredTime = "2006-01-02T15:04:05.999999-07:00"
 
+type roundTripTemplate struct {
+	texts []string
+	slots []int
+}
+
+func newRoundTripTemplate(t *testing.T, row map[string]any, marks *strings.Replacer) roundTripTemplate {
+	t.Helper()
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := marks.Replace(string(encoded))
+	var template roundTripTemplate
+	for {
+		start := strings.IndexByte(marked, 1)
+		if start < 0 {
+			break
+		}
+		end := start + strings.IndexByte(marked[start:], 2)
+		slot, err := strconv.Atoi(marked[start+1 : end])
+		if err != nil {
+			t.Fatalf("read the mark %q: %v", marked[start:end+1], err)
+		}
+		template.texts = append(template.texts, marked[:start])
+		template.slots = append(template.slots, slot)
+		marked = marked[end+1:]
+	}
+	template.texts = append(template.texts, marked)
+	return template
+}
+
+func roundTripMark(slot int) string {
+	return "\x01" + strconv.Itoa(slot) + "\x02"
+}
+
+func (template roundTripTemplate) write(into *strings.Builder, values []string) {
+	for i, slot := range template.slots {
+		into.WriteString(template.texts[i])
+		into.WriteString(values[slot])
+	}
+	into.WriteString(template.texts[len(template.texts)-1])
+}
+
 func copyRoundTripUnit(t *testing.T, database *store.Store, source roundTripUnit, from, to int, tokens func(i int) []string) []roundTripUnit {
 	t.Helper()
 	if to <= from {
@@ -99,10 +144,11 @@ func copyRoundTripUnit(t *testing.T, database *store.Store, source roundTripUnit
 		texts[row["question"].(string)] = "ask"
 		askSources = append(askSources, row["id"].(string))
 	}
+	written := slices.Sorted(maps.Keys(texts))
 	sums := map[string]bool{}
 	modes := map[string][]pmdoc.DisplayMode{}
-	for text, kind := range texts {
-		for _, sum := range roundTripTextSums(kind, text) {
+	for _, text := range written {
+		for _, sum := range roundTripTextSums(texts[text], text) {
 			sums[sum] = true
 		}
 		modes[text] = roundTripTreeModes(t, tx, text)
@@ -117,109 +163,133 @@ func copyRoundTripUnit(t *testing.T, database *store.Store, source roundTripUnit
 	instants := roundTripInstants(rows)
 	base := roundTripBase(t, tx, count*(len(instants)+1))
 	allocated := roundTripEventIDs(t, tx, len(sources)*count)
-	owners := map[string]int64{}
-	for _, event := range sources {
-		owner := roundTripEventOwner(t, event)
-		if _, read := owners[owner]; !read {
-			owners[owner] = roundTripOwnerSeq(t, tx, owner)
+	olds := map[string]int{}
+	owners := make([]string, len(sources))
+	seqs := map[string]int64{}
+	for j, event := range sources {
+		olds[string(event["id"].(json.Number))] = j
+		owners[j] = roundTripEventOwner(t, event)
+		if _, read := seqs[owners[j]]; !read {
+			seqs[owners[j]] = roundTripOwnerSeq(t, tx, owners[j])
 		}
 	}
 
+	var froms []string
+	froms = append(froms, source.ids...)
+	for _, row := range rows["related_checks"] {
+		froms = append(froms, row["id"].(string))
+	}
+	froms = append(froms, source.tokens...)
+	for _, text := range written {
+		froms = append(froms, roundTripTextSums(texts[text], text)...)
+	}
+	for _, instant := range instants {
+		froms = append(froms, instant.Format(roundTripStoredTime), instant.UTC().Format(time.RFC3339Nano))
+	}
+	idSlot, seqSlot := len(froms), len(froms)+len(sources)
+	sentinel := "round trip " + uuid.NewString()
+	var marks []string
+	for i, value := range froms {
+		marks = append(marks, value, roundTripMark(i))
+	}
+	for j := range sources {
+		marks = append(marks, fmt.Sprintf(`"%s id %d"`, sentinel, j), roundTripMark(idSlot+j), fmt.Sprintf(`"%s seq %d"`, sentinel, j), roundTripMark(seqSlot+j))
+	}
+	marker := strings.NewReplacer(marks...)
+	renumber := func(row map[string]any, column string) {
+		if value, ok := row[column].(json.Number); ok {
+			if j, ok := olds[string(value)]; ok {
+				row[column] = fmt.Sprintf("%s id %d", sentinel, j)
+			}
+		}
+	}
+	templates := map[string][]roundTripTemplate{}
+	for _, table := range roundTripCopiedTables {
+		for _, sourceRow := range rows[table.table] {
+			row := maps.Clone(sourceRow)
+			switch table.table {
+			case "events":
+				row["seq"] = fmt.Sprintf("%s seq %d", sentinel, olds[string(row["id"].(json.Number))])
+				renumber(row, "id")
+				if payload, ok := row["payload"].(map[string]any); ok {
+					payload = maps.Clone(payload)
+					renumber(payload, "opened_event_id")
+					row["payload"] = payload
+				}
+			case "graph_tuples":
+				delete(row, "seq")
+			}
+			renumber(row, "source_event")
+			renumber(row, "source_seq")
+			templates[table.table] = append(templates[table.table], newRoundTripTemplate(t, row, marker))
+		}
+	}
+
+	copied := map[string]*strings.Builder{}
+	for _, table := range roundTripCopiedTables {
+		copied[table.table] = &strings.Builder{}
+	}
+	values := make([]string, 0, seqSlot+len(sources))
 	copies := make([]roundTripUnit, 0, count)
-	copied := map[string][]json.RawMessage{}
 	var trees []texttrees.ModeText
 	for k := range count {
 		target := roundTripUnit{ids: make([]string, len(source.ids)), tokens: tokens(from + k)}
 		if len(target.tokens) != len(source.tokens) {
 			t.Fatalf("copy %d of %v names %d tokens, want %d", from+k, source.tokens, len(target.tokens), len(source.tokens))
 		}
-		var pairs []string
-		for i, id := range source.ids {
+		for i := range source.ids {
 			target.ids[i] = uuid.NewString()
-			pairs = append(pairs, id, target.ids[i])
 		}
 		copies = append(copies, target)
-		for _, row := range rows["related_checks"] {
-			pairs = append(pairs, row["id"].(string), uuid.NewString())
+		values = append(values[:0], target.ids...)
+		for range rows["related_checks"] {
+			values = append(values, uuid.NewString())
 		}
+		values = append(values, target.tokens...)
 		var retexts []string
 		for i, token := range source.tokens {
 			retexts = append(retexts, token, target.tokens[i])
 		}
-		pairs = append(pairs, retexts...)
 		retext := strings.NewReplacer(retexts...)
-		for text, kind := range texts {
+		for _, text := range written {
 			rewritten := retext.Replace(text)
 			if rewritten == text {
 				t.Fatalf("copy %d of %v leaves the text %q as it is", from+k, source.tokens, text)
 			}
-			was, is := roundTripTextSums(kind, text), roundTripTextSums(kind, rewritten)
-			for i := range was {
-				pairs = append(pairs, was[i], is[i])
-			}
+			values = append(values, roundTripTextSums(texts[text], rewritten)...)
 			for _, mode := range modes[text] {
 				trees = append(trees, texttrees.ModeText{Mode: mode, Text: rewritten})
 			}
 		}
 		for rank, instant := range instants {
 			at := base.Add(time.Duration(k*(len(instants)+1)+rank) * time.Microsecond)
-			pairs = append(pairs, instant.Format(roundTripStoredTime), at.In(instant.Location()).Format(roundTripStoredTime),
-				instant.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+			values = append(values, at.In(instant.Location()).Format(roundTripStoredTime), at.UTC().Format(time.RFC3339Nano))
 		}
-		rewrite := strings.NewReplacer(pairs...)
-
-		events := map[string]json.Number{}
-		for j, event := range sources {
-			events[string(event["id"].(json.Number))] = json.Number(fmt.Sprint(allocated[k*len(sources)+j]))
+		for j := range sources {
+			values = append(values, strconv.FormatInt(allocated[k*len(sources)+j], 10))
 		}
-		renumber := func(row map[string]any, column string) {
-			if value, ok := row[column].(json.Number); ok {
-				if mapped, ok := events[string(value)]; ok {
-					row[column] = mapped
-				}
-			}
+		for _, owner := range owners {
+			seqs[owner]++
+			values = append(values, strconv.FormatInt(seqs[owner], 10))
 		}
 		for _, table := range roundTripCopiedTables {
-			for _, sourceRow := range rows[table.table] {
-				row := make(map[string]any, len(sourceRow))
-				for column, value := range sourceRow {
-					row[column] = value
+			into := copied[table.table]
+			for _, template := range templates[table.table] {
+				if into.Len() > 0 {
+					into.WriteByte(',')
 				}
-				switch table.table {
-				case "events":
-					owner := roundTripEventOwner(t, row)
-					owners[owner]++
-					row["seq"] = json.Number(fmt.Sprint(owners[owner]))
-					renumber(row, "id")
-					if payload, ok := row["payload"].(map[string]any); ok {
-						renumbered := make(map[string]any, len(payload))
-						for key, value := range payload {
-							renumbered[key] = value
-						}
-						renumber(renumbered, "opened_event_id")
-						row["payload"] = renumbered
-					}
-				case "graph_tuples":
-					delete(row, "seq")
-				}
-				renumber(row, "source_event")
-				renumber(row, "source_seq")
-				encoded, err := json.Marshal(row)
-				if err != nil {
-					t.Fatal(err)
-				}
-				copied[table.table] = append(copied[table.table], json.RawMessage(rewrite.Replace(string(encoded))))
+				template.write(into, values)
 			}
 		}
 	}
 
 	for _, table := range roundTripCopiedTables {
-		if len(copied[table.table]) == 0 {
+		if len(rows[table.table]) == 0 {
 			continue
 		}
-		insertRoundTripRows(t, tx, table, copied[table.table])
+		insertRoundTripRows(t, tx, table, rows[table.table][0], "["+copied[table.table].String()+"]", len(rows[table.table])*count)
 	}
-	for owner := range owners {
+	for owner := range seqs {
 		roundTripSettleOwner(t, tx, owner)
 	}
 	roundTripSettleOwed(t, tx, "ask", roundTripCopiedIDs(askSources, source, copies))
@@ -231,14 +301,13 @@ func copyRoundTripUnit(t *testing.T, database *store.Store, source roundTripUnit
 	return copies
 }
 
-func insertRoundTripRows(t *testing.T, tx pgx.Tx, table roundTripCopiedTable, rows []json.RawMessage) {
+func insertRoundTripRows(t *testing.T, tx pgx.Tx, table roundTripCopiedTable, first map[string]any, rows string, want int) {
 	t.Helper()
-	var first map[string]any
-	if err := json.Unmarshal(rows[0], &first); err != nil {
-		t.Fatal(err)
-	}
 	columns := make([]string, 0, len(first))
 	for column := range first {
+		if table.table == "graph_tuples" && column == "seq" {
+			continue
+		}
 		columns = append(columns, pgx.Identifier{column}.Sanitize())
 	}
 	slices.Sort(columns)
@@ -254,16 +323,12 @@ func insertRoundTripRows(t *testing.T, tx pgx.Tx, table roundTripCopiedTable, ro
 		}
 		statement += ` on conflict (` + table.conflict + `) do update set ` + strings.Join(updates, ", ")
 	}
-	encoded, err := json.Marshal(rows)
+	tag, err := tx.Exec(t.Context(), statement, rows)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("copy %d %s rows: %v", want, table.table, err)
 	}
-	tag, err := tx.Exec(t.Context(), statement, string(encoded))
-	if err != nil {
-		t.Fatalf("copy %d %s rows: %v", len(rows), table.table, err)
-	}
-	if tag.RowsAffected() != int64(len(rows)) {
-		t.Fatalf("copied %d %s rows, want %d", tag.RowsAffected(), table.table, len(rows))
+	if tag.RowsAffected() != int64(want) {
+		t.Fatalf("copied %d %s rows, want %d", tag.RowsAffected(), table.table, want)
 	}
 }
 

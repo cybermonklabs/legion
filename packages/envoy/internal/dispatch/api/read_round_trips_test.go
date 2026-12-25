@@ -737,29 +737,74 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
 }
 
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheAskReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, roundTripAskRow, nil, "reply-block-kinds")
+}
+
 //nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAskReadsInboxAndThreadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, roundTripAskRow, "reply-block-kinds", "display-trees")
+func TestTheDisplayTreeReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, nil, func(row roundTripRoute) bool { return row.pattern != inboxRoute })
+}
+
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheInboxDisplayTreeReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, nil, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
 }
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheReplyThreadInboxAndCommentReadsSendEachStageInOneRoundTrip(t *testing.T) {
-	testRoundTripReads(t, false, func(row roundTripRoute) bool { return !roundTripAskRow(row) }, "missing-roots", "stored-roster")
+func TestTheReplyThreadAndCommentReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, roundTripThreadRow, nil, "missing-roots", "stored-roster")
 }
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
-func TestTheAskReadsInboxAndThreadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, func(row roundTripRoute) bool { return row.pattern != inboxRoute })
+func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
+	testRoundTripReads(t, false, func(row roundTripRoute) bool { return row.pattern == inboxRoute }, nil)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheAskReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripAskRow, nil)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheReplyThreadAndCommentReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripThreadRow, nil)
 }
 
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
+	testRoundTripReads(t, true, roundTripInbox(""), nil)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheAssignedInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripInbox("assignee=me"), nil)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, func(row roundTripRoute) bool {
+		return row.pattern == inboxRoute && strings.HasPrefix(row.query, "project=")
+	}, nil)
 }
 
 //nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	testRoundTripReads(t, true, func(roundTripRoute) bool { return false }, "reply-block-kinds", "display-trees")
+	testRoundTripReads(t, true, nil, func(row roundTripRoute) bool { return row.pattern != inboxRoute }, "reply-block-kinds")
+}
+
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheInboxDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, nil, func(row roundTripRoute) bool { return row.pattern == inboxRoute })
+}
+
+func roundTripThreadRow(row roundTripRoute) bool {
+	return !roundTripAskRow(row) && row.pattern != inboxRoute
+}
+
+func roundTripInbox(query string) func(roundTripRoute) bool {
+	return func(row roundTripRoute) bool { return row.pattern == inboxRoute && row.query == query }
 }
 
 func roundTripAskRow(row roundTripRoute) bool {
@@ -791,7 +836,7 @@ func openRoundTripCorpus(t *testing.T, n int) (*store.Store, threadCorpus) {
 	return database, corpus
 }
 
-func testRoundTripReads(t *testing.T, atCut bool, rows func(roundTripRoute) bool, extras ...string) {
+func testRoundTripReads(t *testing.T, atCut bool, rows, trees func(roundTripRoute) bool, extras ...string) {
 	t.Helper()
 	table := roundTripTable(t, atCut)
 	when := "present"
@@ -813,7 +858,7 @@ func testRoundTripReads(t *testing.T, atCut bool, rows func(roundTripRoute) bool
 			first.Release()
 			second.Release()
 			for _, row := range roundTripRoutes {
-				if !rows(row) {
+				if rows == nil || !rows(row) {
 					continue
 				}
 				t.Run(row.label(), func(t *testing.T) {
@@ -824,7 +869,7 @@ func testRoundTripReads(t *testing.T, atCut bool, rows func(roundTripRoute) bool
 					runRoundTripRow(t, rig, table, row, target, n, when, names, descriptions, counts)
 				})
 			}
-			testExtraRoundTripRows(t, rig, corpus, cut, n, extras, table, names, descriptions, counts)
+			testExtraRoundTripRows(t, rig, corpus, cut, n, trees, extras, table, names, descriptions, counts)
 		})
 	}
 }
