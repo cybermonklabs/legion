@@ -72,10 +72,12 @@ var transactionRuleWrites = []struct {
 // call answers 503 TRANSACTION_OUTCOME_UNKNOWN, the removal stands, and the call sent again makes
 // no second change: one change and one event of the two calls.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
-	// Not parallel: it holds each answer to a wall-clock bound, serverTransactionBound plus half a
+	// Keep the wall-clock proofs apart from the package's parallel tests. Each child
+	// has its own database and proxy, so the independent waits can overlap here.
 	limit := serverTransactionBound + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
 		t.Run(write.name+": lock", func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createInteractionIssue(t, handler, "BOUND", "A write behind a held owner lock", "# Spec\n")
@@ -122,6 +124,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 		})
 
 		t.Run(write.name+": late lock wait", func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createInteractionIssue(t, handler, "BOUND", "A write whose last lock wait starts late", "# Spec\n")
@@ -192,6 +195,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 		})
 
 		t.Run(write.name+": commit", func(t *testing.T) {
+			t.Parallel()
 			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createInteractionIssue(t, handler, "BOUND", "A write whose commit answer is lost", "# Spec\n")
 			document := emptyDocument(t, handler, issue.Key, "Draft notes")
