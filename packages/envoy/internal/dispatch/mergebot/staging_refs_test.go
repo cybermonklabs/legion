@@ -163,6 +163,59 @@ func pushStartsRun(workflow, branch string) (bool, error) {
 	}
 }
 
+// The rows of GitHub's "Filter pattern cheat sheet" (docs.github.com, "Workflow syntax for GitHub
+// Actions"), branch and path tables, with each example match it lists. A name the row's text says
+// it does not match is a non-match. A row that uses a character this reading does not model is
+// refused, never judged.
+func TestMergeBotStagingRefFilterPatternReadsGitHubsExamples(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern        string
+		match, nomatch []string
+	}{
+		{"feature/*", []string{"feature/my-branch", "feature/your-branch"}, []string{"feature/mona/the/octocat"}},
+		{"feature/**", []string{"feature/beta-a/my-branch", "feature/your-branch", "feature/mona/the/octocat"}, []string{"features/x"}},
+		{"main", []string{"main"}, []string{"main/x", "mains"}},
+		{"releases/mona-the-octocat", []string{"releases/mona-the-octocat"}, nil},
+		{"*", []string{"main", "releases", "README.md", "server.rb"}, []string{"releases/10"}},
+		{"**", []string{"all/the/branches", "every/tag", "all/the/files.md"}, nil},
+		{"*feature", []string{"mona-feature", "feature", "ver-10-feature"}, []string{"a/feature"}},
+		{"v2*", []string{"v2", "v2.0", "v2.9"}, []string{"v1.0"}},
+		{"*.js", []string{"app.js", "index.js"}, []string{"js/index.js"}},
+		{"**.js", []string{"index.js", "js/index.js", "src/js/app.js"}, nil},
+		{"docs/*", []string{"docs/README.md", "docs/file.txt"}, []string{"docs/mona/octocat.txt"}},
+		{"docs/**", []string{"docs/README.md", "docs/mona/octocat.txt"}, nil},
+		{"docs/**/*.md", []string{"docs/README.md", "docs/mona/hello-world.md", "docs/a/markdown/file.md"}, []string{"docs/a/file.txt"}},
+		{"**/docs/**", []string{"docs/hello.md", "dir/docs/my-file.txt", "space/docs/plan/space.doc"}, []string{"mydocs/x"}},
+		{"**/README.md", []string{"README.md", "js/README.md"}, []string{"js/NOTREADME.md"}},
+		{"**/*src/**", []string{"a/src/app.js", "my-src/code/js/app.js"}, nil},
+		{"**/*-post.md", []string{"my-post.md", "path/their-post.md"}, nil},
+		{"**/migrate-*.sql", []string{"migrate-10909.sql", "db/migrate-v1.0.sql", "db/sept/migrate-v1.sql"}, nil},
+		{"releases/**-alpha", []string{"releases/beta/3-alpha", "releases/10-alpha"}, []string{"releases/10"}},
+		{"automation/merge-bot/**", []string{"automation/merge-bot/x/1"}, []string{"automation/merge-bot-build/x/1", "automation/merge-bot-shadow/x/1", "automation/merge-bot"}},
+	} {
+		rule, err := filterPattern(tc.pattern)
+		if err != nil {
+			t.Fatalf("filterPattern(%q): %v", tc.pattern, err)
+		}
+		for _, name := range tc.match {
+			if !rule.MatchString(name) {
+				t.Errorf("pattern %q does not match %q (%s), and GitHub's cheat sheet says it does", tc.pattern, name, rule)
+			}
+		}
+		for _, name := range tc.nomatch {
+			if rule.MatchString(name) {
+				t.Errorf("pattern %q matches %q (%s)", tc.pattern, name, rule)
+			}
+		}
+	}
+	for _, pattern := range []string{"v[12].[0-9]+.[0-9]+", "*.jsx?", "release/v[0-9].[0-9]"} {
+		if rule, err := filterPattern(pattern); err == nil || !strings.Contains(err.Error(), "does not judge") {
+			t.Errorf("filterPattern(%q) = %v, %v; want the reading to refuse it", pattern, rule, err)
+		}
+	}
+}
+
 func filterMatches(patterns []string, branch string) (bool, error) {
 	matched := false
 	for _, pattern := range patterns {
@@ -184,10 +237,14 @@ func filterPattern(pattern string) (*regexp.Regexp, error) {
 	for i := 0; i < len(pattern); i++ {
 		switch c := pattern[i]; c {
 		case '*':
-			if i+1 < len(pattern) && pattern[i+1] == '*' {
+			switch {
+			case strings.HasPrefix(pattern[i:], "**/"):
+				rule.WriteString("(?:.*/)?")
+				i += 2
+			case strings.HasPrefix(pattern[i:], "**"):
 				rule.WriteString(".*")
 				i++
-			} else {
+			default:
 				rule.WriteString("[^/]*")
 			}
 		case '?', '+', '[', ']', '!', '\\':
