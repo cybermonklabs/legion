@@ -279,6 +279,19 @@ func TestDeclaredRegistryNamesAnImportOutsideTheStandardLibrary(t *testing.T) {
 	}
 }
 
+// A GOCACHE that does not hold a -trimpath build of the public standard library would leave each
+// map's go run to compile it inside the test's deadline, so the check that runs before any map
+// refuses an empty one, naming the first stale package and why.
+func TestDeclaredGoRefusesAGoCacheThatDoesNotServeTheStandardLibrary(t *testing.T) {
+	fixtureGo(t, "")
+	t.Setenv("GOCACHE", t.TempDir())
+	t.Setenv("CGO_ENABLED", "0")
+	err := servesStandardLibrary(t.Context(), t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), ", first ") || !strings.Contains(err.Error(), "the declared prebuilt standard library") {
+		t.Fatalf("the check over an empty GOCACHE = %v; want the first stale package and the declared standard library as the cause", err)
+	}
+}
+
 func mapAndMove(t *testing.T, r *gitx.Repo, dir string, m manifest.Manifest, files map[string]string) string {
 	t.Helper()
 	registry := manifest.RegistryDir + "/" + m.ID
