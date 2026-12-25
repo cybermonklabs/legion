@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -787,8 +788,9 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() != 1 {
-		t.Errorf("bounded recovery must resume durably and send each identity once, one at a time: reads %v, peak %d", got, peak.Load())
+	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadWorkers) {
+		t.Errorf("bounded recovery must resume durably and send each identity once, at most %d at a time: reads %v, peak %d",
+			min(budget, cievents.CIRepairReadWorkers), got, peak.Load())
 	}
 	var nonemptyBoundedScan bool
 	for _, line := range strings.Split(r.stepLogs.String(), "\n") {
@@ -799,8 +801,8 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 		if json.Unmarshal([]byte(line), &entry) != nil || entry.Message != "dispatch ci loss recovery: scan" {
 			continue
 		}
-		if entry.Scanned > 128 {
-			t.Errorf("receipt scan exceeded the 128-row cap: %d", entry.Scanned)
+		if entry.Scanned > 4*budget {
+			t.Errorf("receipt scan exceeded its cap of 4 rows a read of the %d-read budget: %d", budget, entry.Scanned)
 		}
 		nonemptyBoundedScan = nonemptyBoundedScan || entry.Scanned > 0 && entry.Scanned < len(receipts)
 	}
@@ -809,15 +811,20 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	}
 }
 
+// An answer that does not carry the object leaves its receipt unread and explicitly owed. A denied
+// read and an answer whose body is not the object asked for are read once and not read again: the
+// read reached GitHub, so repeating it would ask the same question. A rate-limited read never
+// reached its object, so its claim is released and the next pass asks again.
 func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
+		sends  int
 	}{
-		{"denied", http.StatusForbidden, `{"message":"not authorized"}`},
-		{"rate_limited", http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`},
-		{"ambiguous_200", http.StatusOK, `{"id":99999,"status":"completed"}`},
+		{"denied", http.StatusForbidden, `{"message":"not authorized"}`, 1},
+		{"rate_limited", http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`, 2},
+		{"ambiguous_200", http.StatusOK, `{"id":99999,"status":"completed"}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -831,8 +838,9 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 			r.pass(r.stream().Now)
 			r.step = r.newStep()
 			r.pass(r.stream().Now)
-			if got := r.paths(); !slices.Equal(got, []string{runRead(75001)}) {
-				t.Errorf("unusable %s answer needs exactly one actual object send, without replay on ambiguity: got %v", tc.name, got)
+			want := slices.Repeat([]string{runRead(75001)}, tc.sends)
+			if got := r.paths(); !slices.Equal(got, want) {
+				t.Errorf("unusable %s answer needs %d actual object sends, without replay on ambiguity: got %v", tc.name, tc.sends, got)
 			}
 			if held, answered := r.debts(); held != 1 || answered != 0 || !hasReceiptGap(r.head(r.sha), "") {
 				t.Errorf("unusable %s must stay explicitly unread: held=%d answered=%d", tc.name, held, answered)

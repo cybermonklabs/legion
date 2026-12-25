@@ -50,7 +50,8 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	if rawStream == "" {
 		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
 	}
-	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
+	var claimed int64
+	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13
@@ -62,12 +63,34 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		where not exists (
 			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-		on conflict do nothing`,
+		on conflict do nothing
+		returning claimed_through`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream)
-	if err == nil && tag.RowsAffected() > 0 {
-		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
+		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream).Scan(&claimed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return applied, nil
 	}
+	if err != nil {
+		return applied, err
+	}
+	applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
+	if claimed == 0 {
+		return applied, nil
+	}
+	object := lanerepair.Object{Kind: r.Kind, Repo: strings.ToLower(r.Repository.FullName), HeadSHA: r.HeadSHA,
+		ID: int64(r.ObjectID), Attempt: int(attempt), Name: r.Context}
+	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, r.RawEpoch, object)); err != nil {
+		return applied, err
+	}
+	_, err = tx.Exec(ctx, `update ci_receipt_debts n set claimed_through = coalesce((select max(o.claimed_through)
+			from ci_receipt_debts o where o.repo = n.repo and o.head_sha = n.head_sha and o.kind = n.kind
+				and o.object_id = n.object_id and o.context = n.context and o.attempt = n.attempt
+				and o.stream_epoch = n.stream_epoch and o.raw_stream = n.raw_stream
+				and (o.delivery_guid, o.raw_seq) <> (n.delivery_guid, n.raw_seq)), 0)
+		where n.repo = $1 and n.head_sha = $2 and n.kind = $3 and n.object_id = $4 and n.context = $5 and n.attempt = $6
+			and n.stream_epoch = $7 and n.raw_stream = $8 and n.delivery_guid = $9 and n.raw_seq = $10`,
+		object.Repo, r.HeadSHA, r.Kind, int64(r.ObjectID), r.Context, attempt, r.RawEpoch, rawStream, r.DeliveryGUID,
+		int64(r.RawSequence))
 	return applied, err
 }
 
@@ -140,7 +163,7 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		(attempt == 0 || answer.Attempt == attempt)
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, stop func()) (bool, error) {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
@@ -153,33 +176,44 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return claimed, err
 	})
-	if !sent && claimedTo != 0 {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_, limited := githubapp.AsRateLimit(err)
+	if limited && stop != nil {
+		// The installation sends nothing more in this pass from the moment its refusal is read, and
+		// before the writes that release the claim, which a lock can hold past the refusal's wait.
+		stop()
+	}
+	if (!sent || limited) && claimedTo != 0 {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 		defer cancel()
-		_, releaseErr := s.Pool.Exec(release, `update ci_receipt_debts set claimed_through = 0
-			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
-			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
-		err = errors.Join(err, releaseErr)
+		err = errors.Join(err, pgx.BeginFunc(release, s.Pool, func(tx pgx.Tx) error {
+			if err := lockReceiptObject(release, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
+				return err
+			}
+			_, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0
+				where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+					and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
+				o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
+			return err
+		}))
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return nil
+		return false, nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return true, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
-		return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if a.Status != http.StatusOK || a.TooLarge {
-		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+		return true, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
-	return err
+	return true, err
 }
 
 func unreadReceiptResult(status int, err error) string {
@@ -203,7 +237,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		return false, err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("ci-loss:%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
+	if err := lockReceiptObject(ctx, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
@@ -238,4 +272,10 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 
 func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+}
+
+const receiptReleaseTimeout = 10 * time.Second
+
+func receiptLockKey(stream string, epoch int64, o lanerepair.Object) string {
+	return fmt.Sprintf("ci-loss:%s:%d:%v", stream, epoch, receiptObjectKey(o))
 }

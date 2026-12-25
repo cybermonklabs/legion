@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -1159,7 +1160,9 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the REST
 // classifier cannot see, since GitHub answers one with HTTP 200 as readily as with 403 -- is
 // recorded and returned as that error rather than as an answer. The caller therefore never has to
-// tell a rate-limited 200 from a good one.
+// tell a rate-limited 200 from a good one. A 403 or 429 whose status and headers name a limit, and
+// a 200 whose errors entries say the query was refused for a limit, are that limit, recorded the
+// same way, even when the body was cut off after them.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1254,7 +1257,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	target := c.base + "/graphql"
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
-	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
+	body, status, header, err := c.send(ctx, installation, scopes, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
 	pace := err == nil && c.limits != nil
 	var evidence graphQLLimitEvidence
@@ -1262,6 +1265,11 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
 	}
 	if err != nil {
+		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
+			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
+			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
+			return nil, status, header, times, limited
+		}
 		return body, status, header, times, err
 	}
 	if c.limits == nil {
@@ -1277,6 +1285,27 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 	return body, status, header, times, limited
+}
+
+func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte) (*RateLimitError, bool) {
+	switch {
+	case c.limits == nil:
+		return nil, false
+	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
+		if limited, kind := classifyLimitAt(status, header, body, c.limitNow()); limited != nil {
+			return limited, kind == githubrate.SecondaryLimit
+		}
+		// A refused query's own evidence is in its errors array, which a cut-off body can still hold
+		// whole, and the status and headers of such a refusal need not name the limit.
+		if evidence := readGraphQLLimitEvidence(body, true); evidence.kind != githubrate.NoLimit {
+			return evidence.pacingLimit(status, header, body, c.limitNow())
+		}
+	case status/100 == 2:
+		if evidence := readGraphQLLimitEvidence(body, true); evidence.kind != githubrate.NoLimit {
+			return evidence.pacingLimit(status, header, body, c.limitNow())
+		}
+	}
+	return nil, false
 }
 
 func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
@@ -1586,6 +1615,29 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
+// RateWindow is installation id's counter of resource, githubrate.Core or githubrate.GraphQL, as
+// the newest of GitHub's answers the client's Counter took names it (githubrate.Counter.Windows),
+// and the calls of callerKind the Counter counted in that window (githubrate.Counter.Own): the
+// answers and calls of every client that counts on the Counter, which in Dispatch is the whole
+// process's. ok is false where the Counter holds no live window of resource for the installation,
+// or the client has no Counter (WithRateCounter).
+func (c *Client) RateWindow(installationID int64, resource, callerKind string) (window githubrate.Window, own int, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	installation := strconv.FormatInt(installationID, 10)
+	for _, held := range c.rate.Windows(installation) {
+		if held.Resource == resource {
+			core, graphQL := c.rate.Own(installation)
+			if resource == githubrate.GraphQL {
+				return held, graphQL[callerKind], true
+			}
+			return held, core[callerKind], true
+		}
+	}
+	return githubrate.Window{}, 0, false
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
@@ -1631,17 +1683,29 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	})
 }
 
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
+	held := func() error {
+		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		return nil
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	var admitted atomic.Bool
+	sendCtx := context.WithValue(context.WithValue(ctx, admittedKey{}, &admitted), graphQLHeldKey{}, held)
+	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), sendCtx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1653,14 +1717,15 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
+	times.Sent = admitted.Load()
 	if err != nil {
 		times.GitHub = c.limitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, err)
+		if times.Sent {
+			noteFailure(ctx, err)
+		}
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()

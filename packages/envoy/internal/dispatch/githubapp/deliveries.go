@@ -311,14 +311,16 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		return graphQLLimitEvidence{}
 	}
 	var envelope struct {
-		Message string `json:"message"`
-		Errors  []struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"errors"`
+		Message string              `json:"message"`
+		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		return graphQLLimitEvidence{}
+		// An answer cut off mid-envelope can still carry whole entries of its top-level errors
+		// array, where GitHub's refusal is, so it must not read as no refusal.
+		envelope.Errors = cutOffGraphQLErrors(body)
+		if len(envelope.Errors) == 0 {
+			return graphQLLimitEvidence{}
+		}
 	}
 	var evidence graphQLLimitEvidence
 	var parts []string
@@ -347,6 +349,47 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 	}
 	evidence.wording = strings.Join(parts, "; ")
 	return evidence
+}
+
+type graphQLErrorEntry struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// cutOffGraphQLErrors answers the whole entries of a cut-off answer's top-level errors array. It
+// reads the answer from its first byte, so an errors member of the data it carries is not read as
+// its own, and it stops at the first entry the answer does not hold whole.
+func cutOffGraphQLErrors(body []byte) []graphQLErrorEntry {
+	reader := json.NewDecoder(bytes.NewReader(body))
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return nil
+	}
+	for {
+		key, err := reader.Token()
+		name, named := key.(string)
+		if err != nil || !named {
+			return nil
+		}
+		if name != "errors" {
+			var member json.RawMessage
+			if err := reader.Decode(&member); err != nil {
+				return nil
+			}
+			continue
+		}
+		if open, err := reader.Token(); err != nil || open != json.Delim('[') {
+			return nil
+		}
+		var entries []graphQLErrorEntry
+		for reader.More() {
+			var entry graphQLErrorEntry
+			if err := reader.Decode(&entry); err != nil {
+				break
+			}
+			entries = append(entries, entry)
+		}
+		return entries
+	}
 }
 
 func (e graphQLLimitEvidence) limitWording(header http.Header) string {

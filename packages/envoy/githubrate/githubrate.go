@@ -73,6 +73,26 @@ func WithApp(ctx context.Context, app string) context.Context {
 	return context.WithValue(ctx, appKey{}, AppKey(app))
 }
 
+type windowSampleKey struct{}
+
+// WindowSample is what the Counter took into an installation's rate window from the answer to one
+// request (WithWindowSample): the installation, the window's resource and the answer's used count.
+// Taken is false where the Counter took nothing, as for an answer with no used count, a resource
+// it keeps no window of, a reset at odds with the window's, or a credential it maps to no
+// installation.
+type WindowSample struct {
+	Installation, Resource string
+	Used                   int
+	Taken                  bool
+}
+
+// WithWindowSample asks the Counter to record in the sample it returns what it takes into an
+// installation's rate window from the answer to the request ctx carries.
+func WithWindowSample(ctx context.Context) (context.Context, *WindowSample) {
+	sample := &WindowSample{}
+	return context.WithValue(ctx, windowSampleKey{}, sample), sample
+}
+
 type Call struct {
 	Installation, Resource, Caller, StatusClass string
 	Status                                      int
@@ -409,7 +429,11 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
-			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			var taken bool
+			call.Points, taken = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			if sample, ok := ctx.Value(windowSampleKey{}).(*WindowSample); ok && taken {
+				*sample = WindowSample{Installation: held.installation, Resource: call.Resource, Used: answer.Used, Taken: true}
+			}
 		}
 	case app != "":
 		call.Installation = app
@@ -444,14 +468,15 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	}
 }
 
-func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
+func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (points int, taken bool) {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
-		return 0
+		return 0, false
 	}
+	taken = answer.Used > 0
 	counts.byKind[kind]++
 	if resource != GraphQL || answer.Used <= counts.ownUsed {
-		return 0
+		return 0, taken
 	}
 	rise := answer.Used - counts.ownUsed
 	measured := counts.ownUsed > 0
@@ -461,13 +486,13 @@ func (c *Counter) countWindow(installation, resource, kind string, answer Bucket
 			counts.bound = map[string]int{}
 		}
 		counts.bound[kind] += rise
-		return 0
+		return 0, taken
 	}
 	if counts.points == nil {
 		counts.points = map[string]int{}
 	}
 	counts.points[kind] += rise
-	return rise
+	return rise, taken
 }
 
 func statusClass(status int) string {

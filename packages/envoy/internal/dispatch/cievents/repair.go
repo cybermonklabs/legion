@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -18,17 +17,46 @@ import (
 // RepairCaller is the caller kind every GitHub call of the repair step counts under.
 const RepairCaller = "ci_repair"
 
-// CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
+// CIRepairReadsPerPass is the fewest requests, credentials and redirects included, that one pass
+// may send GitHub for one App installation whose REST core window leaves this many or more over the
+// share the repair keeps (CIRepairLimitKept), and the allowance of an installation whose window
+// Dispatch has seen no live answer of. A window that leaves fewer over the kept share gives what it
+// leaves, and none at or below it.
 const CIRepairReadsPerPass = 100
+
+// CIRepairMostReadsPerPass is the most requests one pass may send GitHub for one App installation.
+const CIRepairMostReadsPerPass = 1000
+
+// CIRepairLimitKept is the share of each of an installation's GitHub limits, REST core and
+// GraphQL, in percent, that the repair leaves to every other caller at the installation's reset.
+const CIRepairLimitKept = 30
+
+// CIRepairReadPace is the least time between two GitHub requests of one installation, token mints,
+// lookups and redirects' follow-ups included, once the pass's first CIRepairReadWorkers have gone: at
+// most 600 a minute, two thirds of the 900 points a minute GitHub's secondary limit allows REST
+// endpoints.
+const CIRepairReadPace = 100 * time.Millisecond
+
+// CIRepairReadWorkers is how many object reads of one installation a pass has in flight at once.
+const CIRepairReadWorkers = 6
 
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
 type RepairStep struct {
-	Pool         *store.Pool
-	Publisher    *lanerepair.Publisher
+	Pool      *store.Pool
+	Publisher *lanerepair.Publisher
+	// ReadsPerPass, where positive, is each installation's allowance in every pass, in place of the
+	// one its rate window gives (Run).
 	ReadsPerPass int
-	Logger       *slog.Logger
+	// ReadPace, where positive, replaces CIRepairReadPace.
+	ReadPace time.Duration
+	Logger   *slog.Logger
+
+	mu        sync.Mutex
+	owed      owedReport
+	lastPass  time.Time
+	unsettled unsettledRequests
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
@@ -42,22 +70,79 @@ func (s *RepairStep) log() *slog.Logger {
 	return slog.Default()
 }
 
+// Run runs one pass, whose reads end at deadline. The delivery reconcile passes one pass interval
+// from the step's start, which Run also takes as the spacing of passes.
+//
+// Each installation's reads run under an allowance of their own, so one installation's budget
+// never pays for another's reads: the requests the pass may send GitHub for it, token mints,
+// redirects and installation lookups included. The scan mints a repository's token, when it must,
+// before its first read, and reserves 11 requests for each read it plans (githubreads.Reserve), more
+// than the GitHub client's redirect limit lets one read send, so no later lookup or read can spend
+// them and a read finishes however GitHub redirects it; the read gives back what it leaves. When
+// fewer than 11 are left, the scan waits for the reads in flight to give back theirs and reserves
+// all that is left for one read once none is in flight. A follow-up the allowance refuses leaves
+// the read's object unrequested, so its claim is released and its receipt stays owed. The pass
+// names an installation with the first of its receipts it would read, so a repository the App is
+// not installed on does not set the allowance and costs it one lookup and no reads. A lookup or
+// mint its budget, its deadline, the kept share or a rate limit refuses holds the range's cursor
+// at the receipt that needed it, the last two stopping the installation's reads for the pass; one
+// that fails another way leaves the repository's receipts for the range's next round. The
+// allowance comes from the installation's REST core window, which every read but a commit
+// status's draws on, as the newest GitHub answers the process saw name it
+// (githubapp.Client.RateWindow): the limit less the most used the window has shown, less
+// CIRepairLimitKept of the limit rounded up, less what the other callers will spend before the
+// reset at the pace they spent the window so far, spread over the passes left until the reset, and
+// held between CIRepairReadsPerPass and CIRepairMostReadsPerPass, but never more than the window
+// leaves over the kept share: the floor yields to it. Reserving the other callers' pace keeps the
+// kept share whole at the reset under a steady load, where the remaining budget alone would let the
+// last passes before the reset spend part of it, and where the floor does not take its place: a
+// window whose forecast leaves nothing still allows the floor while it holds more than the kept
+// share. A window not seen, with no used count, or past its
+// reset, gives CIRepairReadsPerPass. The pass scans at most 4 receipt rows for each request of the
+// installation's allowance, and no more at a time than 4 for each request its budget has left.
+//
+// Each request checks the budget again in its turn (githubapp.WithRESTRequestPermit): the recorded
+// rate-limit holds, and then the window of the budget it draws on, the REST core window or, for a
+// commit status's GraphQL query, the GraphQL window, of the installation whose token signs it, as
+// the newest answer of any caller in the process names it, less the repair's requests of that
+// installation and window whose answers are not in it yet, counted before the window is read. A
+// request counts as answered once the process took from its answer a used count of that window
+// above the one its check saw; one that went out with no such answer stays counted, in this pass
+// and the later ones of the same RepairStep, until its window resets. Once that leaves the kept
+// share or less, the pass sends nothing more for the installation; the requests of other callers
+// GitHub has not answered are not in it. A read GitHub refuses with a rate
+// limit, its body read or not, stops the installation's reads for the pass; a status query GitHub
+// answered with the requested status, though it spent the last of the budget, is read.
+//
+// Each installation's receipts are scanned, its repositories looked up and its objects read on its
+// own, every installation at once, the reads in receipt order on CIRepairReadWorkers workers that
+// start each read as soon as the scan plans it. Its first CIRepairReadWorkers requests go at once
+// and each later one, a redirect's follow-up included, goes at least CIRepairReadPace after the one
+// before, counted from when the one before passed its check of the holds; a request whose turn
+// would pass the deadline is not sent. A range's cursor stops at the first receipt whose read the
+// pass did not start, or whose read its budget, its deadline, the kept share or a rate limit
+// refused; a receipt whose read failed any other way counts as processed and waits for the range's
+// next round. A read whose object request never went out, its first request
+// refused or a redirect's follow-up refused, and a read GitHub refused with a rate limit, release
+// their claim under the object's lock; a receipt that inherits the claim takes the lock too and
+// copies the claim again, so the receipt stays owed. One whose object request may have reached
+// GitHub otherwise keeps its claim. A range the pass reaches with an installation's allowance spent
+// keeps its turn, so the next pass reaches it first. After the reads the pass records and logs, for
+// each installation, the objects it still owes and how long they take to read at its allowance
+// (RegisterMetrics), within 10 seconds of the reads; at an allowance of 0, how long from the
+// window's reset at CIRepairReadsPerPass a pass.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
+	start := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
+	pass := newRepairPass(start, deadline.Sub(start))
+	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}
-}
-
-func (s *RepairStep) readsPerPass() int {
-	if s.ReadsPerPass > 0 {
-		return s.ReadsPerPass
-	}
-	return CIRepairReadsPerPass
+	s.reportOwed(ctx, pass)
 }
 
 var repairAnswers sync.Map
