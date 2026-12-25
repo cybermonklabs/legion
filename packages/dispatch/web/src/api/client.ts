@@ -449,7 +449,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -1688,7 +1688,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { ...query, order: "activity" }
+      { order: "activity", ...query }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -1784,7 +1784,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" },
+      { order: "activity", ...query },
       { signal }
     );
     if (!Array.isArray(answer)) return answer;
