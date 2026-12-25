@@ -117,6 +117,10 @@ func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
+func lockReadinessPull(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-pull:' || $1 || ':' || $2, 0))`, repo, strconv.Itoa(number))
+}
+
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
 	if len(checks) == 0 {
 		return nil
@@ -450,12 +454,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence, c.settlement,
+	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap then w.required_checks end,
 			case when proof.bootstrap then w.required_check_apps end
 		from pull_request_window_facts f
-		left join pull_request_window_checks c on c.repo = f.repo and c.number = f.number and c.head_sha = f.head_sha
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
 				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
@@ -487,18 +490,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return err
 	}
 	type held struct {
-		number     int
-		head       string
-		o          *mergewindow.GitHubReadiness
-		f          *windowReadinessFence
-		settlement []byte
-		verified   bool
-		required   []string
-		apps       map[string][]int64
+		number   int
+		head     string
+		o        *mergewindow.GitHubReadiness
+		f        *windowReadinessFence
+		verified bool
+		required []string
+		apps     map[string][]int64
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.settlement, &h.verified, &h.required, &h.apps)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
 		return h, err
 	})
 	if err != nil {
@@ -538,7 +540,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.Rules = nil
 			}
 		case "checks":
-			if h.o == nil || readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, h.settlement) {
+			if h.o == nil {
+				continue
+			}
+			var settlement []byte
+			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
+				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+				return err
+			}
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
 				continue
 			}
 			h.o.HeadChecks = nil

@@ -317,6 +317,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err := lockReadinessPolicyShared(ctx, tx, repo.full); err != nil {
 		return false, err
 	}
+	if err := lockReadinessPull(ctx, tx, repo.full, p.Number); err != nil {
+		return false, err
+	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err
@@ -331,9 +334,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var settlement []byte
 	var checkVersion *int64
 	var policyAt *time.Time
-	checkHead := ""
-	if o != nil && o.HeadChecks != nil {
-		checkHead = o.Head
+	observed := ""
+	if o != nil {
+		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
@@ -341,7 +344,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
@@ -353,6 +356,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			return false, tx.Commit(ctx)
 		}
 		o = held
+	}
+	checkHead := ""
+	if o != nil && o.HeadChecks != nil {
+		checkHead = o.Head
 	}
 	if o != nil {
 		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
@@ -367,7 +374,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			}
 			fence.applyChecks(o, recent)
 		}
-		if !newerHeld && !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil
 		}
 	}
@@ -376,10 +383,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
 	var checksUnchanged bool
-	checkedHead := checkHead
-	if newerHeld {
-		checkedHead = ""
-	}
 	err = tx.QueryRow(ctx, `
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
@@ -390,7 +393,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
 				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
 		)
-		select unchanged from checks`, repo.full, p.Number, checkedHead, checkVersion, o, fence).Scan(&checksUnchanged)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
 	if err != nil {
 		return false, err
 	}

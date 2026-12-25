@@ -424,6 +424,11 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
+	if number, err := strconv.Atoi(source.p["number"]); err == nil && number > 0 && source.p["kind"] == "checks" {
+		if err := lockReadinessPull(ctx, tx, source.repo, number); err != nil {
+			return err
+		}
+	}
 	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
 		return err
 	}
