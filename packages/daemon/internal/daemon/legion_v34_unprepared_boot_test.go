@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -309,6 +310,12 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 			holds: []string{"r", "work:r", "i"}},
 		{name: "no pull request anywhere", db: "nopull", inputPassed: true, chain: true, pull: pullNoneListed},
 		{name: "an empty saved snapshot", db: "empty", inputPassed: true, noPassedHead: true, pull: pullRow},
+		{name: "several open rows in the store", db: "severalrows", inputPassed: true, chain: true, pull: pullSeveralRows,
+			holds: []string{"r", "work:r", "i"}},
+		{name: "an open row an earlier generation recorded", db: "oldgen", inputPassed: true, chain: true, pull: pullEarlierGeneration,
+			holds: []string{"r", "work:r", "i"}},
+		{name: "an open row with no head", db: "headless", inputPassed: true, chain: true, pull: pullHeadless,
+			holds: []string{"r", "work:r", "i"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -320,11 +327,12 @@ func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T)
 func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t *testing.T) {
 	t.Parallel()
 	for _, c := range []joinedCase{
-		{name: "its open pull request's head holds the full saved snapshot", db: "full", pull: pullRow},
+		{name: "its open pull request's head holds the full saved snapshot", db: "full", pull: pullRow, rollback: true},
 		{name: "a pull request opened on GitHub but never recorded", db: "listed", pull: pullListed},
 		{name: "its saved start names another pull request", db: "saved", pull: pullRowAndSaved40},
 		{name: "a first start", db: "first", pull: pullRow, first: true},
 		{name: "a closed pull request in the store and an open one on GitHub", db: "closedlisted", pull: pullClosedListed},
+		{name: "a merged row hides the open one", db: "mergedopen", pull: pullMergedHidesOpen, reboot: true},
 	} {
 		c.inputPassed, c.chain, c.holds, c.prepared = true, true, []string{"r", "work:r", "i"}, true
 		t.Run(c.name, func(t *testing.T) {
@@ -336,6 +344,8 @@ func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t 
 
 const (
 	joinedPullHead = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+	closedPullHead = "4040404040404040404040404040404040404040"
+	mergedPullHead = "3939393939393939393939393939393939393939"
 	inputAHead     = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
 	inputIHead     = "1111111111111111111111111111111111111111"
 	inputRHead     = "2222222222222222222222222222222222222222"
@@ -352,9 +362,73 @@ const (
 	pullClosedListed
 	pullSeveral
 	pullNoneListed
+	pullSeveralRows
+	pullEarlierGeneration
+	pullHeadless
+	pullMergedHidesOpen
 )
 
-func (p joinedPull) openRow() bool { return p == pullRow || p == pullRowAndSaved40 }
+type joinedRows []joinedRow
+
+type joinedRow struct {
+	number     int
+	state      record.PullRequestState
+	head       string
+	generation int64
+}
+
+// openRow is the shape where the store already holds one open row of the task, with a head, at the
+// issue's generation: those cases make no lookup, and every other shape makes one.
+func (p joinedPull) openRow() bool {
+	switch p {
+	case pullRow, pullRowAndSaved40, pullSeveralRows:
+		return true
+	}
+	return false
+}
+
+// rowsOf gives the pull request rows the store holds for d before the first boot.
+// byNumber gives the fake the state and head of each row the store holds, so that a read of one by
+// number answers what the store says, and a number no case seeded answers as open.
+func (rows joinedRows) byNumber() map[int]joinedRow {
+	named := map[int]joinedRow{}
+	for _, row := range rows {
+		named[row.number] = row
+	}
+	return named
+}
+
+func (p joinedPull) rowsOf() joinedRows {
+	switch p {
+	case pullRow:
+		return joinedRows{{47, record.PullRequestOpen, joinedPullHead, 1}}
+	case pullRowAndSaved40:
+		return joinedRows{{40, record.PullRequestClosed, closedPullHead, 1}, {47, record.PullRequestOpen, joinedPullHead, 1}}
+	case pullClosedListed:
+		return joinedRows{{40, record.PullRequestClosed, closedPullHead, 1}}
+	case pullSeveralRows:
+		return joinedRows{{47, record.PullRequestOpen, joinedPullHead, 1}, {48, record.PullRequestOpen, joinedPullHead, 1}}
+	case pullEarlierGeneration:
+		return joinedRows{{47, record.PullRequestOpen, joinedPullHead, 0}}
+	case pullHeadless:
+		return joinedRows{{47, record.PullRequestOpen, "", 1}}
+	case pullMergedHidesOpen:
+		// The store holds d's merged pull request as its own and no open one, so the lookup discovers
+		// #47 on GitHub. The task-wide selector prefers the merged-as-own row over the one just
+		// recorded, which is why the daemon reads the recorded row back by its number.
+		return joinedRows{{39, record.PullRequestMerged, mergedPullHead, 1}}
+	}
+	return nil
+}
+
+// startsOn gives the number the case's task must start on, or zero where it must stop.
+func (p joinedPull) startsOn() int {
+	switch p {
+	case pullSeveralRows, pullEarlierGeneration:
+		return 0
+	}
+	return 47
+}
 
 func (p joinedPull) branchless() bool {
 	return p == pullListed || p == pullSeveral || p == pullNoneListed
@@ -362,7 +436,7 @@ func (p joinedPull) branchless() bool {
 
 func (p joinedPull) listing() int {
 	switch p {
-	case pullListed, pullClosedListed:
+	case pullListed, pullClosedListed, pullMergedHidesOpen:
 		return 1
 	case pullSeveral:
 		return 2
@@ -371,10 +445,10 @@ func (p joinedPull) listing() int {
 }
 
 type joinedCase struct {
-	name, db, missing                                             string
-	inputPassed, chain, unreadable, first, prepared, noPassedHead bool
-	pull                                                          joinedPull
-	holds                                                         []string
+	name, db, missing                                                               string
+	inputPassed, chain, unreadable, first, prepared, noPassedHead, reboot, rollback bool
+	pull                                                                            joinedPull
+	holds                                                                           []string
 }
 
 func (c joinedCase) snapshot() map[string]string {
@@ -388,21 +462,60 @@ func (c joinedCase) snapshot() map[string]string {
 }
 
 type joinedGitHub struct {
-	heads      map[string]string
-	holds      []string
-	listing    int
-	unreadable bool
-	branchOf   func() string
-	mu         sync.Mutex
-	compared   []string
-	looked     []string
-	faults     []string
+	t            *testing.T
+	repo         string
+	heads        map[string]string
+	holds        []string
+	listing      int
+	unreadable   bool
+	expectFaults bool
+	rows         map[int]joinedRow
+	branchOf     func() string
+	mu           sync.Mutex
+	compared     []string
+	looked       []string
+	faults       []string
 }
 
 func (g *joinedGitHub) fault(format string, args ...any) {
+	recorded := fmt.Sprintf(format, args...)
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.faults = append(g.faults, fmt.Sprintf(format, args...))
+	g.faults = append(g.faults, recorded)
+	g.mu.Unlock()
+	if !g.expectFaults {
+		g.t.Errorf("the daemon sent GitHub a request this case does not expect: %s", recorded)
+	}
+}
+
+// joinedPaths holds every path shape the daemon legitimately reads while a case runs: the ones its
+// prepared check makes, and the ones the reviewer's own run makes once it starts. A path outside it
+// is a fault, so a check that reaches GitHub by a way the case does not describe fails the case.
+var joinedPaths = []*regexp.Regexp{
+	regexp.MustCompile(`^$`),
+	regexp.MustCompile(`^compare/[^/]+$`),
+	regexp.MustCompile(`^pulls$`),
+	regexp.MustCompile(`^pulls/[0-9]+$`),
+	regexp.MustCompile(`^pulls/[0-9]+/(reviews|files|commits|requested_reviewers|merge)$`),
+	regexp.MustCompile(`^issues/[0-9]+(/(comments|labels|timeline))?$`),
+	regexp.MustCompile(`^git/ref/heads/.+$`),
+	regexp.MustCompile(`^git/(refs|commits/.+|trees/.+|blobs/.+)$`),
+	regexp.MustCompile(`^commits/[^/]+(/(check-runs|status|statuses|pulls))?$`),
+	regexp.MustCompile(`^branches/.+$`),
+	regexp.MustCompile(`^contents/.*$`),
+	regexp.MustCompile(`^check-runs(/.*)?$`),
+	regexp.MustCompile(`^actions/runs(/.*)?$`),
+	regexp.MustCompile(`^collaborators(/.*)?$`),
+	regexp.MustCompile(`^activity$`),
+}
+
+func joinedPathAllowed(method, tail string) bool {
+	if method == http.MethodPost && tail == "git/refs" {
+		return true
+	}
+	if method != http.MethodGet {
+		return false
+	}
+	return slices.ContainsFunc(joinedPaths, func(shape *regexp.Regexp) bool { return shape.MatchString(tail) })
 }
 
 func (g *joinedGitHub) read() (looked, compared, faults []string) {
@@ -414,7 +527,7 @@ func (g *joinedGitHub) read() (looked, compared, faults []string) {
 func (g *joinedGitHub) pullJSON(number int, state, head string) string {
 	branch := g.branchOf()
 	return fmt.Sprintf(`{"number":%d,"state":%q,"draft":false,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},`+
-		`"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}}}`, number, state, branch, head, startedAgainRepo, branchBaseCommit, startedAgainRepo)
+		`"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}}}`, number, state, branch, head, g.repo, branchBaseCommit, g.repo)
 }
 
 func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
@@ -424,13 +537,24 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 	parts := strings.SplitN(rest, "/", 3)
-	if !isRepository || len(parts) < 2 || r.Method != http.MethodGet {
+	if !isRepository || len(parts) < 2 {
+		g.fault("%s %s", r.Method, r.URL.Path)
 		notFound()
 		return
 	}
 	repo, tail := parts[0]+"/"+parts[1], ""
 	if len(parts) == 3 {
 		tail = parts[2]
+	}
+	if repo != g.repo || !joinedPathAllowed(r.Method, tail) {
+		g.fault("%s %s", r.Method, r.URL.Path)
+		notFound()
+		return
+	}
+	if r.Method == http.MethodPost {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"message":"Reference already exists"}`)
+		return
 	}
 	switch {
 	case strings.HasPrefix(tail, "compare/"):
@@ -441,7 +565,7 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 				key = id
 			}
 		}
-		if repo != startedAgainRepo || !ok || head != joinedPullHead || key == "" {
+		if !ok || head != joinedPullHead || key == "" {
 			g.fault("compare on %s: %s", repo, tail)
 			notFound()
 			return
@@ -466,28 +590,39 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 	case tail == "pulls":
 		query := r.URL.Query()
 		owner, branch, _ := strings.Cut(query.Get("head"), ":")
-		ours := g.branchOf()
-		if branch == "" || branch != ours {
-			_, _ = io.WriteString(w, `[]`)
-			return
-		}
-		if repo != startedAgainRepo || owner != strings.Split(startedAgainRepo, "/")[0] || query.Get("state") != "open" {
-			g.fault("pull requests of %s on %s: %s", ours, repo, r.URL.RawQuery)
+		if owner != strings.Split(g.repo, "/")[0] || query.Get("state") != "open" {
+			// The filter's owner is the one the serving repository has. A listing under the old owner of
+			// a transferred repository lists nothing on GitHub, which is the fault item 5 names.
+			g.fault("pull requests on %s: %s", repo, r.URL.RawQuery)
 			notFound()
 			return
 		}
+		if branch != g.branchOf() {
+			// another branch of the same issue: the daemon reads those while a case runs, and the
+			// case describes none of them, so the answer is empty and nothing is counted.
+			_, _ = io.WriteString(w, "[]")
+			return
+		}
 		g.mu.Lock()
-		g.looked = append(g.looked, branch)
+		g.looked = append(g.looked, repo+" "+branch)
 		g.mu.Unlock()
 		listed := []string{}
 		for n := range g.listing {
 			listed = append(listed, g.pullJSON(47+n, "open", joinedPullHead))
 		}
 		_, _ = io.WriteString(w, "["+strings.Join(listed, ",")+"]")
-	case tail == "pulls/47":
-		_, _ = io.WriteString(w, g.pullJSON(47, "open", joinedPullHead))
-	case tail == "pulls/40":
-		_, _ = io.WriteString(w, g.pullJSON(40, "closed", "4040404040404040404040404040404040404040"))
+	case strings.HasPrefix(tail, "pulls/"):
+		number, err := strconv.Atoi(strings.TrimPrefix(tail, "pulls/"))
+		if err != nil {
+			g.fault("%s %s", r.Method, r.URL.Path)
+			notFound()
+			return
+		}
+		state, head := "open", joinedPullHead
+		if row, named := g.rows[number]; named {
+			state, head = string(row.state), row.head
+		}
+		_, _ = io.WriteString(w, g.pullJSON(number, state, head))
 	default:
 		notFound()
 	}
@@ -496,7 +631,8 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	t.Parallel()
 	c := joinedCase{chain: true}
-	github := &joinedGitHub{heads: c.snapshot(), holds: []string{"r", "work:r", "i"}, listing: 1, branchOf: func() string { return "task-d" }}
+	github := &joinedGitHub{t: t, repo: startedAgainRepo, expectFaults: true, heads: c.snapshot(), holds: []string{"r", "work:r", "i"}, listing: 1,
+		branchOf: func() string { return "task-d" }}
 	server := httptest.NewServer(http.HandlerFunc(github.handle))
 	t.Cleanup(server.Close)
 	get := func(path string) {
@@ -507,24 +643,111 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 		}
 		_ = response.Body.Close()
 	}
-	get("/repos/" + startedAgainRepo + "/compare/" + inputRHead + "..." + joinedPullHead + "?per_page=1")
-	if _, compared, faults := github.read(); len(faults) != 0 || !slices.Equal(compared, []string{"r"}) {
-		t.Fatalf("a valid compare recorded faults %q and compares %q, want no fault and one compare of r", faults, compared)
+	send := func(method, path string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, nil)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		_ = response.Body.Close()
 	}
-	for _, path := range []string{
-		"/repos/" + startedAgainRepo + "/compare/" + joinedPullHead + "..." + inputRHead,
-		"/repos/" + startedAgainRepo + "/compare/" + inputRHead + "...4040404040404040404040404040404040404040",
-		"/repos/" + startedAgainRepo + "/compare/" + inputAHead + "..." + joinedPullHead,
-		"/repos/acme/gadgets/compare/" + inputRHead + "..." + joinedPullHead,
-		"/repos/acme/gadgets/pulls?head=acme:task-d&state=open",
-		"/repos/" + startedAgainRepo + "/pulls?head=acme:task-d&state=closed",
+	get("/repos/" + startedAgainRepo + "/compare/" + inputRHead + "..." + joinedPullHead + "?per_page=1")
+	send(http.MethodPost, "/repos/"+startedAgainRepo+"/git/refs")
+	// Another branch of the same repository is read while a case runs, by the architect's own task and
+	// by the reviewer once it starts, so the fake answers it empty and counts neither a fault nor a
+	// lookup of d's branch.
+	get("/repos/" + startedAgainRepo + "/pulls?head=acme:task-other&state=open")
+	if looked, _, faults := github.read(); len(faults) != 0 || len(looked) != 0 {
+		t.Fatalf("a listing of another branch recorded faults %q and lookups %q, want neither", faults, looked)
+	}
+	if _, compared, faults := github.read(); len(faults) != 0 || !slices.Equal(compared, []string{"r"}) {
+		t.Fatalf("a valid compare and a branch creation recorded faults %q and compares %q, want no fault and one compare of r", faults, compared)
+	}
+	for _, unexpected := range []struct{ method, path string }{
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + joinedPullHead + "..." + inputRHead},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + inputRHead + "...4040404040404040404040404040404040404040"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + inputAHead + "..." + joinedPullHead},
+		{http.MethodGet, "/repos/acme/gadgets/compare/" + inputRHead + "..." + joinedPullHead},
+		{http.MethodGet, "/repos/acme/gadgets/pulls?head=acme:task-d&state=open"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/pulls?head=acme:task-d&state=closed"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/pulls?head=other:task-d&state=open"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/pulls?state=open"},
+		{http.MethodGet, "/repos/acme/gadgets/pulls/47"},
+		{http.MethodPut, "/repos/" + startedAgainRepo + "/pulls/47"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/secrets/every"},
 	} {
 		_, _, earlier := github.read()
 		before := len(earlier)
-		get(path)
+		send(unexpected.method, unexpected.path)
 		if _, _, faults := github.read(); len(faults) != before+1 {
-			t.Errorf("GET %s recorded %d new faults, want one", path, len(faults)-before)
+			t.Errorf("%s %s recorded %d new faults, want one", unexpected.method, unexpected.path, len(faults)-before)
 		}
+	}
+}
+
+// joinedWayBack runs the ways back of the two migrations whose rows this fixture holds, on the store
+// the boot just upgraded, and then migrates it forward again. It is the rollback of these two
+// migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
+// and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
+// reads.
+func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
+	t.Helper()
+	pool := st.Pool()
+	simple := pgx.QueryExecModeSimpleProtocol
+	kept := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select concat_ws(' ', (select count(*) from task_branch_rows_removed where issue = $1),
+			(select count(*) from daemon_task_writes_removed where issue = $1),
+			(select count(*) from outbox where issue = $1 and kind in ('task_branch', 'issue_branch')))`, key)
+	}
+	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
+		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
+	}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	forward := []migrations.Migration{}
+	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql"} {
+		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
+		if at < 0 {
+			t.Fatalf("no embedded migration ends %s", suffix)
+		}
+		forward = append(forward, all[at])
+	}
+	for _, suffix := range []string{"_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
+		block := wayBackOf(t, suffix)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, block, simple)
+			return err
+		}); err != nil {
+			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
+		}
+	}
+	for id, whole := range queuedBeforeBoot {
+		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
+		}
+	}
+	for _, migration := range forward {
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, migration.SQL, simple)
+			return err
+		}); err != nil {
+			t.Fatalf("migrate %s forward again: %v", migration.Name, err)
+		}
+	}
+	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
+		t.Fatalf("after the way back and the second forward run the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
+	}
+	if got := textRows(t, pool, `select concat_ws(' ', t.state, p.repo, p.number::text) from plan_tasks t
+		join pull_requests p on p.issue = t.issue and p.number = 47
+		where t.issue = $1 and t.generation = 1 and t.task = 'd'`, key); !slices.Equal(got, []string{"running " + startedAgainRepo + " 47"}) {
+		t.Fatalf("after the way back and the second forward run task d and its pull request = %q, want it running on %s#47 as the boot left it", got, startedAgainRepo)
 	}
 }
 
@@ -554,7 +777,8 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 	o.githubAPI = startedAgainGitHub(t)
 	var github *joinedGitHub
 	if c.pull != pullNone {
-		github = &joinedGitHub{heads: c.snapshot(), holds: c.holds, listing: c.pull.listing(), unreadable: c.unreadable}
+		github = &joinedGitHub{t: t, repo: startedAgainRepo, heads: c.snapshot(), holds: c.holds, listing: c.pull.listing(), unreadable: c.unreadable,
+			rows: c.pull.rowsOf().byNumber()}
 		o.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: github.handle})
 	}
 	o.controllerFirstWake = stopTickInterval
@@ -646,8 +870,17 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 		if err := records.KeepWaitedStart(ctx, tx, key, 1, "d", saved); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key); err != nil {
+			return err
+		}
+		if !c.rollback {
+			return nil
+		}
+		// A second queued writer row, of the kind 20261224031636 archives: d's task_branch row above is
+		// archived by 20261224031758 instead, since d has no implementation step.
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key)
+			values ('issue_branch', $1, '{"generation":1,"attempt":1}'::jsonb, 0, now(), '')`, key)
 		return err
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
@@ -682,20 +915,17 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 				return fmt.Errorf("d's seeded branch is %q, want %q", branch, taskBranch)
 			}
 			if !c.pull.branchless() {
-				put := func(number int, state record.PullRequestState, head string) error {
-					return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: key, Task: "d", Generation: 1,
-						Repo: startedAgainRepo, Number: number, Branch: branch, Base: "main", HeadSHA: head,
-						Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-				}
-				if c.pull == pullRowAndSaved40 || c.pull == pullClosedListed {
-					if err := put(40, record.PullRequestClosed, "4040404040404040404040404040404040404040"); err != nil {
+				for _, row := range c.pull.rowsOf() {
+					seeded := record.PullRequest{State: row.state, Issue: key, Generation: row.generation,
+						Repo: startedAgainRepo, Number: row.number, Branch: branch, Base: "main", HeadSHA: row.head,
+						Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
+					if row.state == record.PullRequestMerged {
+						seeded.MergedAsOwn, seeded.MergedAt = true, time.Now().UTC().Add(-time.Hour)
+					}
+					if err := records.PutPullRequest(ctx, tx, seeded); err != nil {
 						return err
 					}
 				}
-				if c.pull.openRow() {
-					return put(47, record.PullRequestOpen, joinedPullHead)
-				}
-				return nil
 			}
 			return nil
 		}); err != nil {
@@ -703,6 +933,16 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 		}
 	}
 	recordOutboxWrites(t, pool)
+	queuedBeforeBoot := map[string]string{}
+	if c.rollback {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o::text) from outbox o where issue = $1 order by id`, key) {
+			id, whole, _ := strings.Cut(row, " ")
+			queuedBeforeBoot[id] = whole
+		}
+		if len(queuedBeforeBoot) != 2 {
+			t.Fatalf("the fixture queued %d writer rows, want two: d's task_branch row and the issue_branch row", len(queuedBeforeBoot))
+		}
+	}
 
 	told := "task d of " + key + " was stopped before its step 1"
 	received := func() int {
@@ -749,7 +989,7 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 			if len(looked) == 0 {
 				t.Fatalf("the daemon never looked up the open pull requests of d's branch, want it to: d has no open stored row")
 			}
-			if branch := dBranch(); !slices.Equal(slices.Compact(slices.Clone(looked)), []string{taskBranch}) || branch != taskBranch || branch == claim.IssueBranch(key) {
+			if branch := dBranch(); !slices.Equal(slices.Compact(slices.Clone(looked)), []string{startedAgainRepo + " " + taskBranch}) || branch != taskBranch || branch == claim.IssueBranch(key) {
 				t.Fatalf("the daemon looked up the pull requests of %q; d holds %q and the issue branch is %q: want d's own branch, distinct from the issue branch",
 					looked, branch, claim.IssueBranch(key))
 			}
@@ -765,7 +1005,7 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 		if strings.Contains(firstLogs.String(), "could not be read") && !c.unreadable {
 			t.Fatalf("the first boot logged a failed GitHub read: %s", firstLogs.String())
 		}
-		if (c.pull == pullSeveral || c.pull == pullNoneListed || c.noPassedHead) && len(compared) != 0 {
+		if (c.pull == pullSeveral || c.pull == pullNoneListed || c.pull == pullSeveralRows || c.pull == pullEarlierGeneration || c.pull == pullHeadless || c.noPassedHead) && len(compared) != 0 {
 			t.Fatalf("the daemon compared %q, want no compare: no pull request was selected or nothing was saved to compare", compared)
 		}
 	}
@@ -785,11 +1025,19 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 			t.Fatalf("the daemon compared %q with the pull request head, want each saved input once: %q", compared, want)
 		}
 		if got := textRows(t, pool, `select concat_ws(' ', given_pull_known::text, given_pull_repo, given_pull_number) from step_starts
-			where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{"true " + startedAgainRepo + " 47"}) {
-			t.Fatalf("d's reviewer run was given the pull request %q, want %s#47, the one whose head the daemon checked", got, startedAgainRepo)
+			where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{fmt.Sprintf("true %s %d", startedAgainRepo, c.pull.startsOn())}) {
+			t.Fatalf("d's reviewer run was given the pull request %q, want %s#%d, the one whose head the daemon checked", got, startedAgainRepo, c.pull.startsOn())
 		}
+		// The task-wide selector prefers a merged-as-own row (store_pull_request_readers.go:70-75), so
+		// where the case seeds one the row the boot recorded is read by its own number instead, which is
+		// the read the daemon itself now makes.
 		var own *record.PullRequest
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if c.pull == pullMergedHidesOpen {
+				var err error
+				own, err = records.PullRequestRowByNumber(ctx, tx, startedAgainRepo, c.pull.startsOn())
+				return err
+			}
 			stored, err := records.Plan(ctx, tx, key, 1)
 			if err != nil {
 				return err
@@ -800,8 +1048,11 @@ func begunTaskStops(t *testing.T, c joinedCase) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if own == nil || own.Number != 47 || own.State != record.PullRequestOpen || own.HeadSHA != joinedPullHead || own.Branch != dBranch() {
-			t.Fatalf("d's own pull request after the first boot = %+v, want #47 open at %s on %s", own, joinedPullHead, dBranch())
+		if own == nil || own.Number != c.pull.startsOn() || own.State != record.PullRequestOpen || own.HeadSHA != joinedPullHead || own.Branch != dBranch() {
+			t.Fatalf("d's own pull request after the first boot = %+v, want #%d open at %s on %s", own, c.pull.startsOn(), joinedPullHead, dBranch())
+		}
+		if c.rollback {
+			joinedWayBack(t, ctx, st, key, queuedBeforeBoot)
 		}
 		if c.first {
 			text := textRows(t, pool, `select entry_task from step_starts where issue = $1 and task = 'd' order by starts desc limit 1`, key)

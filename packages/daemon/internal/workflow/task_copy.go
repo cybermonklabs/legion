@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -102,12 +103,27 @@ func (e *Engine) preparedPull(ctx context.Context, tx pgx.Tx, s TaskScope, task 
 }
 
 func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask) (*record.PullRequest, error) {
-	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)
+	rows, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, err
 	}
-	if pr != nil && pr.State == record.PullRequestOpen && pr.HeadSHA != "" {
-		return pr, nil
+	var own []record.PullRequest
+	for _, row := range rows {
+		if row.Task == task.Task && uint64(row.Generation) == s.issue.Generation && row.State == record.PullRequestOpen && row.HeadSHA != "" {
+			own = append(own, row)
+		}
+	}
+	if len(own) > 1 {
+		numbers := make([]string, 0, len(own))
+		for _, row := range own {
+			numbers = append(numbers, prName(row.Repo, row.Number))
+		}
+		e.logOnCommit(ctx, "workflow: a joined task has several open pull requests; none is taken as the one its branch was prepared on",
+			"issue", s.issue.Key, "task", task.Task, "branch", task.Branch, "pullRequests", strings.Join(numbers, ", "))
+		return nil, nil
+	}
+	if len(own) == 1 {
+		return &own[0], nil
 	}
 	if e.cfg.OpenPullRequestOn == nil {
 		return nil, nil
@@ -129,7 +145,15 @@ func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, t
 	if err := e.putPullRequest(ctx, tx, *found); err != nil {
 		return nil, err
 	}
-	return e.store.PullRequestRowOfTask(ctx, tx, task.ID)
+	row, err := e.replacedPullRequest(ctx, tx, found.Repo, found.Number)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		e.logOnCommit(ctx, "workflow: the pull request of a joined task's branch was not found after it was recorded; the task stops as one whose branch nobody prepared",
+			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(found.Repo, found.Number))
+	}
+	return row, nil
 }
 
 func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
