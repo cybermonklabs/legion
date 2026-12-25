@@ -1018,6 +1018,16 @@ type process struct {
 
 func (h hub) process(t *testing.T, servers ...string) *process {
 	t.Helper()
+	p := h.spawnProcess(t, servers...)
+	testwait.Until(t, "a heartbeat that counts", func() (string, bool) {
+		beats := p.out.lines(t, "heartbeat")
+		return p.log.String(), len(beats) > 0 && beats[len(beats)-1].EventsRead > 0
+	})
+	return p
+}
+
+func (h hub) spawnProcess(t *testing.T, servers ...string) *process {
+	t.Helper()
 	service, _ := h.Service(config.NATSAuditRead)
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte(h.Token(service, time.Hour)), 0o600))
@@ -1035,10 +1045,6 @@ func (h hub) process(t *testing.T, servers ...string) *process {
 		assert.ErrorContains(t, cmd.Wait(), "killed")
 	})
 	t.Cleanup(p.kill)
-	testwait.Until(t, "a heartbeat that counts", func() (string, bool) {
-		beats := p.out.lines(t, "heartbeat")
-		return p.log.String(), len(beats) > 0 && beats[len(beats)-1].EventsRead > 0
-	})
 	return p
 }
 
@@ -1110,10 +1116,153 @@ func TestAKilledReaderLeavesTheGapOfEachMinuteItEndedDisconnected(t *testing.T) 
 
 	t.Run("a gap that starts before the minute it is noticed in", func(t *testing.T) {
 		t.Parallel()
-		h := startHub(t, nil)
-		h.flow(t)
+		h := startHub(t, func(settings *audithub.Settings) {
+			settings.Static = append(settings.Static, audithub.ObserverUser())
+		})
+		observer, err := h.Observe(h.ctx)
+		require.NoError(t, err)
+		t.Cleanup(observer.Close)
 		between := startProxy(t, h.URLs(0)[0])
-		p := h.process(t, "nats://"+between.listener.Addr().String())
+		p := h.spawnProcess(t, "nats://"+between.listener.Addr().String())
+		server := testwait.Until(t, "the reader's confirmed audit subscription", func() (string, bool) {
+			var entry struct{ Server string }
+			for text := range strings.Lines(p.log.String()) {
+				if strings.Contains(text, "connected to the hub") && json.Unmarshal([]byte(text), &entry) == nil {
+					return entry.Server, true
+				}
+			}
+			return p.log.String(), false
+		})
+		require.NoError(t, h.AwaitAuditInterest(h.ctx, server))
+
+		type prefixRecord struct {
+			line
+			EventTime time.Time `json:"event_time"`
+		}
+		records := func() []prefixRecord {
+			t.Helper()
+			text := p.out.String()
+			text = text[:strings.LastIndexByte(text, '\n')+1]
+			var records []prefixRecord
+			for text := range strings.Lines(text) {
+				var record prefixRecord
+				require.NoError(t, json.Unmarshal([]byte(text), &record), "%s", text)
+				records = append(records, record)
+			}
+			return records
+		}
+		type answeredRequest struct {
+			code int
+			id   string
+		}
+		requests := map[string]answeredRequest{}
+		user := audithub.StaticPublic(writer)
+		conn := h.connect(t, 1, "the finite prefix before the reader freezes", audithub.AsStatic(writer))
+		write := func() natsserver.JSAPIAudit {
+			t.Helper()
+			subject := fmt.Sprintf("$JS.API.STREAM.DELETE.COUNTED_PREFIX_%d", len(requests))
+			code, _ := h.answer(t, conn, subject, "")
+			require.Equal(t, 10059, code, "%s", subject)
+			event := testwait.Until(t, "the observer's answered "+subject, func() (natsserver.JSAPIAudit, bool) {
+				for _, event := range observer.Events() {
+					if event.Subject == subject && event.Client != nil && event.Client.User == user && event.Client.Name == conn.Opts.Name {
+						return event, true
+					}
+				}
+				return natsserver.JSAPIAudit{}, false
+			})
+			require.NotEmpty(t, event.ID)
+			requests[subject] = answeredRequest{code: code, id: event.ID}
+			testwait.Until(t, "the child's line of "+event.ID, func() ([]prefixRecord, bool) {
+				read := records()
+				return read, slices.ContainsFunc(read, func(record prefixRecord) bool {
+					return record.Kind == "write" && record.EventID == event.ID
+				})
+			})
+			return event
+		}
+		counts := func(record prefixRecord) bool {
+			return record.Kind == "heartbeat" && record.EventsRead > 0 && record.EventsDropped == 0
+		}
+		testwait.Until(t, "the initial counted heartbeat", func() ([]prefixRecord, bool) {
+			read := records()
+			if slices.ContainsFunc(read, counts) {
+				return read, true
+			}
+			write()
+			return read, false
+		})
+		var final natsserver.JSAPIAudit
+		covered := testwait.Until(t, "a final write whose first following heartbeat counts it", func() (prefixRecord, bool) {
+			final = write()
+			beat := testwait.Until(t, "the first heartbeat after "+final.ID, func() (prefixRecord, bool) {
+				wrote := false
+				for _, record := range records() {
+					if wrote && record.Kind == "heartbeat" {
+						return record, true
+					}
+					wrote = wrote || record.EventID == final.ID
+				}
+				return prefixRecord{}, false
+			})
+			return beat, counts(beat) && beat.End.After(final.Time)
+		})
+		conn.Close()
+
+		events := observer.Events()
+		require.Equal(t, len(requests), observer.Read(), "every raw read must belong to the finite request prefix, including any filtered INFO")
+		require.Len(t, events, len(requests))
+		audited := map[string]natsserver.JSAPIAudit{}
+		subjects := map[string]bool{}
+		for _, event := range events {
+			request, issued := requests[event.Subject]
+			require.True(t, issued, "an audit outside the issued prefix: %s", event.Subject)
+			require.Equal(t, 10059, request.code)
+			require.Equal(t, request.id, event.ID, "%s", event.Subject)
+			require.NotEmpty(t, event.ID)
+			require.False(t, subjects[event.Subject], "two audits answered %s", event.Subject)
+			_, duplicate := audited[event.ID]
+			require.False(t, duplicate, "duplicate raw event %s", event.ID)
+			require.NotNil(t, event.Client)
+			require.Equal(t, []string{user, conn.Opts.Name}, []string{event.Client.User, event.Client.Name})
+			var answer natsserver.JSApiStreamDeleteResponse
+			require.NoError(t, json.Unmarshal([]byte(event.Response), &answer))
+			require.NotNil(t, answer.Error)
+			require.Equal(t, 10059, int(answer.Error.ErrCode))
+			require.False(t, event.Time.IsZero())
+			subjects[event.Subject], audited[event.ID] = true, event
+		}
+		require.Len(t, subjects, len(requests))
+		beforeFreeze := records()
+		written := map[string]bool{}
+		var last prefixRecord
+		lastWrite, counted := -1, -1
+		for i, record := range beforeFreeze {
+			switch record.Kind {
+			case "write":
+				event, known := audited[record.EventID]
+				require.True(t, known, "a child write outside the raw prefix: %s", record.EventID)
+				require.False(t, written[record.EventID], "duplicate child write %s", record.EventID)
+				require.Equal(t, []string{event.Subject, event.Server, event.Client.User, event.Client.Name, "delete", "error"},
+					[]string{record.Subject, record.Server, record.Client.User, record.Client.Name, record.Verb, record.Answer})
+				require.Equal(t, strings.TrimPrefix(event.Subject, "$JS.API.STREAM.DELETE."), record.StreamName)
+				require.Equal(t, 10059, record.ErrorCode)
+				require.True(t, record.EventTime.Equal(event.Time), "event %s's raw time is %s, not %s", event.ID, event.Time, record.EventTime)
+				written[record.EventID], last, lastWrite = true, record, i
+			case "heartbeat":
+				if record.End.Equal(covered.End) {
+					require.Equal(t, -1, counted, "two heartbeats close %s", covered.End)
+					counted = i
+				}
+			default:
+				t.Fatalf("unexpected %q before the freeze: %s", record.Kind, p.out.String())
+			}
+		}
+		require.Len(t, written, len(audited), "all raw IDs must have exactly one child write")
+		require.Equal(t, final.ID, last.EventID, "the last child write must be the final answered request")
+		gapStart := audited[last.EventID].Time
+		require.True(t, gapStart.Before(covered.End), "the final child event at %s must precede the counted boundary %s", gapStart, covered.End)
+		require.Greater(t, counted, lastWrite, "no event may follow the counted heartbeat before the freeze")
 		require.NoError(t, between.listener.Close())
 		between.passes.Lock()
 		t.Cleanup(between.passes.Unlock)
@@ -1124,5 +1273,18 @@ func TestAKilledReaderLeavesTheGapOfEachMinuteItEndedDisconnected(t *testing.T) 
 		require.NotEmpty(t, gaps, "the reader noticed the close at %s, and waited with the line of the earlier minutes", noticed)
 		require.False(t, gaps[0].Start.After(frozen), "the gap starts at %s, after the connection froze at %s", gaps[0].Start, frozen)
 		require.True(t, gaps[0].End.Before(noticed), "the reader noticed the close at %s, and waited with the line of the earlier minutes to %s", noticed, gaps[0].End)
+		require.Equal(t, []string{Schema, "killed", "disconnect"}, []string{gaps[0].Schema, gaps[0].Replica, gaps[0].Cause})
+		require.True(t, gaps[0].Start.Equal(gapStart), "the gap starts at %s, not the final child event's raw time %s", gaps[0].Start, gapStart)
+		var preceding time.Time
+		for _, record := range records() {
+			if record.Kind == "gap" {
+				break
+			}
+			if record.Kind == "heartbeat" {
+				preceding = record.End
+			}
+		}
+		require.False(t, preceding.Before(covered.End), "the gap must follow the established counted heartbeat")
+		require.True(t, gaps[0].End.Equal(preceding), "the first gap ends at %s, not the latest preceding heartbeat's boundary %s", gaps[0].End, preceding)
 	})
 }

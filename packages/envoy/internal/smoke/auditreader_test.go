@@ -15,6 +15,15 @@ import (
 const makersDigest = "sha256:911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2\n"
 
 func TestAuditReaderInImage(t *testing.T) {
+	args := []string{"--digest", "--maker", "b", "--maker", "a"}
+	if underBazel() {
+		printed, err := openSmokeArchive(t).Command(t, "/usr/local/bin/envoy-audit-reader", args...).CombinedOutput()
+		if err != nil || string(printed) != makersDigest {
+			t.Fatalf("packaged envoy-audit-reader --digest ended with %v and printed %q, want %q", err, printed, makersDigest)
+		}
+		return
+	}
+
 	image := smokeImage(t)
 	ctx := testwait.Context(t)
 	container, err := testcontainers.Run(ctx, image, testcontainers.WithEntrypoint("sleep", "300"), capped(1, 256))
@@ -22,7 +31,7 @@ func TestAuditReaderInImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
 	}
-	code, output, err := container.Exec(ctx, []string{"envoy-audit-reader", "--digest", "--maker", "b", "--maker", "a"}, tcexec.Multiplexed())
+	code, output, err := container.Exec(ctx, append([]string{"envoy-audit-reader"}, args...), tcexec.Multiplexed())
 	if err != nil {
 		failInContainer(t, ctx, container, "run envoy-audit-reader in the image: %v", err)
 	}
