@@ -117,11 +117,6 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 			where d.received_at >= $2 and d.answered_through < d.raw_seq
 				and d.delivery_guid = a.delivery_id and a.effect = 'ci_' || d.kind
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)
-		), settle as (
-			insert into ci_receipt_settlements (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
-			select distinct d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt
-			from ci_receipt_debts d where d.received_at < $2 and d.raw_seq <= d.answered_through
-			on conflict do nothing
 		), discard as (
 			delete from ci_receipt_debts d where d.received_at < $2 and not exists (
 				select 1 from ci_receipt_uncovered u where
