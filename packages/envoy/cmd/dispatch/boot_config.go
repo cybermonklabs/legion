@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -130,6 +131,8 @@ type bootConfig struct {
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
+	MergeBotNewStagingTester  string
+	MergeBotBuildTester       *mergebotbuild.Loaded
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject

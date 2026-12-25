@@ -32,9 +32,11 @@ func (t *BuildTester) deleteOwn(ctx context.Context, s Staging, push int, name s
 }
 
 func (t *BuildTester) deleteJob(ctx context.Context, repo, name string, at BuildEvent) (string, error) {
+	// key is the run key of Dispatch's create that the API server named name, where there is one.
+	key := name
 	refuse := func(reason string, labels map[string]string, uid string) (string, error) {
 		e := at
-		e.Kind, e.Job, e.Reason, e.Labels, e.UID, e.At = BuildRefusal, name, reason, labels, uid, time.Now().UTC()
+		e.Kind, e.Job, e.Name, e.Reason, e.Labels, e.UID, e.At = BuildRefusal, key, name, reason, labels, uid, time.Now().UTC()
 		if err := t.Journal.AppendBuildEvent(ctx, e); err != nil {
 			t.log().Error("dispatch: merge bot: could not record a refused delete of a build Job", "job", name, "reason", reason, "error", err)
 			return reason, err
@@ -54,11 +56,17 @@ func (t *BuildTester) deleteJob(ctx context.Context, repo, name string, at Build
 	var token, uid string
 	unknown := false
 	for _, e := range events {
+		if e.Kind == BuildJobCreated && e.Name == name {
+			key, uid = e.Job, e.UID
+		}
+	}
+	for _, e := range events {
+		if e.Job != key {
+			continue
+		}
 		switch e.Kind {
 		case BuildJobIntent:
 			token = e.Token
-		case BuildJobCreated:
-			uid = e.UID
 		case BuildJobUnknown:
 			unknown = true
 		}
@@ -86,6 +94,6 @@ func (t *BuildTester) deleteJob(ctx context.Context, repo, name string, at Build
 		return "", err
 	}
 	e := at
-	e.Kind, e.Job, e.UID, e.At = BuildJobDeleted, name, uid, time.Now().UTC()
+	e.Kind, e.Job, e.Name, e.UID, e.At = BuildJobDeleted, key, name, uid, time.Now().UTC()
 	return "", t.Journal.AppendBuildEvent(ctx, e)
 }

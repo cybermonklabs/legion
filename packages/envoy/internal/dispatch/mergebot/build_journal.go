@@ -41,6 +41,12 @@ const (
 	BuildEvidence = "evidence"
 )
 
+// BuildEventKinds is every kind the journal stores, which its column's check lists.
+var BuildEventKinds = []string{
+	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
+	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence,
+}
+
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`
@@ -58,8 +64,8 @@ type BuildFailedPart struct {
 
 // BuildRunRef identifies one accepted launch in the build-service journal.
 type BuildRunRef struct {
-	Staging uuid.UUID
-	Push    int
+	Staging uuid.UUID `json:"staging"`
+	Push    int       `json:"push"`
 }
 
 func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
@@ -78,6 +84,7 @@ type BuildEvent struct {
 	Push        int
 	Kind        string
 	Job         string
+	Name        string            `json:",omitempty"`
 	Token       string            `json:",omitempty"`
 	Role        string            `json:",omitempty"`
 	Part        int               `json:",omitempty"`
@@ -104,27 +111,26 @@ type BuildEvent struct {
 type BuildJournal interface {
 	AppendBuildEvent(ctx context.Context, e BuildEvent) error
 	BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error)
-	BuildJobEvents(ctx context.Context, repo, job string) ([]BuildEvent, error)
-	AcceptedStagingBuildRunsAt(ctx context.Context, repo, commit string) ([]BuildRunRef, error)
+	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 }
 
 type buildJobState struct {
-	name, token, role, arch string
-	part                    int
-	created                 bool
-	uid                     string
-	unknown                 bool
-	createdAt               time.Time
-	admitted                bool
-	admittedAt              time.Time
-	worker                  string
-	workerUID               string
-	pods                    map[string]BuildPod
-	podOrder                []string
-	ended                   map[string]bool
-	lost                    string
-	deleted                 bool
+	name, jobName, token, role, arch string
+	part                             int
+	created                          bool
+	uid                              string
+	unknown                          bool
+	createdAt                        time.Time
+	admitted                         bool
+	admittedAt                       time.Time
+	worker                           string
+	workerUID                        string
+	pods                             map[string]BuildPod
+	podOrder                         []string
+	ended                            map[string]bool
+	lost                             string
+	deleted                          bool
 }
 
 type buildRunState struct {
@@ -171,7 +177,7 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobIntent:
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
-			j.created, j.uid, j.createdAt = true, e.UID, e.At
+			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:

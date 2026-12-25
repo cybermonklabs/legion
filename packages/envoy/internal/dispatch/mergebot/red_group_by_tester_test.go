@@ -91,14 +91,21 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 	t.Run("build_base_match_lands", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		base := recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		baseCommit := r.group.BaseSHA
+		r.b.BuildTester.MainRunsAt = func(_ context.Context, repo, commit string) ([]mergebot.BuildRunRef, error) {
+			if repo != stagingRepo || commit != baseCommit {
+				return nil, nil
+			}
+			return []mergebot.BuildRunRef{{Staging: base, Push: 1}}, nil
+		}
 		r.step(t)
 		started := r.first(t)
 		finish(started, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
 		r.step(t)
 		r.step(t)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
-		testerBuildResult(t, r, started, "failed")
-		requireTesterBuildBase(t, r.first(t), base)
+		_, events := testerBuildResult(t, r, started, "failed")
+		requireTesterBuildBase(t, events, base)
 		if err := finishFailureRecords(t, r); err != nil {
 			t.Fatal(err)
 		}
@@ -427,25 +434,19 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	return id
 }
 
-func requireTesterBuildBase(t *testing.T, staging mergebot.Staging, base uuid.UUID) {
+func requireTesterBuildBase(t *testing.T, events []mergebot.BuildEvent, base uuid.UUID) {
 	t.Helper()
-	if len(staging.Pushes) != 1 {
-		t.Fatalf("build staging pushes = %+v; want just the tested push", staging.Pushes)
+	want := []mergebot.BuildRunRef{{Staging: base, Push: 1}}
+	for _, event := range events {
+		if cause := event.Cause; cause != nil {
+			if !slices.Equal(cause.BaseBuilds, want) || len(cause.Omitted) != 1 ||
+				cause.Omitted[0].Label != testerReachedTarget || !slices.Equal(cause.Omitted[0].BaseBuilds, want) {
+				t.Fatalf("recorded cause = %+v; want %s omitted using %+v", cause, testerReachedTarget, want)
+			}
+			return
+		}
 	}
-	raw, err := json.Marshal(staging.Pushes[0].BaseRuns)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var runs []struct {
-		Staging uuid.UUID `json:"staging"`
-		Push    int       `json:"push"`
-	}
-	if err := json.Unmarshal(raw, &runs); err != nil {
-		t.Fatal(err)
-	}
-	if len(runs) != 1 || runs[0].Staging != base || runs[0].Push != 1 {
-		t.Fatalf("base runs = %s; want accepted build staging %s push 1", raw, base)
-	}
+	t.Fatal("the build journal did not retain the accepted cause")
 }
 
 func requireBuildTesterLanding(t *testing.T, r *stagingRig, g *landingGitHub, verdict mergebot.StagingVerdict) {

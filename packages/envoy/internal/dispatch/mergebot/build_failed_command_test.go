@@ -44,13 +44,18 @@ info) [[ ${*: -1} == bazel-testlogs ]]; printf '%s\n' "$SPECIMEN_LOGS" ;;
 test)
 	[[ ${*: -1} == //:gazelle_test ]]
 	for arg; do [[ $arg != --build_event_json_file=* ]] || bep=${arg#*=}; done
-	jq -cn --arg log "file://$SPECIMEN_LOGS/gazelle_test/test.log" '
+	second=test.log
+	if [[ $SPECIMEN_MISSING_SHARD_LOG == true ]]; then second=missing.log; fi
+	jq -cn --arg log "file://$SPECIMEN_LOGS/gazelle_test/test.log" \
+		--arg shardlog "file://$SPECIMEN_LOGS/gazelle_test/shard_2/$second" --argjson shards "$SPECIMEN_SHARDS" '
+		[$log,$shardlog][:$shards] as $logs |
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
 		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_filter","optionValue":"kept","combinedForm":"--test_filter=kept"},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential","combinedForm":"--remote_header=Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json","combinedForm":"--build_event_json_file=/temporary/runner/bep.json"}]}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
 		{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
-		{"id":{"testResult":{"label":"//:gazelle_test","configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}},"testResult":{"status":"FAILED","testActionOutput":[{"name":"test.log","uri":$log}]}},
-		{"id":{"testSummary":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"failed":[{"name":"test.log","uri":$log}]}},
+		(range($shards) as $i |
+			{"id":{"testResult":{"label":"//:gazelle_test","configuration":{"id":"cfg"},"run":1,"shard":($i+1),"attempt":1}},"testResult":{"status":"FAILED","testActionOutput":[{"name":"test.log","uri":$logs[$i]}]}}),
+		{"id":{"testSummary":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":$shards,"failed":($logs | map({"name":"test.log","uri":.}))}},
 		{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}' >"$bep"
 	exit 3 ;;
 *) echo "unexpected bazel command: $command $*" >&2; exit 2 ;;
@@ -92,6 +97,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 		t.Fatal("control: the specimen writer source must fail to compile")
 	}
 	writePartFixture(t, checkout, "BUILD.bazel", "# specimen\n")
+	writePartFixture(t, checkout, "pkg/BUILD.bazel", "# another package\n")
 	writePartFixture(t, checkout, "MODULE.bazel", "module(name = \"specimen\")\n")
 	writePartFixture(t, checkout, "input.txt", "input\n")
 	writePartFixture(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
@@ -101,6 +107,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 	commit := runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
 	logs := filepath.Join(dir, "testlogs")
 	writePartFixture(t, logs, "gazelle_test/test.log", "--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after\n")
+	writePartFixture(t, logs, "gazelle_test/shard_2/test.log", "--- pkg/BUILD.bazel\n+++ pkg/BUILD.bazel\n@@ -1 +1 @@\n-# old\n+# new\n")
 	curl := strings.Replace(fakeCurl, `case $url in`, `case $url in
 https://releases.example.invalid/merge-bot-check.tgz)
 	for ((i = 1; i <= $#; i++)); do
@@ -117,8 +124,12 @@ https://releases.example.invalid/merge-bot-check.tgz)
 		name, digest string
 		usable       bool
 		emptyInputs  bool
+		shards       int
+		missingLog   bool
 	}{
 		{name: "verified_archive", digest: sha256Hex(archiveBytes), usable: true},
+		{name: "two_failed_shards", digest: sha256Hex(archiveBytes), usable: true, shards: 2},
+		{name: "unreadable_shard_log", digest: sha256Hex(archiveBytes), usable: true, shards: 2, missingLog: true},
 		{name: "wrong_archive_digest", digest: strings.Repeat("0", 64)},
 		{name: "empty_input_query", digest: sha256Hex(archiveBytes), emptyInputs: true},
 	} {
@@ -131,16 +142,25 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			cmd.Dir = checkout
 			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
 				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive, "PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
-			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs))
+			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
+				fmt.Sprintf("SPECIMEN_SHARDS=%d", max(1, tc.shards)), fmt.Sprintf("SPECIMEN_MISSING_SHARD_LOG=%t", tc.missingLog))
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the part command: %v\n%s", err, out)
 			}
-			assertFailedPartUpload(t, uploads, tmp, req, tc.usable)
+			paths, records := []string{"BUILD.bazel"}, []string{"BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after"}
+			if tc.shards == 2 {
+				paths = append(paths, "pkg/BUILD.bazel")
+				records = append(records, "pkg/BUILD.bazel\n@@ -1 +1 @@\n-# old\n+# new")
+			}
+			if tc.missingLog {
+				paths, records = nil, nil
+			}
+			assertFailedPartUpload(t, uploads, tmp, req, tc.usable, paths, records)
 		})
 	}
 }
 
-func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobRequest, usable bool) {
+func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobRequest, usable bool, wantPaths, wantRecords []string) {
 	t.Helper()
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join(uploads, name))
@@ -203,8 +223,8 @@ func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobReque
 		t.Fatalf("released writer evidence %+v, cause %+v", outcome.evidence, cause)
 	}
 	target := file.Targets[0]
-	if !target.WholeTree || !slices.Equal(target.NamedPaths, []string{"BUILD.bazel"}) ||
-		!slices.Equal(target.Records, []string{"BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after"}) ||
+	if !target.WholeTree || !slices.Equal(target.NamedPaths, wantPaths) ||
+		!slices.Equal(target.Records, wantRecords) ||
 		!slices.Contains(target.Inputs, "bazel/stage-change-base.py") || !slices.Contains(target.Inputs, "input.txt") ||
 		!slices.Contains(target.Defects, "no-sandbox") {
 		t.Fatalf("released writer target %+v lacks its own log, rule or checkout inputs", target)

@@ -42,28 +42,11 @@ func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID,
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
 }
 
-// BuildJobEvents is every event that names the Job, in the order of their writes.
-func (s *Store) BuildJobEvents(ctx context.Context, repo, job string) ([]mergebot.BuildEvent, error) {
-	return s.buildEvents(ctx, `where repo=$1 and job=$2 order by id`, repo, job)
-}
-
-// AcceptedStagingBuildRunsAt reads accepted builds at the exact staging commit.
-func (s *Store) AcceptedStagingBuildRunsAt(ctx context.Context, repo, commit string) ([]mergebot.BuildRunRef, error) {
-	rows, err := s.pool.Query(ctx, `select s.id, p.n from merge_bot_stagings s
- join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id
- join lateral (select j.payload->>'Result' as outcome from merge_bot_build_journal j
-   where j.repo=p.repo and j.staging=p.staging and j.push=p.n and j.kind='result' order by j.id limit 1) r
-   on r.outcome in ('passed','failed')
- where s.repo=$1 and s.sha=$2 and s.tester='build' and p.sent_at is not null
- order by s.id,p.n`, repo, commit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.BuildRunRef, error) {
-		var ref mergebot.BuildRunRef
-		err := row.Scan(&ref.Staging, &ref.Push)
-		return ref, err
-	})
+// BuildJobEvents is every event of the Job the API server named name, by its create's run key,
+// and every event that names name itself, in the order of their writes.
+func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {
+	return s.buildEvents(ctx, `where repo=$1 and job in ($2, coalesce((select c.job from merge_bot_build_journal c
+ where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
 // RecordBuildCause returns the first cause recorded for an accepted failed run.

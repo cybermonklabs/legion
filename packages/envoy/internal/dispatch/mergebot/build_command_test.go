@@ -10,24 +10,23 @@ import (
 	"testing"
 )
 
-// The stand-ins answer as Bazel would at a commit with four targets: a test, a library, a test
-// tagged manual and a test that the target platform cannot run. Its query leaves out the manual
-// test only for an expression that excludes the tag, and its cquery names the incompatible test
-// only where the expression asks for IncompatiblePlatformProvider.
 const fakeBazel = `#!/usr/bin/env bash
 case $1 in
 query)
 	expr=${*: -1}
-	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test'
+	printf '%s\n' 'go_test rule //a:a_test' 'go_library rule //a:lib' 'go_test rule //i:incompat_test' 'go_test rule //r:arm_only_test'
 	[[ $expr == *'except attr(tags, "\bmanual\b"'* ]] || printf '%s\n' 'go_test rule //m:manual_test'
 	;;
 cquery)
-	file="" expr=""
+	file="" expr="" platform=""
 	for arg; do
-		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; esac
+		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; --platforms=*) platform=${arg#*=} ;; esac
 	done
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
-		if [[ $label == //i:incompat_test && $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
+		incompatible=0
+		[[ $label == //i:incompat_test ]] && incompatible=1
+		[[ $label == //r:arm_only_test && $platform != *linux_arm64 ]] && incompatible=1
+		if ((incompatible)) && [[ $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
 	done
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
@@ -73,7 +72,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
 	cmd := exec.Command("bash", "-c", settings.command(buildJobRequest{Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)}))
 	cmd.Dir = checkout
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
@@ -93,11 +92,26 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	for _, target := range p.Targets {
 		labels = append(labels, target.Label)
 	}
-	if want := []string{"//a:a_test", "//a:lib"}; !slices.Equal(labels, want) {
-		t.Fatalf("the plan lists %v, want %v: no manual target and no target the platform cannot run", labels, want)
+	if want := []string{"//a:a_test", "//a:lib", "//r:arm_only_test"}; !slices.Equal(labels, want) {
+		t.Fatalf("the plan lists %v, want %v: no manual target and no target that no platform can run", labels, want)
 	}
-	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != 2 || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
+	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != 3 || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
 		t.Fatalf("plan %+v", p)
+	}
+	dropped := map[string]string{}
+	for _, d := range p.Dropped {
+		dropped[d.Label] = d.Reason
+	}
+	if len(dropped) != 2 || dropped["//m:manual_test"] != "manual" || dropped["//i:incompat_test"] != "incompatible" {
+		t.Fatalf("the plan drops %v, want the manual target as manual and the target no platform runs as incompatible", dropped)
+	}
+	if arm := p.Parts[2]; arm.Arch != "arm64" || !slices.Equal(arm.Targets, []string{"//r:arm_only_test"}) {
+		t.Fatalf("the plan's third part is %+v, want the arm64 part of the test that only arm64 runs", arm)
+	}
+	for _, part := range p.Parts[:2] {
+		if part.Arch != "amd64" || slices.Contains(part.Targets, "//r:arm_only_test") {
+			t.Fatalf("native part %+v", part)
+		}
 	}
 	manifest, err := os.ReadFile(filepath.Join(uploads, BuildManifestObject))
 	if err != nil {

@@ -11,7 +11,7 @@ import (
 // that says whether the manager made it.
 var ErrBuildNoAnswer = errors.New("build service: the create got no answer")
 
-var errBuildTesterMissing = errors.New("dispatch: merge bot: a build-service staging is in flight and the bot has no build-service tester")
+var errBuildTesterMissing = errors.New("dispatch: merge bot: the build-service tester is chosen and the bot has no build-service tester; no staging starts on GitHub in its place")
 
 // BuildJob is a Job as the manager or a worker holds it.
 type BuildJob struct {
@@ -56,7 +56,10 @@ func (p BuildPod) end(container string) (BuildContainerEnd, bool) {
 
 // BuildManager is the manager cluster's Jobs and Workloads in the tester's namespace.
 type BuildManager interface {
-	CreateJob(ctx context.Context, job json.RawMessage) (string, error)
+	// CreateJob creates job, whose name the API server gives from its generateName, and returns
+	// that name and the Job's UID from the create's answer. ErrBuildNoAnswer says that the
+	// outcome is unknown.
+	CreateJob(ctx context.Context, job json.RawMessage) (name, uid string, err error)
 	GetJob(ctx context.Context, name string) (BuildJob, bool, error)
 	ListJobs(ctx context.Context, labelKey, labelValue string) ([]BuildJob, error)
 	DeleteJob(ctx context.Context, name, uid string) error

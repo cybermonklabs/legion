@@ -57,7 +57,10 @@ def config_id(event_id):
     return event_id.get("configuration", {}).get("id", "")
 
 
-def local_log(output, root, fallback=None):
+log_limit = 8 * 1024 * 1024
+
+
+def local_log(output, root, fallback=None, limit=log_limit):
     if root is None:
         return None
     uri = urlsplit(output.get("uri", ""))
@@ -71,7 +74,7 @@ def local_log(output, root, fallback=None):
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 return None
-            data = f.read(8 * 1024 * 1024 + 1)
+            data = f.read(limit + 1)
         if uri.scheme != "file":
             tail = uri.path.rsplit("/", 2)
             if uri.scheme != "bytestream" or len(tail) != 3 or not tail[2].isdigit():
@@ -162,6 +165,31 @@ records = []
 outputs = work / "outputs"
 outputs.mkdir()
 failed_statuses = {"FAILED", "FLAKY", "TIMEOUT", "REMOTE_FAILURE"}
+
+
+def write_failed_logs(label, attempts, index):
+    pkg, name = label[2:].split(":", 1)
+    fallback = logs / pkg / name / "test.log" if sum(map(len, attempts.values())) == 1 else None
+    remaining, captured = log_limit, []
+    for cfg in sorted(attempts):
+        for coordinate in sorted(attempts[cfg]):
+            attempt = attempts[cfg][coordinate]
+            if attempt.get("status") != "FAILED":
+                continue
+            names = [entry for entry in attempt.get("testActionOutput", []) if entry.get("name") == "test.log"]
+            if len(names) != 1:
+                return
+            data = local_log(names[0], logs, fallback, remaining)
+            if data is None or len(data) > remaining:
+                return
+            captured.append(data)
+            remaining -= len(data)
+    for ordinal, data in enumerate(captured, 1):
+        stem = outputs / f"{index}-{ordinal}"
+        stem.with_suffix(".label").write_text(label + "\n")
+        stem.with_suffix(".log").write_bytes(data)
+
+
 for label, state in targets.items():
     builds, summaries, attempts = (state[key] for key in ("builds", "summaries", "attempts"))
     failed = [(build, children) for results in builds.values() for build, children in results if not build.get("success")]
@@ -182,19 +210,6 @@ for label, state in targets.items():
         failure = failed_build(*failed[0]) if len(failed) == 1 else {}
     elif statuses & failed_statuses:
         status = next(s for s in ("TIMEOUT", "REMOTE_FAILURE", "FLAKY", "FAILED") if s in statuses)
-        if status == "FAILED" and logs is not None:
-            names = [entry for results in attempts.values() for attempt in results.values()
-                     if attempt.get("status") == "FAILED" for entry in attempt.get("testActionOutput", [])
-                     if entry.get("name") == "test.log"]
-            if len(names) == 1:
-                pkg, name = label[2:].split(":", 1)
-                total = sum(int(summary.get("totalRunCount", 0)) for s in summaries.values() for summary in s)
-                fallback = logs / pkg / name / "test.log" if total == 1 else None
-                data = local_log(names[0], logs, fallback)
-                if data is not None and len(data) <= 8 * 1024 * 1024:
-                    stem = outputs / str(len(records) + 1)
-                    stem.with_suffix(".label").write_text(label + "\n")
-                    stem.with_suffix(".log").write_bytes(data)
     if state["aborted"] or not builds or any(len(results) != 1 for results in builds.values()):
         reasons.append("the target has an aborted, missing or repeated build result")
     if kinds[label].endswith("_test"):
@@ -206,6 +221,8 @@ for label, state in targets.items():
             reasons.append("the summaries do not account for the recorded test attempts")
         if attempt_statuses - failed_statuses - {"PASSED"}:
             reasons.append("an attempt has no readable result")
+    if status == "FAILED" and logs is not None and not reasons:
+        write_failed_logs(label, attempts, len(records) + 1)
     outcome = "FAIL" if status != "PASSED" else ("INCOMPLETE" if reasons else "PASS")
     entry = {"label": label, "outcome": outcome, "status": status, "complete": not reasons, "reasons": reasons}
     if failure is not None:

@@ -120,6 +120,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	boot.MergeBotNewStagingTester, err = mergeBotNewStagingTester(env)
+	problems.invalid("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER", err)
+	boot.MergeBotBuildTester, err = mergeBotBuildTester(env, boot.MergeBotNewStagingTester)
+	problems.invalid("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE", err)
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {

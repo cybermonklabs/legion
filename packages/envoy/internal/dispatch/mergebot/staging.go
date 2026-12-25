@@ -126,6 +126,10 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain {
 		return false, nil
 	}
+	tester, err := b.newStagingTester()
+	if err != nil {
+		return false, err
+	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
@@ -219,7 +223,6 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		tester := b.newStagingTester()
 		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
 			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
