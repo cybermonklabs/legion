@@ -80,7 +80,6 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 }
 
 func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseFunc, hold *duty.Hold, id string) func() {
-	// The watcher and answerer acquire database connections concurrently.
 	ctx, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		cancel(err)

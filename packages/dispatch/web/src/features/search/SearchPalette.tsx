@@ -94,7 +94,6 @@ import {
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
 
-// Mount the answer reader only when the typing pause asks for a card.
 const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
@@ -575,11 +574,6 @@ function PaletteDialog({
   cardInput.current.context = scope.context;
   cardInput.current.words = searchText;
   const stopAnswer = useRef<() => boolean>(undefined);
-  // An action whose label the query starts (every action, while the query is empty) is the one
-  // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
-  // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
-  // listed below the hits and never highlighted for the reader, so a search and Enter opens a
-  // hit, and such an action runs only once the reader has arrowed to it.
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -703,8 +697,6 @@ function PaletteDialog({
   const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  // An empty keyword answer hasn't chosen a row yet; let the first hit from the whole search
-  // take the highlight. Once a row was highlighted, remember this query even if it drops out.
   const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
     setActive({ hits: highlightedQuery, id: shownId });

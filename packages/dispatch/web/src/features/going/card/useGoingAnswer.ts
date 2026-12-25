@@ -16,7 +16,6 @@ import { readEventStream } from "../../../api/event-stream";
 import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
 import { waitUntil } from "../answer-status";
 
-/** The short-answer route does not emit a structured block. */
 export type ShortGoingEvent = Exclude<GoingEvent, { event: typeof GOING_EVENT_BLOCK }>;
 
 export type GoingAnswerState = "asking" | "streaming" | "ended" | "failed" | "stopped";
@@ -28,35 +27,21 @@ export function answerSettled(answer: GoingAnswer): boolean {
 export interface GoingAnswer {
   readonly runId: string | undefined;
   readonly words: string;
-  /** Whether this is the person's last answered run, drawn again from its stream as the bar
-   *  opens with an empty box, rather than an answer to the words in the box. */
   readonly replayed?: boolean;
   readonly state: GoingAnswerState;
   readonly text: string;
-  /** What the answer cites, each its own link: the only links of its text. */
   readonly items: readonly GoingItemEvent["data"][];
-  /** The words the answer was cut to, where it was cut. */
   readonly cut?: number | undefined;
-  /** How many pieces of the answer the server did not pass on as the model wrote them. */
   readonly changed?: number | undefined;
-  /** Whether the model wrote no answer text at all. */
   readonly none: boolean;
   readonly replaced: boolean;
-  /** What the answer came to, once it ended. */
   readonly end?: GoingEndEvent["data"] | undefined;
-  /** The `GOING_ERROR_*` code of a run that failed. */
   readonly error?: string | undefined;
-  /** Why the page could not ask or read the answer: a request that failed short of the stream. */
   readonly unreachable?: string | undefined;
   readonly stopFailed?: boolean;
-  /** The moment the answer's wait on a 429 the model service answered ends, as its newest `wait`
-   *  frame says it (RFC 3339, UTC), while its model call waits it out; undefined for an answer
-   *  that waits on nothing: a `wait` frame with no `until` says its wait ended, and a later
-   *  `text`, `replace`, `none`, `end` or `error` frame says it went on or ended. */
   readonly waitingUntil?: string | undefined;
 }
 
-/** The answer to `words` before any frame of it: asked, with nothing drawn. */
 export function freshAnswer(words: string, runId?: string): GoingAnswer {
   return {
     items: [],
@@ -69,7 +54,6 @@ export function freshAnswer(words: string, runId?: string): GoingAnswer {
   };
 }
 
-/** The answer with one more frame of its stream. */
 export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAnswer {
   switch (frame.event) {
     case GOING_EVENT_TEXT:
@@ -109,8 +93,6 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
   }
 }
 
-/** The frames of the card's stream by name: a frame of any other name is one a later Dispatch
- *  added, which this page does not draw and reads past. */
 const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([
   GOING_EVENT_TEXT,
   GOING_EVENT_ITEM,

@@ -71,42 +71,6 @@ function issueOf(href: string): string | undefined {
   return route !== undefined && "key" in route ? route.key : undefined;
 }
 
-/**
- * Dispatch's short answer to the words in the bar (R3), drawn as a compact card above the hits
- * (the one layout C1 shows; the card never sits among the rows of the list, so no option of the
- * listbox holds a button). Its text shows at most 3 lines, whatever the answer's length: the card
- * is small by its layout, not by selecting, shortening or rewriting an answer, and the whole
- * answer is the panel's. Under the text, `Open in panel` (`onOpenInPanel`) is a button of its own,
- * which the bar offers only for an answer to the words in the box now - never for one typed past
- * (`stale`), whose words are no longer the question - and which submits those words, as Enter on
- * the line Ask does. Beside it, while the answer to the words in the box is asked or streams,
- * `Stop` (`onStop`) cancels its run, as Esc in the box does - on a `stale` card too, which shows
- * the answer typed past in that answer's place: the card keeps the text, links and block it drew,
- * settled, and says the person stopped it. Nothing the card draws writes anything or opens the
- * panel by itself.
- *
- * The text is the stream's `text` frames drawn through the page's markdown renderer as plain
- * text: the server escaped every punctuation byte of it, so no link, image, tag or code span
- * comes of anything the model wrote. The text's links are its `item` frames: an issue an item
- * frame names is its chip (design v3, state 4), once, in the text where the text writes its key -
- * the one reference the renderer reads in it - and beneath the text where it does not, as is every
- * other item, by its title, but for an item of an issue the text draws as its chip. A caller
- * that has a structured result supplies its own rendered content below the prose. Each line
- * below says what the stream said about the answer: that it waits for
- * the model service until a time, while it does and answers the words in the box now, until that
- * time has passed (`useWaitWords`), that it was cut, that the server changed it, that the model
- * wrote none, that it rests on no source, that it failed, or that the person stopped it. A
- * failure says why and, where the card offers Open in panel, its one next step (`errorText`),
- * which that button is.
- *
- * An answer to words the person has typed past (`stale`) is drawn as it stood when they typed
- * on, its links, block and lines with it, inside a dashed outline with its text muted, under a
- * line naming the words it answers - and, where its run was still writing it then, saying it
- * stopped before it finished, so part of an answer never reads as the whole - until the next
- * answer has something of its own to draw. That line is a status, so a screen reader hears it
- * once, and the answer, which is in no live region, is not read out again; the panel is not busy
- * while it shows, as nothing more of it is coming.
- */
 interface AnswerViewProps {
   readonly answer: GoingAnswer;
   readonly children?: ReactNode;
@@ -234,16 +198,9 @@ function AnswerBody({
   readonly stale: boolean;
 }): ReactNode {
   const follow = useFollowInPlace();
-  // What the line of the wait says while the answer to the words in the box waits on a 429 whose
-  // time has not passed.
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   const restsOnNothing =
     answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
-  // The issues of the item frames whose keys the text writes are drawn there, as their chips,
-  // each once however often the text writes its key (`MarkdownBody`); every other item is drawn
-  // beneath it, but for an item of an issue the text draws as its chip, such as that issue's spec:
-  // the server names such an item by its issue's title, so it would draw that title a second
-  // time, as a link of its own, where the chip already opens the issue.
   const inText = useMemo(
     () =>
       answer.items

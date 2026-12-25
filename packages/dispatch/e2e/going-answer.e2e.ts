@@ -52,7 +52,6 @@ test("a pause asks once and the stop button cancels the real server request", as
         response.url().endsWith("/cancellation") && response.request().method() === "PUT"
     );
     await card.getByRole("button", { name: "Stop" }).click();
-    // Removing the stop request leaves the held model call running and fails this assertion.
     expect((await stopped).status()).toBe(200);
     await expect(card).toHaveAttribute("data-state", "stopped");
     await expect(card.getByTestId("going-answer-stopped")).toHaveText("You stopped this answer.");

@@ -67,12 +67,10 @@ for (const [name, text] of [
       const hit = bar.locator(`[id^="search-option-issue-${issue.key}"]`);
       await expect(hit).toBeVisible();
       const card = bar.getByTestId("going-answer");
-      // The unmounted-card control must fail here, with the search hit still on screen.
       await expect(card.getByTestId("going-answer-text")).toHaveText(text.trim(), {
         timeout: 8000,
       });
       await expect(card).toHaveAttribute("data-state", "ended");
-      // Opening again at id 0 repeats the prefix and never reaches the end frame.
       expect(resumed).toEqual(name === "longer" ? ["0", "1"] : ["0"]);
       const cardBox = await card.boundingBox();
       const hitBox = await hit.boundingBox();
