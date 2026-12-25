@@ -627,12 +627,14 @@ else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
-  if [ "$follow_links" = yes ]; then
-    if [ "$regular" -eq 0 ]; then
+  if [ "$follow_links" = yes ] && [ "$regular" -eq 0 ]; then
+    if true; then
       echo "check-private-names: no regular file under ${shown[*]}, with links followed" \
         "(PRIVATE_NAME_FOLLOW_LINKS=yes), so there is nothing to scan" >&2
       exit 2
     fi
+  fi
+  if true; then
     unread=$(tr -cd '\000' < "$unresolved" | wc -c)
     if [ "$unread" -gt 0 ]; then
       echo "check-private-names: $unread link(s) under ${shown[*]} reach no file, with links followed" \
