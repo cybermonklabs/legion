@@ -12,6 +12,7 @@ import type {
   CoverageRecord,
   ReadCut,
   RecoverableWorkCut,
+  RecoveryReadOperation,
   SessionIntervals,
   SessionKey,
   Sources,
@@ -138,6 +139,8 @@ function parameters(cut: ReadCut): CutParameters {
 
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
 
+const recoveryPacketKeys = 16;
+const recoveryPacketIntervals = 250_000;
 const intervalBatchKeys = 64;
 const recoveryProofBatchKeys = 1024;
 
@@ -166,24 +169,33 @@ function sliceBatch(params: SessionBatch, start: number, end?: number): SessionB
   };
 }
 
-type ReportRecoveryFailure = (params: SessionBatch, cause: unknown) => void;
+type ReportRecoveryFailure = (
+  params: SessionBatch,
+  cause: unknown,
+  budgetExhausted?: boolean
+) => void;
 type RecoveryRetry = { deadline: AbortSignal; cause: StoreResponseError };
 
 function recoveryFailures(cut: RecoverableWorkCut) {
   let deferred: unknown;
-  const report: ReportRecoveryFailure = (params, cause) => {
-    if (!cut.onReadFailure) {
-      deferred ??= cause;
-      return;
-    }
-    cut.onReadFailure(
-      params.sessions.map((sessionId, index) => {
-        const host = params.hosts[index];
-        if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
-        return { host, sessionId };
-      })
-    );
-  };
+  const report =
+    (operation: RecoveryReadOperation): ReportRecoveryFailure =>
+    (params, cause, budgetExhausted = false) => {
+      if (!cut.onReadFailure) {
+        deferred ??= cause;
+        return;
+      }
+      cut.onReadFailure(
+        params.sessions.map((sessionId, index) => {
+          const host = params.hosts[index];
+          if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
+          return { host, sessionId };
+        }),
+        cause,
+        operation,
+        budgetExhausted
+      );
+    };
   return {
     report,
     rethrow() {
@@ -198,14 +210,16 @@ async function* recoveryPieces<T, R>(
   readRows: (params: SessionBatch, signal: AbortSignal) => AsyncIterable<T>,
   complete: (rows: AsyncIterable<T>) => Promise<R[]>,
   report: ReportRecoveryFailure,
+  recoveryDeadline?: AbortSignal,
   retry?: RecoveryRetry
 ): AsyncIterable<{ params: SessionBatch; rows: R[] }> {
   signal.throwIfAborted();
-  if (retry?.deadline.aborted) {
-    report(params, retry.cause);
+  const deadline = recoveryDeadline ?? retry?.deadline;
+  if (deadline?.aborted) {
+    report(params, retry?.cause ?? deadline.reason, recoveryDeadline?.aborted === true);
     return;
   }
-  const pieceSignal = retry ? AbortSignal.any([signal, retry.deadline]) : signal;
+  const pieceSignal = deadline ? AbortSignal.any([signal, deadline]) : signal;
   let received = false;
   async function* track() {
     for await (const row of readRows(params, pieceSignal)) {
@@ -219,8 +233,8 @@ async function* recoveryPieces<T, R>(
     pieceSignal.throwIfAborted();
   } catch (cause) {
     signal.throwIfAborted();
-    if (retry?.deadline.aborted && cause === retry.deadline.reason) {
-      report(params, retry.cause);
+    if (deadline?.aborted && cause === deadline.reason) {
+      report(params, retry?.cause ?? cause, recoveryDeadline?.aborted === true);
     } else if (
       !received &&
       params.sessions.length > 1 &&
@@ -229,7 +243,7 @@ async function* recoveryPieces<T, R>(
     ) {
       const middle = Math.floor(params.sessions.length / 2);
       const budget = retry ?? {
-        deadline: AbortSignal.timeout(defaultExecutionSeconds * 1000),
+        deadline: recoveryDeadline ?? AbortSignal.timeout(defaultExecutionSeconds * 1000),
         cause,
       };
       yield* recoveryPieces(
@@ -238,9 +252,18 @@ async function* recoveryPieces<T, R>(
         readRows,
         complete,
         report,
+        recoveryDeadline,
         budget
       );
-      yield* recoveryPieces(sliceBatch(params, middle), signal, readRows, complete, report, budget);
+      yield* recoveryPieces(
+        sliceBatch(params, middle),
+        signal,
+        readRows,
+        complete,
+        report,
+        recoveryDeadline,
+        budget
+      );
     } else if (isRecoveryReadFailure(cause)) {
       report(params, cause);
     } else {
@@ -317,9 +340,10 @@ export function createSources(
 
   async function* packIntervals(
     params: SessionBatch,
-    rows: AsyncIterable<z.output<typeof intervalSize>> | readonly z.output<typeof intervalSize>[]
+    rows: AsyncIterable<z.output<typeof intervalSize>> | readonly z.output<typeof intervalSize>[],
+    maxKeys = intervalBatchKeys,
+    maxIntervals = 1_000_000
   ) {
-    const maxIntervals = 1_000_000;
     const sizes = new Map<string, Map<string, number>>();
     for await (const row of rows) {
       let sessions = sizes.get(row.host);
@@ -335,7 +359,7 @@ export function createSources(
       const host = params.hosts[i];
       if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
       const size = sizes.get(host)?.get(sessionId) ?? 0;
-      if (i > start && (i - start >= intervalBatchKeys || intervals + size > maxIntervals)) {
+      if (i > start && (i - start >= maxKeys || intervals + size > maxIntervals)) {
         yield sliceBatch(params, start, i);
         start = i;
         intervals = 0;
@@ -486,9 +510,15 @@ export function createSources(
           (piece, pieceSignal) =>
             read(queries.intervalSizes, piece, decodeIntervalSize, pieceSignal),
           (rows) => Array.fromAsync(rows),
-          failures.report
+          failures.report("interval sizes"),
+          cut.recoveryDeadline
         )) {
-          for await (const packed of packIntervals(sized.params, sized.rows)) {
+          for await (const packed of packIntervals(
+            sized.params,
+            sized.rows,
+            recoveryPacketKeys,
+            recoveryPacketIntervals
+          )) {
             for await (const groups of recoveryPieces(
               packed,
               signal,
@@ -500,7 +530,8 @@ export function createSources(
                   pieceSignal
                 ),
               (rows) => Array.fromAsync(bySession(rows)),
-              failures.report
+              failures.report("intervals"),
+              cut.recoveryDeadline
             ))
               for (const group of groups.rows) {
                 if (group.completeThrough === undefined)
@@ -528,7 +559,8 @@ export function createSources(
               pieceSignal
             ),
           (rows) => Array.fromAsync(rows),
-          failures.report
+          failures.report("proofs"),
+          cut.recoveryDeadline
         ))
           yield* rows;
       failures.rethrow();

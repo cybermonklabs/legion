@@ -780,41 +780,54 @@ test.each(["proofs", "sizes", "payload"] as const)(
   }
 );
 
-test("reports remaining recovery keys when the shared split deadline expires", async () => {
-  const sessions = [
-    { host, sessionId },
-    { host, sessionId: "another" },
-  ];
-  const deadline = new AbortController();
-  const timeout = spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
-  const failed: unknown[] = [];
-  const reads: unknown[] = [];
-  const read: StoreReader = async function* (sql, params, _decode, signal) {
-    expect(sql).toBe(queries.recoverableWorkProofs);
-    reads.push(params.sessions);
-    if (reads.length === 1) throw new StoreResponseError(500, 241);
-    deadline.abort(new Error("Split deadline expired."));
-    signal.throwIfAborted();
-    yield* [];
-  };
-  try {
-    const source = createSources({}, read);
-    if (!source.recoverableWorkProofs) throw new Error("Missing recovery source.");
-    expect(
-      await collect(
-        source.recoverableWorkProofs(
-          { ...cut, sessions, onReadFailure: (keys) => failed.push(keys) },
-          new AbortController().signal
+test.each([false, true])(
+  "reports remaining recovery keys when a 241 split expires (refresh budget: %s)",
+  async (sharedBudget) => {
+    const sessions = [
+      { host, sessionId },
+      { host, sessionId: "another" },
+    ];
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const failed: unknown[] = [];
+    const reads: unknown[] = [];
+    const refused = new StoreResponseError(500, 241);
+    const read: StoreReader = async function* (sql, params, _decode, signal) {
+      expect(sql).toBe(queries.recoverableWorkProofs);
+      reads.push(params.sessions);
+      if (reads.length === 1) throw refused;
+      deadline.abort(new Error("Split deadline expired."));
+      signal.throwIfAborted();
+      yield* [];
+    };
+    try {
+      const source = createSources({}, read);
+      if (!source.recoverableWorkProofs) throw new Error("Missing recovery source.");
+      expect(
+        await collect(
+          source.recoverableWorkProofs(
+            {
+              ...cut,
+              sessions,
+              ...(sharedBudget ? { recoveryDeadline: deadline.signal } : {}),
+              onReadFailure: (keys, cause, operation, budgetExpired) =>
+                failed.push([keys, cause, operation, budgetExpired]),
+            },
+            new AbortController().signal
+          )
         )
-      )
-    ).toEqual([]);
-    expect(timeout).toHaveBeenCalledTimes(1);
-    expect(reads).toEqual([[sessionId, "another"], [sessionId]]);
-    expect(failed).toEqual([[sessions[0]], [sessions[1]]]);
-  } finally {
-    timeout.mockRestore();
+      ).toEqual([]);
+      expect(timeout).toHaveBeenCalledTimes(sharedBudget ? 0 : 1);
+      expect(reads).toEqual([[sessionId, "another"], [sessionId]]);
+      expect(failed).toEqual([
+        [[sessions[0]], refused, "proofs", sharedBudget],
+        [[sessions[1]], refused, "proofs", sharedBudget],
+      ]);
+    } finally {
+      timeout.mockRestore();
+    }
   }
-});
+);
 
 test("discards a partially read recovery piece without replaying it", async () => {
   const sessions = [
@@ -853,6 +866,67 @@ test("discards a partially read recovery piece without replaying it", async () =
   expect(payloads).toBe(1);
   expect(failed).toEqual([sessions]);
 });
+
+test.each(["keys", "interval estimates"] as const)(
+  "drains completed recovery packets and defers the next packet bounded by %s",
+  async (limit) => {
+    const count = limit === "keys" ? 17 : 3;
+    const packetSize = limit === "keys" ? 16 : 2;
+    const sessions = Array.from({ length: count }, (_, i) => ({
+      host,
+      sessionId: `session-${i}`,
+      revision: "1",
+    }));
+    const deadline = new AbortController();
+    const expired = new Error("recovery budget expired");
+    const received: string[] = [];
+    const requested: string[][] = [];
+    const deferred: unknown[] = [];
+    const read: StoreReader = async function* (sql, params, decode) {
+      const ids = params.sessions;
+      if (!Array.isArray(ids)) throw new Error("Missing fixture sessions.");
+      if (sql === queries.intervalSizes) {
+        for (const sessionId of ids)
+          yield decode({ host, sessionId, intervals: limit === "keys" ? 1 : 100_001 });
+      } else {
+        expect(sql).toBe(queries.recoverableWork);
+        requested.push(ids);
+        for (const sessionId of ids)
+          yield decode({
+            host,
+            sessionId,
+            from: cut.from,
+            to: cut.to - 1,
+            classifiedFrom: cut.from,
+            classifiedTo: cut.to - 1,
+            completeThrough: cut.to - 1,
+            state: "model",
+            classifier: "fixture",
+            revision: "1",
+          });
+      }
+    };
+    const source = createSources({}, read);
+    if (!source.recoverableWork) throw new Error("Missing recovery source.");
+    for await (const group of source.recoverableWork(
+      {
+        ...cut,
+        sessions,
+        recoveryDeadline: deadline.signal,
+        onReadFailure: (keys, cause, stage) => deferred.push([keys, cause, stage]),
+      },
+      new AbortController().signal
+    )) {
+      received.push(group.sessionId);
+      if (received.length === 1) deadline.abort(expired);
+    }
+    expect(received).toEqual(sessions.slice(0, packetSize).map(({ sessionId }) => sessionId));
+    expect(requested).toEqual([received]);
+    expect(deferred).toEqual([
+      [[{ host, sessionId: `session-${count - 1}` }], expired, "intervals"],
+    ]);
+  }
+);
 
 test.each(["schema", "cancelled"] as const)(
   "keeps a %s recovery proof read fatal",

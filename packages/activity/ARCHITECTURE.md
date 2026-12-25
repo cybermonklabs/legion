@@ -106,6 +106,8 @@ An unchanged session can extend its current certificate without an interval read
 While a session waits, an eligible result at or below the saved revision can keep its verified sums.
 When only an older revision is available, that reuse ends at the earlier window's measured boundary.
 A non-usage reset blocks recovery until a successful revision covers the reset's committed load.
+The writer reads recovery work newest first and spends at most 30 seconds per refresh on its proof, size, and interval reads and staging.
+Ordinary source reads do not use this budget.
 After a failed recovery read, the writer keeps verified sums within their previous covered bounds and marks the session incomplete.
 An older eligible result leaves that session incomplete.
 The writer retries until it can read the saved revision or a newer one.

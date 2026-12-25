@@ -1414,6 +1414,175 @@ test.each([
   }
 );
 
+test("charges a shared recovery budget only for reads and resumes newest work first", async () => {
+  const model = openModel(":memory:", migrations);
+  const signal = new AbortController().signal;
+  const sessionIds = ["a-old", "b-tie", "c-tie", "fresh", "y-membership", "z-new"];
+  const base = workRefreshSources(sessionIds);
+  const ends = new Map([
+    ["a-old", t + 150_000],
+    ["b-tie", t + 180_000],
+    ["c-tie", t + 180_000],
+    ["fresh", t + 235_000],
+    ["z-new", t + 225_000],
+  ]);
+  const initialWork = new Map([
+    ["a-old", t + 70_000],
+    ["b-tie", t + 80_000],
+    ["c-tie", t + 90_000],
+    ["fresh", t + 70_000],
+    ["z-new", t + 100_000],
+  ]);
+  const proofReads: string[][] = [];
+  const payloadReads: string[][] = [];
+  const completed: string[] = [];
+  let elapsed = 0;
+  let attempt = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const sources: Sources = {
+    ...base,
+    async *memberships(cut, signal) {
+      for await (const row of base.memberships(cut, signal))
+        yield row.sessionId === "y-membership" ? { ...row, endedAt: t + 210_000 } : row;
+    },
+    async *transcriptSpans(cut) {
+      for (const [sessionId, end] of ends)
+        if (!cut.sessions || cut.sessions.some((row) => row.sessionId === sessionId))
+          yield { host: "worker", sessionId, from: t, to: end };
+      if (
+        attempt > 0 &&
+        (!cut.sessions || cut.sessions.some((row) => row.sessionId === "y-membership"))
+      )
+        yield { host: "worker", sessionId: "y-membership", from: t, to: t + 210_000 };
+    },
+    async *intervalRevisions() {
+      for (const sessionId of sessionIds)
+        if (attempt > 0 || initialWork.has(sessionId))
+          yield {
+            host: "worker",
+            sessionId,
+            revision: attempt > 0 ? "9" : "7",
+            certified: attempt === 0 || sessionId === "fresh",
+          };
+    },
+    async *intervals(cut) {
+      if (attempt > 0) elapsed += 45_000;
+      for (const [sessionId, end] of initialWork)
+        if (!cut.sessions || cut.sessions.some((row) => row.sessionId === sessionId))
+          yield workGroup(sessionId, end, attempt > 0 ? "9" : "7");
+    },
+    async *recoverableWorkProofs(cut) {
+      proofReads.push(cut.sessions.map(({ sessionId }) => sessionId));
+      if (attempt === 1) elapsed += 10_000;
+      for (const { host, sessionId } of cut.sessions)
+        yield { host, sessionId, revision: "9", completeThrough: t + 180_000 };
+    },
+    async *recoverableWork(cut) {
+      payloadReads.push(cut.sessions.map(({ sessionId }) => sessionId));
+      for (const { sessionId } of cut.sessions) {
+        cut.recoveryDeadline?.throwIfAborted();
+        completed.push(sessionId);
+        const group = workGroup(sessionId, t + 120_000, "9");
+        let staged = false;
+        yield {
+          ...group,
+          get intervals() {
+            if (attempt === 1 && !staged) {
+              elapsed += 20_000;
+              staged = true;
+            }
+            return group.intervals;
+          },
+          completeThrough: t + 180_000,
+        };
+      }
+    },
+  };
+  const publish = () =>
+    model.refresh(sources, { ...span, observedAt: span.observedAt + attempt }, signal, refresh);
+  try {
+    await publish();
+    attempt = 1;
+    await publish();
+    const order = ["z-new", "y-membership", "b-tie", "c-tie", "a-old"];
+    expect(proofReads).toEqual([order]);
+    expect(payloadReads).toEqual([order]);
+    expect(completed).toEqual(["z-new"]);
+    const summed = model.db.query("SELECT sum(ms) AS work FROM work_hours WHERE state = 'model'");
+    expect(summed.get()).toEqual({ work: 130_000 });
+    expect(
+      model.db
+        .query(
+          "SELECT session_id FROM uncounted_work WHERE cause = 'recovery_unavailable' ORDER BY session_id"
+        )
+        .all()
+    ).toEqual([
+      { session_id: "a-old" },
+      { session_id: "b-tie" },
+      { session_id: "c-tie" },
+      { session_id: "y-membership" },
+    ]);
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request(
+        "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z",
+        { headers: header }
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(summarySchema.parse(await response.json()).totals).toMatchObject({
+      timeByPart: { work: 130_000 },
+      partialWorkSessions: 4,
+    });
+
+    attempt = 2;
+    await publish();
+    expect(payloadReads).toEqual([order, order.slice(1)]);
+    expect(completed).toEqual(order);
+    expect(summed.get()).toEqual({ work: 310_000 });
+    expect(model.db.query("SELECT session_id FROM uncounted_work").all()).toEqual([]);
+  } finally {
+    clock.mockRestore();
+    log.mockRestore();
+    model.close();
+  }
+});
+
+test("logs the recovery operation and ClickHouse refusal without logging the raw error message", async () => {
+  const model = openModel(":memory:", migrations);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const refused = new StoreResponseError(500, 241);
+  refused.message = "raw-response-body-with-credentials";
+  const sources: Sources = {
+    ...workRefreshSources(["private-session-key"]),
+    async *intervalRevisions() {
+      yield { host: "worker", sessionId: "private-session-key", revision: "9", certified: false };
+    },
+    async *recoverableWorkProofs(cut) {
+      cut.onReadFailure?.(cut.sessions, refused, "proofs", true);
+      yield* [];
+    },
+    recoverableWork() {
+      throw new Error("Unverified work should not reach the payload reader.");
+    },
+  };
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh);
+    expect(log).toHaveBeenCalledTimes(1);
+    const diagnostic = JSON.stringify(log.mock.calls[0]);
+    expect(diagnostic).toContain("proofs");
+    expect(diagnostic).toContain("ClickHouse 241");
+    expect(diagnostic).toContain("30-second recovery budget exhausted");
+    expect(diagnostic).toContain("1 session");
+    expect(diagnostic).not.toContain("raw-response-body");
+    expect(diagnostic).not.toContain("private-session-key");
+  } finally {
+    log.mockRestore();
+    model.close();
+  }
+});
+
 test.each([
   "proof",
   "payload",

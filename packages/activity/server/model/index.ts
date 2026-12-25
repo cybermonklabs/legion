@@ -1,10 +1,16 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { isRecoveryReadFailure, StoreResponseError, StoreUnavailableError } from "../sources/store";
+import {
+  isRecoveryReadFailure,
+  recoveryFailureSummary,
+  StoreResponseError,
+  StoreUnavailableError,
+} from "../sources/store";
 import type {
   MarkerRecord,
   ReadCut,
   RecoverableWorkCut,
   RecoverableWorkProof,
+  RecoveryReadOperation,
   SessionKey,
   Sources,
   TranscriptSpan,
@@ -301,6 +307,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions}) ORDER BY host, sessionId
   `);
+  const recoveryEnd = db.query<{ endAt: number }, [string, string]>(`
+    SELECT coalesce(
+      (SELECT to_at FROM session_spans WHERE host = ?1 AND session_id = ?2
+        AND EXISTS (SELECT 1 FROM generation WHERE id = session_spans_generation_id)),
+      (SELECT max(end_at) FROM (
+        SELECT max(coalesce(ended_at, started_at)) AS end_at FROM stage_memberships
+          WHERE host = ?1 AND session_id = ?2
+        UNION ALL
+        SELECT max(coalesce(ended_at, started_at)) AS end_at FROM stage_experiment_memberships
+          WHERE host = ?1 AND session_id = ?2
+      )),
+      0
+    ) AS endAt`);
   const recheckWork = db.query(`INSERT OR IGNORE INTO changed_sessions
     SELECT m.host, m.session_id FROM (${memberSessions}) m
     LEFT JOIN stage_interval_revisions r USING (host, session_id)
@@ -674,36 +693,95 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const recoveryKeys: RecoverableWorkCut["sessions"][number][] = [];
         const verifiedSavedWork = previous && workSumsReady.get()?.ready === 1;
         const unresolvedRecovery = new Map<string, SessionKey>();
+        const recoveryDeadline = new AbortController();
+        const budgetExpired = new Error("30-second recovery budget exhausted");
+        let recoveryMsLeft = 30_000;
         const readRecovery = async function* <Row extends SessionKey>(
           sessions: RecoverableWorkCut["sessions"],
-          read: (cut: RecoverableWorkCut, signal: AbortSignal) => AsyncIterable<Row>
+          read: (cut: RecoverableWorkCut, signal: AbortSignal) => AsyncIterable<Row>,
+          readOperation: RecoveryReadOperation
         ) {
-          const wanted = new Map(sessions.map((row) => [`${row.host}\u0000${row.sessionId}`, row]));
-          const onReadFailure = (keys: readonly SessionKey[]) => {
+          const ordered = sessions
+            .map((row) => ({ row, end: recoveryEnd.get(row.host, row.sessionId)?.endAt ?? 0 }))
+            .sort(
+              (a, b) =>
+                b.end - a.end ||
+                a.row.host.localeCompare(b.row.host) ||
+                a.row.sessionId.localeCompare(b.row.sessionId)
+            )
+            .map(({ row }) => row);
+          const wanted = new Map(ordered.map((row) => [`${row.host}\u0000${row.sessionId}`, row]));
+          const onReadFailure = (
+            keys: readonly SessionKey[],
+            cause: unknown,
+            failedOperation: RecoveryReadOperation,
+            budgetExhausted = false
+          ) => {
             for (const { host, sessionId } of keys) {
               const key = `${host}\u0000${sessionId}`;
               if (!wanted.delete(key)) throw new Error("Unexpected failed recovery session.");
               unresolvedRecovery.set(key, { host, sessionId });
             }
+            if (keys.length > 0) {
+              const detail =
+                cause === budgetExpired ? budgetExpired.message : recoveryFailureSummary(cause);
+              const expired =
+                budgetExhausted && cause !== budgetExpired ? `, ${budgetExpired.message}` : "";
+              console.error(
+                `Historical recovery ${failedOperation} read failed for ${keys.length} session${keys.length === 1 ? "" : "s"} (${detail}${expired}).`
+              );
+            }
           };
+          signal.throwIfAborted();
+          if (recoveryDeadline.signal.aborted) {
+            onReadFailure(ordered, budgetExpired, readOperation);
+            return;
+          }
+          const started = performance.now();
+          const until = started + recoveryMsLeft;
+          const timer = setTimeout(() => recoveryDeadline.abort(budgetExpired), recoveryMsLeft);
+          let rows: AsyncIterator<Row> | undefined;
           try {
-            for await (const row of read({ ...cut, sessions, onReadFailure }, signal)) {
+            rows = read(
+              {
+                ...cut,
+                sessions: ordered,
+                recoveryDeadline: recoveryDeadline.signal,
+                onReadFailure,
+              },
+              signal
+            )[Symbol.asyncIterator]();
+            while (true) {
               signal.throwIfAborted();
+              if (performance.now() >= until) recoveryDeadline.abort(budgetExpired);
+              const next = await rows.next();
+              if (performance.now() >= until) recoveryDeadline.abort(budgetExpired);
+              signal.throwIfAborted();
+              if (next.done) break;
+              const row = next.value;
               if (!wanted.delete(`${row.host}\u0000${row.sessionId}`))
                 throw new Error("Unexpected recovered session.");
               yield row;
             }
           } catch (error) {
             signal.throwIfAborted();
-            if (!isRecoveryReadFailure(error)) throw error;
-            onReadFailure([...wanted.values()]);
+            if (error !== budgetExpired && !isRecoveryReadFailure(error)) throw error;
+            onReadFailure([...wanted.values()], error, readOperation);
+          } finally {
+            try {
+              await rows?.return?.();
+            } finally {
+              clearTimeout(timer);
+              recoveryMsLeft -= performance.now() - started;
+              if (recoveryMsLeft <= 0) recoveryDeadline.abort(budgetExpired);
+            }
           }
         };
         const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
           const proofs = new Map<string, RecoverableWorkProof>();
           if (readProofs && sessions.length > 0) {
             operation = "reading recoverable classifier proofs";
-            for await (const proof of readRecovery(sessions, readProofs)) {
+            for await (const proof of readRecovery(sessions, readProofs, "proofs")) {
               signal.throwIfAborted();
               const key = `${proof.host}\u0000${proof.sessionId}`;
               if (
@@ -1030,7 +1108,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           if (sessions.length > 0)
             for await (const group of readRecovery(
               sessions,
-              sources.recoverableWork.bind(sources)
+              sources.recoverableWork.bind(sources),
+              "intervals"
             )) {
               signal.throwIfAborted();
               const { host, sessionId, completeThrough } = group;
