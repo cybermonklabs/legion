@@ -15,9 +15,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// ClientPublish is one nonempty PUB or HPUB that a server's parser read whole from a client
+// IngressPublish is one nonempty PUB or HPUB that a server's parser read whole from a client
 // connection, at At on the test host's clock: the moment before the server routes it.
-type ClientPublish struct {
+type IngressPublish struct {
 	Server  string
 	Client  uint64
 	At      time.Time
@@ -40,7 +40,7 @@ type ClientIngress struct {
 	prefixes []string
 	mu       sync.Mutex
 	pending  map[uint64]ingressCommand
-	records  []ClientPublish
+	records  []IngressPublish
 	err      error
 }
 
@@ -84,7 +84,7 @@ func (s *Server) RecordClientPublishes(t testing.TB, prefixes ...string) *Client
 
 // Publishes is every publish recorded so far, in the order the server parsed them, and fails t if
 // a trace could not be read.
-func (r *ClientIngress) Publishes(t testing.TB) []ClientPublish {
+func (r *ClientIngress) Publishes(t testing.TB) []IngressPublish {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -148,7 +148,7 @@ func (r *ClientIngress) Tracef(format string, args ...any) {
 				return
 			}
 		}
-		r.records = append(r.records, ClientPublish{Server: r.server, Client: cid, At: at, Subject: command.subject,
+		r.records = append(r.records, IngressPublish{Server: r.server, Client: cid, At: at, Subject: command.subject,
 			Header: header, Data: []byte(decoded[command.header:])})
 		return
 	}
