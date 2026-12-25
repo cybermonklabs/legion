@@ -1,4 +1,9 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load(":native_clock.bzl", "native_clock_carried")
+load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
+load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS")
 
 go_library(
     name = "legion-carry_lib",
@@ -36,6 +41,8 @@ go_test(
         "jj_immutable_test.go",
         "main_test.go",
         "modulemerge_test.go",
+        "nativeclock_test.go",
+        "outputbase_test.go",
         "patch_test.go",
         "specifiers_test.go",
     ],
@@ -63,11 +70,147 @@ go_test(
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/vcs",
+        "@com_github_bazelbuild_buildtools//build",
         "@org_golang_x_mod//modfile",
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//zip",
     ],
+)
+
+go_test_part(
+    name = "output_base_test",
+    size = "small",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored(["TestApplyLeavesTheOutputBaseAnRcNames"]),
+    ],
+    data = [
+        ":legion-carry",
+        "//bazel/tools:bazel",
+        "@com_github_bazelbuild_buildtools//buildifier",
+        "@com_github_bazelbuild_buildtools//buildozer",
+        "@legion_carry_default_registry//:registry",
+        "@legion_carry_default_registry//:registry.json",
+    ],
+    deadline = 60,
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
+        "LEGION_TEST_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
+        "LEGION_TEST_BAZEL_REGISTRY": "$(rlocationpath @legion_carry_default_registry//:registry.json)",
+        "LEGION_TEST_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
+        "LEGION_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
+    },
+    tags = [],
+)
+
+alias(
+    name = "native_clock_bazel",
+    actual = select({
+        "@platforms//cpu:arm64": "@native_clock_bazel_linux_arm64//file",
+        "//conditions:default": "@native_clock_bazel_linux_amd64//file",
+    }),
+)
+
+native_clock_carried(
+    name = "native_clock_carried",
+    testonly = True,
+    bazel = ":native_clock_bazel",
+    buildifier = "@com_github_bazelbuild_buildtools//buildifier",
+    buildozer = "@com_github_bazelbuild_buildtools//buildozer",
+    compatibility = "native_clock_compatibility.diff",
+    fixture = "@native_clock_inputs//:fixture.tar",
+    git = "//bazel/tools:git",
+    go_sdk = "@native_clock_inputs//:go-sdk.txt",
+    legion_carry = ":legion-carry",
+    modules = "@native_clock_inputs//:modules",
+    modules_listing = "@native_clock_inputs//:modules.txt",
+    repository_cache = "@native_clock_inputs//:repository_cache",
+    repository_cache_listing = "@native_clock_inputs//:repository-cache.txt",
+    test = ":legion-carry_test_inner",
+)
+
+filegroup(
+    name = "native_clock_carried_tar",
+    testonly = True,
+    srcs = [":native_clock_carried"],
+    output_group = "carried",
+)
+
+filegroup(
+    name = "native_clock_results",
+    testonly = True,
+    srcs = [":native_clock_carried"],
+    output_group = "results",
+)
+
+write_file(
+    name = "native_clock_targets",
+    out = "native_clock_targets.txt",
+    content = NATIVE_CLOCK_TARGETS,
+)
+
+write_file(
+    name = "native_clock_left_out",
+    out = "native_clock_left_out.txt",
+    content = NATIVE_CLOCK_LEFT_OUT,
+)
+
+go_test_part(
+    name = "native_clock_test",
+    size = "small",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestNativeClockCarriedIsPinned",
+            "TestNativeClockResults",
+            "TestNativeClockLeftOutParts",
+            "TestNativeClockBuildIsSandboxed",
+            "TestNativeClockCompatibilityPatch",
+        ]),
+    ],
+    data = [
+        "native_clock_compatibility.diff",
+        ":native_clock_carried_tar",
+        ":native_clock_left_out",
+        ":native_clock_results",
+        ":native_clock_tagged",
+        ":native_clock_targets",
+        "@native_clock_carried//.native-clock-pin:files.txt",
+        "@native_clock_carried//.native-clock-pin:pin.txt",
+    ],
+    deadline = 60,
+    env = {
+        "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
+        "NATIVE_CLOCK_COMPATIBILITY_PATCH": "$(rlocationpath native_clock_compatibility.diff)",
+        "NATIVE_CLOCK_LEFT_OUT": "$(rlocationpath :native_clock_left_out)",
+        "NATIVE_CLOCK_PIN": "$(rlocationpath @native_clock_carried//.native-clock-pin:pin.txt)",
+        "NATIVE_CLOCK_PIN_FILES": "$(rlocationpath @native_clock_carried//.native-clock-pin:files.txt)",
+        "NATIVE_CLOCK_RESULTS": "$(rlocationpath :native_clock_results)",
+        "NATIVE_CLOCK_TAGGED": "$(rlocationpath :native_clock_tagged)",
+        "NATIVE_CLOCK_TARGETS": "$(rlocationpath :native_clock_targets)",
+    },
+    tools = ["git"],
+)
+
+_NATIVE_CLOCK_BUILDS = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS if target not in NATIVE_CLOCK_LEFT_OUT})
+
+build_test(
+    name = "native_clock_build_test",
+    size = "small",
+    timeout = "short",
+    tags = ["deadline:60"],
+    targets = _NATIVE_CLOCK_BUILDS,
+)
+
+genquery(
+    name = "native_clock_tagged",
+    testonly = True,
+    expression = 'attr("tags", "\\b(no-sandbox|requires-network|local)\\b", deps(set(%s)))' % " ".join(_NATIVE_CLOCK_BUILDS),
+    scope = _NATIVE_CLOCK_BUILDS,
 )
