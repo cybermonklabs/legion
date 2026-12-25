@@ -29,7 +29,7 @@ import (
 
 func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int {
-		return storetest.Run(func() int { return runShard(func() int { return testwait.Run(m) }) })
+		return runShard(storetest.Run, func() int { return testwait.Run(m) })
 	}))
 }
 
@@ -179,11 +179,13 @@ var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top
 
 // topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
 // scenario's helper: one run of one scenario in one build, and the run accounts its runs take of the
-// process's cluster; ci is whether the ci job runs its target (targetsFile).
+// process's cluster; ci is whether the ci job runs its target (targetsFile), and dispatch whether a
+// process of its runs or of its hub's fill is Dispatch's program, which takes a database of
+// storetest's template (dispatchDatabase).
 type topLevel struct {
-	name, call string
-	accounts   int
-	ci         bool
+	name, call   string
+	accounts     int
+	ci, dispatch bool
 }
 
 // processWords are how a top-level test's name and its call name each switched process.
@@ -215,8 +217,11 @@ var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"
 func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	var tests []topLevel
-	add := func(name, helper string, args ...string) {
-		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", accounts: 1})
+	// add adds the test of process; firstHub is whether its hub is a first hub, whose fill runs
+	// each switched process (fillFirst), Dispatch's program among them.
+	add := func(process string, firstHub bool, name, helper string, args ...string) {
+		dispatch := firstHub || processNamed(t, list, process).Command[0] == "envoy-dispatch"
+		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", accounts: 1, dispatch: dispatch})
 	}
 	dropping := func(name string) bool { return len(droppedSettings(processNamed(t, list, name))) > 0 }
 	everyGrant := func(string) []string { return grants }
@@ -229,15 +234,16 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 		{"TheMakersMakeEveryNeededStore", "theMakersMakeEveryNeededStore", everyGrant},
 		{"TheControlsSeeEachGatedWrite", "theControlsSeeEachGatedWrite", controlGrants},
 	} {
+		firstHub := scenario.helper == "noSwitchedProcessWritesOnTheFirstHub"
 		for _, name := range switched {
 			for _, grant := range scenario.grants(name) {
 				for _, b := range builds {
-					add(scenario.claim+"In"+processWords[name].name+grantWords[grant].name+buildWords[b],
+					add(name, firstHub, scenario.claim+"In"+processWords[name].name+grantWords[grant].name+buildWords[b],
 						scenario.helper, processWords[name].ident, grantWords[grant].ident, string(b))
-					if scenario.helper == "noSwitchedProcessWritesOnTheFirstHub" && grant == grantRelease && b == untagged && dropping(name) {
+					if firstHub && grant == grantRelease && b == untagged && dropping(name) {
 						tests[len(tests)-1].accounts = 2
 					}
-					if (scenario.helper == "noSwitchedProcessWritesOnTheFirstHub" || scenario.helper == "eachSwitchedProcessNamesAStoreOnTheEmptyHub") && grant == grantRelease && b == untagged {
+					if (firstHub || scenario.helper == "eachSwitchedProcessNamesAStoreOnTheEmptyHub") && grant == grantRelease && b == untagged {
 						tests[len(tests)-1].ci = true
 					}
 				}
@@ -246,7 +252,7 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 	}
 	for _, name := range switched {
 		if dropping(name) {
-			add("AddedSettingsRecordWithoutThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecordWithoutThem", processWords[name].ident)
+			add(name, true, "AddedSettingsRecordWithoutThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecordWithoutThem", processWords[name].ident)
 		}
 	}
 	for _, name := range switched {
@@ -257,7 +263,7 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 		for i, hr := range ownHubRuns(list, p) {
 			for _, grant := range grants {
 				for _, b := range builds {
-					add(fmt.Sprintf("ServesOnItsOwnHubIn%sRun%d%s%s", processWords[name].name, i+1, grantWords[grant].name, buildWords[b]),
+					add(name, false, fmt.Sprintf("ServesOnItsOwnHubIn%sRun%d%s%s", processWords[name].name, i+1, grantWords[grant].name, buildWords[b]),
 						"servesOnItsOwnHub", processWords[name].ident, strconv.Quote(hr.name), grantWords[grant].ident, string(b))
 				}
 			}
@@ -266,7 +272,7 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 	for _, name := range switched {
 		for i, store := range missingAloneStores(t, list, name) {
 			for _, b := range builds {
-				add(fmt.Sprintf("EachNeededStoreMissingAloneIsNamedIn%sStore%d%s", processWords[name].name, i+1, buildWords[b]),
+				add(name, false, fmt.Sprintf("EachNeededStoreMissingAloneIsNamedIn%sStore%d%s", processWords[name].name, i+1, buildWords[b]),
 					"eachNeededStoreMissingAloneIsNamed", processWords[name].ident, strconv.Quote(store), string(b))
 			}
 		}

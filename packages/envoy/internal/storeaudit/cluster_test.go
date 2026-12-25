@@ -142,16 +142,20 @@ func (c *cluster) requireProductionLimits(t *testing.T, acc *runAccount) {
 
 // account is a run account no run has taken yet, which t's run takes once it holds production's
 // limits. When t ends, the last memberLogLines lines of each member's output since the take are
-// logged where t failed, and the account's stores are deleted, which the next run's need room for
-// (clearAccount).
+// logged where t failed, and, where another account waits for a run, the account's stores are
+// deleted, which that run's need room for (clearAccount); the cluster's last account keeps them,
+// as no run follows.
 func (c *cluster) account(t *testing.T) *runAccount {
 	t.Helper()
 	c.mu.Lock()
 	var acc *runAccount
+	following := false
 	for _, a := range c.accounts {
-		if !a.used {
+		switch {
+		case acc == nil && !a.used:
 			a.used, acc = true, a
-			break
+		case !a.used:
+			following = true
 		}
 	}
 	c.mu.Unlock()
@@ -160,7 +164,10 @@ func (c *cluster) account(t *testing.T) *runAccount {
 	}
 	c.requireProductionLimits(t, acc)
 	marks := c.outputMarks()
-	reserved := c.reservedStorage(t)
+	var reserved map[string]uint64
+	if following {
+		reserved = c.reservedStorage(t)
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			for i, member := range c.Members {
@@ -168,7 +175,9 @@ func (c *cluster) account(t *testing.T) *runAccount {
 				t.Logf("the last %d lines of member n%d's output since %s's run took its account:\n%s", memberLogLines, i+1, acc.name, lastLines(out[min(marks[i], len(out)):], memberLogLines))
 			}
 		}
-		c.clearAccount(t, acc, reserved)
+		if following {
+			c.clearAccount(t, acc, reserved)
+		}
 	})
 	return acc
 }
@@ -260,7 +269,7 @@ func (c *cluster) clearAccount(t *testing.T, acc *runAccount, before map[string]
 }
 
 // admin connects to member i as acc's admin, its replies under targetInbox.
-func (c *cluster) admin(t *testing.T, acc *runAccount, i int) *nats.Conn {
+func (c *cluster) admin(t testing.TB, acc *runAccount, i int) *nats.Conn {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, c.URLs[i], acc.seed, nats.Name(adminName(acc)), nats.CustomInboxPrefix(targetInbox))
 	if err != nil {
@@ -413,7 +422,7 @@ func drainSubject(acc *runAccount) string { return "storeaudit.drained." + acc.n
 // output; then for the outbox's handler to have taken each message before them (nats.Conn.Barrier).
 // It waits for no audit event: a server sends one only after it answers a request, and the request
 // subscriber holds each request as its member took it.
-func (c *cluster) drained(t *testing.T, l *listening, acc *runAccount) {
+func (c *cluster) drained(t testing.TB, l *listening, acc *runAccount) {
 	t.Helper()
 	marks := c.outputMarks()
 	for i := range c.Members {

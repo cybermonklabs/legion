@@ -389,7 +389,7 @@ func (s *started) exited() bool {
 
 // stop sends the process SIGTERM, as a deploy stops it, unless it has exited, waits for it to exit,
 // and says whether it had exited before the stop.
-func (s *started) stop(t *testing.T) bool {
+func (s *started) stop(t testing.TB) bool {
 	t.Helper()
 	s.ended = time.Now()
 	exited := s.exited()
@@ -510,9 +510,13 @@ func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-cha
 }
 
 // dispatchDatabase is a new database for one Dispatch process: a clone of the server's template of
-// this tree's migrations (storetest.Open), so the process starts with nothing left to migrate.
+// this tree's migrations (storetest.Open), so the process starts with nothing left to migrate. It
+// fails t where runShard left the database out (databaseLeftOut), where storetest would skip t.
 func dispatchDatabase(t *testing.T) string {
 	t.Helper()
+	if databaseLeftOut {
+		t.Fatal("TestMain left Dispatch's test database out, as topLevels marks no test it runs as starting Dispatch's program (topLevel.dispatch), yet this one does")
+	}
 	return storetest.Open(t).Pool.Config().ConnString()
 }
 

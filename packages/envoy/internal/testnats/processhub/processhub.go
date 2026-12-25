@@ -341,7 +341,7 @@ func (h *Hub) Callout() *cmdtest.Process { return h.callout }
 
 // StopCallout stops the hub's calloutd and waits for that exact process to exit, keeping its whole
 // log, so a calloutd started after it is the only one.
-func (h *Hub) StopCallout(t *testing.T) {
+func (h *Hub) StopCallout(t testing.TB) {
 	t.Helper()
 	h.callout.Terminate(t)
 	h.callout.WaitExit(t, "SIGTERM before its replacement")
