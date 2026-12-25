@@ -733,7 +733,9 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. An answer already marked for its meaning half keeps that mark. */
+ *  across kinds. In a process that moves its database to BM25, the built-in read answers instead,
+ *  which lacks no item and orders them its own way. An answer already marked for its meaning half
+ *  keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in

@@ -99,7 +99,8 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
-Each target runs under the race detector and starts its own PostgreSQL server.
+Each target starts its own PostgreSQL server.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; the other targets run under the race detector on PostgreSQL 18.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
