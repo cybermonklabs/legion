@@ -1406,7 +1406,7 @@ test("the derived change id of Dispatch's removal matches its Go twin", () => {
   }
 });
 
-test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and a ninth range and progress past sent_through are refused", () => {
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and one range more and progress past sent_through are refused", () => {
   const progress = JSON_SEQUENCE_MAX - 3 * CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX - 1;
   const longest = {
     mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),

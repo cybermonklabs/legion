@@ -840,7 +840,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID, Change: maximalChangeID}),
-		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
+		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"charge":     encodedSize(t, listenerwire.CatchupChargeRequest{RequestID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
 		"read":       encodedSize(t, listenerwire.CatchupStoredReadRequest{RequestID: maximalRequestID, Subject: wideText(native.SubjectMaxBytes), StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"daemon":     encodedSize(t, listenerwire.CatchupDaemonReadRequest{RequestID: maximalRequestID, Project: "P000000000", Role: roleToken, StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
@@ -2632,10 +2632,10 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
 		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
 	}
-	ninth := progress
-	ninth.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
-	if _, err := listenerwire.EncodeCatchup(ninth); err == nil {
-		t.Errorf("a predecessor progress of %d ranges encodes", len(ninth.Unsent))
+	over := progress
+	over.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
+	if _, err := listenerwire.EncodeCatchup(over); err == nil {
+		t.Errorf("a predecessor progress of %d ranges encodes", len(over.Unsent))
 	}
 	past := progress
 	past.Unsent, past.Progress = nil, past.SentThrough

@@ -952,9 +952,15 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDeadLetterRequest: {
     kind: "body",
-    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, which the service reads itself, and why.",
+    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence and the stream identity that sequence counts in, which the service reads itself, and why.",
     fields: [
       requestId,
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The ENVOY_MAILBOXES identity that the refused frame carried. A restore gives its sequences to another stream: an earlier identity in the stream's recovery records answers copy_not_found, and one that they do not hold answers unavailable.",
+      },
       {
         name: "mailbox_seq",
         go: "MailboxSeq",

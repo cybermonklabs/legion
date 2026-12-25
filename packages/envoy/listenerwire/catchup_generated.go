@@ -275,8 +275,8 @@ const (
 // CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
 // gives the derivation; catchup_live_test.go builds the largest legal value.
 const (
-	CatchupPredecessorProgressUnsentMax = 8
-	CatchupPredecessorProgressMaxBytes  = 580
+	CatchupPredecessorProgressUnsentMax = 16
+	CatchupPredecessorProgressMaxBytes  = 988
 )
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
@@ -895,13 +895,17 @@ type CatchupRetireRequest struct {
 }
 
 // CatchupDeadLetterRequest is a permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>:
-// the refused copy by its mailbox sequence, which the service reads itself, and why. Compatibility:
-// a field added later is optional, and a decoder ignores a field it does not know, as native's
-// receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's
-// body.
+// the refused copy by its mailbox sequence and the stream identity that sequence counts in, which
+// the service reads itself, and why. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupDeadLetterRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
+	// The ENVOY_MAILBOXES identity that the refused frame carried. A restore gives its sequences to
+	// another stream: an earlier identity in the stream's recovery records answers copy_not_found, and
+	// one that they do not hold answers unavailable.
+	MailboxStreamID string `json:"mailbox_stream_id"`
 	// The ENVOY_MAILBOXES sequence of the refused copy.
 	MailboxSeq uint64 `json:"mailbox_seq"`
 	// Why the library refused it, such as agent_input_refused.
@@ -2154,6 +2158,7 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupDeadLetterRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "mailbox_seq", goName: "MailboxSeq", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "reason", goName: "Reason", kind: catchupWord, maxBytes: 64},
 		{json: "detail", goName: "Detail", kind: catchupText, maxBytes: 1024, optional: true},
@@ -2466,11 +2471,11 @@ var catchupShapes = map[string]catchupShape{
 		{json: "first", goName: "First", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "last", goName: "Last", kind: catchupCount, min: 1, max: 9007199254740991},
 	}},
-	"CatchupPredecessorProgress": {kind: catchupRecord, protocol: 2, maxBytes: 580, fields: []catchupField{
+	"CatchupPredecessorProgress": {kind: catchupRecord, protocol: 2, maxBytes: 988, fields: []catchupField{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "progress", goName: "Progress", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "sent_through", goName: "SentThrough", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "unsent", goName: "Unsent", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupUnsentRange"}, minItems: 0, maxItems: 8},
+		{json: "unsent", goName: "Unsent", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupUnsentRange"}, minItems: 0, maxItems: 16},
 	}},
 	"CatchupResolutionHistory": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "identity", goName: "Identity", kind: catchupStreamID},
