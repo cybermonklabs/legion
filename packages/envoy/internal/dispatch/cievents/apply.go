@@ -284,10 +284,11 @@ func payloadKind(payload string) string {
 // undecodable message is parked undecodable; a kind with no handler parks its message no_handler
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
 // integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
-// poison with the error text; RetryLater rolls back to the savepoint and hands the message back
-// later; Held keeps the message's writes and leaves its acknowledgement to the holder. A parked
-// repair answer that names its object records its read (RecordParkedRead). Any other error is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
+// poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
+// back to the savepoint and hands the message back later; Held keeps the message's writes and leaves
+// its acknowledgement to the holder. A parked repair answer that names its object records its read
+// (RecordParkedRead). Any other error, a lock conflict among them, is the whole batch's, which the
+// caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
@@ -318,13 +319,13 @@ func decodeRaw(raw Raw) decoded {
 	return decoded{raw: raw, msg: msg, err: err}
 }
 
-// ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
-// but a lock conflict parks it poison with the error text: it is a message the server has delivered
-// so often that its apply is taken to fail every time (D6, a message delivered 5 times). A lock
-// conflict, which says nothing of the message, is a deadlock (40P01), a serialization failure
-// (40001), a lock not available (55P03), or a statement timeout (57014) while ctx lives: it rolls
-// back to the message's savepoint and is returned, as ApplyBatch returns it, so the caller hands the
-// message back. Any other error is returned only where the park itself fails.
+// ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that an error of its
+// handlers' apply that ApplyBatch would return parks the message poison with the error text, unless
+// it is a lock conflict: it is a message the server has delivered so often that its apply is taken
+// to fail every time (D6, a message delivered 5 times). A lock conflict says nothing of the message:
+// a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
+// timeout (57014) while ctx lives, also inside a handler's ErrPoison. ApplyAlone rolls it back to
+// the message's savepoint and returns it, as ApplyBatch does, so the caller hands the message back.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -384,7 +385,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		}
 		result.Outcome, result.Err = HandBackLater, applyErr
 		return result, nil
-	case poisonous(applyErr), parkAny && !lockConflict(ctx, applyErr):
+	case !lockConflict(ctx, applyErr) && (parkAny || poisonous(applyErr)):
 		if err := savepoint.Rollback(ctx); err != nil {
 			return result, err
 		}
