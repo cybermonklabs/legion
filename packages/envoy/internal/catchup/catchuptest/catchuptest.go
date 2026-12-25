@@ -161,42 +161,77 @@ func Stores() []topology.Store {
 	}
 }
 
-// Create makes store on cluster as its operator: its stream, which every member applies and one
-// leads before Create goes on (AwaitStreamApplied), then each of its consumers.
+// Create makes store on cluster as CreateAll does.
+func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+	t.Helper()
+	CreateAll(t, cluster, store)
+}
+
+// CreateAll makes each of stores on cluster as its operator. Every stream's create goes at once;
+// then each create's answer is checked, and each stream waited for until every member applies it
+// and one leads it (AwaitStreamApplied), before any consumer is made, the consumers at once too,
+// each answer checked before CreateAll returns.
 //
 // The meta leader places a stream's copies only on members whose JetStream statistics it holds,
 // and a route's registration between two members forgets them until that member's next STATSZ.
-// testnats.Cluster.AwaitReady waits until the meta leader holds every running member's statistics,
-// and the routes it settles keep them for a later create unless every pool connection between two
-// members drops. So the create goes once AwaitReady returns, and one that the meta leader refuses
-// all the same for a peer it holds offline (placementRefused) goes again once AwaitReady returns
-// again: a refused create made nothing.
-func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+// testnats.Cluster.AwaitReady waits until every member holds its whole pool of routes to every
+// other member and the meta leader holds every running member's statistics, and those routes keep
+// them for a later create unless every pool connection between two members drops. So the creates
+// go once AwaitReady returns, and one that the meta leader refuses all the same for a peer it holds
+// offline (placementRefused) goes again alone once AwaitReady returns again: a refused create made
+// nothing.
+func CreateAll(t testing.TB, cluster *testnats.CatchupCluster, stores ...topology.Store) {
 	t.Helper()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	config := store.Config()
-	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
-		cluster.AwaitReady(t)
-		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
-		if placementRefused(err) {
-			return err, false
+	ctx := testnats.Context(t)
+	configs := make([]natsgo.StreamConfig, len(stores))
+	made := make([]error, len(stores))
+	cluster.AwaitReady(t)
+	var wg sync.WaitGroup
+	for i, store := range stores {
+		configs[i] = store.Config()
+		wg.Go(func() { _, made[i] = admin.AddStream(&configs[i], natsgo.Context(ctx)) })
+	}
+	wg.Wait()
+	for i, config := range configs {
+		if placementRefused(made[i]) {
+			testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
+				cluster.AwaitReady(t)
+				_, made[i] = admin.AddStream(&config, natsgo.Context(ctx))
+				return made[i], !placementRefused(made[i])
+			})
 		}
-		if err != nil {
-			t.Fatalf("make %s: %v", config.Name, err)
+		if made[i] != nil {
+			t.Fatalf("make %s: %v", config.Name, made[i])
 		}
-		return nil, true
-	})
-	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
-	for _, consumer := range store.Consumers {
-		durable := consumer.Config
-		if _, err := admin.AddConsumer(config.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
-			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
+		cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+	}
+	type durable struct {
+		stream string
+		config natsgo.ConsumerConfig
+	}
+	var durables []durable
+	for i, store := range stores {
+		for _, consumer := range store.Consumers {
+			durables = append(durables, durable{configs[i].Name, consumer.Config})
 		}
 	}
-	if config.Name == ContextRecordsStream {
+	refused := make([]error, len(durables))
+	for i := range durables {
+		wg.Go(func() {
+			_, refused[i] = admin.AddConsumer(durables[i].stream, &durables[i].config, natsgo.Context(ctx))
+		})
+	}
+	wg.Wait()
+	for i, err := range refused {
+		if err != nil {
+			t.Fatalf("make the durable %s of %s: %v", durables[i].config.Durable, durables[i].stream, err)
+		}
+	}
+	if slices.ContainsFunc(configs, func(config natsgo.StreamConfig) bool { return config.Name == ContextRecordsStream }) {
 		allowAtomicPublish(t, cluster)
 		AttachHeadSource(t, cluster, 1, 1)
 	}
@@ -238,10 +273,7 @@ func placementRefused(err error) bool {
 // which the service does not wait for, since its start check reads a missing bucket as not owned.
 func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	t.Helper()
-	for _, store := range Stores() {
-		Create(t, cluster, store)
-	}
-	Create(t, cluster, testnats.CatchupFanoutStore())
+	CreateAll(t, cluster, append(Stores(), testnats.CatchupFanoutStore())...)
 }
 
 // RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the

@@ -114,16 +114,20 @@ func (l *logLines) Write(p []byte) (int, error) {
 
 // errorsNaming counts the error lines that name session sid.
 func (l *logLines) errorsNaming(sid string) int {
+	return len(l.naming("ERROR", sid))
+}
+
+func (l *logLines) naming(level, sid string) []map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := 0
+	var lines []map[string]any
 	for line := range strings.Lines(l.buf.String()) {
 		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == "ERROR" && fields["session"] == sid {
-			n++
+		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == level && fields["session"] == sid {
+			lines = append(lines, fields)
 		}
 	}
-	return n
+	return lines
 }
 
 // startGate starts the replica of a gate's rig, with a history reader and a log of its own.
@@ -579,40 +583,45 @@ var gateRows = []gateRow{
 
 // The transfer gate answers each row of "The transfer gate's states": each row registers a context
 // of a session of its own, under the verified history and the transfer key the row writes, and
-// checks the answer, the record the registration stores or that it stores none, and the alert: a
-// missing key, or one that holds another transfer id than the newest move's, moves the counter
-// envoy_catchup_transfer_key_missing_total by one and logs an error naming the session, and no
-// other row moves either. A row whose first registration under an activated key finds the
-// session's slot record without the latch writes the latch back, which moves
-// catchup.TransferLatchWrittenBackSeries by one and logs one error naming the session too.
+// checks the answer, the record the registration stores or that it stores none, and the alert. A
+// missing key, or one that holds another transfer id than the newest move's, moves neither the
+// counter envoy_catchup_transfer_key_missing_total nor the gauge
+// envoy_catchup_transfer_key_missing_held at the registration, which records a sighting and logs no
+// error; the confirming read, no earlier than the replica's two-second window after it, raises each
+// by one and logs one error that names the session, the newest move's transfer id and place, what
+// the key holds and the latch it read, and no other row moves either. A row whose first
+// registration under an activated key finds the session's slot record without the latch writes the
+// latch back, which moves catchup.TransferLatchWrittenBackSeries by one and logs one error naming
+// the session too.
 func TestTheTransferGateAnswersEachState(t *testing.T) {
 	var sessions []string
 	for i := range gateRows {
 		sessions = append(sessions, fmt.Sprintf("ses_gate_%02d", i))
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
-	a, histories, logs := startGate(r)
+	started, reads := startSightings(t, r, 0)
 	for i, row := range gateRows {
 		t.Run(row.name, func(t *testing.T) {
-			g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sessions[i], keyState: row.key}
-			before := counter(t, a.service, "envoy_catchup_transfer_key_missing_total")
-			writtenBack := counter(t, a.service, catchup.TransferLatchWrittenBackSeries)
+			g := &gate{t: t, r: r.on(t), a: started.a, histories: started.histories, logs: started.logs, sid: sessions[i], keyState: row.key}
+			before := g.missing()
+			writtenBack := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries)
+			began := time.Now()
 			row.run(g)
-			alerts := counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total") - before
-			writes := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries) - writtenBack
-			if g.a != a {
-				alerts = counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total")
-				writes = counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries)
+			if g.a != started.a {
+				before, writtenBack = [3]int64{}, 0
 			}
-			want, wantWrites := 0, 0
-			if row.alert {
-				want = 1
-			}
+			wantWrites := 0
 			if row.writesBack {
 				wantWrites = 1
 			}
-			if alerts != int64(want) || writes != int64(wantWrites) || g.logs.errorsNaming(g.sid) != want+wantWrites {
-				t.Errorf("the row moved the missing-key counter by %d and the latch write-back counter by %d and logged %d errors naming %s, want %d, %d and %d", alerts, writes, g.logs.errorsNaming(g.sid), g.sid, want, wantWrites, want+wantWrites)
+			if writes := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries) - writtenBack; writes != int64(wantWrites) {
+				t.Errorf("the row moved the latch write-back counter by %d, want %d", writes, wantWrites)
+			}
+			if now, logged := g.missing(), g.logs.errorsNaming(g.sid); now != before || logged != wantWrites {
+				t.Errorf("the row's registration moved the missing-key counter, gauge and latch-place counter from %v to %v and logged %d errors naming %s, want no rise and %d", before, now, logged, g.sid, wantWrites)
+			}
+			if row.alert {
+				g.counted(reads, began, [3]int64{before[0] + 1, before[1] + 1, before[2]}, wantWrites)
 			}
 		})
 	}

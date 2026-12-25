@@ -28,7 +28,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 60,
     embed = [":senderbudget"],
-    shards = 10,
+    shards = 2,
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
@@ -57,5 +57,5 @@ go_test(
 # keep
 test_suite(
     name = "senderbudget_test",
-    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 11)],
+    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 3)],
 )

@@ -195,7 +195,7 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 			s.countUnavailableAnswer(err)
 			refusal := contextRefusal(change, err)
 			if refusal.Refused == native.ContextRefusalUnavailable && budgetRequest.storeInFlight() {
-				refusal.RetryAfterMs = max(refusal.RetryAfterMs, uint64(inFlightRetry/time.Millisecond))
+				refusal.RetryAfterMs = max(refusal.RetryAfterMs, uint64(s.inFlightRetry()/time.Millisecond))
 			}
 			body, err = native.EncodeContextRefusal(refusal)
 			if err != nil {
