@@ -159,10 +159,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
-			var acks *ackWatch
-			if retry {
-				acks = watchAcks(t, uri)
-			}
+			acks := watchAcks(t, uri)
 			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {

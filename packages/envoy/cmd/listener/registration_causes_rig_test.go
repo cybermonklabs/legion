@@ -143,10 +143,8 @@ type causeRigConfig struct {
 	grantNow        func() time.Time
 }
 
-const heldPullExpiry = 5 * time.Second
-
 func heldPullConfig() causeRigConfig {
-	return causeRigConfig{deliveryOptions: []bus.ConnectOption{bus.WithPullExpires(heldPullExpiry)}}
+	return causeRigConfig{deliveryOptions: []bus.ConnectOption{bus.WithPullExpires(pacedPullExpires)}}
 }
 
 type causeRig struct {
@@ -352,17 +350,17 @@ func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession,
 func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
 	t.Helper()
 	reached, held := make(chan struct{}), make(chan struct{})
-	var hold, released sync.Once
+	var holding atomic.Bool
+	var released sync.Once
 	bound := testwait.Context(t)
 	c.a.hooks.beforeNextPull.set(func(sessionID string) {
-		if sessionID == s.id {
-			hold.Do(func() {
-				close(reached)
-				select {
-				case <-held:
-				case <-bound.Done():
-				}
-			})
+		if sessionID != s.id || !holding.CompareAndSwap(false, true) {
+			return
+		}
+		close(reached)
+		select {
+		case <-held:
+		case <-bound.Done():
 		}
 	})
 	release = func() { released.Do(func() { close(held) }) }
