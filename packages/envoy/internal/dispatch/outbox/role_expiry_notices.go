@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,7 +224,11 @@ func markKeptExpiry(ctx context.Context, tx pgx.Tx, deliveryID string) error {
 	if deliveryID == "" {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `insert into outbox_role_expiry_deliveries (delivery_id) values ($1) on conflict (delivery_id) do nothing`, deliveryID)
+	key := sha256.Sum256([]byte(deliveryID))
+	_, err := tx.Exec(ctx, `
+		insert into outbox_role_expiry_deliveries (delivery_key, delivery_id) values ($1, $2)
+		on conflict (delivery_key) do nothing
+	`, key[:], deliveryID)
 	return err
 }
 
