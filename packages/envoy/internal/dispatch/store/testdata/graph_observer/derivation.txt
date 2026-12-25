@@ -1,0 +1,56 @@
+Historical application-table expectations are derived from SQL source, not observed PostgreSQL locks.
+
+Frozen source commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad
+Input list: sources.txt, every .up.sql under packages/envoy/internal/dispatch/store/migrations/ at that commit, in integer-version order (540 files).
+The list includes the SHA-256 of each input file's exact bytes.
+
+Extraction provenance:
+A one-off Python extractor read the frozen SQL with git show and wrote historical.jsonl and sources.txt.
+The extractor was deleted after extraction; it is not a repository command.
+Extractor SHA-256: ffd83c3a478d11c22ef2dc8517227bfb427495b69fbd660875627aeed4474fcc
+
+Recorded extraction output:
+source_commit=db3dc1a40c24cf7cae401d611683e515de2ca8ad
+files=540
+historical.jsonl sha256=8d8dbbab8750bf354396bb03f417a5c6ec994a210d16fb76321edd2b8abe42f1
+sources.txt sha256=710f79b02275a63021216fc0dcfc9846ce8aa97e30a9ab103c5bcdb827205174
+unresolved=[]
+
+Derivation contract: frozen internal/pgmigrate/touched.go readMigration, touchedTablePatterns, touchedIndexPatterns, censusTables, reachedByForeignKeys and firstLockNames; frozen internal/pgmigrate/pgmigratetest/pgmigratetest.go auditMigrationLocks and schemaTables.
+The throwaway Python script reads frozen SQL with git show only. It blanks comments and string/function bodies, reads DO bodies as conditional text, applies the frozen touch patterns and follows source-declared foreign keys. A finite source-order catalog replay resolves created/renamed/dropped indexes and foreign keys, rather than querying PostgreSQL. An absent index contributes no table, as the frozen extractor specifies.
+Each row records the frozen read/touch set (allowed), directly named unconditional tables (required), the runner's separate first-lock additions (first), and the nontransactional index target (target). Foreign-key reaches and conditional DO writes retain the old audit's allowed-but-not-required semantics. The first-lock additions are required because this observer uses the real runner, unlike the former direct-execution audit.
+The tests intersect these literal names with the pre-migration ordinary/partitioned current_schema() table OIDs. The version-record table is a separate runner addition. Protocol effects have explicit hand-written rows in graph_migration_matrix_test.go, and each later migration's row is a file of testdata/graph_matrix.
+No PostgreSQL, build, test, formatter, repository check or repository generator was run for this derivation. The extraction script and its scratch outputs are deleted after copying the literal data. No test or build step calls an extractor.
+
+Reviewed source-only checksum replacement:
+File: 20261130115613_dashboard_builds_last_live.up.sql
+Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:d80fabf7c2ed0b06bb96e73abf0ec764cd7733d0c37f100aba4a46ad579df934
+Reviewed commit: 0ef956e1f1e4e56917bdf4b1dcd7092692f7b9b2 sha256:ac3a60ae36fcd6f122e3ffad619b8fd5b63d2b6d8586e32a80f68398d03c66c7
+Only a documentation link in a comment changed, and the accepted -- replaces: ... sha256:... footer was added.
+Executable SQL, touched tables and execution mode are unchanged.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
+The mode remains transactional. The allowed, required and first arrays each remain ["dashboard_builds","server_processes"].
+historical.jsonl, sources.txt and all sixteen legacy graph-writer hashes remain unchanged.
+
+Reviewed source-only checksum replacement:
+File: 20261105121325_text_trees.up.sql
+Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:1757669b83781fc03f289ca79a217115b88cf415994f56831b68686fb8ad8190
+Reviewed commit: 7a913c8d36643612665aa5bfd7969b87892a30bb sha256:77b35b05446f3e6f71affa8299c1b8dc7f3fbf65803b86d1c48f0eb71be4bb4a
+Only comment lines changed, and the accepted -- replaces: ... sha256:... header was added.
+Executable SQL, touched tables and execution mode are unchanged.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
+The mode remains transactional. The allowed, required and first arrays each remain ["text_trees"].
+
+Reviewed source-only checksum replacement:
+File: 20261125125702_after_merge_states.up.sql
+Frozen commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad sha256:a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c
+Reviewed commit: 11b243522549161f9cff106ea87da9e7a227b34d sha256:052b910f1dff9f71554aa536e9f8096eca5b2992d9267b2cbce70f30b43217ef
+Only comment lines changed, and the accepted -- replaces: ... sha256:... header was added.
+Executable SQL, touched tables and execution mode are unchanged.
+The file's own -- replaces: line names the frozen checksum, so graphmigrationtest.ReceiptAdmits admits it against the unchanged SourceSHA256.
+The mode remains transactional. The allowed, required and first arrays each remain ["check_results","delivery_runs","deploys","pull_request_heads"].
+
+Comment-only edits under -- replaces: lines, as main has made to 391 more frozen sources since (#7055's migration headers among them):
+each such file's own -- replaces: line names its frozen checksum, so graphmigrationtest.ReceiptAdmits
+admits it against the unchanged SourceSHA256, and no row of historical.jsonl changes; the pre-merge
+statement rule (pgmigrate.StatementRule) holds each edit to comments and the space between tokens.

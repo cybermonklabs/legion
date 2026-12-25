@@ -193,6 +193,16 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  "graph_transactions",
+  "graph_commit_positions",
+  "graph_tuple_transactions",
+  "graph_transaction_events",
+  "graph_document_gates",
+  "graph_node_heads",
+  "graph_relation_heads",
+  "graph_value_heads",
+  "graph_read_epochs",
+  "graph_horizon",
 ];
 
 const tablesIfPresent = [
@@ -271,6 +281,10 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  {
+    table: "graph_head_state",
+    set: "phase = DEFAULT, legacy_through = DEFAULT, boundary = DEFAULT, legacy_at_boundary = DEFAULT, arrivals_at_publish = DEFAULT, coverage_kind = DEFAULT, coverage_id = DEFAULT, coverage_complete = DEFAULT",
+  },
 ];
 
 function scopedTables(): string {
@@ -311,6 +325,8 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
+  graph_legacy_arrivals:
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261224201635_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
