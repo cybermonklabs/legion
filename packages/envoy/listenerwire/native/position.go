@@ -25,6 +25,10 @@ type NativePosition struct {
 	AccountedAt        time.Time
 	Outcome            PositionOutcome
 	Repeats            uint64
+	// Activated says that the context takes live messages under this record's registration pair and
+	// mailbox stream. A write that names another of either, or that starts ReadSeq again at 0,
+	// leaves it out.
+	Activated bool
 }
 
 type legacyPositionWire struct {
@@ -47,6 +51,7 @@ type nativePositionWire struct {
 	AccountedAt        string          `json:"accounted_at,omitempty"`
 	Outcome            PositionOutcome `json:"outcome"`
 	Repeats            uint64          `json:"repeats"`
+	Activated          bool            `json:"activated,omitempty"`
 }
 
 func LegacyPositionKey(sid string) (string, error) {
@@ -154,6 +159,7 @@ func EncodeNativePosition(p NativePosition) ([]byte, error) {
 		AccountedSeq:       p.AccountedSeq,
 		Outcome:            p.Outcome,
 		Repeats:            p.Repeats,
+		Activated:          p.Activated,
 	}
 	if !p.AccountedAt.IsZero() {
 		wire.AccountedAt = canonicalTime(p.AccountedAt)
@@ -170,7 +176,7 @@ func EncodeNativePosition(p NativePosition) ([]byte, error) {
 
 func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	r := readRecord("native position", raw, 0)
-	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "registration_stream", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at")
+	r.keys([]string{"protocol", "mailbox_stream_id", "mailbox_subject", "mailbox_seq", "registration_seq", "registration_stream", "read_seq", "source_stream_id", "source_seq", "accounted_seq", "outcome", "repeats"}, "accounted_at", "activated")
 	r.protocol(PositionProtocol)
 	p := NativePosition{
 		MailboxStreamID:    r.streamIdentity("mailbox_stream_id"),
@@ -201,6 +207,17 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	}
 	if p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
 		r.fail("accounted_seq is above 0 with no accounted_at")
+	}
+	if r.has("activated") {
+		if p.Activated = r.boolean("activated"); !p.Activated {
+			r.fail("activated is not true")
+		}
+		if p.ReadSeq == 0 {
+			r.fail("activated is true with a read_seq of 0")
+		}
+		if p.RegistrationSeq == 0 {
+			r.fail("activated is true with a registration_seq of 0")
+		}
 	}
 	if err := r.failed(); err != nil {
 		return NativePosition{}, err

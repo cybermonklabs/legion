@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `native.NativePosition` gains `Activated`, the record's optional last member `activated`: the
+  context takes live messages under the registration pair and the mailbox stream that the position
+  names. `DecodeNativePosition` refuses `false`, and both codecs refuse `true` with a `read_seq` or a
+  `registration_seq` of 0. `PositionMaxBytes` is 2,576 bytes, 17 more than before. A decoder without
+  this change refuses a position that holds `activated`, so each service that reads native positions
+  takes this release before a client writes one.
+time: 2026-12-25T13:45:00Z
+custom:
+    Issue: INFRA-9024
