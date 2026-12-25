@@ -247,6 +247,7 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
+        "fixtures/takeover-host-frames.json",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
@@ -544,6 +545,7 @@ exports_files(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/relay-too-large-notice.json",
+        "fixtures/takeover-host-frames.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

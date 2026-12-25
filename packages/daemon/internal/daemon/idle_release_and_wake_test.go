@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +66,7 @@ const idleRigSender = "idle-rig-sender"
 
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true, outboxSweep: idleRigTick}, nil,
+	rig := newIdleWakeRigWith(t, idleRigOptions{idleTick: time.Second, parallelStarts: true, outboxSweep: idleRigTick}, nil,
 		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop, idleRigRestart)
 	rig.awaitReleased(rig.issues...)
 
@@ -169,12 +170,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 
 func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true, outboxSweep: idleRigTick}, map[string]idleRigPlan{
+	ticking := newIdlePassRig(t, time.Second, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true, outboxSweep: idleRigTick}, map[string]idleRigPlan{
 		idleRigSubscribed: {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
 		idleRigStopped:    {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
 		idleRigHeldStop:   {TakeTurn: true, HoldsStop: true},
 	}, idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigLapsed, idleRigFreed,
 		idleRigHeldStop, idleRigStopped, idleRigExitedArchitect)
+	rig := ticking.idleWakeRig
 	held := rig.issue(idleRigHeldStop)
 	letStopEnd := func() { rig.agents.setPlan(held.key, string(held.role), idleRigPlan{TakeTurn: true}) }
 	t.Cleanup(letStopEnd)
@@ -267,6 +269,8 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 				t.Errorf("the resume of %s records a first turn at %s, want none: its role took no turn", issue.key, resume.FirstTurnAt)
 			}
 		}
+		ticking.settle("two wake passes after the stuck mark of "+issue.key, 2,
+			[]*atomic.Int64{&ticking.passes.wake}, func() {})
 		if warned := rig.logged("wake: a released pod's resume has had no first turn since its wake",
 			map[string]string{"issue": issue.key}); warned != 1 {
 			t.Errorf("the stuck resume of %s was warned about %d times, want once", issue.key, warned)
@@ -283,7 +287,7 @@ func TestIdleWakesForTopicsAndDormantClaims(t *testing.T) {
 func TestIdleWakesForMessagesAfterProductionRelease(t *testing.T) {
 	t.Parallel()
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
-	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true}, map[string]idleRigPlan{
+	rig := newIdleWakeRigWith(t, idleRigOptions{idleTick: time.Second, parallelStarts: true}, map[string]idleRigPlan{
 		idleRigJustReleasedAgent:  endsAsReleased,
 		idleRigJustReleasedRole:   endsAsReleased,
 		idleRigJustReleasedRouted: endsAsReleased,
@@ -308,7 +312,7 @@ func TestIdleWakesForMessagesAfterProductionRelease(t *testing.T) {
 
 func TestIdleWakesAfterTreeClose(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true}, nil,
+	rig := newIdleWakeRigWith(t, idleRigOptions{idleTick: time.Second, podLoadSettle: tasksRigLoadSettle, parallelStarts: true}, nil,
 		idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger, idleRigPastLingerChild)
 	rig.awaitReleased(rig.issues...)
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
@@ -624,7 +628,7 @@ func idleRigRetryHeldWake(t *testing.T, rig *idleWakeRig, issue idleRigIssue, le
 		t.Fatal(err)
 	}
 	sent := idleRigSendDuringTheStop(t, rig, issue)
-	key := "legion.wake.agent." + session + "." + sent.DedupeKey
+	key := idleRigAgentWakeKey(session, sent.Envelope)
 	var seq uint64
 	var reportAt time.Time
 	var accelerated string
@@ -838,18 +842,6 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	idleRigEventually(r.t, "the woken role of "+issue.key+" given its wake's task", func() bool {
 		return idleRigCount(r.newPrompts(issue), want) >= 1
 	})
-}
-
-func idleRigSettle(t *testing.T, within time.Duration, check func()) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		check()
-		if t.Failed() || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(idleRigPoll)
-	}
 }
 
 func idleRigTexts(messages []idleRigMessage) []string {
@@ -1185,7 +1177,7 @@ const idleRigWaitsOnAnother = "waits-on-another"
 
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)
+	rig := newIdlePassRig(t, idleRigTick, idleRigOptions{}, nil, idleRigWaitsOnAnother)
 	issue := rig.issue(idleRigWaitsOnAnother)
 	token := rig.token(issue)
 	rig.quiet()
@@ -1208,19 +1200,20 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
-	idleRigSettle(t, 12*idleRigTick, func() {
-		state := rig.api.claim(token)
-		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
-			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",
-				issue.key, state.State, state.SuspendedBy)
-		}
-		if _, fired, _ := rig.backstopOf(issue); fired {
-			t.Fatalf("the backstop of %s is fired, want it open: a fired row is never read again, and the pod would not come back after the day", issue.key)
-		}
-		if rig.kube.pod(issue.pod) {
-			t.Fatalf("a pod came back for %s while its issue waits and its backstop was armed under a day ago", issue.key)
-		}
-	})
+	rig.settle("twelve wake passes reading the due backstop of "+issue.key+" and passing over it", 12,
+		[]*atomic.Int64{&rig.passes.waitReads}, func() {
+			state := rig.api.claim(token)
+			if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
+				t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",
+					issue.key, state.State, state.SuspendedBy)
+			}
+			if _, fired, _ := rig.backstopOf(issue); fired {
+				t.Fatalf("the backstop of %s is fired, want it open: a fired row is never read again, and the pod would not come back after the day", issue.key)
+			}
+			if rig.kube.pod(issue.pod) {
+				t.Fatalf("a pod came back for %s while its issue waits and its backstop was armed under a day ago", issue.key)
+			}
+		})
 	if got := rig.pods.starts(issue.pod); got != started {
 		t.Fatalf("%s's pod was started %d times, want the %d it had: the backstop woke nothing", issue.key, got, started)
 	}

@@ -42,6 +42,9 @@ Each admission record also keeps whether its first conditional decision to retur
 The Go replay supplies concrete times that put a semantic admission purge at least 72 hours after that first answer and runs the core's settlement and purge decisions.
 The model has no numeric wall clock for this horizon; the core's fake-store regressions prove refusal before the boundary and eligibility at the boundary.
 
+At `deep`, property-scoped legs keep each property and its faults together within the hosted runner's existing time and memory bounds.
+The partition keeps the original sample and step budgets, command timeouts and complete property and fault inventory.
+
 ## Properties
 
 Of today's claims:

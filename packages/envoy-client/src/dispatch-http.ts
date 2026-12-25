@@ -18,6 +18,7 @@ import type {
   ArtifactVersionText,
   AskRead,
   AskWithTrees,
+  CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetraction,
@@ -1944,6 +1945,26 @@ export class DispatchClient {
         resultDryRunNoRouteRefusal(this.#baseUrl, route)
       );
     }
+  }
+
+  async carryResult(
+    issue: string,
+    input: CarryCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    return this.#write("POST", path, WRITE_ROWS.carryResult, input);
+  }
+
+  async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "result-carries",
+      "dry-run",
+    ];
+    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
   }
 
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {

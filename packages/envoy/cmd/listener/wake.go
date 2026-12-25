@@ -290,9 +290,9 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	}
 }
 
-func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID, dedupeKey string, project wakeProject) error {
+func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string, key bus.MsgKey, project wakeProject) error {
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
-	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, dedupeKey), project)
+	return storeKeyedWake(context.Background(), clk, client, logger, report, agentWakeID(sessionID, key), project)
 }
 
 func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Client, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
@@ -311,8 +311,8 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, projec
 		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", project.subjects()))
 }
 
-func agentWakeID(sessionID, dedupeKey string) string {
-	return "legion.wake.agent." + sessionID + "." + dedupeKey
+func agentWakeID(sessionID string, key bus.MsgKey) string {
+	return "legion.wake.agent." + sessionID + "." + key.String()
 }
 
 func freshWakeID() string {
@@ -403,11 +403,11 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 
-func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, dedupeKey string, read legionEntryRead) {
+func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, key bus.MsgKey, read legionEntryRead) {
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, dedupeKey),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key),
 		func(ctx context.Context, clk clock.Clock) wakeProject {
 			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
 		},
