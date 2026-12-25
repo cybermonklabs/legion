@@ -149,6 +149,7 @@ go_test(
         "cloudsqlcpu_test.go",
         "cshaped_attribution_test.go",
         "cshaped_diag_test.go",
+        "cshaped_pages_test.go",
         "cshaped_split_test.go",
         "cshaped_test.go",
         "guard_test.go",
@@ -165,14 +166,16 @@ go_test(
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # cshaped_test.go and cshaped_attribution_test.go run the c-shaped Job script's functions,
-        # its pieces' and the attribution Job's placement runner; cshaped_split_test.go plans and
-        # judges the shipped split.
+        # cshaped_test.go, cshaped_pages_test.go and cshaped_attribution_test.go run the c-shaped Job
+        # script's functions, its pieces' and the attribution Job's placement runner;
+        # cshaped_split_test.go plans and judges the shipped split.
         "cshaped/copy-templates-h6.sh",
         "cshaped/cshaped-v26.sh",
         "cshaped/kept-settle.sh",
         "cshaped/place-attribution.sh",
         "cshaped/split.json",
+        "frozen/inputs/freeze/shaped/jobs/copy.sh",
+        "frozen/inputs/freeze/shaped/jobs/corpus.sh",
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],

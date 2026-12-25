@@ -1386,8 +1386,8 @@ declare -A DELAY=()
 }
 
 // TestCshapedScriptLiveReadCurlMicroseconds runs the Job script's live_read: its client line holds
-// curl's time_total in whole microseconds as a twelfth column, which loadgen reads, and the head's
-// side asks for its count form except where a BB pair runs the base in the head's place.
+// curl's time_total in whole microseconds as a twelfth column, which loadgen reads, and each side
+// asks for its build's page, the base's too where a BB pair runs the base in the head's place.
 func TestCshapedScriptLiveReadCurlMicroseconds(t *testing.T) {
 	t.Parallel()
 	const stubs = `
@@ -1401,12 +1401,12 @@ curl() {
 ROLE=rerun
 `
 	for _, c := range []struct{ name, headSideBase, url string }{
-		{"h-minute-4", "0", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1?referenced_by_count=stored_or_live"},
-		{"h-minute-4", "1", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1"},
-		{"b-minute-4", "0", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1"},
+		{"h-minute-4", "0", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1?artifacts=documents&versions=latest&referenced_by_count=stored_or_live"},
+		{"h-minute-4", "1", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1?artifacts=documents&versions=latest"},
+		{"b-minute-4", "0", "url http://127.0.0.1:8873/api/v1/issues/PRJC-1?artifacts=documents&versions=latest"},
 	} {
 		dir := t.TempDir()
-		fn := strings.ReplaceAll(cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_read"), "/work/", dir+"/")
+		fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "issue_query") + strings.ReplaceAll(cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_read"), "/work/", dir+"/")
 		if err := os.Mkdir(dir+"/tmp", 0o755); err != nil {
 			t.Fatal(err)
 		}
