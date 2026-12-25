@@ -310,6 +310,9 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
 
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
+	if took := h.m.turnEndTaken; took.generation != ran {
+		t.Fatalf("the stale end was taken under run %d, want the run %d that sent it", took.generation, ran)
+	}
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 
