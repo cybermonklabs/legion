@@ -4045,10 +4045,10 @@ Each issue's visits of each stage, from its stored row (`events.issue_timeline_r
 | `stage` | `String` | The stage, as `events.stage_visits`. |
 | `visits` | `UInt64` | The issue's visits of the stage. |
 | `open_visits` | `UInt64` | Those no record has ended. |
-| `minutes` | `Float64` | The minutes of the ended ones; an open visit, or one whose start is missing, adds none. |
+| `minutes` | `Float64` | The minutes of the ended ones, each instant once: the length of the union of their times, so where two visits of the stage overlap the overlap counts once (migration `20261225072000_stage_minutes_each_instant_once`). An open visit, or one whose start is missing, adds none. |
 | `send_backs` | `UInt64` | The visits a return sent back (`return_row` not empty). |
 | `repeat_visits` | `UInt64` | The stage's second visit and later (`visit` above 1). |
-| `repeat_minutes` | `Float64` | The minutes of the ended repeat visits. |
+| `repeat_minutes` | `Float64` | The minutes the ended repeat visits add to the first visit: `minutes` less the first visit's own, so an overlap of the first visit and a repeat counts in the first. |
 | `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The start of the earliest open visit; NULL where none is open or its start is missing. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's visits. |
 
