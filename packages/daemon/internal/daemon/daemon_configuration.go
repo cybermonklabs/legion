@@ -51,6 +51,7 @@ type overrides struct {
 	controllerRetry         time.Duration
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
+	stopClock               legionclock.Clock
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
 	keptSweepTicks          <-chan time.Time
@@ -204,6 +205,7 @@ type plan struct {
 	controllerRetry         time.Duration
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
+	stopClock               legionclock.Clock
 	secretsEnroller         supervise.Enroller
 	secretsRegistrar        supervise.Registrar
 	pluginRelaunchable      bool
@@ -299,6 +301,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
+	stopClock := o.stopClock
+	if stopClock == nil {
+		stopClock = legionclock.Real()
+	}
 	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
 	plugins, pluginsSource := ResolvedPlugins(cfg)
 	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
@@ -309,7 +315,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopClock: stopClock,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,

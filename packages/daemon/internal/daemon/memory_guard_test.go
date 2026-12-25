@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -322,7 +323,7 @@ func TestMemoryGuardSupervisionStopWaitsForReportsBeforeObservationWithinTheStop
 				defer beginStop()
 				s := &supervision{
 					cfg: config.Config{Project: "LEGION"}, log: quietLogger(),
-					plan: plan{stopBudget: time.Second}, runtime: rt,
+					plan: plan{stopBudget: time.Second, stopClock: legionclock.Real()}, runtime: rt,
 					supervisor: newSupervisor(ctx, nil, "legion", "LEGION", "", quietLogger()),
 					stream:     &stream.Listener{}, cancel: cancel,
 					draining: draining, endDrain: endDrain, decided: api.NewRouteDecisions(),
