@@ -1324,6 +1324,12 @@ func (a dialAttempt) String() string {
 	return a.err.Error()
 }
 
+// FreezeSharedReplies holds every reply of the server URL hands out until the returned func runs.
+func FreezeSharedReplies(t testing.TB) func() {
+	t.Helper()
+	return sharedServer(t).srv.FreezeReplies(t)
+}
+
 func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	return connectAs(t, uri, "", opts...)
