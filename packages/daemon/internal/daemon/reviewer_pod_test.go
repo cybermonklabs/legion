@@ -66,15 +66,16 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))
 			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(reviewer, nil)
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
-				phase: phase.Reviewing, token: token, role: reviewer, what: "the review message of " + podUpdateIssue,
-				message: message.Body, attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
+				token: token, role: reviewer, what: "the review message of " + podUpdateIssue,
+				message: message.Body, attributes: []any{"row", row.ID}, delivered: "delivered", reviews: reviews}
+			if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			want := held.message + rig.claimOf(reviewer).ReviewContract(false)
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != want || delivered[0].topic != rig.roleTopic(reviewer) {
 				t.Fatalf("delivered %+v, want one message to the reviewer's topic, ending with the reviewer's contract", delivered)
 			}
+			takeHeldNotice(t, rig.lane, row, held)
 			rig.tick()
 			rig.awaitPosted(reviewer)
 			if c := rig.claimOf(reviewer); c.UpdateRound != "" || podOf(c.Locator) != podUpdatePod {
@@ -197,7 +198,7 @@ func TestHeldRoleMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			runner, sup, _ := reviewStepRunner(t, role, publisher)
+			runner, sup, pool := reviewStepRunner(t, role, publisher)
 			sup.deps.RoleCommits = roleCommits(planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{role: planwords.TypeReview}, nil))
 			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits = pods.waits
@@ -210,11 +211,11 @@ func TestHeldRoleMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatal(err)
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
-			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, live.Issue, message, time.Now()))
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, live.Issue, message, time.Now()))
 			reviews := reviewsOf(t, sup, live.Issue, role)
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held role message", message: message.Body,
-				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
+				attributes: []any{"row", row.ID}, delivered: "delivered", reviews: reviews}
 			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
 			}
@@ -222,19 +223,22 @@ func TestHeldRoleMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatalf("published %d times (%+v) into an incompatible pod, want none", attempts, delivered)
 			}
 			pods.pods = madePods(atReviewCommits("new-pod"))
-			if err := runner.deliverHeld(t.Context(), row, held); err != nil {
+			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("%s's message after replacement = %v", role, err)
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
 				t.Fatalf("delivered %+v, want the role message once", delivered)
 			}
+			takeHeldNotice(t, runner, row, held)
 		})
 	}
 }
 
 func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	t.Parallel()
-	runner, sup, _ := reviewStepRunner(t, "critic", &holderPublisher{})
+	listener := &holderPublisher{}
+	runner, sup, pool := reviewStepRunner(t, "critic", listener)
+	outputs := captureNoticeOutputs(t, runner)
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 	sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
 	token := mustClaimToken(t, "LEGION-208", "critic")
@@ -245,7 +249,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
-	row := mustOutboxRow(t, retired.Issue, message, time.Now())
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, retired.Issue, message, time.Now()))
 	running := retired
 	running.State = supervise.StateIdle
 	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
@@ -255,10 +259,14 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	}
 	held := heldMessage{issue: record.Issue{Key: retired.Issue, Tree: retired.Tree, Repo: "acme/widgets", Phase: phase.Step},
 		token: token, role: "critic", what: "the held role message", message: message.Body,
-		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
+		attributes: []any{"row", row.ID}, delivered: "delivered", reviews: true}
 	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
 		t.Fatalf("the row of a retired claim = %v, want it ended undelivered", err)
 	}
+	if attempts, _ := listener.snapshot(); attempts != 0 {
+		t.Fatalf("retired recipient: %d Envoy attempts, want none", attempts)
+	}
+	outputs.requireCount(t, retired.Issue, 1)
 	pods.mu.Lock()
 	holds := maps.Clone(pods.waiting[retired.Issue].holds)
 	pods.mu.Unlock()
@@ -285,6 +293,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
+
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
@@ -305,6 +314,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
 		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+
 		open, err := runner.records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {
 			return err
@@ -355,6 +365,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Step, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}, time.Now().Add(-time.Minute)))
 	id := noticeRowID(t, pool)
 	at := time.Now()
+
 	attempt := func() error {
 		t.Helper()
 		at = at.Add(2 * time.Minute)
@@ -401,12 +412,20 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		}
 	}
 	testwait.Returns(t, "critic-2's machine's decisions in flight to end", machine.Wait)
-	if err := attempt(); err != nil {
-		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it published", numbered, err)
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it stored and waiting for its take", numbered, err)
 	}
 	topic := notify.RoleTopicPrefix + string(numbered)
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
 		t.Fatalf("delivered %+v, want the conflict notice once, to %s", delivered, topic)
+	}
+	if _, kept := outboxRowOf(t, pool, id); !kept {
+		t.Fatal("HTTP storage completed the notice instead of waiting for the numbered reviewer to take it")
+	}
+	takePublishedNotice(t, runner, delivered[0], runner.now())
+	if err := attempt(); err != nil {
+		t.Fatalf("%s's take did not end the notice: %v", numbered, err)
 	}
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("critic-2 was resumed %d times, want once", len(resumes))

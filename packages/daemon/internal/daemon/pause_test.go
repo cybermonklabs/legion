@@ -411,17 +411,17 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	}
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message to be published after the resume", func() bool {
-		return len(r.envoy.publishedTo(worker)) == 1 && r.count(`select count(*) from outbox where id = $1`, message) == 0
+		return len(r.envoy.publishedTo(worker)) == 1
 	})
-	if c := r.claim(worker); !c.Released() {
-		t.Errorf("the implementer after the publish is %s by %s, want it still stopped: the pause stopped it owing nothing, and a role message wakes nothing itself",
-			c.State, c.SuspendedBy)
-	}
+	testwait.Eventually(t, "the role message's start to wake the implementer and Envoy's receipt to end its row", func() bool {
+		return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue) == 1 &&
+			r.count(`select count(*) from outbox where id = $1`, message) == 0
+	})
 
 	r.applyFact("listener", "wake-after-resume", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker),
-		At: r.clock.Now(), Report: "report-after-resume"})
+		At: r.clock.Now(), Report: "report-after-resume", Kept: true})
 	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 1 {
-		t.Fatalf("the implementer took %d wakes after the resume, want one", wakes)
+		t.Fatalf("the implementer took %d wakes after the resume and the listener's report, want one", wakes)
 	}
 	var kind string
 	var held, release int64

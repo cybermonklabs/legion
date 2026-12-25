@@ -349,9 +349,15 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		keeps("a plan record whose task names a role of the deployment", issue, record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
 			Generation: 1, Source: record.PlanSourceOwner, PlanDocument: &record.PlanDocument{ArtifactID: "artifact-311", Version: 1},
 			Tasks: []record.PlanRecordTask{{ID: "a", Steps: []string{string(claim.RoleImplementer), string(checker)}, Needs: &[]string{}}}}),
-		keeps("a message naming the undelivered hook prompts to a role of the deployment", issue, record.UndeliveredHookPrompts{Role: checker,
-			Paragraphs: []string{"Legion hook back-to-checker fired at 1 moves back: step to step. Its prompt for that round was not delivered, " +
-				"because no session of checker held the role within the hour."}}.Message(issue)),
+		keeps("a message naming the undelivered hook prompts to a role of the deployment", issue, record.MessagePost{
+			Body: "Legion hook prompts to the checker of " + issue + " were not delivered. This message names every prompt to the checker " +
+				"that ended undelivered in the hour after the first of them did.\n\n" +
+				"Legion hook back-to-checker fired at 1 moves back: step to step. Its prompt for that round was not delivered, " +
+				"because no session of checker held the role within the hour.\n\n" +
+				"No session of the checker received these words, and the daemon will not send them again.",
+			HookPrompts: &record.UndeliveredHookPrompts{Role: checker,
+				Paragraphs: []string{"Legion hook back-to-checker fired at 1 moves back: step to step. Its prompt for that round was not delivered, " +
+					"because no session of checker held the role within the hour."}}}),
 		deletes("a state change into a role's step", project, stateChange(
 			record.StateFieldChange{Field: record.StateFieldPhase, Old: json.RawMessage(`"implementing"`), New: json.RawMessage(`"step"`)},
 			record.StateFieldChange{Field: record.StateFieldStepRole, Old: json.RawMessage(`null`), New: json.RawMessage(`"checker"`)})),

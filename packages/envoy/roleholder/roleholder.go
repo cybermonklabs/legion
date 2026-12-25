@@ -12,4 +12,6 @@ func IsNoHolderReason(reason string) bool {
 
 const KeptRoleWindow = time.Hour
 
+const KeptCopyExpiryLag = time.Hour
+
 const MaxRoleKeeps = 3

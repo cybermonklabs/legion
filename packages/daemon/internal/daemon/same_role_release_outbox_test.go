@@ -394,20 +394,24 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	applyFact(t, rig.pool, "outbox", "live-b-merge-queue-read", intake.MergeQueueReadDone{Issue: key, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}, rig.engine)
-	row := record.OutboxRow{Kind: record.OutboxKindMergeQueueRemoval, Issue: key}
-	if err := rig.pool.QueryRow(t.Context(), `select id, payload from outbox where issue = $1 and kind = $2`, key, row.Kind).
-		Scan(&row.ID, &row.Payload); err != nil {
-		t.Fatalf("own open B merge did not produce a removal notice: %v", err)
+	queueRemoval := func(event string) record.OutboxRow {
+		t.Helper()
+		applyFact(t, rig.pool, "outbox", event, intake.MergeQueueReadDone{Issue: key, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}, rig.engine)
+		row := record.OutboxRow{Kind: record.OutboxKindMergeQueueRemoval, Issue: key}
+		if err := rig.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = $2`, key, row.Kind).Scan(&row.ID); err != nil {
+			t.Fatalf("own open B merge did not produce a removal notice: %v", err)
+		}
+		return row
 	}
+	row := queueRemoval("live-b-merge-queue-read")
 	publish := func(want bool) func(t *testing.T) {
 		return func(t *testing.T) {
 			t.Helper()
 			publisher := &holderPublisher{}
 			publisher.holdBy(func() string { return m.Claim().Session })
 			rig.runner.notices = publisher
-			if err := rig.runner.execute(t.Context(), row); err != nil {
-				t.Error(err)
+			if err := rig.runner.runRow(t.Context(), row); err != nil {
+				t.Fatal(err)
 			}
 			wantTopic := notify.RoleTopicPrefix + string(worker)
 			attempts, delivered := publisher.snapshot()
@@ -415,14 +419,31 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 				if attempts != 0 || len(delivered) != 0 {
 					t.Fatalf("B's queued merge-queue removal made %d publishes %+v while the issue stands in implementing; want none", attempts, delivered)
 				}
-				return
+			} else {
+				if attempts != 1 || len(delivered) != 1 || delivered[0].topic != wantTopic || delivered[0].holder != "ses-b-merger" {
+					t.Fatalf("B's removal made %d publishes %+v, want one to session ses-b-merger on %s and none to %s", attempts, delivered, wantTopic, decoy)
+				}
+				if _, pending := outboxRowOf(t, rig.pool, row.ID); !pending {
+					t.Fatalf("B's removal row %d finished before the merger took it", row.ID)
+				}
+				takePublishedNotice(t, rig.runner, delivered[0], time.Now())
+				if err := rig.runner.runRow(t.Context(), row); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != wantTopic {
-				t.Fatalf("B's queued merge-queue removal made %d publishes %+v; want one only to %s, not %s", attempts, delivered, wantTopic, decoy)
+			if _, pending := outboxRowOf(t, rig.pool, row.ID); pending {
+				t.Fatalf("B's removal row %d did not finish", row.ID)
 			}
 		}
 	}
-	t.Run("the issue stands in merging", publish(true))
+	if !t.Run("the issue stands in merging", publish(true)) {
+		return
+	}
+	original := row.ID
+	row = queueRemoval("pending-b-merge-queue-read")
+	if row.ID == original {
+		t.Fatalf("the second removal reused finished row %d", original)
+	}
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, key)
 		if err != nil {

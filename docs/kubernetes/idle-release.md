@@ -175,7 +175,8 @@ The wakes are these:
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
   One head can settle more than once as its checks finish, and each settlement wakes a released pod at most once;
 
-- a message published to the role topic of a role of the pod, which the Envoy listener reports to the daemon, one sent with `keep: false` included.
+- a message an agent sends to a role of the pod.
+  The Envoy listener reports it to the daemon, including when the sender sets `keep: false`.
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.
   If the role is not back inside that hour, Envoy drops the message, and when the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
   A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept:
@@ -183,13 +184,6 @@ The wakes are these:
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
-  The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session (`publishKeptToRole`, `internal/daemon/kept_role_message.go`), so Envoy keeps none of them for a role with no live holder and each one's outbox row keeps it instead.
-  Its informational role messages to a released role (`outbox.roleMessage`, above) are neither published nor sent again, so they wake nothing and no next try reaches the role, except one that a project's pause held for a role that a pause stopped, which it publishes after the resume and sends again until the role's session holds its topic ([Pausing a project](pausing-a-project.md#pausing-a-project)).
-  Its other messages to a role (a notice, a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal message) wake a released role themselves before they publish (`wakeForDelivery`, `internal/daemon/delivery_wake.go`, the first bullet).
-  While the wake pacing holds such a resume for its turn, the claim reads `launching` with no process, and each of these messages waits rather than publishing, because a kept copy's hour runs from its publish and can end before the pod starts.
-  It looks again at its turn or five minutes later, whichever comes first, so a park that ends early, through an operator's resume or a restart, delays the message by five minutes at most.
-  A hook prompt, a phase-ended message or a kept prompt to an agent of a task is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again until the woken session holds the role and takes it.
-  A merge-queue removal message also waits for the session to hold the role.
 
   - A role-marked send with no sender session can find no live holder and no Legion daemon that takes it.
     Envoy keeps nothing, raises the role's wake, and returns `404 role_not_kept`.
@@ -203,35 +197,41 @@ The wakes are these:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-  - A hook prompt's row waits while its role is being woken: its claim is released and its issue is still in the workflow with a tree that does not linger, so the row's own attempt wakes it, or its claim is launching under that wake or under the wake pacing's hold.
-    Otherwise it waits for one hour from the later of the hook's firing and the role's last ready, so a released role of an issue that has left the workflow gets no wake, and its row ends at that hour; a role whose claim failed or was retired is never published to, and the row ends at once.
-    The waiting row holds the pod from idle release only while its role has a claim on the issue that runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.
-    A row whose role has no claim, or whose claim was suspended for any other cause, holds no pod: such a role comes back only by a start or a resume, the operator's or the controller's, or, for a claim the project release stopped, by the boot's start, and each brings a pod of its own; the hour does not end the row of a role the project release stopped while that start is coming.
-    Either way the row tries again about once a minute on its backoff, so a role that does not come costs about 60 attempts in the hour, and Envoy answers each with a `404`, a WARN request line naming the outcome `role_no_source_session`, a refusal exception and a role wake report.
-    The row is kept in the daemon's own database, so a daemon that restarts inside the hour delivers the prompt to a session that holds the role after the restart, and ends it at the hour otherwise.
-    An ended prompt is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it was not delivered and its words, and that no session received them.
-    That comment is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it, so a role that is not coming gets one comment an hour; the held comment is the outbox row itself, so a restart of the daemon inside the hour adds to the same comment.
-    The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts, so a role that is not coming makes one notice an hour as well.
-    A listener of an earlier release kept a hook prompt for the role's next holder and answered `202`, and the row ended there.
-    A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost: the daemon that waits ships to every deployment that publishes to the listener before that listener does (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
-    Before a listener pin moves to that listener, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` with the commit that carries the waiting daemon, and move the pin only when it prints `GATE OPEN`: it reads each project's pinned daemon image in the deployment's stack and opens only when every one holds that commit.
+- a notice the daemon has for one role, including a hook prompt, a phase-ended message, a kept prompt to an agent of a task, or a merge-queue removal message.
+  The daemon uses `POST /v1/messages/publish` on `notifications.role.<claim>` with `keep: true`, its own `source_session` and the remaining `keep_for`.
+  Use an Envoy listener that supports that keep and sends the daemon take receipts and expiry reports.
 
-  - A phase-ended message, which tells a parent's worker that the admission pass ended its phase, is published with keep and names no source session as a hook prompt is, so the listener that refuses such a keep answers it `404` too.
-    Its row waits the same way, for the same hour and under the same pod-hold rule, and reaches a session that holds the role inside it.
-    At its end it finishes with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no comment on the issue, since the role's next task from the daemon names its phase anyway.
-    A listener of an earlier release kept the message on the role's kept lane for the role's next holder, and the row ended there.
+  For example, Envoy can keep a hook prompt for a released implementer while Legion resumes the implementer's existing claim.
+  The daemon can publish before the launch starts; a launch waiting for its turn does not extend the keep.
+  If the role comes back in time, its session can take the original copy.
+  A notice cannot wake a role while its project is paused, and a launch still needs to pass its usual gates.
+  The project pause holds role delivery rows from running until resume; it does not extend a keep already in Envoy.
 
-  - A kept prompt to an agent of a task is published with keep and names no source session as a hook prompt is, to the claim of the worker on that agent's step, so the listener that refuses such a keep answers it `404` too.
-    The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
-    Its row waits the same way and for the same hour, and reaches a session that holds the role inside it.
-    It holds the pod from idle release only while the claim it carries runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.
-    That claim is the one the prompt is published to, which can be another role's, as the planner's can work the implementer's step, and a later change of the role's run, such as a new generation's, does not move it.
-    At its end it finishes with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no comment on the issue.
-    A listener of an earlier release keeps the prompt on the role's kept lane for the role's next holder, and the row ends there.
+  - `200` means Envoy stored the notice for a live holder; `202` means Envoy kept it for the next holder.
+    For either a hook prompt or a phase-ended message, the daemon logs `outbox message to a role stored by the listener` for `200` and `outbox message to a role kept by the listener for the role's next session` for `202`.
+    Only Envoy's receipt for the original notice confirms a take.
+
+  - If the daemon cannot connect to the listener, it retries the publish under the same key while there is time left to keep it.
+    If it connects but loses the answer, Envoy may have stored the notice.
+    The daemon waits for the original copy's receipt or expiry instead of publishing again, just as it does after `200` or `202`.
+    A normal wait for the role or its receipt does not add to the project's outage.
+    Failed publish and wake operations share one project outage record.
+    The daemon records each operation's recovery once.
+
+  - The daemon allows one hour from the first publish for the keep, then up to one more hour for Envoy's expiry report.
+    A retry uses the time left, not a new hour.
+    If Envoy reports expiry, the recipient becomes ineligible, or the listener refuses the notice for good, the daemon need not wait for that deadline.
+    If the role cannot take the notice, or the deadline passes without a receipt, Legion leaves one comment on the issue for its current architect.
+    It sends no operator alert or copy to the controller.
+
+  - A phase-ended message tells the parent's worker that the admission pass ended its phase.
+    A kept prompt to an agent of a task can carry an input task's attested head or a rejected review.
+    It goes to the claim named when the prompt was queued, even if another role's agent works that step.
+    A later run of the role does not change that claim.
 
   - A hook prompt, a phase-ended message or a kept prompt to an agent of a task held by a project release waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-    At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
-    A row for any other role is counted from its making (the hook's firing, the phase's end or the prompt's writing), or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release ends at its first attempt after the boot.
+    At boot, a notice for a role the boot restarts waits until its session can take it, without starting the keep window if nothing has been published yet.
+    If the daemon published the notice before the release, the time spent in release counts toward the original deadline.
 
 - a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
   A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.

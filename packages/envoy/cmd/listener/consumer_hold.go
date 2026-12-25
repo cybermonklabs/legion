@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const consumerCopyHold = 9 * time.Second
@@ -93,7 +94,7 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 }
 
 func envoyReceipt(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix)
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, listenerwire.RoleReceiptKeyPrefix)
 }
 
 func consumerTookCopy(cfg listenerDeliveryHandlerConfig, sessionID string, seq uint64) (bool, error) {

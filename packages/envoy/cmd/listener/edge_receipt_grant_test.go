@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -55,7 +56,7 @@ func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
 			Topic: contracts.RoleTopicPrefix + role, DedupeKey: "legion-outbox:7",
 			IssuedAt: time.Now().UnixMilli(), PayloadSummary: "owner-step", Payload: "owner-step", TraceID: "t",
 		}
-		owed := bus.KeptReceipt{ID: receiptKeyPrefix + role + ".fwd1", Key: "legion-outbox:7", Role: role}
+		owed := bus.KeptReceipt{ID: listenerwire.RoleReceiptKey(role, "fwd1"), Key: "legion-outbox:7", Role: role}
 		receipt, msgID, daemon := keptRoleReceipt(owed, item, "ses_edge_receipt", time.Now(), time.Now())
 		if !daemon || receipt.Topic != bus.LegionReportSubject(project) {
 			t.Fatalf("the receipt of %s's daemon goes to %q (%t), want its report subject", project, receipt.Topic, daemon)

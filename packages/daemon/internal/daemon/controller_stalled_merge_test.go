@@ -198,6 +198,7 @@ type stalledMergeNotice struct {
 	Kind          string              `json:"kind"`
 	StalledMerges []stalledMergeEntry `json:"stalledMerges"`
 	Slots         json.RawMessage     `json:"slots"`
+	key           string
 	payload       string
 }
 
@@ -230,6 +231,7 @@ func (r *doneByChecksRig) stalledMergeTick(ticks chan<- time.Time, clock *stalle
 	if len(got.Slots) == 0 || string(got.Slots) == "null" {
 		t.Fatalf("the tick notice carries no slots reading, so it is not the tick's lists that were read: %s", got.payload)
 	}
+	r.takeControllerTick(listenerPublish{Topic: topic, DedupeKey: got.key})
 	t.Logf("the tick at %s published its notice to %s: %s", at.UTC().Format(time.RFC3339Nano), topic, got.payload)
 	return got
 }
@@ -244,6 +246,7 @@ func (r *doneByChecksRig) publishedTicks(topic string) []stalledMergeNotice {
 		}
 		if notice.Kind == string(record.TickNotice) {
 			notice.payload = published.Payload
+			notice.key = published.DedupeKey
 			got = append(got, notice)
 		}
 	}

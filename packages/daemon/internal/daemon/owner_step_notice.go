@@ -39,9 +39,8 @@ func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	return err == nil && ran && run.Mark == record.RunOpen, err
 }
 
-func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
-	mark, ok := ownerToldMark(told, recipient)
-	if !ok {
+func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, session string) error {
+	if session == "" {
 		return nil
 	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
@@ -49,11 +48,22 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 		if err != nil || !ok {
 			return err
 		}
-		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
+		return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, record.OwnerTold{Session: session})
 	}); err != nil {
 		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) keepOwnerStepFallback(ctx context.Context, issue string, step record.NoticeStep) error {
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, ok, err := r.records.RunOfNotice(ctx, tx, issue, step)
+		if err != nil || !ok {
+			return err
+		}
+		_, err = r.records.MarkProcessed(ctx, tx, record.OwnerStepFallbackSource, run.Ref.OwnerStepFallbackID())
+		return err
+	})
 }
 
 var ownerStepKey = []byte(`"ownerStep":`)

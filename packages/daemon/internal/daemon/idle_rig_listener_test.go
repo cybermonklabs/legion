@@ -159,6 +159,10 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 	return startIdleRigListenerOn(t, natsURL, machine, socket, port, env...)
 }
 
+func idleRigListenerOrigin(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
+}
+
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
@@ -189,10 +193,12 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = home
-	cmd.Env = append(append(os.Environ(),
+
+	cmd.Env = append(append(append(os.Environ(),
 		"HOME="+home, "PORT="+fmt.Sprint(port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_LISTEN_FD=3",
 		"ENVOY_MACHINE_ID="+machine, "NATS_URLS="+natsURL,
-		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), env...)
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), sharedScratchBroker().listenerEnv(idleRigListenerOrigin(port))...), env...)
+
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = file, file
 	if err := cmd.Start(); err != nil {
@@ -204,7 +210,8 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, logs: logs, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: idleRigListenerOrigin(port), socket: socket, logs: logs, cmd: cmd, port: port}
+
 	var once sync.Once
 	l.stop = func() {
 		once.Do(func() {
@@ -256,6 +263,41 @@ func (l *idleRigListener) publishesTo(topics ...string) []string {
 		}
 	}
 	return lines
+}
+
+func (l *idleRigListener) publishEvents(topic string, status int, credential string) []string {
+	var events []string
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg        string `json:"msg"`
+			Topic      string `json:"topic"`
+			EventID    string `json:"event_id"`
+			Status     int    `json:"status"`
+			Credential string `json:"credential"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listener publish" && entry.Topic == topic &&
+			entry.Status == status && entry.Credential == credential && entry.EventID != "" && !slices.Contains(events, entry.EventID) {
+			events = append(events, entry.EventID)
+		}
+	}
+	return events
+}
+
+const idleRigReceiptLine = "listener sent the receipt of a role message its holder's session took"
+
+func (l *idleRigListener) receiptsSent(holder string) []string {
+	var sent []string
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg     string `json:"msg"`
+			Holder  string `json:"holder"`
+			Receipt string `json:"receipt"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == idleRigReceiptLine && entry.Holder == holder {
+			sent = append(sent, entry.Receipt)
+		}
+	}
+	return sent
 }
 
 func (l *idleRigListener) log() string {

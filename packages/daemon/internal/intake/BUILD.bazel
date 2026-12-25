@@ -160,6 +160,7 @@ go_test(
         "lock_order_test.go",
         "main_test.go",
         "no_transaction_test.go",
+        "notice_report_test.go",
         "nul_consume_test.go",
         "opened_read_test.go",
         "outdated_issue_fact_test.go",

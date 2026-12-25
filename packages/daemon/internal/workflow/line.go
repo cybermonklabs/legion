@@ -517,8 +517,11 @@ func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role str
 	if !w.Stored || !ok {
 		return "", "", false
 	}
-	planned := w.planRole(step.Role)
-	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
+	def, source := plan.RoleOf(step.Role, w.planRole(step.Role), d)
+	if source == plan.SourceNone {
+		return fmt.Sprintf("step %d names the role %s, which neither Legion nor the plan defines", place.Position, step.Role), step.Role, true
+	}
+	if source == plan.SourcePlan && !d.Lists(def.Model) {
 		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
 			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
 	}

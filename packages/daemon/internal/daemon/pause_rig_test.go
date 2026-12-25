@@ -328,16 +328,17 @@ type pauseEnvoy struct {
 	held       map[string]bool
 	goneTopics map[string]bool
 	sent       []pauseEnvoyPublish
+	receipted  map[string]bool
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	topic, message, key string
+	at                  time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 	t.Helper()
-	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}}
+	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}, receipted: map[string]bool{}}
 	server := httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(server.Close)
 	e.url = server.URL
@@ -349,8 +350,9 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
+			Topic     string `json:"topic"`
+			Message   string `json:"message"`
+			DedupeKey string `json:"dedupe_key"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -368,7 +370,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, key: body.DedupeKey, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -420,9 +422,10 @@ type pauseDaemonRig struct {
 	d       *daemon
 	waitFor func(what string, holds func() bool)
 
-	mu    sync.Mutex
-	sup   *supervisor
-	apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
+	mu      sync.Mutex
+	sup     *supervisor
+	apply   func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error)
+	pumping bool
 }
 
 func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
@@ -581,6 +584,63 @@ func (r *pauseDaemonRig) boot() {
 		defer r.mu.Unlock()
 		return r.sup != nil
 	})
+	r.pumpReceipts()
+}
+
+func (r *pauseDaemonRig) pumpReceipts() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pumping {
+		return
+	}
+	r.pumping = true
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	r.t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				r.sendReceipts()
+			}
+		}
+	}()
+}
+
+func (r *pauseDaemonRig) sendReceipts() {
+	r.mu.Lock()
+	apply := r.apply
+	r.mu.Unlock()
+	if apply == nil {
+		return
+	}
+	r.envoy.mu.Lock()
+	var owed []pauseEnvoyPublish
+	for _, sent := range r.envoy.sent {
+		if _, ok := record.NoticeRowOfKey(sent.key); ok && !r.envoy.receipted[sent.key] {
+			owed = append(owed, sent)
+		}
+	}
+	r.envoy.mu.Unlock()
+	for _, sent := range owed {
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(sent.topic, notify.RoleTopicPrefix),
+			Key: sent.key, At: r.clock.Now().UTC(), Report: "receipt-" + sent.key}
+		result, err := apply(r.ctx, "envoy-report", report.Report, report)
+		if err != nil || result.Refusal != nil {
+			continue
+		}
+		r.envoy.mu.Lock()
+		r.envoy.receipted[sent.key] = true
+		r.envoy.mu.Unlock()
+	}
 }
 
 func (r *pauseDaemonRig) traced() *rigTrace {

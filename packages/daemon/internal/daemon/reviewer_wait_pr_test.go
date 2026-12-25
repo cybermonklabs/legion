@@ -172,7 +172,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	}
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
 	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.RoleMessage{Role: string(token), Body: message}, time.Now()))
-	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
+	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, delivered: "delivered"}
 	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery before launch = %v, want wait", err)
 	}
@@ -209,13 +209,14 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	publisher.holdBy(func() string { return "ses-reviewer" })
-	if err := runner.deliverHeld(ctx, row, held); err != nil {
+	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery after launch: %v", err)
 	}
 	want := message + machine.Claim().ReviewContract(false)
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want || delivered[0].holder != "ses-reviewer" {
 		t.Fatalf("delivered = %+v, want the held message once, ending with the reviewer's contract: %q", delivered, want)
 	}
+	takeHeldNotice(t, runner, row, held)
 }
 
 func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {

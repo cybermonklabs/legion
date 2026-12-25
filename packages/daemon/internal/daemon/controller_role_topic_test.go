@@ -43,6 +43,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	outputs := captureNoticeOutputs(t, runner)
 	attempt := func(what string) {
 		t.Helper()
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -76,30 +77,27 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 		t.Fatalf("published %+v once the registered session holds the role live, want the notice once", published)
 	}
 	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != key ||
-		p.Keep == nil || *p.Keep {
-		keep := "absent"
-		if p.Keep != nil {
-			keep = fmt.Sprint(*p.Keep)
-		}
-		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, key)
+		p.Keep == nil || !*p.Keep {
+		t.Fatalf("published %+v, want held on LEGION-2 on %s under %s with keep enabled", p, controllerRoleTopic, key)
 	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
+	if rows := outboxRows(t, pool); rows != 1 {
+		t.Fatalf("%d outbox rows after storage, want the notice still waiting for a take", rows)
 	}
+	takePublishedNotice(t, runner, outboxPublish{topic: published[0].Topic, key: published[0].DedupeKey}, clock)
+	attempt("after the controller takes the notice")
+	if rows := outboxRows(t, pool); rows != 0 || len(listener.publishes()) != 1 {
+		t.Fatalf("after the controller's take: %d rows and %d publishes, want zero rows and the original publish alone", rows, len(listener.publishes()))
+	}
+	outputs.requireCount(t, row.Issue, 0)
 
 	text := logged.String()
 	if strings.Contains(text, "level=ERROR") || strings.Contains(text, `msg="outbox row failed"`) {
 		t.Fatalf("the two waits were logged as a failure:\n%s", text)
 	}
-	var waits []string
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, `msg="outbox row waits"`) && strings.Contains(line, "kind=controller_notice") {
-			waits = append(waits, line)
-		}
-	}
+	waits := textLines(text, `msg="outbox controller report has no live registered holder"`)
 	if len(waits) != 2 || !strings.Contains(waits[0], "no holder") ||
 		!strings.Contains(waits[1], "ses_controller") || !strings.Contains(waits[1], notify.StateUnresponsive) {
-		t.Fatalf("logged the waits %q, want two: one naming no holder, then one naming ses_controller unresponsive:\n%s", waits, text)
+		t.Fatalf("logged the holder refusals %q, want one naming no holder and one naming ses_controller unresponsive:\n%s", waits, text)
 	}
 }
 
@@ -183,8 +181,15 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	if slices.Sort(keys); !slices.Equal(published, keys) {
 		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
 	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows once both were published, want none", rows)
+	if rows := outboxRows(t, pool); rows != 2 {
+		t.Fatalf("%d outbox rows once both were published, want both waiting for a take", rows)
+	}
+	for _, p := range listener.publishes() {
+		takePublishedNotice(t, runner, outboxPublish{topic: p.Topic, key: p.DedupeKey}, clock)
+	}
+	runNoticeRuntime(t, runner)
+	if rows := outboxRows(t, pool); rows != 0 || len(listener.publishes()) != 2 {
+		t.Fatalf("after both takes: %d rows and %d publishes, want no rows and only the two original publications", rows, len(listener.publishes()))
 	}
 }
 
@@ -218,7 +223,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	}
 }
 
-func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
+func TestAControllerNoticeWaitsForTheControllerToRegister(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -227,40 +232,36 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
-		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
-	}
+	const issue = "LEGION-2"
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
 	var logged syncBuffer
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
-		dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion",
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	outputs := captureNoticeOutputs(t, runner)
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
-	if got := listener.publishedTopics(); len(got) != 0 {
-		t.Fatalf("published to %v with no controller registered, want nothing", got)
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("attempted to publish to %v with no controller registered, want nothing", got)
 	}
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Fatalf("%d outbox rows, want the notice's row kept", rows)
+	outputs.requireCount(t, issue, 0)
+	if left := outboxRows(t, pool); left != 1 {
+		t.Fatalf("no registered controller: %d rows left, want the original notice to wait", left)
 	}
-	var waits []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="outbox row waits"`) {
-			waits = append(waits, line)
-		}
-	}
-	if len(waits) != 1 || !strings.Contains(waits[0], "level=DEBUG") || !strings.Contains(waits[0], "waits for a controller to register") {
-		t.Fatalf("logged the waits %q, want one at DEBUG naming the missing registration at attempt %d", waits, waitWarnAttempts)
+	if !strings.Contains(logged.String(), "waits for the project's controller to become eligible") {
+		t.Fatalf("no registered controller: expected a wait for an eligible controller, got:\n%s", logged.String())
 	}
 }
 
 type controllerRoleListener struct {
-	mu        sync.Mutex
-	holder    string
-	state     string
-	lapse     string
-	attempted []string
-	published []controllerRolePublish
+	mu                    sync.Mutex
+	holder                string
+	state                 string
+	lapse                 string
+	holderReadUnavailable bool
+	attempted             []string
+	published             []controllerRolePublish
 }
 
 type controllerRolePublish struct {
@@ -277,6 +278,12 @@ func (l *controllerRoleListener) answer(holder, state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holder, l.state = holder, state
+}
+
+func (l *controllerRoleListener) setHolderReadUnavailable(unavailable bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.holderReadUnavailable = unavailable
 }
 
 func (l *controllerRoleListener) lapseAtPublish(state string) {
@@ -310,6 +317,11 @@ func (l *controllerRoleListener) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	defer l.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		if l.holderReadUnavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"holder lookup is unavailable"}`)
+			return
+		}
 		l.writeHolder(w, role)
 		return
 	}

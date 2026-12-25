@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -50,9 +51,9 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 	return at.UTC()
 }
 
-func ownerStepOf(task string, starts int64, resends int) record.Notice {
+func ownerStepOf(task string, starts int64) record.Notice {
 	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept the widget.",
-		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}, Resends: resends}
+		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}}
 }
 
 type endShape int
@@ -114,88 +115,116 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
-	c.t.Helper()
-	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		c.t.Fatalf("run the outbox: %v", err)
-	}
-	if rows := outboxRows(c.t, c.pool); rows != 0 {
-		c.t.Fatalf("%d rows are left after the owner-step's end, want none", rows)
-	}
-}
-
-func (c *endCase) rehold() {
-	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
-	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
-		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
-		c.t.Fatalf("re-hold the owner-step: %v", err)
-	}
-	if rows := outboxRows(c.t, c.pool); rows != 0 {
-		c.t.Fatalf("%d rows are queued after the report, want no copy", rows)
-	}
-}
-
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
-	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
-		return func(c *endCase) time.Time {
-			c.deliver(ownerStepOf("default", 1, 0), publisher)
-			return c.at
-		}
-	}
 	for _, tc := range []struct {
-		name   string
-		shape  endShape
-		state  supervise.ClaimState
-		starts int64
-		end    func(c *endCase) time.Time
+		name         string
+		shape        endShape
+		state        supervise.ClaimState
+		starts       int64
+		refusal      error
+		take         bool
+		fallback     bool
+		waitForBound bool
 	}{
-		{name: "the telling, finished half the bound after its publish", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.records = laterFinish{Store: c.records, clock: c.clock, by: ownerBound / 2}
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
-				return c.at.Add(ownerBound / 2)
-			}},
-		{name: "(a) the last copy of a receipt_timeout re-send", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
-				return c.at
-			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
-				c.clock.advance(time.Hour)
-				c.rehold()
-				return c.at
-			}},
-		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
-		{name: "(d) NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: endsAt(&outboxPublisher{err: denied})},
-		{name: "(e) no holder, and the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
-			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
-		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
-				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
-		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})
-				return time.Time{}
-			}},
+		{name: "the telling, finished half the bound after its publish", shape: endAtOwn, state: supervise.StateIdle, starts: 1, take: true},
+		{name: "a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1, fallback: true,
+			refusal: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})},
+		{name: "NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1, fallback: true, refusal: denied},
+		{name: "the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1, fallback: true, refusal: notify.ErrNoHolder},
+		{name: "an issue with no architect", shape: endAtUnroutable, starts: 1, fallback: true},
+		{name: "an architect stopped with its finished tree", shape: endAtLingering, starts: 1, fallback: true},
+		{name: "the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1, fallback: true,
+			refusal: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
+				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})},
+		{name: "no take before the notice bound", shape: endAtOwn, state: supervise.StateIdle, starts: 1, fallback: true, waitForBound: true,
+			refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
+		{name: "a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1},
+		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2, refusal: denied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := newEndCase(t, tc.shape, tc.state, tc.starts)
-			want := tc.end(c)
+			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
+			row := noticeRowID(t, c.pool)
+			key := rowKey(t, c.pool, row)
+			publisher := &outboxPublisher{err: tc.refusal}
+			runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+			outputs := captureNoticeOutputs(t, runner)
+			if tc.take {
+				runner.records = laterFinish{Store: c.records, clock: c.clock, by: ownerBound / 2}
+			}
+			runOnce(t, runner)
+
+			want := c.at
+			if tc.take || tc.waitForBound {
+				if rows, ended := outboxRows(t, c.pool), noticeEndedOf(t, c.pool, c.key, 1); rows != 1 || !ended.IsZero() {
+					t.Fatalf("before a take or fallback, the outbox holds %d rows and the owner-step ended at %s; want one row and no end", rows, ended)
+				}
+				outputs.requireCount(t, c.key, 0)
+			}
+			switch {
+			case tc.take:
+				delivered := deliveredBy(publisher)
+				if len(delivered) != 1 || delivered[0].key != key || delivered[0].topic != notify.RoleTopicPrefix+string(c.architect) {
+					t.Fatalf("the listener stored %+v, want the owner-step under %s for %s once", delivered, key, c.architect)
+				}
+				sessionsTakeDelivered(t, runner, delivered, c.clock.Now())
+				want = c.at.Add(ownerBound / 2)
+			case tc.waitForBound:
+				retryAfter := fault.BackoffMost + time.Second
+				c.clock.advance(retryAfter)
+				runOnce(t, runner)
+				if keys := publisher.keys(); !slices.Equal(keys, []string{key, key}) {
+					t.Fatalf("the original publish and its retry used keys %q, want %q twice", keys, key)
+				}
+				c.clock.advance(time.Hour + time.Minute - retryAfter)
+				runOnce(t, runner)
+				outputs.requireCount(t, c.key, 0)
+				c.clock.advance(time.Hour)
+				runOnce(t, runner)
+				want = c.clock.Now()
+			case tc.starts == 2:
+				want = time.Time{}
+			}
+			if !tc.take && len(deliveredBy(publisher)) != 0 {
+				t.Fatal("the listener accepted a publish in a case without delivery")
+			}
+			if rows := outboxRows(t, c.pool); rows != 0 {
+				t.Fatalf("%d rows are left after the owner-step's end, want none", rows)
+			}
 			if got := noticeEndedOf(t, c.pool, c.key, tc.starts); !got.Equal(want) {
 				t.Fatalf("owner_notice_ended_at of run %d of %s is %s after the end, want %s", tc.starts, c.key, got, want)
 			}
+			var session string
+			if err := c.pool.QueryRow(c.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+				c.key, tc.starts).Scan(&session); err != nil {
+				t.Fatalf("read the session credited with taking the owner-step: %v", err)
+			}
+			wantSession := ""
+			if tc.take {
+				wantSession = "ses-owner"
+			}
+			if session != wantSession {
+				t.Fatalf("the owner-step credited session %q, want %q", session, wantSession)
+			}
+			wantPosts := 0
+			if tc.fallback {
+				wantPosts = 1
+			}
+			posts := outputs.requireCount(t, c.key, wantPosts)
+			if tc.fallback && (!strings.Contains(posts[0], "owner-step: ") || !strings.HasSuffix(posts[0], fmt.Sprintf("<!-- legion-outbox:%d -->", row))) {
+				t.Fatalf("fallback did not carry the owner-step from row %d: %q", row, posts)
+			}
+			attempts := len(publisher.publishes())
+			publisher.refuseWith(nil)
+			c.clock.advance(noticeBound)
+			runOnce(t, runner)
+			if later := len(publisher.publishes()); later != attempts {
+				t.Fatalf("after the owner-step ended, the outbox attempted %d more publishes, want none", later-attempts)
+			}
+			outputs.requireCount(t, c.key, wantPosts)
 		})
 	}
 }
@@ -238,7 +267,7 @@ func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stale := ownerStepOf("a", 1, 0)
+	stale := ownerStepOf("a", 1)
 	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, stale, c.at.Add(-time.Minute)))
 	if err := store.Transact(t.Context(), c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, ended, err := c.records.EndRun(ctx, tx, runs[0].Ref, ""); err != nil || !ended {
@@ -285,9 +314,11 @@ func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	current := ownerStepOf("b", 1, 0)
+	current := ownerStepOf("b", 1)
 	publisher = &outboxPublisher{}
-	c.deliver(current, publisher)
+	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, current, c.at.Add(-time.Minute)))
+	runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+	runOnce(t, runner)
 	published := publisher.publishes()
 	if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(c.architect) {
 		t.Fatalf("current owner-step sent %+v, want one publish to the owner", published)
@@ -295,55 +326,89 @@ func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
 	if got, ok := published[0].payload.(record.Notice); !ok || got.OwnerStep == nil || *got.OwnerStep != *current.OwnerStep {
 		t.Fatalf("published payload = %+v, want task b's own step and attempt %+v", published[0].payload, current.OwnerStep)
 	}
+	sessionsTakeDelivered(t, runner, published, c.clock.Now())
+	if rows := outboxRows(t, c.pool); rows != 0 {
+		t.Fatalf("current owner-step left %d outbox rows after its take, want none", rows)
+	}
 }
 
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	superviseRoot := func(sup *supervisor) {
+	superviseRoot := func(t *testing.T, sup *supervisor) {
+		t.Helper()
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}, ""); err != nil {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
 	}
-	superviseRoot(c.sup)
-	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-	own := notify.RoleTopicPrefix + string(c.architect)
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)}
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
-		t.Fatalf("while the child's own architect holds no role the outbox published to %q and holds %d rows, want one publish to %s and the row waiting",
-			topics, rows, own)
-	}
-
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	superviseRoot(sup)
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
-		t.Fatalf("supervise the child's own architect: %v", err)
-	}
-	c.sup = sup
-	c.clock.advance(time.Hour)
-	publisher.refuseWith(nil)
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	published := publisher.publishes()
-	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
-		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
-	}
-	for _, sent := range published {
-		got := sent.payload.(record.Notice).Reason
-		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
-			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
+	t.Run("its own architect suspended by the operator", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
+		row := noticeRowID(t, c.pool)
+		publisher := &outboxPublisher{}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		outputs := captureNoticeOutputs(t, runner)
+		runOnce(t, runner)
+		if topics, rows, ended := publisher.topics(), outboxRows(t, c.pool), noticeEndedOf(t, c.pool, c.key, 1); len(topics) != 0 || rows != 0 || !ended.Equal(c.at) {
+			t.Fatalf("while the child's architect is suspended, the outbox published to %q, holds %d rows and ended at %s; want no publish, no row and an end at %s",
+				topics, rows, ended, c.at)
 		}
-	}
-	if rows := outboxRows(t, c.pool); rows != 0 {
-		t.Fatalf("%d rows are left after the publish, want none", rows)
-	}
+		c.clock.advance(noticeBound)
+		runOnce(t, runner)
+		posts := outputs.requireCount(t, c.key, 1)
+		if !strings.Contains(posts[0], "owner-step: ") || !strings.HasSuffix(posts[0], fmt.Sprintf("<!-- legion-outbox:%d -->", row)) || len(publisher.publishes()) != 0 {
+			t.Fatalf("the outbox wrote %q on %s and published %+v; want only the issue post for row %d", posts, c.key, publisher.publishes(), row)
+		}
+		outputs.requireCount(t, "LEGION-208", 0)
+	})
+	t.Run("its own architect temporarily has no holder", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateIdle, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
+		key := rowKey(t, c.pool, noticeRowID(t, c.pool))
+		own := notify.RoleTopicPrefix + string(c.architect)
+		publisher := &outboxPublisher{err: notify.ErrNoHolder}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		outputs := captureNoticeOutputs(t, runner)
+		runOnce(t, runner)
+		if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
+			t.Fatalf("without its own holder, the outbox published to %q and holds %d rows; want one publish to %s and the row waiting", topics, rows, own)
+		}
+		outputs.requireCount(t, c.key, 0)
+
+		publisher.refuseWith(nil)
+		c.clock.advance(fault.BackoffMost + time.Second)
+		runOnce(t, runner)
+		published := publisher.publishes()
+		if len(published) != 2 {
+			t.Fatalf("once the child's own architect holds the role, the outbox has published %+v; want the original attempt and one retry", published)
+		}
+		for _, sent := range published {
+			if sent.topic != own || sent.message != "owner-step on "+c.key || sent.key != key {
+				t.Fatalf("the outbox published %+v, want the owner-step on %s to %s alone under %s", sent, c.key, own, key)
+			}
+			if got := sent.payload.(record.Notice).Reason; !strings.HasPrefix(got, "Accept the widget.") {
+				t.Fatalf("the saved owner-step lost its acceptance task: %q", got)
+			}
+		}
+		if rows, ended := outboxRows(t, c.pool), noticeEndedOf(t, c.pool, c.key, 1); rows != 1 || !ended.IsZero() {
+			t.Fatalf("storage before a take left %d rows and ended at %s; want one row and no end", rows, ended)
+		}
+		delivered := publisher.delivered()
+		if len(delivered) != 1 {
+			t.Fatalf("the listener stored %+v, want only the accepted retry", delivered)
+		}
+		sessionsTakeDelivered(t, runner, delivered, c.clock.Now())
+		if rows, ended := outboxRows(t, c.pool), noticeEndedOf(t, c.pool, c.key, 1); rows != 0 || !ended.Equal(c.clock.Now()) {
+			t.Fatalf("the receipt left %d rows and ended at %s; want no rows and an end at %s", rows, ended, c.clock.Now())
+		}
+		outputs.requireCount(t, c.key, 0)
+		outputs.requireCount(t, "LEGION-208", 0)
+	})
 }
 
 func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {

@@ -1815,6 +1815,7 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 				events[i] = map[string]any{"seq": 202 - i, "type": "issue.updated", "created_at": "2026-09-23T01:01:00Z", "payload": map[string]string{"status": "testing"}}
 			}
 			events[0] = map[string]any{"seq": 202, "type": "comment.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "A daemon notice posted as a comment."}}
+			events[0]["actor"] = map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}
 			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z", "payload": map[string]string{"body": "A daemon notice posted as a message before the upgrade."}}
 			writeJSON(t, w, events)
 		case 2:
@@ -1835,7 +1836,7 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 		t.Fatalf("list posts: %v", err)
 	}
 	want := []NoticeBody{
-		{Event: "comment.created", Body: "A daemon notice posted as a comment."},
+		{Event: "comment.created", Body: "A daemon notice posted as a comment.", Actor: Actor{Kind: "session", ID: "legion-daemon:LEGION"}},
 		{Event: "message.created", Body: "A daemon notice posted as a message before the upgrade."},
 	}
 	if requests != 2 || !slices.Equal(bodies, want) {
@@ -1876,7 +1877,11 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list posts: %v", err)
 	}
-	want := []NoticeBody{{"comment.created", comment}, {"message.created", message}, {"comment.created", "A short daemon notice."}}
+	want := []NoticeBody{
+		{Event: "comment.created", Body: comment},
+		{Event: "message.created", Body: message},
+		{Event: "comment.created", Body: "A short daemon notice."},
+	}
 	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
 		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}

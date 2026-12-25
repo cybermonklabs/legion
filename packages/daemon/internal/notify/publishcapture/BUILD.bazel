@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "publishcapture_lib",
@@ -12,6 +12,9 @@ go_library(
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/roleholder",
     ],
 )
 
@@ -19,4 +22,13 @@ go_binary(
     name = "publishcapture",
     embed = [":publishcapture_lib"],
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "publishcapture_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["capture_job_test.go"],
+    embed = [":publishcapture_lib"],
+    deps = ["//packages/envoy/ciphertest"],
 )

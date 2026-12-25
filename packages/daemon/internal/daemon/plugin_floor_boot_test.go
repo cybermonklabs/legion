@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -379,9 +380,22 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return p != nil && p.ID == held.ID && p.Prompted
 		}
 		session := r.claim(old.Token).Session
-		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
-			return noticesTaken(r, issue, old.Token) >= 1 || heldPut()
+		var notice pauseEnvoyPublish
+		r.eventually("the listener to store run 2's owner-step notice for the replacement", func() bool {
+			for _, sent := range r.envoy.publishedTo(old.Token) {
+				if sent.message == "owner-step on "+issue {
+					notice = sent
+					return true
+				}
+			}
+			return heldPut()
 		})
+		if notice.key == "" || session == "" {
+			t.Fatalf("run 2's owner-step notice has key %q for session %q", notice.key, session)
+		}
+		receipt := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(old.Token), Key: notice.key,
+			Session: session, At: r.clock.Now().UTC(), Report: "floor-owner-taken-" + notice.key}
+		r.applyFact("envoy-report", receipt.Report, receipt)
 		r.eventually("the telling of run 2's owner step to record whom it reached", func() bool {
 			return heldPut() || ownerStepReceipts(t, r, issue)[2] != ""
 		})

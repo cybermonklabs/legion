@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 const roleKeepSweepHandovers = 16
 
 func keptCopySweepWarnAge(window time.Duration) time.Duration {
-	return max(window, roleKeepWindow) + time.Hour
+	return max(window, roleKeepWindow) + roleholder.KeptCopyExpiryLag
 }
 
 const roleKeepWakeMargin = 20 * time.Minute

@@ -721,6 +721,9 @@ func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
 			if _, err := c.DeleteExpiredKeptFacts(ctx); err != nil && ctx.Err() == nil {
 				c.spec.Logger.Warn("intake: a deletion pass of kept facts failed; the next pass tries again", "error", err)
 			}
+			if err := store.DeleteExpiredPublishedNoticeKeys(pg.Worker(ctx, pg.ClassSupervise), c.pool); err != nil && ctx.Err() == nil {
+				c.spec.Logger.Warn("intake: could not delete expired legacy notice keys; the next pass tries again", "error", err)
+			}
 		}
 	}
 }

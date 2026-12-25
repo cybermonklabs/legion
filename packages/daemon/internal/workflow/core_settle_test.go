@@ -123,15 +123,15 @@ type busyAtWaitedStart struct {
 }
 
 func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
-	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
-) error {
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool, waitRefusal string,
+) (bool, error) {
 	if busy := b.busy; busy != nil {
 		b.busy = nil
 		if err := busy(ctx, tx); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh)
+	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh, waitRefusal)
 }
 
 func startsOfTaskStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, task string) []record.SuperviseRequest {

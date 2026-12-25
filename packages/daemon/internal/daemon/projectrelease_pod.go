@@ -334,7 +334,7 @@ func (run *releaseRun) answeredAll(pod *releasePod) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	for _, asked := range run.result.Sandboxes[pod.line].Asked {
-		if asked.AnsweredAt == nil {
+		if asked.AnsweredAt == nil || !run.asked[asked.Token].reached {
 			return false
 		}
 	}
@@ -350,6 +350,7 @@ func (run *releaseRun) reach(token claim.Token, now time.Time) {
 	}
 	asked.reached = true
 	run.asked[token] = asked
+	nudge(asked.nudge)
 }
 
 func (r *projectReleaser) atBound(run *releaseRun, pod *releasePod) bool {
@@ -366,7 +367,7 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 	defer run.mu.Unlock()
 	line := &run.result.Sandboxes[pod.line]
 	line.Asked = slices.DeleteFunc(line.Asked, func(ask api.ReleasedAsk) bool {
-		if ask.AnsweredAt != nil || run.asked[ask.Token].reached {
+		if run.asked[ask.Token].reached {
 			return false
 		}
 		delete(run.asked, ask.Token)

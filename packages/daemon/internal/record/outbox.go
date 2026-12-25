@@ -134,15 +134,6 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	return false
 }
 
-var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
-	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
-}
-
-func (k OutboxKind) WaitsForRole() bool {
-	return slices.Contains(roleWaitKinds, k)
-}
-
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
@@ -283,16 +274,25 @@ type OutboxRow struct {
 	LeaseUntil     *time.Time
 	HeldByPause    int64
 	AwaitsPodSince *time.Time
-	StateSeq       int64
-	StateAt        time.Time
-	StateTx        int64
-	FirstPublish   *FirstPublish
+
+	StateSeq int64
+	StateAt  time.Time
+	StateTx  int64
+
+	FirstPublish               *FirstPublish
+	PendingRoleNotice          *PendingRoleNotice
+	ControllerPublishAttempted bool
 }
 
 type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
 	DedupeKey string `json:"dedupe_key"`
+}
+
+type PendingRoleNotice struct {
+	Role   claim.Role `json:"role"`
+	Holder string     `json:"holder,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

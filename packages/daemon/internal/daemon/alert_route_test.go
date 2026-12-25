@@ -23,10 +23,11 @@ import (
 )
 
 type pubsubStandin struct {
-	mu       sync.Mutex
-	refusing bool
-	attempts int
-	messages []map[string]string
+	mu           sync.Mutex
+	refusing     bool
+	refuseStatus int
+	attempts     int
+	messages     []map[string]string
 }
 
 func (a *pubsubStandin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +35,16 @@ func (a *pubsubStandin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	a.attempts++
 	if a.refusing {
-		w.WriteHeader(http.StatusForbidden)
+		status := a.refuseStatus
+		if status == 0 {
+			status = http.StatusForbidden
+		}
+		if status == http.StatusInternalServerError {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"the alert service stopped","status":"INTERNAL"}}`))
+			return
+		}
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"User not authorized to perform this action.","status":"PERMISSION_DENIED"}}`))
 		return
 	}
@@ -66,7 +76,7 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.messages...)
 }
 
-func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
+func alertRouteTo(t *testing.T, logged io.Writer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
 	t.Cleanup(server.Close)
@@ -76,6 +86,45 @@ func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *ale
 		t.Fatalf("NewRoute: %v", err)
 	}
 	return route
+}
+
+func noticeAlertsForTest(t *testing.T, logger *slog.Logger) *alertline.Route {
+	t.Helper()
+	server := httptest.NewServer(&pubsubStandin{})
+	t.Cleanup(server.Close)
+	route, err := alertline.NewRoute(t.Context(), logger, "LEGION", "projects/scratch-project/topics/notices",
+		option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return route
+}
+
+type noticeTestOutputs struct {
+	board  *noticeDispatch
+	alerts *pubsubStandin
+}
+
+func captureNoticeOutputs(t *testing.T, runner *outbox) noticeTestOutputs {
+	t.Helper()
+	outputs := noticeTestOutputs{board: &noticeDispatch{}, alerts: &pubsubStandin{}}
+	outputs.attach(t, runner)
+	return outputs
+}
+
+func (c noticeTestOutputs) attach(t *testing.T, runner *outbox) {
+	t.Helper()
+	runner.dispatch, runner.alerts = c.board, alertRouteTo(t, &syncBuffer{}, c.alerts)
+}
+
+func (c noticeTestOutputs) requireCount(t *testing.T, issue string, want int) []string {
+	t.Helper()
+	posts := c.board.postsOn(issue)
+	if len(posts) != want {
+		t.Fatalf("Dispatch accepted %q on %s; want %d messages", posts, issue, want)
+	}
+	requireNoFallbackAlerts(t, c.alerts)
+	return posts
 }
 
 func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *testing.T) {

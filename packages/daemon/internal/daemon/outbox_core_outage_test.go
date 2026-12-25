@@ -15,9 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -141,5 +143,68 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNoticeIssueCarrierOutageSurvivesUnavailableDispatch(t *testing.T) {
+	t.Parallel()
+	r := newCoreRig(t, false, false)
+	r.runner.dispatch = nil
+	const issue = "LEGION-1"
+	id := r.queue(issue, phaseFinished)
+	r.run()
+	r.run()
+
+	var attempts int
+	var lastError string
+	if err := r.pool.QueryRow(t.Context(), `select attempts, last_error from outbox
+		where issue = $1 and kind = 'core_outage' and payload->>'action' = 'join'`, issue).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the owed outage join: %v", err)
+	}
+	if attempts != 1 || !strings.Contains(lastError, "has no Dispatch client") {
+		t.Fatalf("outage join made %d attempts with error %q, want one retried attempt naming the missing Dispatch client", attempts, lastError)
+	}
+
+	board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
+	r.runner.dispatch = board
+	r.after(time.Minute)
+	r.run()
+	if len(board.joins) != 1 || board.joins[0].Kind != "notice-issue" || board.joins[0].Subject != issue || board.joins[0].Episode != id {
+		t.Fatalf("outage joins = %+v; want one contribution for the original issue carrier of row %d", board.joins, id)
+	}
+	if len(board.ends) != 1 || board.ends[0] != board.joins[0].Item || board.postsTo(issue) != 1 {
+		t.Fatalf("outage ends %v, %d issue posts; want one end for the joined item and one post",
+			board.ends, board.postsTo(issue))
+	}
+	requireNoFallbackAlerts(t, r.alerts)
+	if left := outboxRows(t, r.pool); left != 0 {
+		t.Fatalf("after Dispatch recovered %d outbox rows remain, want none", left)
+	}
+}
+
+func TestANoticeStartCanJoinAnotherOutageAfterItRecovers(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	var writes []record.CoreOutage
+	queue := func(_ context.Context, _ pgx.Tx, _ string, payload record.OutboxPayload) error {
+		writes = append(writes, payload.(record.CoreOutage))
+		return nil
+	}
+	for _, failed := range []bool{true, true, false, true, false} {
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return corerun.CarryNoticeOutage(ctx, tx, "LEGION", "LEGION-1", 43, "start", "cannot start", failed, queue)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(writes) != 4 || writes[0].Action != "join" || writes[1].Action != "end" ||
+		writes[2].Action != "join" || writes[3].Action != "end" ||
+		writes[0].Item != writes[1].Item || writes[2].Item != writes[3].Item || writes[0].Item == writes[2].Item {
+		t.Fatalf("writes %+v, want two distinct start outage items, each joined and ended once", writes)
+	}
+	for i := 1; i < len(writes); i++ {
+		if writes[i].Effect <= writes[i-1].Effect {
+			t.Fatalf("writes %+v, want a new Dispatch effect identity on every write", writes)
+		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,20 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func noticeSummary(kind record.NoticeKind, issue string) string {
-	return string(kind) + noticeSummarySeparator + issue
+	return string(kind) + " on " + issue
 }
-
-func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
-	kind, issue, found := strings.Cut(summary, noticeSummarySeparator)
-	return record.NoticeKind(kind), issue, found && kind != "" && issue != ""
-}
-
-const noticeSummarySeparator = " on "
 
 const noticeOrigin = "daemon"
 
@@ -38,15 +29,12 @@ type markedNotice struct {
 	Key    string             `json:"key"`
 }
 
-var errNoticeWaits = wait.New("the notice waits for its architect")
-
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
-// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
 type designGateReminderLeftAdmitted struct{ generation uint64 }
 
 func (designGateReminderLeftAdmitted) Error() string {
@@ -104,7 +92,7 @@ type noticeRoute struct {
 
 type treeSnapshot struct {
 	noticeRoute
-	earlier   []record.OutboxRow
+
 	phaseRead *closeWaitRead
 }
 
@@ -141,11 +129,15 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	var tree treeSnapshot
 	var recomposed *recomposedCatchUp
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
+		var queued record.OutboxPayload = payload
+		if row.Kind == record.OutboxKindControllerNotice {
+			queued = record.ControllerNotice(payload)
+		}
+		if err := r.stillOwed(ctx, tx, row, queued); err != nil {
 			return err
 		}
 		var err error
-		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
+		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue); err != nil {
 			return err
 		}
 		if payload.Kind == record.DesignGateOverdueNotice {
@@ -165,9 +157,6 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
-		}
-		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
-			return err
 		}
 		if payload.CatchUp == nil || row.FirstPublish != nil {
 			return nil
@@ -193,7 +182,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	return issue, tree, recomposed, nil
 }
 
-func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
+func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string) (record.Issue, noticeRoute, error) {
 	if !claim.IsIssueKey(key) {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
 	}
@@ -206,9 +195,6 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	}
 	if recorded.Tree == "" {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: issue %s has no tree root", errNoticeUnroutable, key)
-	}
-	if route, ok := routes[recorded.Tree]; ok {
-		return route.issues[key], route, nil
 	}
 	var route noticeRoute
 	if route.project, err = claim.ProjectToken(recorded.Project); err != nil {
@@ -223,32 +209,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
 	}
-	routes[recorded.Tree] = route
 	return route.issues[key], route, nil
-}
-
-func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
-	for _, other := range tree.earlier {
-		payload, err := record.DecodeOutboxPayload(other)
-		if err != nil {
-			continue
-		}
-		notice, ok := payload.(record.Notice)
-		if !ok {
-			continue
-		}
-		issue, ok := tree.issues[other.Issue]
-		if !ok {
-			continue
-		}
-		if owner, err := noticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
-			if record.CatchUpIsHeld(other.NextAt) {
-				return other.ID, time.Time{}, true
-			}
-			return other.ID, other.NextAt, false
-		}
-	}
-	return 0, time.Time{}, false
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
@@ -271,6 +232,9 @@ func holdsRole(held supervise.ClaimView) bool {
 }
 
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
+	if r.supervisor == nil {
+		return supervise.ClaimView{}
+	}
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
 		return supervise.ClaimView{}
@@ -305,55 +269,10 @@ func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (s
 	return supervise.ClaimView{Claim: c}, nil
 }
 
-func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
-	return r.supervisedClaim(token).State
-}
-
 func (r *outbox) commentReviews() bool {
 	return r.supervisor != nil && r.supervisor.deps.CommentReviews
 }
 
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
-}
-
-func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
-	if tree.root.Lingers() {
-		return "its tree lingers or has closed"
-	}
-	if record.ClaimEnded(state) {
-		return "its claim has failed, retired, or is not supervised"
-	}
-	return ""
-}
-
-func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
-		return false, nil
-	}
-	for _, issue := range tree.issues {
-		owner, err := claim.NewToken(tree.project, issue.Key, claim.RoleArchitect)
-		if err != nil || owner != token {
-			continue
-		}
-		var coming bool
-		err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			run, err := r.records.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
-			if err != nil {
-				return err
-			}
-			run.Claim = nil
-			_, coming = workflow.ArchitectStartPending(issue, 0, run)
-			return nil
-		})
-		if err != nil {
-			return false, err
-		}
-		return coming || (state == "" && r.claimState(token) != ""), nil
-	}
-	return false, nil
-}
-
-func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
 }

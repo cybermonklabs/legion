@@ -322,26 +322,27 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	if s.owe.Kind == workflow.EffectTakeMerge {
 		return c.takeMerge(ctx, tx, issue, s)
 	}
-	o, identity := s.owe.Owe, s.identity
-	since := awaitSince(s.owe)
-	started := true
-	switch {
-	case s.enters:
-		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
-	case s.waited:
-		if _, handed := handedOff(ctx, s.subject, o); handed {
-			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
-		} else {
-			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation, o.Fresh)
-		}
-	default:
-		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since,
-			o.Fresh)
-	}
+	started, err := c.launchStep(ctx, tx, issue, s)
 	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
 	}
-	return c.raised(ctx, tx, s.on, o)
+	return c.raised(ctx, tx, s.on, s.owe.Owe)
+}
+
+func (c Core) launchStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) (bool, error) {
+	o, identity := s.owe.Owe, s.identity
+	since := awaitSince(s.owe)
+	switch {
+	case s.enters:
+		return c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
+	case s.waited:
+		if _, handed := handedOff(ctx, s.subject, o); handed {
+			return true, c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+		}
+		return c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation, o.Fresh, identity.waitRefusal)
+	default:
+		return c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since, o.Fresh)
+	}
 }
 
 func awaitSince(f workflow.Effect) time.Time {
@@ -488,20 +489,21 @@ func entryAt(runs []record.Run, on owed, role string) int64 {
 	return entry
 }
 
-type refusedStart struct {
+type pendingStart struct {
 	owe      workflow.Effect
 	identity owedIdentity
 	on       owed
 }
 
-func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]refusedStart, error) {
+func (c Core) pendingStarts(ctx context.Context, tx pgx.Tx, issue record.Issue, refusedOnly bool) ([]pendingStart, error) {
 	rows, err := tx.Query(ctx, `select o.subject, o.episode, k.effect from core_live_obligations o
-		join core_start_errors s on s.project = o.project and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode
 		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
-		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5
-		order by o.episode`, Name, issue.Project, issue.Key, int64(issue.Generation), workflow.ObligationStep)
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5 and k.kind = 'owe_task'
+		and (not $6::boolean or exists (select 1 from core_start_errors s where s.project = o.project
+			and s.issue = o.issue and s.generation = o.generation and s.owed_effect = o.episode))
+		order by o.episode`, Name, issue.Project, issue.Key, int64(issue.Generation), workflow.ObligationStep, refusedOnly)
 	if err != nil {
-		return nil, fmt.Errorf("read the refused starts of %s: %w", issue.Key, err)
+		return nil, fmt.Errorf("read the pending starts of %s: %w", issue.Key, err)
 	}
 	type kept struct {
 		ref  record.ObligationRef
@@ -513,7 +515,7 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	})
 	if err != nil || len(found) == 0 {
 		if err != nil {
-			return nil, fmt.Errorf("read the refused starts of %s: %w", issue.Key, err)
+			return nil, fmt.Errorf("read the pending starts of %s: %w", issue.Key, err)
 		}
 		return nil, nil
 	}
@@ -526,14 +528,14 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return nil, err
 	}
 	lines := linesOf(stored)
-	var refused []refusedStart
+	var pending []pendingStart
 	for _, k := range found {
 		var effect composed.WorkflowEffect
 		if err := json.Unmarshal(k.body, &effect); err != nil {
 			return nil, fmt.Errorf("decode the kept owed start %d of %s: %w", k.ref.Episode, issue.Key, err)
 		}
 		f := effect.Workflow
-		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweTask || f.Owe.FromAgentWait {
+		if effect.Part != composed.PartWorkflow || f.Kind != workflow.EffectOweTask {
 			continue
 		}
 		l, ok := lineOf(lines, f.Owe.Task)
@@ -544,9 +546,9 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		if l.task.State != record.TaskRunning || l.task.Place != on.place || entryAt(runs, on, f.Owe.Role) >= f.Owe.Entry {
 			continue
 		}
-		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})
+		pending = append(pending, pendingStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})
 	}
-	return refused, nil
+	return pending, nil
 }
 
 type RefusedStart struct {
@@ -557,7 +559,7 @@ type RefusedStart struct {
 }
 
 func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]RefusedStart, error) {
-	refused, err := Core{store: records}.refusedStarts(ctx, tx, issue)
+	refused, err := Core{store: records}.pendingStarts(ctx, tx, issue, true)
 	if err != nil {
 		return nil, err
 	}
@@ -576,7 +578,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 	if err != nil || stood == nil {
 		return err
 	}
-	refused, err := e.core.refusedStarts(ctx, tx, *stood)
+	refused, err := e.core.pendingStarts(ctx, tx, *stood, true)
 	if err != nil {
 		return err
 	}
@@ -588,16 +590,14 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		if err != nil {
 			return err
 		}
-		o := r.owe.Owe
-		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
-			r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
+		started, err := e.core.launchStep(ctx, tx, r.on.issue, s)
 		if err != nil {
 			return err
 		}
 		if !started {
 			continue
 		}
-		if err := e.core.raised(ctx, tx, r.on, o); err != nil {
+		if err := e.core.raised(ctx, tx, r.on, r.owe.Owe); err != nil {
 			return err
 		}
 		if err := e.core.store.ClearStartFailure(ctx, tx, stood.Project, issue, int64(r.identity.generation), r.identity.ref.Episode); err != nil {
@@ -615,11 +615,29 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 	if err != nil || stood == nil {
 		return false, err
 	}
-	refused, err := e.core.refusedStarts(ctx, tx, *stood)
-	if err != nil {
-		return false, err
+	ref, err := e.core.pendingStartAt(ctx, tx, *stood, task, place, true)
+	return ref.Episode != 0, err
+}
+
+func (e Events) OwedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace) (record.ObligationRef, error) {
+	ref, err := e.core.pendingStartAt(ctx, tx, issue, task, place, false)
+	if err != nil || ref.Episode != 0 {
+		return ref, err
 	}
-	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
+	return e.core.agentWaitAt(ctx, tx, issue, task, place)
+}
+
+func (c Core) pendingStartAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, refusedOnly bool) (record.ObligationRef, error) {
+	pending, err := c.pendingStarts(ctx, tx, issue, refusedOnly)
+	if err != nil {
+		return record.ObligationRef{}, err
+	}
+	for _, start := range pending {
+		if start.on.line.task.Task == task && start.on.place == place {
+			return start.identity.ref, nil
+		}
+	}
+	return record.ObligationRef{}, nil
 }
 
 func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -836,8 +854,9 @@ type passed struct {
 }
 
 type owedIdentity struct {
-	ref        record.ObligationRef
-	generation uint64
+	ref         record.ObligationRef
+	generation  uint64
+	waitRefusal string
 }
 
 func owedIdentityFor(ctx context.Context, effect core.EffectID) (owedIdentity, error) {

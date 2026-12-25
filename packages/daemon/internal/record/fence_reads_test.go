@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,6 +59,18 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.ReconcileProvisionalBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := blockerMerges.ReconcileProvisionalBlockerMerges(ctx, tx, "A-1", 1, time.Now(), []string{"A-2"}, nil, nil)
+			return err
+		},
+		"record Postgres.DropOutboxRows": func(ctx context.Context, tx pgx.Tx) error {
+			return records.DropOutboxRows(ctx, tx, []int64{1})
+		},
+		"record Postgres.NoticeRoleRun": func(ctx context.Context, tx pgx.Tx) error {
+			issue := Issue{Key: "A-1", Project: "A", Generation: 1}
+			token, err := OwnerClaim(issue)
+			if err != nil {
+				return err
+			}
+			_, err = records.NoticeRoleRun(ctx, tx, token, issue, claim.RoleArchitect)
 			return err
 		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {

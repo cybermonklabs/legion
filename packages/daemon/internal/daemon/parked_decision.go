@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,80 +30,44 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	return encoded, nil
 }
 
-func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
-	decision, ok := record.SpecDecision(notice.Kind)
+func (r *outbox) keepIssueDecision(ctx context.Context, issue, root string, n record.Notice, key string) error {
+	decision, ok := record.SpecDecision(n.Kind)
 	if !ok {
 		return nil
 	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "root", root, "key", key}
-	now := r.now().UTC()
-	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
-	var superseded *workflow.Supersession
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pg.OnCommit(ctx, func() {
-			switch {
-			case !fresh:
-				r.log.Info("outbox parked decision handled before under this key", args...)
-			case !recorded:
-				r.log.Info("outbox parked decision not relayed: its root has no record", args...)
-			case superseded != nil && superseded.By == nil:
-				r.log.Info("outbox parked decision not relayed: the gate no longer holds the approval it reports",
-					append(args, "version", notice.Version)...)
-			case superseded != nil:
-				r.log.Info("outbox parked decision not relayed: the person's approval followed it",
-					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
-			case replaced:
-				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.RelaySent:
-				r.log.Info("outbox parked decision sent to the controller", args...)
-			case outcome == record.RelayKept:
-				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
-			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
-				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
-			case outcome == record.RelayNotParked:
-				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
-			default:
-				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
-			}
-		})
-		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
-		if err != nil || !marked {
+	if !record.PersonActor(n.Actor) {
+		r.log.Info("outbox spec decision not kept: it names no person", "ref", n.Ref, "root", root, "issue", issue, "key", key)
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
+		if err != nil || !fresh {
 			return err
 		}
-		fresh = true
 		stored, err := r.records.Issue(ctx, tx, root)
 		if err != nil || stored == nil {
 			return err
 		}
-		recorded = true
 		gates, err := r.records.GatesOf(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if superseded = workflow.NoticeSuperseded(gates, r.gatedSteps, issue, notice, decision); superseded != nil {
+		if workflow.NoticeSuperseded(gates, r.gatedSteps, issue, n, decision) != nil ||
+			decision == record.DecisionDesignChangesRequested && workflow.ChangesSuperseded(gates, issue, n) {
 			return nil
 		}
-		if decision == record.DecisionDesignChangesRequested {
-			if replaced = workflow.ChangesSuperseded(gates, issue, notice); replaced {
-				return nil
-			}
-		}
-		at := notice.Review.At
+		at := n.Review.At
 		if at.IsZero() {
-			at = now
+			at = r.now().UTC()
 		}
-		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
-			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version},
-			notice, r.gatedSteps)
-		return err
-	}); err != nil {
-		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
-	}
-	return nil
+		outcome, err := record.RelayDecisionOutcome(ctx, tx, r.records, *stored, true, n.Actor, r.gatedSteps)
+		if err != nil || (outcome != record.RelayKept && outcome != record.RelaySent) {
+			return err
+		}
+		return r.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: issue, Ref: n.Ref, Decision: decision,
+			Actor: n.Actor, At: at, Seq: n.Review.Seq, Artifact: n.Artifact, Version: n.Version})
+	})
 }
-
-const unheardPodNoticeSource = "workspace-kept-controller"
 
 func podNotice(kind record.NoticeKind) bool {
 	switch kind {
@@ -113,53 +76,6 @@ func podNotice(kind record.NoticeKind) bool {
 		return true
 	}
 	return false
-}
-
-func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !podNotice(notice.Kind) {
-		return nil
-	}
-	message, err := record.NewOutboxRow(issue, record.MessagePost{Body: unheardPodNoticeWords(issue, notice, architect, why)}, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the message of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, unheardPodNoticeSource, key)
-		if err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox pod notice handled before under this key", args...)
-				return
-			}
-			r.log.Info("outbox pod notice written on its issue: its architect cannot take it", args...)
-		})
-		if !fresh {
-			return nil
-		}
-		return r.records.Enqueue(ctx, tx, message)
-	}); err != nil {
-		return fmt.Errorf("write the %s notice of %s on the issue: %w", notice.Kind, issue, err)
-	}
-	return nil
-}
-
-func unheardPodNoticeWords(issue string, notice record.Notice, architect claim.Token, why string) string {
-	return fmt.Sprintf("The daemon did not give a %s notice of this issue's pod to the issue's architect %s. "+
-		"That architect cannot take it: %s. "+
-		"So the daemon writes the notice here, for a person.\n\n"+
-		"The notice is written for the architect. Do its steps in the place of the architect:\n"+
-		"- Where the notice says to ask a person, you are that person. Decide here.\n"+
-		"- If the architect is suspended, resume it: `legion claims resume --claim %s`. It then takes its notices again.\n"+
-		"- To record that the workspace of the pod may go, run `legion issue confirm-pod-release %s --pod-uid <uid> --reason '<why>' --operator-token-file <file>`. "+
-		"Do this only after the work on the pod is safe.\n"+
-		"- To have the pod replaced, ask the project's controller for a `replace_pod` of %s.\n"+
-		"- Do not delete the pod or its Sandbox.\n\n"+
-		"The notice:\n\n%s",
-		notice.Kind, architect, why, architect, issue, issue, notice.Reason)
 }
 
 func architectCannotTake(held supervise.ClaimView, issue string, notice record.Notice) string {
@@ -258,6 +174,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil
 	}
+
 	root := row.Issue
 	_, key := payload.Published(row.ID)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -307,34 +224,5 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 			return err
 		}
 		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
-	})
-}
-
-func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key string) error {
-	return r.writeSettlement(ctx, root, claims, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || told {
-			return err
-		}
-		if claims != 0 {
-			engine, err := r.workflowEngine()
-			if err != nil {
-				return err
-			}
-			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
-		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
-		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
-			return err
-		}
-		engine, err := r.workflowEngine()
-		if err != nil {
-			return err
-		}
-		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
 }

@@ -8,11 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -23,6 +25,23 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 		return err
 	}
 	return r.deliveryWake(ctx, token, wake, detail, mark)
+}
+
+func (r *outbox) roleMessageWake(ctx context.Context, token claim.Token, what string) error {
+	if r.engine == nil {
+		return fmt.Errorf("%s: the outbox has no workflow engine to wake %s", what, token)
+	}
+	report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: r.now().UTC(), Report: what}
+	return store.TransactScoped(ctx, r.pool, "apply a notice role wake", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := r.engine.Apply(ctx, tx, report)
+		if err != nil {
+			return fmt.Errorf("%s: wake %s: %w", what, token, err)
+		}
+		if result.Refusal != nil {
+			return fmt.Errorf("%s: the workflow refused the wake of %s: %v", what, token, result.Refusal)
+		}
+		return nil
+	})
 }
 
 type claimWake struct {
@@ -58,17 +77,6 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 	}
 	wake.resume, wake.issue = wakeable, issue
 	return wake, nil
-}
-
-func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
-	if wake.resume || wake.parked || wake.bootStart {
-		return true, nil
-	}
-	if wake.view.State != supervise.StateLaunching {
-		return false, nil
-	}
-	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, wake.view.Token)
-	return open, err
 }
 
 func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64) error {

@@ -521,11 +521,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
+		if o.noticeAlerts != nil {
+			workflow.alerts = o.noticeAlerts
+		}
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
-					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.consumerHandlers()...)...)
 			})
 		}
 	}

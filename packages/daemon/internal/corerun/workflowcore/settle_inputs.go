@@ -110,11 +110,8 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 				w.Since = TimeOf(*row.StepWaitSince)
 			}
 		}
-		subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, t.ID, at, line.Role)
-		i := slices.IndexFunc(obligations, func(o startObligation) bool {
-			return o.episode == step.AgentWaitEffect && o.subject == subject && o.generation == issue.Generation
-		})
-		if step.AgentWaitEffect <= 0 || i < 0 {
+		i := liveAgentWait(obligations, issue, t.ID, at, line.Role, step.AgentWaitEffect)
+		if i < 0 {
 			continue
 		}
 		w.Episode = core.EffectID(step.AgentWaitEffect)
@@ -122,11 +119,11 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		waiters = append(waiters, w)
 	}
 	for _, o := range obligations {
-		task, place, role, ok := agentWaitOf(issue.Key, o.subject)
+		task, place, role, ok := agentWaitOf(issue.Key, o.ref.Subject)
 		if !ok {
-			return nil, fmt.Errorf("read the waits of %s for an agent: start obligation %s episode %d names no agent wait", issue.Key, o.subject, o.episode)
+			return nil, fmt.Errorf("read the waits of %s for an agent: start obligation %s episode %d names no agent wait", issue.Key, o.ref.Subject, o.ref.Episode)
 		}
-		w := workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.episode),
+		w := workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.ref.Episode),
 			Start: workflow.Owe{Task: task, Place: place, Role: role}}
 		if err := c.openedAs(ctx, tx, issue, o.generation, lines, &w); err != nil {
 			return nil, err
@@ -169,24 +166,67 @@ func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, gener
 	return nil
 }
 
-type startObligation struct {
-	generation uint64
-	subject    string
-	episode    int64
+func (c Core) agentWaitAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace) (record.ObligationRef, error) {
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.ObligationRef{}, err
+	}
+	l, ok := lineOf(linesOf(stored), task)
+	if !ok {
+		return record.ObligationRef{}, nil
+	}
+	wait, err := c.liveWaitFor(ctx, tx, issue, l, place)
+	return wait.ref, err
 }
 
-func startObligations(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]startObligation, error) {
+func (c Core) liveWaitFor(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, place record.TaskPlace) (agentWaitIdentity, error) {
+	if l.task.State != record.TaskRunning || l.task.Place != place || l.task.StepWait != record.StepWaitAgent {
+		return agentWaitIdentity{}, nil
+	}
+	at := l.place(place)
+	if at == 0 {
+		return agentWaitIdentity{}, nil
+	}
+	open, err := startObligations(ctx, tx, issue)
+	if err != nil {
+		return agentWaitIdentity{}, err
+	}
+	if i := liveAgentWait(open, issue, l.task.Task, at, string(l.role(at)), l.task.AgentWaitEffect); i >= 0 {
+		return open[i], nil
+	}
+	return agentWaitIdentity{}, nil
+}
+
+type agentWaitIdentity struct {
+	generation uint64
+	ref        record.ObligationRef
+}
+
+func liveAgentWait(open []agentWaitIdentity, issue record.Issue, task string, place int64, role string, episode int64) int {
+	if episode <= 0 {
+		return -1
+	}
+	return slices.Index(open, agentWaitIdentityOf(issue.Key, issue.Generation, task, place, role, episode))
+}
+
+func agentWaitIdentityOf(issue string, generation uint64, task string, place int64, role string, episode int64) agentWaitIdentity {
+	return agentWaitIdentity{generation: generation, ref: record.ObligationRef{
+		Kind: "start", Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, task, place, role), Episode: episode,
+	}}
+}
+
+func startObligations(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]agentWaitIdentity, error) {
 	rows, err := tx.Query(ctx, `select generation, subject, episode from core_live_obligations
 		where core = $1 and project = $2 and issue = $3 and kind = 'start' order by episode`, Name, issue.Project, issue.Key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open start obligations of %s: %w", issue.Key, err)
 	}
 	defer rows.Close()
-	var open []startObligation
+	var open []agentWaitIdentity
 	for rows.Next() {
-		var o startObligation
+		o := agentWaitIdentity{ref: record.ObligationRef{Kind: "start"}}
 		var generation int64
-		if err := rows.Scan(&generation, &o.subject, &o.episode); err != nil {
+		if err := rows.Scan(&generation, &o.ref.Subject, &o.ref.Episode); err != nil {
 			return nil, fmt.Errorf("read the open start obligations of %s: %w", issue.Key, err)
 		}
 		o.generation = uint64(generation)

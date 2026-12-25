@@ -1023,12 +1023,6 @@ const (
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
-// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
-// freshness uses the session registry's live/gone windows instead. Generated from
-// SESSION_CLAIM_STALE_MS in packages/contracts.
-const SessionClaimStale = 300000 * time.Millisecond
-
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
 // ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
 // uniformly from half of it to all of it, and ListenerCallAttempts how many attempts one call

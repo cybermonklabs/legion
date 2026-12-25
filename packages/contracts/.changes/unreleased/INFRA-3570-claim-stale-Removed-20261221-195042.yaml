@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Removed `SESSION_CLAIM_STALE_MS` from `@legion/contracts`, and the Go constant
+  `contracts.SessionClaimStale` generated from it: no code reads either. The other session
+  timings are unchanged.
+time: 2026-12-21T19:50:42Z
+custom:
+  Issue: INFRA-3570

@@ -10,9 +10,33 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func (r *pacingLive) catchUpToIdleArchitect(n int, issue string) int64 {
+	r.t.Helper()
+	architect := r.idleRole(n, issue, issue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(r.t.Context(), architect); err != nil {
+		r.t.Fatalf("seed the burst catch-up's architect: %v", err)
+	}
+	writePrompt(r.t, r.cfg, architect.Token)
+	r.notices.holds(string(architect.Token), architect.Session)
+	return r.catchUp(issue)
+}
+
+func (r *pacingLive) storedCatchUpBurst(w *pacingWake) {
+	r.t.Helper()
+	r.lineOf(r.burstOut(w))
+	want := rowKey(r.t, r.st.Pool(), w.row)
+	message := noticeSummary("catch-up", w.issue)
+	stored := r.notices.acceptedOn(notify.RoleTopicPrefix + string(w.key.claim))
+	stored = slices.DeleteFunc(stored, func(p listenerPublish) bool { return p.Message != message })
+	if len(stored) != 1 || stored[0].DedupeKey != want {
+		r.t.Fatalf("catch-up of wake %s: listener stored %+v, want one publish under %q", w.key, stored, want)
+	}
+}
 
 func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	t.Parallel()
@@ -20,10 +44,10 @@ func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	row := r.catchUp(second.issue)
+	row := r.catchUpToIdleArchitect(1202, second.issue)
 	burst := r.expect("burst catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
-	r.lineOf(r.burstOut(burst))
+	r.storedCatchUpBurst(burst)
 	due := r.checkpoint("both launches waiting")
 	stopped, later := first, second
 	if due[second.key].Before(due[first.key]) {
@@ -74,10 +98,10 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
 	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
 	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	row := r.catchUp(second.issue)
+	row := r.catchUpToIdleArchitect(1202, second.issue)
 	burst := r.expect("first boot catch-up", r.architectKey(second.issue), second.issue, pacingSecond, row)
 	r.boot()
-	r.lineOf(r.burstOut(burst))
+	r.storedCatchUpBurst(burst)
 	due := r.checkpoint("both launches waiting")
 	stopped, later := first, second
 	if due[second.key].Before(due[first.key]) {
@@ -95,13 +119,13 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 	issue := r.root(203, priority)
-	row = r.catchUp(issue)
+	row = r.catchUpToIdleArchitect(1203, issue)
 	restartBurst := r.expect("second boot catch-up", r.architectKey(issue), issue, pacingSecond, row)
 	r.mu.Lock()
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
-	r.lineOf(r.burstOut(restartBurst))
+	r.storedCatchUpBurst(restartBurst)
 	r.checkpoint("younger launch waiting after daemon restart")
 	controller = &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
@@ -165,14 +189,13 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
-	row := r.catchUp(second[len(second)-1].issue)
-	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
-		second[len(second)-1].issue, pacingSecond, row)
+	burstIssue := second[len(second)-1].issue
+	row := r.catchUpToIdleArchitect(219, burstIssue)
+	burst := r.expect("the sole burst catch-up", r.architectKey(burstIssue), burstIssue, pacingSecond, row)
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
-	burstTurn := r.burstOut(burst)
-	r.lineOf(burstTurn)
+	r.storedCatchUpBurst(burst)
 	bootEstimates := r.checkpoint("the full line before controller actions")
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()

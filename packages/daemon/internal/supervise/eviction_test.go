@@ -66,9 +66,9 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 			t.Errorf("RetireLookTask returned %v, want ErrEvicted", err)
 		}
 		published := false
-		if _, err := h.m.PublishUpdateAsk(h.ctx, "round", func(context.Context) (bool, error) {
+		if _, err := h.m.PublishUpdateAsk(h.ctx, "round", time.Time{}, func(context.Context) error {
 			published = true
-			return true, nil
+			return nil
 		}); !errors.Is(err, ErrEvicted) || published {
 			t.Errorf("PublishUpdateAsk returned %v and published=%t, want ErrEvicted and no publish", err, published)
 		}

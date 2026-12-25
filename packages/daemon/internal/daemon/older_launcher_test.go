@@ -112,8 +112,8 @@ type olderLauncherRig struct {
 	machine     *supervise.Machine
 	workflowLog *syncBuffer
 	runner      *outbox
-	notices     *outboxPublisher
-	dispatch    *outboxDispatch
+	notices     *holderPublisher
+	dispatch    *noticeDispatch
 
 	mu   sync.Mutex
 	told []supervise.SessionLoss
@@ -160,7 +160,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 
 	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
 		specs:       &builtSpecs{specs: specs{stateDir: t.TempDir(), project: olderLauncherProject, prompts: composer, appOwners: noAppOwners}},
-		workflowLog: workflowLog, notices: &outboxPublisher{}, dispatch: &outboxDispatch{}}
+		workflowLog: workflowLog, notices: &holderPublisher{}, dispatch: &noticeDispatch{}}
 	sup := newSupervisor(ctx, st, olderLauncherProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
@@ -357,7 +357,7 @@ func (r *olderLauncherRig) toldCauses() []supervise.SessionLoss {
 
 func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
-	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
+	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload, created_at from outbox where kind = $1 order by id", string(kind))
 	if err != nil {
 		r.t.Fatalf("read the %s rows: %v", kind, err)
 	}
@@ -365,7 +365,7 @@ func (r *olderLauncherRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	var rows []record.OutboxRow
 	for query.Next() {
 		var row record.OutboxRow
-		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := query.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			r.t.Fatalf("read a %s row: %v", kind, err)
 		}
 		rows = append(rows, row)
@@ -493,13 +493,27 @@ func (r *olderLauncherRig) drain() {
 }
 
 func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
+	_, stored := r.notices.snapshot()
 	var on []outboxPublish
-	for _, published := range r.notices.publishes() {
+	for _, published := range stored {
 		if published.topic == topic {
 			on = append(on, published)
 		}
 	}
 	return on
+}
+
+func (r *olderLauncherRig) liveArchitect(session string) claim.Token {
+	r.t.Helper()
+	architect := mustClaimToken(r.t, olderLauncherIssue, claim.RoleArchitect)
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: architect, Project: olderLauncherProject,
+		Tree: olderLauncherIssue, Issue: olderLauncherIssue, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateIdle, Session: session}, ""); err != nil {
+		r.t.Fatalf("supervise the architect's claim: %v", err)
+	}
+	r.notices.holds(string(architect), session)
+	r.notices.holdBy(func() string { return session })
+	return architect
 }
 
 func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
@@ -629,13 +643,13 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 			}
 			r.awaitForgetTold(tc.cause)
 			r.wantToldOnce()
-			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
-			r.notices.holds(string(architect), "ses_architect")
+			const architectSession = "ses_architect"
+			architect := r.liveArchitect(architectSession)
 			r.notices.holds(legionController, "ses_controller")
 			r.drain()
 			got := r.publishedOn(notify.RoleTopicPrefix + string(architect))
-			if len(got) != 1 {
-				t.Fatalf("architect got %d notices, want one", len(got))
+			if len(got) != 1 || got[0].holder != architectSession {
+				t.Fatalf("the listener stored %+v for the architect, want one notice for %s", got, architectSession)
 			}
 			if notice, ok := got[0].payload.(record.Notice); !ok || notice.Kind != sessionForgottenKind || !strings.Contains(notice.Reason, c.Session) {
 				t.Errorf("architect got %#v, want session-forgotten naming %s", got[0].payload, c.Session)
@@ -744,66 +758,123 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 // If this test fails because it is brittle, delete it.
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
-	r := newOlderLauncherRig(t, 0)
-	r.startByAgentLookup()
-	from := len(r.rt.Calls())
-	r.gone()
-	starts := r.starts(from)
-	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
-		t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
-	}
-	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
-
-	registerProjectControllerAs(t, r.pool.Config().ConnString(), olderLauncherProject, "ses_controller")
-	r.notices.holds(legionController, "ses_controller")
-	r.drain()
-
-	type text struct{ what, says string }
-	var texts []text
-	posted := r.dispatch.messages
-	if len(posted) != 1 {
-		t.Fatalf("the outbox posted %d messages on the issue; want the forget's one", len(posted))
-	}
-	texts = append(texts, text{"the message posted on the issue", posted[0]})
-	architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
-	if published := r.publishedOn(controllerRoleTopic); len(published) != 0 {
-		t.Errorf("the outbox published %d times on the controller's role topic; want nothing: the forget is the architect's", len(published))
-	}
-	for _, to := range []struct{ who, topic string }{
-		{"its architect", notify.RoleTopicPrefix + string(architect)},
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{
+		{name: "the architect takes the notice", live: true},
+		{name: "the architect cannot take the notice"},
 	} {
-		published := r.publishedOn(to.topic)
-		if len(published) != 1 {
-			t.Errorf("the outbox published %d times on %s's topic %s; want the forget's one notice", len(published), to.who, to.topic)
-			continue
-		}
-		if want := sessionForgottenKind + " on " + olderLauncherIssue; published[0].message != want {
-			t.Errorf("the notice to %s was published as %q; want %q", to.who, published[0].message, want)
-		}
-		for _, fault := range forbiddenIn(published[0].message) {
-			t.Errorf("the line the notice to %s was published with, %q, %s", to.who, published[0].message, fault)
-		}
-		notice, ok := published[0].payload.(record.Notice)
-		if !ok {
-			t.Errorf("the publish to %s carries %#v; want a notice", to.who, published[0].payload)
-			continue
-		}
-		if notice.Kind != sessionForgottenKind {
-			t.Errorf("the notice to %s is of the kind %q; want %q", to.who, notice.Kind, sessionForgottenKind)
-		}
-		for _, fault := range forbiddenIn(string(notice.Kind)) {
-			t.Errorf("the kind of the notice to %s, %q, %s", to.who, notice.Kind, fault)
-		}
-		texts = append(texts, text{"the reason of the notice to " + to.who, notice.Reason})
-	}
-	texts = append(texts,
-		text{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},
-		text{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why})
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOlderLauncherRig(t, 0)
+			r.startByAgentLookup()
+			from := len(r.rt.Calls())
+			r.gone()
+			starts := r.starts(from)
+			if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
+				t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
+			}
+			r.awaitForgetTold(supervise.SessionLossNotResumedByID)
+			r.wantToldOnce()
+			posts, notices := r.rows(record.OutboxKindDispatchMessage), r.rows(record.OutboxKindNotice)
+			if len(posts) != 1 || len(notices) != 1 || posts[0].Issue != olderLauncherIssue || notices[0].Issue != olderLauncherIssue {
+				t.Fatalf("queued issue posts %+v and notices %+v, want one of each on %s", posts, notices, olderLauncherIssue)
+			}
+			postRow, noticeRow := posts[0].ID, notices[0].ID
 
-	for _, each := range texts {
-		for _, fault := range forgetTextFaults(each.says) {
-			t.Errorf("%s, %q, %s", each.what, each.says, fault)
-		}
+			registerProjectControllerAs(t, r.pool.Config().ConnString(), olderLauncherProject, "ses_controller")
+			r.notices.holds(legionController, "ses_controller")
+			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
+			const session = "ses_architect"
+			if tc.live {
+				r.liveArchitect(session)
+			}
+			alerts := &pubsubStandin{}
+			r.runner.alerts = alertRouteTo(t, &syncBuffer{}, alerts)
+			r.drain()
+
+			type text struct{ what, says string }
+			texts := []text{
+				{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why},
+			}
+			wantPosts := 2
+			publishAttempts, published := r.notices.snapshot()
+			if tc.live {
+				wantPosts = 1
+				topic := notify.RoleTopicPrefix + string(architect)
+				key := fmt.Sprintf("legion-outbox:%d:%d", noticeRow, notices[0].CreatedAt.UnixMicro())
+				if publishAttempts != 1 || len(published) != 1 || published[0].topic != topic ||
+					published[0].key != key || published[0].holder != session {
+					t.Fatalf("made %d publish attempts and stored %+v, want only forget notice %s on %s for %s",
+						publishAttempts, published, key, topic, session)
+				}
+				p := published[0]
+				if want := sessionForgottenKind + " on " + olderLauncherIssue; p.message != want {
+					t.Errorf("the architect's publish summary is %q, want %q", p.message, want)
+				}
+				payload, ok := p.payload.(record.Notice)
+				if !ok || payload.Kind != sessionForgottenKind {
+					t.Fatalf("the architect's publish carries %#v, want a %s notice", p.payload, sessionForgottenKind)
+				}
+				texts = append(texts, text{"the reason of the architect's notice", payload.Reason})
+				if held := r.rows(record.OutboxKindNotice); len(held) != 1 || held[0].ID != noticeRow {
+					t.Fatalf("stored publishes left notice rows %+v, want row %d held until its take", held, noticeRow)
+				}
+				take := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(architect),
+					Session: p.holder, Key: p.key, At: r.runner.now()}
+				if _, err := intake.ApplyFact(t.Context(), r.pool, "envoy", "take-"+p.key, take, noticeReports{r: r.runner}); err != nil {
+					t.Fatalf("apply the architect's take of row %d: %v", noticeRow, err)
+				}
+				r.drain()
+				if attempts, _ := r.notices.snapshot(); attempts != 1 {
+					t.Errorf("made %d publish attempts after the take, want the original publish only", attempts)
+				}
+			} else if publishAttempts != 0 || len(published) != 0 {
+				t.Fatalf("made %d publish attempts and stored %+v, want no role delivery or controller relay", publishAttempts, published)
+			}
+			if held := r.rows(record.OutboxKindNotice); len(held) != 0 {
+				t.Fatalf("notice rows left %+v, want the forget notice settled", held)
+			}
+
+			posted := r.dispatch.postsOn(olderLauncherIssue)
+			if len(posted) != wantPosts {
+				t.Fatalf("the issue got %q, want %d posts", posted, wantPosts)
+			}
+			var original, fallback string
+			for _, body := range posted {
+				switch {
+				case strings.Contains(body, record.MessageMarker(postRow)):
+					original = body
+				case strings.Contains(body, record.MessageMarker(noticeRow)):
+					fallback = body
+				}
+			}
+			if original == "" || (fallback == "") != tc.live {
+				t.Fatalf("the issue got %q, want original message row %d and fallback row %d only if the architect could not take it", posted, postRow, noticeRow)
+			}
+			texts = append(texts, text{"the original issue message", original})
+			requireNoFallbackAlerts(t, alerts)
+			if !tc.live {
+				decoded, err := record.DecodeOutboxPayload(notices[0])
+				stored, ok := decoded.(record.Notice)
+				if err != nil || !ok || stored.Kind != sessionForgottenKind || !strings.Contains(stored.Reason, "implementer of "+olderLauncherIssue) {
+					t.Fatalf("notice row %d holds %#v (%v), want a %s notice whose reason names the implementer of %s", noticeRow, decoded, err, sessionForgottenKind, olderLauncherIssue)
+				}
+				lead := "\n\n" + sessionForgottenKind + ": "
+				_, words, carried := strings.Cut(fallback, lead)
+				if !carried || !strings.Contains(words, stored.Reason) || !strings.HasSuffix(fallback, "\n\n"+record.MessageMarker(noticeRow)) {
+					t.Errorf("fallback on %s = %q, want row %d's stored %s reason after its kind, closed by that row's marker",
+						olderLauncherIssue, fallback, noticeRow, sessionForgottenKind)
+				}
+				texts = append(texts, text{"the notice written on the issue", fallback})
+			}
+			for _, each := range texts {
+				for _, fault := range forgetTextFaults(each.says) {
+					t.Errorf("%s, %q, %s", each.what, each.says, fault)
+				}
+			}
+		})
 	}
 }
 

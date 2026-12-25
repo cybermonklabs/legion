@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -30,6 +32,8 @@ const refusalBodyLimit = 4096
 var ErrNoHolder = errors.New("no live session holds the role")
 
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
+
+var ErrAnswerLost = errors.New("the listener's answer to a kept publish was lost")
 
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
@@ -79,10 +83,21 @@ type Publisher interface {
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, holder string, err error)
 }
 
+type Delivery struct {
+	Holder string
+	Kept   bool
+}
+
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	client        *http.Client
+	sourceSession string
+}
+
+func (p *HTTPPublisher) WithSourceSession(session string) *HTTPPublisher {
+	p.sourceSession = session
+	return p
 }
 
 func New(baseURL, token string) *HTTPPublisher {
@@ -97,46 +112,71 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 }
 
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
-	return answer.holder, err
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false, NoticeWindow{}, false)
+	return answer.Holder, err
 }
 
 func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
-	return answer.kept, answer.holder, err
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true, NoticeWindow{}, false)
+	return answer.Kept, answer.Holder, err
 }
 
-type published struct {
-	kept   bool
-	holder string
+type NoticeWindow struct {
+	KeepFor    time.Duration
+	TakeBefore time.Time
 }
 
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+func (p *HTTPPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, dedupeKey string, window NoticeWindow) (Delivery, error) {
+	return p.publish(ctx, topic, message, payload, dedupeKey, window.KeepFor > 0, window, true)
+}
+
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool, window NoticeWindow, notice bool) (Delivery, error) {
+
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
+		return Delivery{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
-	body, err := json.Marshal(listenerwire.PublishRequest{
+	request := listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
-	})
+	}
+	if notice {
+		request.SourceSession = p.sourceSession
+		if window.KeepFor > 0 {
+			request.KeepFor = fmt.Sprintf("%dm", int64(window.KeepFor/time.Minute))
+		}
+		if !window.TakeBefore.IsZero() {
+			request.ConnectedOnly = true
+			request.TakeBefore = new(window.TakeBefore.UnixMilli())
+		}
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
+		return Delivery{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
 	route := p.baseURL + "/v1/messages/publish"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return Delivery{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
-	request.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+		httpRequest.Header.Set("Authorization", "Bearer "+p.token)
 	}
-	response, err := p.client.Do(request)
+	var connected atomic.Bool
+	if notice {
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+		httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(httpRequest.Context(), trace))
+	}
+	response, err := p.client.Do(httpRequest)
 	if err != nil {
-		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		err = fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		if notice && connected.Load() {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	defer response.Body.Close()
 	op := fault.EnvoyPublish
@@ -146,16 +186,31 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch answer {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		return Delivery{Holder: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
-		return published{kept: true}, nil
+		return Delivery{Kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		err := unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		if notice {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	if notice && maybeStored(response.StatusCode, answered) {
+		return Delivery{}, fmt.Errorf("%w: %w", ErrAnswerLost, refusal)
+	}
+	if request.ConnectedOnly && response.StatusCode == http.StatusConflict {
+		return Delivery{}, fmt.Errorf("%w: %w", refusal, ErrNoHolder)
+	}
+	return Delivery{}, publishRefusal(op, response.StatusCode, answered, refusal)
+}
+
+func maybeStored(status int, body []byte) bool {
+	var answer listenerwire.APIError
+	return status == http.StatusServiceUnavailable && json.Unmarshal(body, &answer) == nil && answer.Code == listenerwire.CodeMaybeStored
 }
 
 func storedFor(body io.Reader) string {
@@ -222,6 +277,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationGet, response.StatusCode)
 	if answer == fault.EnvoyWithBody {
+
 		body, err := io.ReadAll(io.LimitReader(response.Body, answerBodyLimit))
 		if err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
@@ -355,6 +411,7 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
 	if answer == fault.EnvoyWithBody {
+
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
 		if readErr != nil {
 			return SessionDeleted{}, unreadAnswer("delete session "+session, response.Status, readErr)

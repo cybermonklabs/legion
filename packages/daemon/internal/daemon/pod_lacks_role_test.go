@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -255,6 +256,14 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 	r.o.runtime = fakeRuntime(r.pods, r.built).runtime
 	r.o.orphanSweep = 200 * time.Millisecond
 	r.waitFor = r.await
+	r.o.holdOutbox = func(row record.OutboxRow) bool {
+		if row.Kind != record.OutboxKindNotice || row.Issue != r.issue {
+			return false
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		notice, ok := payload.(record.Notice)
+		return err == nil && ok && notice.Kind == record.PodWaitHeldNotice
+	}
 	r.issue = r.pauseDaemonRig.issue(1)
 	r.pod = r.pods.buildBeforeChecker(r.issue)
 	seeded := []supervise.Claim{r.running(r.issue, claim.RoleImplementer, supervise.StateIdle)}
@@ -272,8 +281,22 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
+	listener := newNoticeListener()
+	role := r.controller()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/v1/roles/"+string(role) {
+			listener.ServeHTTP(w, req)
+			return
+		}
+		r.envoy.serve(w, req)
+	}))
+	t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
 	r.trace = r.traced()
 	r.boot()
+	r.controllerUp()
+	listener.holds(string(role), r.claim(role).Session)
+	r.envoy.hold(role)
 	return r
 }
 
@@ -380,13 +403,14 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 
 func (r *lacksRoleRig) podWaitNotices() []record.Notice {
 	r.t.Helper()
-	var controller int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice)).Scan(&controller); err != nil {
-		r.t.Fatalf("count the controller's pod-wait-held notices of %s: %v", r.issue, err)
+	if queued := r.count(`select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
+		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice)); queued != 0 {
+		r.t.Fatalf("%d controller pod-wait-held rows for %s, want none", queued, r.issue)
 	}
-	if controller != 0 {
-		r.t.Fatalf("the daemon queued %d controller notices of kind pod-wait-held for %s, want none: the issue's architect is told", controller, r.issue)
+	for _, sent := range r.envoy.publishedTo(r.controller()) {
+		if sent.message == noticeSummary(record.PodWaitHeldNotice, r.issue) {
+			r.t.Fatalf("pod-wait-held notice reached the controller: %+v", sent)
+		}
 	}
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
 		string(record.OutboxKindNotice), r.issue, string(record.PodWaitHeldNotice))
@@ -416,14 +440,15 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	r.t.Helper()
 	notices := r.podWaitNotices()
 	if len(notices) != 1 {
-		r.t.Fatalf("%s: the architect was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
+		r.t.Fatalf("%s: queued %d architect pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
+	notice := notices[0]
+	if notice.Role != checkerRole {
+		r.t.Errorf("%s: the notice is of %q, want the checker", what, notice.Role)
 	}
 	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
+		if !strings.Contains(notice.Reason, named) {
+			r.t.Errorf("%s: the notice %q does not name %s", what, notice.Reason, named)
 		}
 	}
 }
@@ -432,7 +457,7 @@ func (r *lacksRoleRig) awaitTold(what string) {
 	r.t.Helper()
 	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
 		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the architect nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
+		r.t.Fatalf("%s: %s of sweeps queued no architect notice of the checker's wait on %s (pod taken: %t); %s; %s",
 			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
 	}
 }
@@ -440,7 +465,7 @@ func (r *lacksRoleRig) awaitTold(what string) {
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {
-		r.t.Fatalf("%s: the architect was told %+v, want nothing: a round ends the wait", what, notices)
+		r.t.Fatalf("%s: queued %+v for the architect, want nothing: a round ends the wait", what, notices)
 	}
 }
 

@@ -40,7 +40,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var client dispatch.Client
 	var tokens appauth.Source
 	var grants *credential.Grants
-	var claimReady func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
@@ -64,7 +63,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		prepare, unread, await = workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
@@ -75,7 +74,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		architectStalls = workflow.admission
 		replayRecords := workflow.consumers.Records()
 		replayRecords.Held = workflow.admission.HoldsIssue
-		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
+		replays, err := intake.NewGiveUps(replayRecords, workflow.intakeHandlers()...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}
@@ -152,7 +151,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Releaser:                s.supervisor.deps.Runtime,
 		Trees:                   st,
 		Experiments:             cfg.ExperimentsDeclared(),
-		ClaimReady:              claimReadyHook(keeper, claimReady),
+		ClaimReady:              claimReadyHook(keeper),
 		HandoffCompleted:        handoffCompleted,
 		ConfirmReportedMerge:    confirmReportedMerge,
 		WorkingCopyArg:          workingCopyArg,

@@ -17,10 +17,9 @@ They cover each answer the route can give this request (the files and functions
 `capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
 Each fixture must be the answer as its pinned listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
-`TestEveryAnswerOfThePublishRouteHasACapturedFixture`
-(`../../publish_answers_test.go`) holds the fixtures to that list, its `capturedAnswerRules`:
-every answer has its fixture, captured from the listener the list names, and no fixture names
-another answer. `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
+The capture script runs `TestACapturedPublishAnswerHoldsItsRule` (`../../publish_capture_operator_test.go`)
+to check the new fixture against the rule for that answer and the listener revision the script names.
+`TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
 each fixture's topic, message, payload and dedupe key through `notify.HTTPPublisher.Publish` and
 checks that the request it sends holds every key of the saved request, each with the same bytes,
 and no other. `TestPublishAnswersTheHolderTheListenerForwardedTo`
@@ -121,7 +120,36 @@ set to the placeholder `job/<capture-job>`. Every name in them is the script's o
 key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
 documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
+## Capturing kept publishes
+
+The sibling `publish-kept/` set records requests made with `PublishKeptNotice` to the
+`EXAMPLE` scope, a `60m` keep, and `legion-daemon:EXAMPLE` as sender. It covers a forward
+to a holder (200), a kept copy (202), refusals from the holder's capabilities and the
+listener's publish grant (403), and an unacknowledged forward (503 `maybe_stored`).
+A lost connection has no HTTP answer to capture and is tested separately.
+
+In a daemon Go build Job, run `packages/daemon:./internal/notify/publishcapture:TestCaptureKeptPublishFixtures`
+with `--no-nats --env LEGION_CAPTURE_LISTENER_REVISION=<the full, tested listener commit>`.
+The capture starts its own NATS servers, so it does not need the runner's. The test starts
+a scratch broker on loopback and calls `capture.sh --kept`. The daemon exchanges the broker
+rig's projected pod identity for a two-minute, project-scoped access token. The real listener
+verifies its proof of possession and introspects it through the scratch broker. No production
+identity is read. The recorder saves the authorization scheme and removes the proof header;
+the request body and listener response body are not rewritten.
+
+After all cases pass, collect the Job's `artifacts/publish-kept/` files in `testdata/publish-kept/`,
+including `listener.rev` (the exact listener revision the Job built). Keep the capture program's
+`base` commit distinct from that listener revision. The ordinary notify suite requires the entire
+set and replays each file. `publish_capture_fixtures` exports both sets to daemon tests. Do not
+fill in missing replies by hand or relabel an old capture with a newer listener commit.
+
 ## Running capture.sh
+
+The listeners use ports 15020–15050, and the unavailable issuer control uses 15059.
+These ports are below gVisor's ephemeral range, so the build Job's dynamically assigned
+servers and client sockets do not take them. The script checks the selected cases' ports
+before building; `capture.sh --check-ports` checks the whole set without building or
+starting a service.
 
 Run it in a build Job, never in an issue pod: it compiles the listener, and runs listeners and up
 to five NATS servers.
@@ -226,10 +254,10 @@ script refuses to start, before it builds anything, when `git status` shows a ch
 `packages/daemon` or `packages/envoy`: `base` would then not be the code that sent the request.
 
 Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`,
-so a capture that writes no fixture leaves none to judge. Each fixture it writes is judged by the
-test's own rules: the test binary runs `TestEveryAnswerOfThePublishRouteHasACapturedFixture`'s
-subtest of the fixture's id with `-test.v` over a directory that holds that fixture alone, which
-`LEGION_TEST_PUBLISH_FIXTURES` names, and writes its judgment to `logs/<id>.judged.log` in
+so a capture that writes no fixture leaves none to judge. The test binary runs the fixture's
+subtest under `TestACapturedPublishAnswerHoldsItsRule` (or `TestEveryKeptPublishAnswerHasACapturedFixture`
+in kept mode). It reads the fixture directory from `LEGION_TEST_PUBLISH_FIXTURES` and writes its
+judgment to `logs/<id>.judged.log` in
 `CAPTURE_WORK`. The fixture passes only where the binary exits 0 and prints the `--- PASS` line
 of the test and of that subtest, so a test renamed, or a subtest filter that matches nothing, fails
 it. The script exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or the
@@ -285,7 +313,6 @@ The existing Bazel `notify_test` data glob includes both JSON fixtures and gzipp
 After an import, run these separately from `packages/daemon`:
 
 ```sh
-go test -count=1 -v -run '^TestEveryAnswerOfThePublishRouteHasACapturedFixture$' ./internal/notify/
 go test -count=1 -v -run '^TestPublishSendsTheCapturedRequest$' ./internal/notify/
 go test -count=1 -v -run '^TestPublishAnswersTheHolderTheListenerForwardedTo$' ./internal/notify/
 go test -count=1 -v -run '^TestTheSizeAnswerFixturesCannotStandInForEachOther$' ./internal/notify/

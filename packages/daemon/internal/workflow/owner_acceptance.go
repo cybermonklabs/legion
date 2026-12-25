@@ -89,6 +89,10 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, runs[open].Ref.Notice()); err != nil || pending {
 		return owedStep{}, false, err
 	}
+	ref := runs[open].Ref
+	if posted, err := e.store.Processed(ctx, tx, record.OwnerStepFallbackSource, ref.OwnerStepFallbackID()); err != nil || posted {
+		return owedStep{}, false, err
+	}
 	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, issue, runs[open].Ref.Notice()); err != nil || holds {
 		return owedStep{}, false, err
 	}

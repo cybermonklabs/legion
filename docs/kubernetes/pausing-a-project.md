@@ -304,20 +304,16 @@ A stop that the claim decided before the flag was cleared, and that ends after t
 the role stops, and since the role was live when the resume ended the pause, it is owed a launch whatever it held, and its `start` row runs at once.
 Each held row runs, and the first row to run for a role launches it, subject to any configured wake rate.
 The role's other held rows find it launching or live and are delivered to it.
-A held role message launches nothing itself:
-its row publishes the message, and the Envoy listener's report of that publish is the role's wake (`wakeReleased`, `internal/workflow/wake.go`), whose `start` row launches the role.
-The daemon's own role message to a role whose claim is released finishes undelivered and wakes nothing (`outbox.roleMessage`, [Idle release](idle-release.md#idle-release)), but not a row that a pause held for a role that a pause stopped:
-one with a stop that ended `stopped` after the issue's newest pod release, recorded or given up on its record (`StoppedByAPause`, `internal/store/pause_stops.go`, read by `heldMessageOwed`, `internal/daemon/outbox.go`).
-Such a row waits until the role is back and its session holds the role's topic:
-at its launch's turn where the pacing holds that launch, and through the moment between the woken agent's ready and its plugin's claim of the role, when the listener still answers that the role has no live holder.
+A held role message launches nothing itself: its row publishes the message, and the Envoy listener's report of that publish is the role's wake (`wakeReleased`, `internal/workflow/wake.go`), whose `start` row launches the role.
+The row goes through the notice core (`runRoleNotice`, `internal/daemon/role_notice.go`), which reads the role's holder at each attempt (`roleHolder`, `internal/daemon/notice_core.go`).
+A pause's stop leaves the role released, as an idle release does (`supervise.SuspendedByReleased`), and the core reads a released role as one Legion can start: it publishes the message, asks Envoy to keep it for the role's next session, and raises that same wake itself (`roleMessageWake`, `internal/daemon/wake.go`), so the role takes one start.
+Such a row waits until the role is back and its session holds the role's topic: at its launch's turn where the pacing holds that launch, and through the moment between the woken agent's ready and its plugin's claim of the role, when the listener still answers that the role has no live holder.
 Then it reaches the role's session, once.
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
-A later stop of the role that is still open, or that ended cancelled, taken over or failed, changes nothing.
-A later stop that stops the role carries the debt itself:
-the row is then owed under that stop's pause, and the pod release that ends it is one recorded, or given up on its record, after that stop.
-A role message that a pause held for a role that no pause stopped, such as one that an idle release had released before the pause, finishes undelivered and wakes nothing, as on main.
-A row that a pause held for a role that a pause stopped ends undelivered on these events alone:
-a pod release of the issue recorded, or given up on its record, after that stop, any suspension of the role but a release (a park, a close, a linger, a suspension by the operator or the controller, or a root's own exit), a failure, a retirement, and the issue leaving the workflow or its tree lingering while the role is released.
+A message meant only for a running session, such as a left pod's report of unpushed work, starts nothing.
+If its role cannot take the message, the daemon leaves a comment on the issue for the current architect.
+It does the same after a refused publish, an Envoy expiry report, or the original delivery deadline.
+This does not send an alert or a controller copy.
 An operator's spawn, a claim of an issue the daemon keeps no record of, has no `start` row to carry the launch it is owed, because the `start` row needs the issue's record.
 The resume launches such a claim itself, with the daemon's resume by rule, and a stop of one that ends after the resume launches it the same way.
 Each session with work held by the pause launches once.

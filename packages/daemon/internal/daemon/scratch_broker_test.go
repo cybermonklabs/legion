@@ -279,6 +279,27 @@ func (b *scratchBroker) dispatchEnv() []string {
 	return []string{"DISPATCH_AGENT_SECRETS_URL=" + b.url, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + b.accountFile}
 }
 
+func (b *scratchBroker) listenerEnv(origin string) []string {
+	return []string{"ENVOY_AGENT_SECRETS_URL=" + b.url, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + b.accountFile, "ENVOY_PUBLIC_URL=" + origin}
+}
+
+func useScratchBrokerListener(cfg *config.Config) {
+	cfg.EnvoyTokenFile = ""
+	var k config.Kubernetes
+	if cfg.Runtime.Kubernetes != nil {
+		k = *cfg.Runtime.Kubernetes
+	}
+	var secrets config.AgentSecretsConfig
+	if k.AgentSecrets != nil {
+		secrets = *k.AgentSecrets
+	}
+	if secrets.ExchangeAudience == "" {
+		secrets.ExchangeAudience = "scratch-broker"
+	}
+	k.AgentSecrets = &secrets
+	cfg.Runtime.Kubernetes = &k
+}
+
 func (b *scratchBroker) withDaemonIdentity(environ []string) []string {
 	identity := []string{"AGENT_SECRETS_URL=" + b.url, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + b.machineTokenFile}
 	kept := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,19 +29,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var releaseDeliveries = []struct {
 	name    string
 	role    claim.Role
-	kept    bool
 	payload func(claim.Token) record.OutboxPayload
 }{
-	{"a role message", claim.RoleImplementer, false, func(token claim.Token) record.OutboxPayload {
+	{"a role message", claim.RoleImplementer, func(token claim.Token) record.OutboxPayload {
 		return record.RoleMessage{Role: string(token), Body: "CI settled at the head"}
 	}},
-	{"a phase-ended message", claim.RoleTester, true, func(claim.Token) record.OutboxPayload { return endedByTheWait }},
-	{"a hook prompt", claim.RoleImplementer, true, func(claim.Token) record.OutboxPayload { return firedHook }},
+	{"a phase-ended message", claim.RoleTester, func(claim.Token) record.OutboxPayload { return endedByTheWait }},
+	{"a hook prompt", claim.RoleImplementer, func(claim.Token) record.OutboxPayload { return firedHook }},
 }
 
 type releaseDeliveryRig struct {
@@ -50,7 +51,9 @@ type releaseDeliveryRig struct {
 	sup       *supervisor
 	runner    *outbox
 	publisher *holderPublisher
-	clock     *heldClock
+	outputs   noticeTestOutputs
+
+	clock *heldClock
 }
 
 func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDeliveryRig {
@@ -60,7 +63,7 @@ func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDelive
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	rig := &releaseDeliveryRig{pool: pool, st: outboxTreeStore(t, pool), records: records, publisher: &holderPublisher{},
-		clock: microClock()}
+		outputs: noticeTestOutputs{board: &noticeDispatch{}, alerts: &pubsubStandin{}}, clock: microClock()}
 	rig.boot(t, boot...)
 	return rig
 }
@@ -75,8 +78,16 @@ func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	}
 	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, log: quietLogger(), releaseStopped: stopped}).claimDurableState)
 	r.sup = sup
+	tables, err := r.st.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the pod tables: %v", err)
+	}
+	log := quietLogger()
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, supervisor: sup, project: "legion",
-		notices: r.publisher, log: quietLogger(), now: r.clock.Now, releaseStopped: stopped, trees: r.st}
+		notices: r.publisher, log: log, now: r.clock.Now, releaseStopped: stopped, trees: r.st,
+		engine:        workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables, Clock: r.clock.Now}, log, workflowtest.Core),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	r.outputs.attach(t, r.runner)
 }
 
 func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time, stopped ...supervise.Claim) {
@@ -147,44 +158,45 @@ func (r *releaseDeliveryRig) waits(t *testing.T, when string) {
 	}
 }
 
-func (r *releaseDeliveryRig) endsUndelivered(t *testing.T, when string, attemptsBefore, deliveredBefore int) {
+func (r *releaseDeliveryRig) take(t *testing.T, delivered []outboxPublish) {
 	t.Helper()
-	r.run(t)
-	if attempts, delivered := r.publisher.snapshot(); attempts != attemptsBefore+1 || len(delivered) != deliveredBefore {
-		t.Fatalf("%s: publish attempts = %d with %d delivered, want %d and %d: one refused publish to a role nobody holds",
-			when, attempts, len(delivered), attemptsBefore+1, deliveredBefore)
+	if left := outboxRows(t, r.pool); left != 1 {
+		t.Fatalf("after the listener accepts the publish: outbox rows left = %d, want one until the session takes it", left)
 	}
+	sessionsTakeDelivered(t, r.runner, delivered, r.clock.Now())
 	if left := outboxRows(t, r.pool); left != 0 {
-		t.Fatalf("%s: outbox rows left = %d, want the row finished undelivered", when, left)
+		t.Fatalf("after the take receipt: outbox rows left = %d, want none", left)
 	}
+	r.outputs.requireCount(t, "LEGION-208", 0)
 }
 
-func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when string, attemptsBefore, deliveredBefore int) {
+func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, canReturn bool, when string, attemptsBefore, deliveredBefore int) {
 	t.Helper()
-	if !kept {
-		r.endsUndelivered(t, when, attemptsBefore, deliveredBefore)
-		return
-	}
 	r.run(t)
-	published := attemptsBefore + 1
-	if ended {
-		published = attemptsBefore
+	wantAttempts := attemptsBefore
+	if canReturn {
+		wantAttempts++
 	}
-	if attempts, delivered := r.publisher.snapshot(); attempts != published || len(delivered) != deliveredBefore {
-		t.Fatalf("%s: publish attempts = %d with %d delivered, want %d and %d", when, attempts, len(delivered), published, deliveredBefore)
+	if attempts, delivered := r.publisher.snapshot(); attempts != wantAttempts || len(delivered) != deliveredBefore {
+		t.Fatalf("%s: publish attempts = %d with %d delivered, want %d and %d", when, attempts, len(delivered), wantAttempts, deliveredBefore)
 	}
-	var held int
-	var lastError string
-	if err := r.pool.QueryRow(context.Background(), `select count(*), coalesce(max(last_error), '') from outbox
-		where issue = 'LEGION-208' and kind in ('phase_ended', 'hook_prompt')`).Scan(&held, &lastError); err != nil {
-		t.Fatalf("%s: read the kept message's row: %v", when, err)
+	if canReturn {
+		if kept := r.publisher.keptCopies(); len(kept) != 1 {
+			t.Fatalf("%s: expected one kept publish to the role, got %+v", when, kept)
+		}
+		if row, present := readHeldRow(t, r.pool, "LEGION-208"); !present || !strings.Contains(row.lastError, "receipt") {
+			t.Fatalf("%s: the row is present=%t with %s; want it waiting for a take receipt", when, present, row)
+		}
+		r.outputs.requireCount(t, "LEGION-208", 0)
+		r.runAfter(t, noticeKeep+noticeLag)
 	}
-	switch {
-	case ended && held != 0:
-		t.Fatalf("%s: %d kept message rows left, want the row ended: no session of a failed or retired claim holds the role again", when, held)
-	case !ended && (held != 1 || !strings.Contains(lastError, "waits for a session to hold")):
-		t.Fatalf("%s: %d kept message rows left with %q, want the row waiting for a session to hold the role", when, held, lastError)
+	if left := outboxRows(t, r.pool); left != 0 {
+		t.Fatalf("%s: outbox rows left = %d, want none after fallback", when, left)
 	}
+	if attempts, delivered := r.publisher.snapshot(); attempts != wantAttempts || len(delivered) != deliveredBefore {
+		t.Fatalf("%s: fallback changed publish attempts to %d with %d delivered, want %d and %d", when, attempts, len(delivered), wantAttempts, deliveredBefore)
+	}
+	r.outputs.requireCount(t, "LEGION-208", 1)
 }
 
 func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *testing.T) {
@@ -232,9 +244,7 @@ func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *test
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
 				t.Fatalf("once the claim is ready: %d publish attempts delivered %+v, want the one publish to %s", attempts, delivered, topic)
 			}
-			if left := outboxRows(t, rig.pool); left != 0 {
-				t.Fatalf("once the claim is ready: outbox rows left = %d, want the row finished", left)
-			}
+			rig.take(t, delivered)
 
 			if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}}); err != nil {
 				t.Fatalf("report the claim's process gone: %v", err)
@@ -244,7 +254,7 @@ func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *test
 			}
 			rig.publisher.setAbsent(topic)
 			rig.enqueue(t, tc.payload(stored.Token))
-			rig.nobodyHolds(t, tc.kept, false, "while the claim that came back relaunches", attempts, len(delivered))
+			rig.nobodyHolds(t, true, "while the claim that came back relaunches", attempts, len(delivered))
 		})
 	}
 }
@@ -309,6 +319,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 				t.Fatalf("5 s after the ready the row is present=%t with %s, want it waiting until %s, the first-turn bound and its margin after the ready",
 					present, row, roleBy.Format(time.RFC3339Nano))
 			}
+
 			if !strings.Contains(row.lastError, "after the start the daemon's boot gives a claim the project release stopped") ||
 				strings.Contains(row.lastError, "released pod") {
 				t.Fatalf("5 s after the ready the row waits with %q, want the wait for the start the boot gives after the project release", row.lastError)
@@ -321,9 +332,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
 				t.Fatalf("at the first-turn bound's end: %d publish attempts delivered %+v, want the one publish to %s", attempts, delivered, topic)
 			}
-			if left := outboxRows(t, rig.pool); left != 0 {
-				t.Fatalf("at the first-turn bound's end: outbox rows left = %d, want the row finished", left)
-			}
+			rig.take(t, delivered)
 		})
 	}
 }
@@ -351,7 +360,7 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, removal)
 	id := noticeRowID(t, rig.pool)
-	keyOf := publishKey(t, rig.pool, id)
+	key := rowKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
 	rig.start(t, machine, stored)
@@ -364,15 +373,28 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
-	message := supervise.MergingTask(removal.Message(issue.Key, pull.Repo), issue.Key, false)
-	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != keyOf(message) || delivered[0].message != message {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice with the merger's rules to %s under its row's key for that text, unkept",
-			attempts, delivered, topic)
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || !delivered[0].keep {
+		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one kept removal notice to %s", attempts, delivered, topic)
 	}
-	if left := outboxRows(t, rig.pool); left != 0 {
-		t.Fatalf("once the claim holds its role: outbox rows left = %d, want the row finished", left)
+	sent := delivered[0]
+	wantPull := fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
+	body, guidance, _ := strings.Cut(sent.message, "\n\n")
+	if !strings.HasPrefix(body, issue.Key+": ") || !strings.Contains(body, wantPull+" ") ||
+		!strings.Contains(body, " "+pull.HeadSHA) || strings.TrimSpace(guidance) == "" {
+		t.Fatalf("published %q, want issue %s, pull request %s at head %s followed by merger guidance", sent.message, issue.Key, wantPull, pull.HeadSHA)
 	}
+	if wantKey := noticeKeyForBody(key, sent.message); sent.key != wantKey {
+		t.Fatalf("published the removal under %q, want %q", sent.key, wantKey)
+	}
+	rig.take(t, delivered)
+	if _, found := outboxRowOf(t, rig.pool, id); found {
+		t.Fatalf("the removal notice row %d still stands after the take", id)
+	}
+}
+
+func noticeKeyForBody(rowKey, body string) string {
+	digest := sha256.Sum256([]byte(body))
+	return fmt.Sprintf("%s:%x", rowKey, digest[:6])
 }
 
 func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testing.T) {
@@ -381,7 +403,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			stored := stoppedByRelease(t, tc.role)
 			rig := newReleaseDeliveryRig(t, stored)
-			rig.sup.deps.WakePace = parkedFor(rig.clock, parkedTurn)
+			rig.sup.deps.WakePace = parkedFor(rig.clock, noticeKeep+noticeLag+2*parkedWakeBound)
 			machine := rig.supervise(t, stored)
 			rig.publisher.setAbsent(notify.RoleTopicPrefix + string(stored.Token))
 			rig.start(t, machine, stored)
@@ -399,6 +421,14 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testi
 				t.Fatalf("while the wake pacing holds the claim's start the row is present=%t with %s, want it waiting for the parked launch until %s, parkedWakeBound on",
 					present, row, due.Format(time.RFC3339Nano))
 			}
+			rig.runAfter(t, noticeKeep+noticeLag)
+			if attempts, _ := rig.publisher.snapshot(); attempts != 0 {
+				t.Fatalf("after the notice bound would have passed: publish attempts = %d, want none", attempts)
+			}
+			if row, present := readHeldRow(t, rig.pool, "LEGION-208"); !present || !strings.Contains(row.lastError, "the wake pacing holds") {
+				t.Fatalf("after the notice bound would have passed: present=%t with %s; want the row waiting for the parked launch", present, row)
+			}
+			rig.outputs.requireCount(t, "LEGION-208", 0)
 		})
 	}
 }
@@ -437,9 +467,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
 				t.Fatalf("once the session holds its role: %d publish attempts delivered %+v, want the one publish to %s", attempts, delivered, topic)
 			}
-			if left := outboxRows(t, rig.pool); left != 0 {
-				t.Fatalf("once the session holds its role: outbox rows left = %d, want the row finished", left)
-			}
+			rig.take(t, delivered)
 		})
 	}
 }
@@ -448,8 +476,9 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
 		for _, since := range []struct {
-			name        string
-			state       supervise.ClaimState
+			name  string
+			state supervise.ClaimState
+
 			turn, ready time.Duration
 		}{
 			{"had a turn and relaunches", supervise.StateLaunching, 2 * time.Minute, time.Minute},
@@ -470,7 +499,7 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 				rig.publisher.setAbsent(notify.RoleTopicPrefix + string(held.Token))
 				rig.enqueue(t, tc.payload(held.Token))
 
-				rig.nobodyHolds(t, tc.kept, false, "for a claim that "+since.name, 0, 0)
+				rig.nobodyHolds(t, true, "for a claim that "+since.name, 0, 0)
 			})
 		}
 	}
@@ -479,10 +508,11 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		role    claim.Role
-		by      supervise.SuspendSource
-		start   record.SuperviseRequest
+		name  string
+		role  claim.Role
+		by    supervise.SuspendSource
+		start record.SuperviseRequest
+
 		entry   int64
 		started bool
 	}{
@@ -503,6 +533,7 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			machine := rig.supervise(t, stored)
 			rig.sup.deps.Conns.(*fake.Conns).Register(stored.Token, fake.NewConn())
 			if tc.entry > 0 {
+
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := recordtest.SeedEntry(ctx, tx, rig.records, "LEGION-208", tc.role,
 						record.RunEntry{Entry: tc.entry, Task: "the work of entry 2"}, rig.clock.Now())
@@ -513,6 +544,7 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			}
 			start := tc.start
 			start.Op, start.Tree, start.Role, start.Generation = "start", "LEGION-208", tc.role, 1
+
 			start.RuleResume = !start.News
 			rig.enqueue(t, start)
 
@@ -547,6 +579,7 @@ func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseSt
 	if err := rig.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("store the tester's claim as the release left it: %v", err)
 	}
+
 	for _, start := range []record.SuperviseRequest{
 		{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Test the change at its head.", Entry: 1},
@@ -586,6 +619,7 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 	for _, tc := range releaseDeliveries {
 		for _, state := range []supervise.ClaimState{supervise.StateLaunching, supervise.StateRegistered} {
 			t.Run(tc.name+" for a claim that is "+string(state), func(t *testing.T) {
+
 				held := stoppedByRelease(t, tc.role)
 				held.State, held.SuspendedBy = state, ""
 				rig := newReleaseDeliveryRig(t, held)
@@ -593,7 +627,7 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 				rig.publisher.setAbsent(notify.RoleTopicPrefix + string(held.Token))
 				rig.enqueue(t, tc.payload(held.Token))
 
-				rig.nobodyHolds(t, tc.kept, false, "for a claim no release stopped", 0, 0)
+				rig.nobodyHolds(t, true, "for a claim no release stopped", 0, 0)
 			})
 		}
 	}
@@ -621,8 +655,7 @@ func TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack(t *testing.T) 
 				rig.publisher.setAbsent(notify.RoleTopicPrefix + string(held.Token))
 				rig.enqueue(t, tc.payload(held.Token))
 
-				ended := now.state == supervise.StateFailed || now.state == supervise.StateRetired
-				rig.nobodyHolds(t, tc.kept, ended, "for a stopped claim that "+now.name, 0, 0)
+				rig.nobodyHolds(t, false, "for a stopped claim that "+now.name, 0, 0)
 			})
 		}
 	}
@@ -633,6 +666,7 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 	for _, tc := range []struct {
 		name string
 		role claim.Role
+
 		runs func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, token claim.Token) (end func())
 	}{
 		{name: "the agent of an open retro after the close", role: claim.RoleImplementer,
@@ -665,7 +699,7 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 			rig.waits(t, "while the boot starts the claim of the closed issue")
 
 			end()
-			rig.endsUndelivered(t, "once the closed issue runs the claim no more", 0, 0)
+			rig.nobodyHolds(t, false, "once the closed issue runs the claim no more", 0, 0)
 		})
 	}
 }

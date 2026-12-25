@@ -159,17 +159,6 @@ func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	return at
 }
 
-func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
-	r.t.Helper()
-	row := r.enqueue("LEGION-2", notice)
-	r.attempt(row)
-	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 || !r.stands(row.ID) {
-		r.t.Fatalf("the first attempt tried %d publishes, delivered %v and left row %d queued: %t; want one publish refused and the row waiting for its architect",
-			attempts, deliveredKinds(r.t, delivered), row.ID, r.stands(row.ID))
-	}
-	return row
-}
-
 func (r *closeWaitRig) release() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -251,8 +240,8 @@ func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, is
 func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, read deliveryRead) {
 	r.t.Helper()
 	attempts, delivered := r.publisher.snapshot()
-	if queued := r.stands(row.ID); attempts != 1 || len(delivered) != 0 || queued {
-		r.t.Errorf("with LEGION-2 in %s at status %s: %d publishes tried, delivered %v, row %d still queued: %t; want no publish after the first attempt's and the row finished",
+	if queued := r.stands(row.ID); attempts != 0 || len(delivered) != 0 || queued {
+		r.t.Errorf("with LEGION-2 in %s at status %s: %d publishes tried, delivered %v, row %d still queued: %t; want no publish and the row finished",
 			read.phase, read.status, attempts, deliveredKinds(r.t, delivered), row.ID, queued)
 	}
 	if published := r.rowLines(publishedLine, row.ID); len(published) != 0 {
@@ -267,14 +256,18 @@ func (r *closeWaitRig) published(row record.OutboxRow, notice record.Notice, rea
 		r.t.Errorf("drop lines of row %d = %v, want none", row.ID, drops)
 	}
 	_, delivered := r.publisher.snapshot()
-	if queued := r.stands(row.ID); len(delivered) != 1 || delivered[0].topic != architectTopic(r.t, "LEGION-1") || queued {
-		r.t.Fatalf("delivered %v, row %d still queued: %t; want the notice published once to LEGION-1's architect and its row finished",
+	if queued := r.stands(row.ID); len(delivered) != 1 || delivered[0].topic != architectTopic(r.t, "LEGION-1") || !queued {
+		r.t.Fatalf("delivered %v, row %d still queued: %t; want the notice published once to LEGION-1's architect and its row waiting for Envoy's receipt",
 			deliveredKinds(r.t, delivered), row.ID, queued)
 	}
 	if got := delivered[0].payload.(record.Notice); got.Kind != notice.Kind || got.Reason != notice.Reason {
 		r.t.Errorf("delivered %s %q, want %s %q", got.Kind, got.Reason, notice.Kind, notice.Reason)
 	}
 	r.wantLine(publishedLine, row.ID, notice.Kind, row.Issue, read)
+	sessionsTakeDelivered(r.t, r.runner, delivered, r.clock.Now())
+	if r.stands(row.ID) {
+		r.t.Fatalf("row %d still queued after Envoy's receipt, want it finished", row.ID)
+	}
 }
 
 type closeWaitCase struct {
@@ -310,7 +303,7 @@ func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice,
 
 func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
 	r := newCloseWaitRig(t, checkRole)
-	row := r.queueWaiting(notice)
+	row := r.enqueue("LEGION-2", notice)
 	if released {
 		r.release()
 	} else {
@@ -344,6 +337,46 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 		{name: "to a next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress", dropped: true},
 		{name: "in verifying", phase: phase.Verifying, status: "testing"},
 	})
+}
+
+func TestARaisedCloseWaitNoticeDoesNotWakeAReleasedArchitectAfterVerifying(t *testing.T) {
+	t.Parallel()
+	r := newCloseWaitRig(t, claim.RoleTester)
+	outputs := captureNoticeOutputs(t, r.runner)
+	row := r.enqueue("LEGION-2", standingNotice)
+	sent := r.attempt(row)
+	if raised, err := r.runner.noticeRaised(t.Context(), row.ID); err != nil || !raised || !r.stands(row.ID) {
+		t.Fatalf("notice row %d after a failed publish in verifying: raised=%t, queued=%t, error=%v", row.ID, raised, r.stands(row.ID), err)
+	}
+	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Fatalf("in verifying: %d attempts, %d delivered; want one failed publish", attempts, len(delivered))
+	}
+
+	r.release()
+	byHand(onNextChange())(r)
+	r.publisher.setAbsent()
+	r.attempt(row)
+	outputs.requireCount(t, row.Issue, 0)
+	if !r.stands(row.ID) {
+		t.Fatal("the raised notice must reach its deadline, not disappear early")
+	}
+
+	r.clock.advance(sent.Add(noticeBound + time.Millisecond).Sub(r.clock.Now()))
+	r.attempt(row)
+	if r.stands(row.ID) {
+		r.attempt(row)
+	}
+	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Errorf("after verifying: %d total attempts, %d delivered; want only the failed pre-move attempt", attempts, len(delivered))
+	}
+	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 0 || !r.architect.Claim().Released() {
+		t.Errorf("after verifying: %d resumes, claim %+v; want no resume and an architect still released", resumes, r.architect.Claim())
+	}
+	posts := outputs.requireCount(t, row.Issue, 1)
+	if r.stands(row.ID) {
+		t.Errorf("at the original bound: row %d still queued after the issue post", row.ID)
+	}
+	requireSays(t, posts[0], string(standingNotice.Kind)+": "+standingNotice.Reason, record.MessageMarker(row.ID))
 }
 
 func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {

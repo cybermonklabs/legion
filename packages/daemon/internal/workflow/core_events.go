@@ -26,6 +26,7 @@ type CoreEvents interface {
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	OwedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace) (record.ObligationRef, error)
 	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
 }
 

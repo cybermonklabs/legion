@@ -520,7 +520,15 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: "LEGION-2", Title: "Root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		token := mustClaimToken(t, "LEGION-2", claim.RoleArchitect)
+		if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+			Token: token, Project: "legion", Tree: "LEGION-2", Issue: "LEGION-2", Role: claim.RoleArchitect,
+			Generation: 1, State: supervise.StateWorking, Session: "ses_architect", SessionFile: "/sessions/architect.jsonl",
+		}, ""); err != nil {
+			t.Fatalf("seed the notice's live recipient: %v", err)
+		}
 		publisher := &outboxPublisher{}
+		publisher.holds(string(token), "ses_architect")
 		runner := func(release *projectRelease, now func() time.Time) *outbox {
 			return &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
 				log: quietLogger(), now: now, release: release}
@@ -537,12 +545,17 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 		}
 
 		later := func() time.Time { return time.Now().Add(time.Hour) }
-		runDue(t, runner(&projectRelease{}, later), later().UTC())
-		if topics := publisher.topics(); len(topics) != 1 {
-			t.Fatalf("the next process published the notice to %v, want one topic", topics)
+		booted := runner(&projectRelease{}, later)
+		runDue(t, booted, later().UTC())
+		if topics := publisher.topics(); len(topics) != 1 || topics[0] != architectTopic(t, "LEGION-2") {
+			t.Fatalf("the next process published the notice to %v, want only the issue's architect", topics)
 		}
+		if _, _, present := outboxRowState(t, pool, "LEGION-2"); !present {
+			t.Fatal("the notice row ended before its take receipt")
+		}
+		sessionsTakeDelivered(t, booted, publisher.delivered(), later().UTC())
 		if _, _, present := outboxRowState(t, pool, "LEGION-2"); present {
-			t.Fatal("the notice row is still in the outbox after the next process published it")
+			t.Fatal("the notice row is still in the outbox after its take receipt")
 		}
 	})
 

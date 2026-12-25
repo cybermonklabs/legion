@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,7 +33,7 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 	}
 }
 
-func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, machine *supervise.Machine, fresh, want string) int {
+func readyFreshMerger(t *testing.T, machine *supervise.Machine, fresh string) {
 	t.Helper()
 	token := machine.Claim().Token
 	for _, ev := range []supervise.Event{
@@ -44,18 +46,6 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 		}
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	drainAt(t, runner, 10*time.Minute, "an attempt while the old session still holds the role")
-	publisher.holdBy(func() string { return fresh })
-	drainAt(t, runner, 20*time.Minute, "an attempt once the fresh session holds the role")
-	drainAt(t, runner, 30*time.Minute, "a later attempt")
-	_, delivered := publisher.snapshot()
-	told := 0
-	for _, published := range delivered {
-		if published.message == want && published.holder == fresh {
-			told++
-		}
-	}
-	return told
 }
 
 func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole(t *testing.T) {
@@ -71,14 +61,35 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
+	publisher.holds(string(token), "ses-merger")
 	publisher.holdBy(func() string { return "ses-merger" })
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	want := supervise.MergingTask(removal.Message("LEGION-208", "acme/widgets"), "LEGION-208", false)
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", want); told != 1 {
-		_, delivered := publisher.snapshot()
-		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("Envoy saw %d publishes before launch 2 registered, want none", attempts)
+	}
+	const fresh = "ses-fresh-merger"
+	readyFreshMerger(t, machine, fresh)
+	drainAt(t, runner, 10*time.Minute, "an attempt while the old session still holds the role")
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("Envoy saw %d publishes while the old session still held the role, want none", attempts)
+	}
+	publisher.holds(string(token), fresh)
+	publisher.holdBy(func() string { return fresh })
+	at := drainAt(t, runner, 20*time.Minute, "an attempt once the fresh session holds the role")
+	attempts, delivered := publisher.snapshot()
+	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) ||
+		delivered[0].holder != fresh || !strings.Contains(delivered[0].message, "acme/widgets#86 left the merge queue at head sha-1") {
+		t.Fatalf("Envoy saw %d publishes and stored %+v, want one merge-queue removal for %s", attempts, delivered, fresh)
+	}
+	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeQueueRemoval); rows != 1 {
+		t.Fatalf("the outbox holds %d removal rows before the take, want one", rows)
+	}
+	takePublishedNotice(t, runner, delivered[0], at)
+	drainAt(t, runner, 30*time.Minute, "a later attempt")
+	if attempts, _ := publisher.snapshot(); attempts != 1 {
+		t.Errorf("Envoy saw %d publishes after the fresh session's take, want one", attempts)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeQueueRemoval); rows != 0 {
 		t.Errorf("the outbox holds %d merge-queue removal rows of LEGION-208, want none", rows)

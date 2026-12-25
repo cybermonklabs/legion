@@ -38,6 +38,7 @@ go_library(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/notice",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
@@ -105,9 +106,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
-        "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
-        "//packages/envoy/subjectforms",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -162,6 +161,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+    "//packages/daemon/internal/notify:publish_capture_fixtures",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
@@ -217,7 +217,9 @@ go_test(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/notice",
         "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
@@ -243,6 +245,7 @@ go_test(
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",

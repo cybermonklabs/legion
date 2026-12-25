@@ -47,13 +47,20 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 			supervisor: sup, project: "legion", now: time.Now, engine: wakeEngine(records, nil, time.Now), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		outputs := captureNoticeOutputs(t, runner)
 
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run the catch-up: %v", err)
 		}
-		if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[catch-up to LEGION-2]" || outboxRows(t, pool) != 0 {
-			t.Fatalf("delivered %v with %d rows left; want the catch-up on the sub-architect's topic alone", deliveredKinds(t, delivered), outboxRows(t, pool))
+		_, delivered := publisher.snapshot()
+		if fmt.Sprint(deliveredKinds(t, delivered)) != "[catch-up to LEGION-2]" || outboxRows(t, pool) != 1 {
+			t.Fatalf("delivered %v with %d rows left; want the catch-up on the sub-architect's topic alone, awaiting its take", deliveredKinds(t, delivered), outboxRows(t, pool))
 		}
+		sessionsTakeDelivered(t, runner, delivered, runner.now())
+		if left := outboxRows(t, pool); left != 0 {
+			t.Fatalf("after the sub-architect's take: %d rows left, want none", left)
+		}
+		outputs.requireCount(t, "LEGION-2", 0)
 		var published []string
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			if strings.Contains(line, `msg="outbox notice published"`) {
@@ -71,11 +78,10 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			name  string
 			state supervise.ClaimState
 			by    supervise.SuspendSource
-			held  bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
 			{name: "its claim retired", state: supervise.StateRetired},
-			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, held: true},
+			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
@@ -85,12 +91,14 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, tc.state, 1, tc.by)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
+
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now()))
 				publisher := &holderPublisher{}
 				publisher.setAbsent(architectTopic(t, "LEGION-2"))
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 					project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				outputs := captureNoticeOutputs(t, runner)
 
 				for tick := range 4 {
 					if err := runner.RunOnce(context.Background()); err != nil {
@@ -98,12 +106,17 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					}
 					clock = clock.Add(2 * time.Minute)
 				}
-				rows := 0
-				if tc.held {
-					rows = 1
+				_, delivered := publisher.snapshot()
+				if fmt.Sprint(deliveredKinds(t, delivered)) != "[design-approved to LEGION-1]" || outboxRows(t, pool) != 1 {
+					t.Fatalf("delivered %v with %d rows left; want only the root's own notice at the root, awaiting its take", deliveredKinds(t, delivered), outboxRows(t, pool))
 				}
-				if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[design-approved to LEGION-1]" || outboxRows(t, pool) != rows {
-					t.Fatalf("delivered %v with %d rows left; want only the root's own notice at the root, and %d rows left", deliveredKinds(t, delivered), outboxRows(t, pool), rows)
+				sessionsTakeDelivered(t, runner, delivered, clock)
+				if left := outboxRows(t, pool); left != 0 {
+					t.Fatalf("after the root's take: %d rows left, want none", left)
+				}
+				posted := outputs.requireCount(t, "LEGION-2", 1)
+				if !strings.Contains(posted[0], "catch-up") || len(outputs.board.postsOn("LEGION-1")) != 0 {
+					t.Fatalf("posts on child %q and root %q; want the untaken catch-up on the child alone", posted, outputs.board.postsOn("LEGION-1"))
 				}
 			})
 		}
@@ -115,13 +128,16 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			state        supervise.ClaimState
 			by           supervise.SuspendSource
 		}{
+
 			{name: "parked to backlog", status: "backlog", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
+
 			{name: "closed as done", status: "done", state: supervise.StateRetired},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
 				noticeTree(t, pool, records, false)
+
 				root := "LEGION-1"
 				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
@@ -135,6 +151,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				clock := time.Now()
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 					supervisor: sup, project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				outputs := captureNoticeOutputs(t, runner)
 
 				for tick := range 8 {
 					if err := runner.RunOnce(context.Background()); err != nil {
@@ -146,6 +163,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					t.Fatalf("%d publishes, delivered %v with %d rows left, logged:\n%s\nwant the catch-up finished with no publish",
 						attempts, deliveredKinds(t, delivered), outboxRows(t, pool), logged.String())
 				}
+				outputs.requireCount(t, "LEGION-2", 0)
 				var finished []string
 				for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 					if strings.Contains(line, `msg="outbox catch-up finished undelivered: its issue is out of the workflow"`) {

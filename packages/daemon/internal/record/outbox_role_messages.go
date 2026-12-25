@@ -3,15 +3,18 @@ package record
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 type RoleMessage struct {
-	Role     string            `json:"role"`
-	Body     string            `json:"body"`
-	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	Role           string            `json:"role"`
+	Body           string            `json:"body"`
+	Conflict       *ConflictDelivery `json:"conflict,omitempty"`
+	LeftPodDecline bool              `json:"leftPodDecline,omitempty"`
+	CloseTurnStop  bool              `json:"closeTurnStop,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -54,7 +57,8 @@ type HookPrompt struct {
 	Counts      map[string]int `json:"counts"`
 	PullRequest string         `json:"pullRequest,omitempty"`
 	Prompt      string         `json:"prompt"`
-	Claim       claim.Token    `json:"claim,omitempty"`
+
+	Claim claim.Token `json:"claim,omitempty"`
 }
 
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
@@ -79,25 +83,14 @@ func (p HookPrompt) Message(issue string) string {
 		p.Hook, issue, p.From, p.To, p.Prompt, p.Count, counts, pull)
 }
 
-func (p HookPrompt) Undelivered(why string) string {
-	return fmt.Sprintf("Legion hook %s fired at %d moves back: %s to %s. Its prompt for that round was not delivered, because %s. The prompt told the %s: %q",
-		p.Hook, p.Count, p.From, p.To, why, p.Role, p.Prompt)
-}
-
-func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
-	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This comment names every prompt to the %s that ended undelivered in the hour after the first of them did.",
-		p.Role, issue, p.Role)
-	closing := fmt.Sprintf("No session of the %s received these words, and the daemon will not send them again.", p.Role)
-	body := opening + "\n\n" + strings.Join(p.Paragraphs, "\n\n") + "\n\n" + closing
-	return MessagePost{Body: body, HookPrompts: &p}
-}
-
 type UpdateAsk struct {
-	Role  claim.Role  `json:"role"`
-	Claim claim.Token `json:"claim,omitempty"`
-	Round string      `json:"round"`
-	Pod   string      `json:"pod,omitempty"`
-	Text  string      `json:"text"`
+	Role claim.Role `json:"role"`
+
+	Claim    claim.Token `json:"claim,omitempty"`
+	Round    string      `json:"round"`
+	Pod      string      `json:"pod,omitempty"`
+	Text     string      `json:"text"`
+	OpenedAt time.Time   `json:"openedAt,omitzero"`
 }
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }

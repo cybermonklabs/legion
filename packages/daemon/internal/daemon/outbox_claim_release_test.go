@@ -43,13 +43,15 @@ const (
 
 type claimReleaseDispatch struct {
 	*outboxDispatch
-	t         *testing.T
-	mu        sync.Mutex
+	t  *testing.T
+	mu sync.Mutex
+
 	shown     dispatch.Issue
 	forbidden bool
-	answer    func(n int) error
-	released  []string
-	statuses  []string
+
+	answer   func(n int) error
+	released []string
+	statuses []string
 }
 
 func (d *claimReleaseDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -126,7 +128,8 @@ type claimReleaseRig struct {
 	client *claimReleaseDispatch
 	clock  *heldClock
 	logs   *syncBuffer
-	row    int64
+
+	row int64
 }
 
 func newClaimReleaseRig(t *testing.T, shown dispatch.Issue, forbidden bool, answer func(int) error) *claimReleaseRig {
@@ -310,7 +313,8 @@ func testReleaseClaimHolders(t *testing.T) {
 		released bool
 		logged   string
 		holder   string
-		left     record.ClaimLeftReason
+
+		left record.ClaimLeftReason
 	}{
 		{name: "a session of the issue's own tree", shown: dispatch.Issue{Claim: sessionClaim(claimTreeSession)}, released: true},
 		{name: "a session the issue's own tree left behind", shown: dispatch.Issue{Claim: sessionClaim(claimTreeLeftSession)}, released: true},
@@ -373,8 +377,9 @@ func testReleaseClaimRecord(t *testing.T) {
 	readmitted.Status, readmitted.Phase, readmitted.Generation = "todo", phase.Admitted, 2
 	parked := parkedIssue()
 	for _, tc := range []struct {
-		name          string
-		recorded      *record.Issue
+		name     string
+		recorded *record.Issue
+
 		operatorHolds bool
 		left          record.ClaimLeftReason
 	}{
@@ -422,23 +427,29 @@ var claimReleaseShapes = []claimReleaseShape{
 }
 
 func testReleaseClaimAnswers(t *testing.T) {
+
 	const capped = fault.BackoffMost
 	for _, shape := range claimReleaseShapes {
 		for _, tc := range []struct {
-			name        string
-			age         time.Duration
-			answers     []error
-			attempts    int
-			between     time.Duration
-			deletes     int
-			settled     string
-			logged      string
+			name string
+
+			age      time.Duration
+			answers  []error
+			attempts int
+
+			between time.Duration
+			deletes int
+			settled string
+			logged  string
+
 			namesHolder bool
 			refusal     map[string]any
-			left        record.ClaimLeftReason
+
+			left record.ClaimLeftReason
 		}{
 			{name: "a 409 ISSUE_CLAIMED, then the holder is gone", answers: []error{claimConflict(dispatch.IssueClaimed)},
 				attempts: 2, between: capped, deletes: 2, settled: "outbox row waits"},
+
 			{name: "a 409 CLAIM_CONTENDED, then Dispatch applies it", answers: []error{claimConflict(dispatch.ClaimContended)},
 				attempts: 2, between: capped, deletes: 2, settled: "outbox row waits"},
 			{name: "a 409 ISSUE_CLAIMED that never clears", answers: []error{claimConflict(dispatch.IssueClaimed), claimConflict(dispatch.IssueClaimed)},
@@ -565,16 +576,32 @@ func testReleaseClaimLane(t *testing.T) {
 	commitRows(t, pool, runner.records, "board",
 		mustOutboxRow(t, claimIssue, record.OrdinaryStatusWrite("icebox", "backlog", ""), clock.Now()),
 		mustOutboxRow(t, claimIssue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now()))
-	testwait.Eventually(t, "the status write and the notice ran while the release waited", func() bool {
+	var published outboxPublish
+	testwait.Eventually(t, "the status write finished and the stored notice waits for its take while the release waits", func() bool {
 		_, delivered := publisher.snapshot()
-		return len(client.statusWrites()) == 1 && len(delivered) == 1
+		if len(client.statusWrites()) != 1 || len(delivered) != 1 {
+			return false
+		}
+		row, ok := record.NoticeRowOfKey(delivered[0].key)
+		if !ok {
+			t.Fatalf("the notice was published without an outbox key: %+v", delivered[0])
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from outbox
+			where id = $1 and kind = 'notice' and lease_token = '' and attempts = 1)`, row).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the notice waits for its take: %v", err)
+		}
+		published = delivered[0]
+		return waiting
 	})
-	var left int
+	takePublishedNotice(t, runner, published, clock.Now())
+	var left, releases int
 	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		left = outboxRowsOf(t, pool, claimIssue)
-		return left == 1
+		releases = outboxRowsOfKind(t, pool, claimIssue, record.OutboxKindClaimRelease)
+		return left == 1 && releases == 1
 	}) {
-		t.Fatalf("rows left on %s = %d, want the waiting release alone", claimIssue, left)
+		t.Fatalf("rows left on %s = %d including %d claim releases, want the waiting release alone", claimIssue, left, releases)
 	}
 	if got := client.statusWrites(); !slices.Equal(got, []string{"icebox"}) {
 		t.Fatalf("statuses written = %v, want the one icebox write", got)

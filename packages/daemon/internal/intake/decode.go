@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -94,6 +95,13 @@ type envoyEnvelope struct {
 }
 
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	return decodeMessageWithClock(subject, project, repositories, links, data, rankWatch, time.Now)
+}
+
+func decodeMessageWithClock(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool, now func() time.Time) (decodedMessage, error) {
+	if subject == noticeReportSubject(project) {
+		return decodeNoticeReport(data, subject, project, now)
+	}
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {
@@ -200,6 +208,70 @@ func (e envoyEnvelope) factID() string {
 }
 
 const legionWakeSubject = "notifications.legion.wake"
+
+func noticeReportSubject(project string) string {
+	return "notifications.legion." + project + ".reports"
+}
+
+const envoyDeadLetterKeyPrefix = "envoy.dead-letter."
+
+func decodeNoticeReport(data []byte, subject, project string, now func() time.Time) (decodedMessage, error) {
+	var envelope struct {
+		envoyEnvelope
+		SourceDedupeKey string `json:"source_dedupe_key"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return decodedMessage{}, fmt.Errorf("decode Envoy notice report envelope: %w", err)
+	}
+	decoded := decodedMessage{Source: envelope.Source, EventID: envelope.EventID, EnvelopeID: envelope.EventID}
+	if envelope.Source != "envoy" || envelope.Topic != subject || strings.TrimSpace(envelope.EventID) == "" ||
+		strings.TrimSpace(envelope.SourceDedupeKey) == "" || envelope.IssuedAt <= 0 {
+		return decoded, nil
+	}
+	var kind, rest string
+	if suffix, found := strings.CutPrefix(envelope.DedupeKey, envoyDeadLetterKeyPrefix); found {
+		kind, rest = NoticeReportExpired, suffix
+	} else if suffix, found := strings.CutPrefix(envelope.DedupeKey, listenerwire.RoleReceiptKeyPrefix); found {
+		kind, rest = NoticeReportTaken, suffix
+	} else {
+		return decoded, nil
+	}
+	name, suffix, found := strings.Cut(rest, ".")
+	if found && name == project {
+		name, suffix, found = strings.Cut(suffix, ".")
+	}
+	if !found || suffix == "" {
+		return decoded, nil
+	}
+	role, ok := roleOfProject(name, project)
+	if !ok {
+		return decoded, nil
+	}
+	at := time.UnixMilli(envelope.IssuedAt).UTC()
+	if limit := now().UTC(); at.After(limit) {
+		at = limit
+	}
+	var session string
+	if kind == NoticeReportTaken {
+		session = noticeTakingSession(suffix)
+	}
+	decoded.Fact = NoticeReport{Kind: kind, Role: role, Session: session, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID}
+	return decoded, nil
+}
+
+func noticeTakingSession(forward string) string {
+	const agentSubject = ":notifications.agent."
+	i := strings.LastIndex(forward, agentSubject)
+	if i <= 0 {
+		return ""
+	}
+	session := forward[i+len(agentSubject):]
+	if session == "" || strings.ContainsAny(session, ".:*>") ||
+		strings.IndexFunc(session, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return ""
+	}
+	return session
+}
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {

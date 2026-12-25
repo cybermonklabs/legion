@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -308,11 +309,27 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
 		rig := newHourRig(t)
-		const role = "hour-delivery-told"
+		const issue = "TT-2"
+		role := legionclaim.RoleToken("tt", issue, "implementer")
+		noControllerCopy := rig.watchExpiryController(role)
 		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
 		}
+		database := migratedDispatchDatabase(t)
+		outboxRoleIssue(t, database, issue, role)
+		if _, err := database.Pool.Exec(t.Context(), `
+			with post as (
+				insert into messages (id, issue_key, author, body, target)
+				values ($1, $2, '{"kind":"user","id":"alice"}', 'A person''s message for the role''s first holder', $3)
+				returning id
+			)
+			insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
+			select id, 1, 'btw', '', $4, 'queued', '{"kind":"user","id":"alice"}' from post
+		`, deliveredPost.ID, issue, "role:"+role, held.item.EventID); err != nil {
+			t.Fatalf("record Dispatch's queued delivery for %s: %v", held.item.EventID, err)
+		}
+		runOutbox(t, rig.listeners[0].harness, database, events.NewBroker())
 		rig.sweep()
 		if notices := rig.expiryNotices(role); len(notices) != 0 {
 			t.Fatalf("inside the copy's hour the stream holds expiry notices %+v, want none", notices)
@@ -325,6 +342,18 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		rig.sweep()
 
 		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		testwait.Eventually(t, "Dispatch to settle the expired post as failed", func() bool {
+			var state string
+			var reason, envelope *string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state, error, envelope_id from message_deliveries where message_id = $1 and attempt = 1
+			`, deliveredPost.ID).Scan(&state, &reason, &envelope); err != nil {
+				t.Fatalf("read Dispatch's delivery of %s: %v", deliveredPost.ID, err)
+			}
+			return state == "failed" && reason != nil && *reason != "" && envelope == nil
+		})
+		rig.checkNoLateExpiryDelivery(role, "ses_hour_delivery_late_holder")
+		noControllerCopy()
 		if letters := rig.envoyLetters(); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}

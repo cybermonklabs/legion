@@ -557,7 +557,7 @@ func lostCheckerWhy(step int) string {
 	return fmt.Sprintf("step %d names the role checker, whose model m-b the deployment no longer lists; it lists m-a", step)
 }
 
-func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *testing.T) {
+func TestAStepWhoseModelTheDeploymentLostKeepsItsRefusalForTheIssueArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -588,8 +588,11 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
 				t.Fatalf("the start on a listed model recorded errors %q, want none", errors)
 			}
-			if refusals := coreObligationControllerNotices(t, pool, root.Key); len(refusals) != 0 {
-				t.Fatalf("the start on a listed model told the controller %+v, want nothing", refusals)
+			if refusals := obligationNoticesOf(t, pool, root.Key, record.OutboxKindNotice, record.CoreObligationOwnerNotice); len(refusals) != 0 {
+				t.Fatalf("the start on a listed model queued refusal notices %+v, want none", refusals)
+			}
+			if copies := obligationNoticesOf(t, pool, root.Key, record.OutboxKindControllerNotice, record.CoreObligationControllerNotice); len(copies) != 0 {
+				t.Fatalf("the start on a listed model queued controller copies %+v, want none", copies)
 			}
 		})
 	}
@@ -609,10 +612,7 @@ func assertStartRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	if errors := startErrorsOf(t, pool, key); !slices.Equal(errors, []string{why}) {
 		t.Fatalf("the start errors of %s = %q, want the one refusal %q", key, errors, why)
 	}
-	refusals := coreObligationControllerNotices(t, pool, key)
-	if len(refusals) != 1 || refusals[0].Reason != why || refusals[0].Obligation == nil || refusals[0].Obligation.Kind != obligationStepKind {
-		t.Fatalf("the controller notices of %s = %+v, want exactly one, of the refusal, naming the step's obligation", key, refusals)
-	}
+	refusalForArchitect(t, pool, key, why)
 }
 
 func startErrorsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
@@ -620,14 +620,42 @@ func startErrorsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return outboxStrings(t, pool, `select last_error from core_start_errors where issue = $1 order by owed_effect`, key)
 }
 
-func coreObligationControllerNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
+func refusalForArchitect(t *testing.T, pool *pgxpool.Pool, key, why string) record.ObligationRef {
 	t.Helper()
-	var notices []record.Notice
-	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'controller_notice' and issue = $1
-		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key) {
+	if copies := obligationNoticesOf(t, pool, key, record.OutboxKindControllerNotice, record.CoreObligationControllerNotice); len(copies) != 0 {
+		t.Fatalf("the missing model queued %d controller copies for %s, want none", len(copies), key)
+	}
+	if alerts := obligationNoticesOf(t, pool, key, record.OutboxKindControllerNotice, record.CoreObligationAlertNotice); len(alerts) != 0 {
+		t.Fatalf("the missing model queued %d operator alerts for %s, want none", len(alerts), key)
+	}
+	to, err := claim.NewToken("legion", key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusals := obligationNoticesOf(t, pool, key, record.OutboxKindNotice, record.CoreObligationOwnerNotice)
+	if len(refusals) != 1 || refusals[0].Claim != to || refusals[0].Reason != why ||
+		refusals[0].Obligation == nil || refusals[0].Obligation.Kind != obligationStepKind {
+		t.Fatalf("refusals on %s = %+v, want exactly one to %s with its step obligation and reason %q", key, refusals, to, why)
+	}
+	return *refusals[0].Obligation
+}
+
+func obligationNoticesOf(t *testing.T, pool *pgxpool.Pool, key string, rowKind record.OutboxKind, noticeKind record.NoticeKind) []record.Notice {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload::text from outbox
+		where kind::text = $2 and issue = $1 and payload->>'kind' = $3 order by id`, key, rowKind, noticeKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := make([]record.Notice, 0, len(payloads))
+	for _, payload := range payloads {
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
-			t.Fatalf("decode a controller notice of %s: %v", key, err)
+			t.Fatalf("decode an obligation notice of %s: %v", key, err)
 		}
 		notices = append(notices, notice)
 	}
@@ -651,7 +679,7 @@ func refusedCheckerOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, hando
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", handoffRecord)
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	seedTreeLifecycle(t, pool, root.Key)
-	return root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+	return root, refusalForArchitect(t, pool, root.Key, checkerRefused(2))
 }
 
 func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at phase.Phase) record.Issue {
@@ -665,7 +693,7 @@ func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at 
 	return root
 }
 
-func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64) {
+func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64, why string) {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, "checker")
 	if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" || starts[0].OwedEffect != refused.Episode ||
@@ -677,8 +705,8 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
-	if notices := coreObligationControllerNotices(t, pool, key); len(notices) != 1 || notices[0].Reason != checkerRefused(2) {
-		t.Fatalf("the controller notices of %s = %+v, want the refusal alone", key, notices)
+	if got := refusalForArchitect(t, pool, key, why); got != refused {
+		t.Fatalf("the refusal notice keeps obligation %+v, want %+v", got, refused)
 	}
 }
 
@@ -691,11 +719,42 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 		if runs := outboxStrings(t, pool, `select run::text from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 2`,
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
+	}
+}
+
+func TestAnUndefinedRoleKeepsItsStartPendingUntilTheRoleReturns(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+	if _, err := pool.Exec(t.Context(), "delete from plan_roles where issue = $1 and role = 'checker'", root.Key); err != nil {
+		t.Fatalf("remove the checker's role definition: %v", err)
+	}
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	reasons := startErrorsOf(t, pool, root.Key)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "checker") || strings.Contains(reasons[0], "m-b") {
+		t.Fatalf("start errors for %s = %q, want one naming the missing checker role without a model", root.Key, reasons)
+	}
+	why := reasons[0]
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, why)
+	refused := refusalForArchitect(t, pool, root.Key, why)
+	seedTreeLifecycle(t, pool, root.Key)
+
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlanRoles(t.Context(), tx, root.Key, root.Generation, 2, []record.PlanRole{
+			{Issue: root.Key, Generation: root.Generation, Role: "checker", PlanVersion: 2, Type: plan.TypeTesting},
+		})
+	})
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, why)
 	}
 }
 
@@ -736,7 +795,7 @@ func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testi
 			rebooted(t, pool)
 			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
-			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation)
+			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation, checkerRefused(2))
 			if starts := roleStartsOf(t, pool, failing.Key, "checker"); len(starts) != 0 {
 				t.Fatalf("the checker's starts of %s = %+v, want none: its failed hand-back's writes roll back with it", failing.Key, starts)
 			}
@@ -772,7 +831,7 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
-	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+	refused := refusalForArchitect(t, pool, root.Key, checkerRefused(2))
 	apply := applyFacts(t, pool, engine)
 
 	renamed := apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
@@ -788,41 +847,67 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	repaired.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-a", Prompt: "# Checker\n\nCheck the change."}}
 	mustTake(t, "the version that changes the checker's model", apply(planID(root.Key, root.Generation, 3), repaired))
 
-	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 }
 
-func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T) {
+func TestABootThatStillLacksTheModelKeepsARefusedStartPending(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	root, _ := refusedCheckerAtStep2(t, pool)
-	why := lostCheckerWhy(2)
+	root, refused := refusedCheckerAtStep2(t, pool)
 
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
-			t.Fatalf("task a after boot %d = %s (%q) at %+v, want stopped at step 2 with %q", boot, task.State, task.StoppedReason, task.Place, why)
+		assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
+		if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("the boot left a stopped-task notice for a still-pending start: %+v", stopped)
 		}
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) {
-			t.Fatalf("%s after boot %d stands in %s with hold %+v, want held for its stopped task", root.Key, boot, issue.Phase, issue.Hold)
-		}
-		stopped := noticesOf(t, pool, root.Key, "task-stopped")
-		if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-			t.Fatalf("the task-stopped notices after boot %d = %+v, want exactly one, the checker's, with the reason", boot, stopped)
-		}
-		if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != checkerRefused(2) {
-			t.Fatalf("the controller notices after boot %d = %+v, want the refusal alone", boot, notices)
+		if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/checker"] != 0 {
+			t.Fatalf("the boot tried to stop a checker that had not started: %v", stops)
 		}
 	}
 
-	rebooted(t, pool)
-	applyRefusingNothing(t, pool, listingModels("m-a", "m-b"), intake.DaemonBooted{Boot: 3})
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
-		t.Fatalf("the boot that lists the checker's model again started it %+v, want none: task a stays stopped", starts)
+	engine = listingModels("m-a", "m-b")
+	for boot := int64(3); boot <= 4; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation, checkerRefused(2))
 	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped {
-		t.Fatalf("task a after the boot that lists the checker's model again = %s, want stopped", task.State)
+}
+
+func TestABootFirstFindingAMissingModelKeepsTheOwedStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root, owed := refusedCheckerAtStep2(t, pool)
+	if tag, err := pool.Exec(t.Context(), `delete from core_start_errors where issue = $1 and owed_effect = $2`, root.Key, owed.Episode); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("clear the fixture's refusal for %s: %v, %v", root.Key, tag, err)
+	}
+	if tag, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and payload->>'kind' = 'core-obligation-owner' and payload#>>'{obligation,episode}' = $2`, root.Key, fmt.Sprint(owed.Episode)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("clear the fixture's architect notice for %s: %v, %v", root.Key, tag, err)
+	}
+	if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
+		t.Fatalf("before boot, the owed step already has start errors %q", errors)
+	}
+
+	engine := lostChecker()
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+	reasons := startErrorsOf(t, pool, root.Key)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "checker") || !strings.Contains(reasons[0], "m-b") {
+		t.Fatalf("start errors after the first boot = %q, want one naming the checker and missing model m-b", reasons)
+	}
+	reason := reasons[0]
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, reason)
+	if got := refusalForArchitect(t, pool, root.Key, reason); got != owed {
+		t.Fatalf("the first boot refused %+v, want the unlaunched step's obligation %+v", got, owed)
+	}
+
+	engine = listingModels("m-a", "m-b")
+	for boot := int64(2); boot <= 3; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, owed, root.Generation, reason)
 	}
 }
 

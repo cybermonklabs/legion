@@ -326,6 +326,10 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				t.Fatalf("without a holder: %d publishes attempted, %d delivered, row tried %d times (retry after drain: %t); want one waiting attempt",
 					tried, len(got), attempts, next.After(now))
 			}
+			kept := publisher.keptCopies()
+			if len(kept) != 1 || kept[0].topic != topic || kept[0].message != "design-gate-overdue on "+root.Key {
+				t.Fatalf("without a holder the listener kept %+v, want the one reminder for %s", kept, topic)
+			}
 
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				switch scenario {
@@ -349,6 +353,11 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 			}
 			publisher.setAbsent()
 			publisher.holdBy(func() string { return "ses" })
+			if scenario == "same run" {
+				now = now.Add(time.Second)
+				kept[0].holder = "ses"
+				takePublishedNotice(t, runner, kept[0], now)
+			}
 			now = next.Add(time.Second)
 			if scenario == "root waits for a person" {
 				drainDesignGateReminderBehindBarrier(t, ctx, runner, root)
@@ -356,13 +365,8 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				t.Fatalf("drain after the architect acquired its role: %v", err)
 			}
 			tried, got := publisher.snapshot()
-			if scenario == "same run" {
-				if tried != 2 || len(got) != 1 || got[0].topic != topic || got[0].holder != "ses" ||
-					got[0].message != "design-gate-overdue on "+root.Key {
-					t.Fatalf("delivery = %+v (%d publish attempts), want the reminder delivered once to %s's session ses", got, tried, topic)
-				}
-			} else if tried != 1 || len(got) != 0 {
-				t.Fatalf("published obsolete reminder after %s: %+v (%d publish attempts, want only the initial wait)", scenario, got, tried)
+			if tried != 1 || len(got) != 0 {
+				t.Fatalf("after the first stored reminder, got %d publish attempts and deliveries %+v", tried, got)
 			}
 			var waiting bool
 			if err := pool.QueryRow(ctx, `select exists (select from outbox

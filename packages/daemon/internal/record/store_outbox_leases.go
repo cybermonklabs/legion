@@ -136,8 +136,43 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return stored, nil
 }
 
+func MarkControllerPublishAttempt(ctx context.Context, tx pgx.Tx, id int64, lease, key string) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"publish_attempted":true}'::jsonb
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`, id, lease, key)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrOutboxLeaseLost
+	}
+	return err
+}
+
+func FenceUnsentControllerNotice(ctx context.Context, tx pgx.Tx, id int64, lease string) error {
+	var held int64
+	err := tx.QueryRow(ctx, `select id from outbox where id = $1 and `+heldUnder("$2")+`
+		and first_publish->'publish_attempted' is distinct from 'true'::jsonb
+		and first_publish->'notice_recorded' is distinct from 'true'::jsonb
+		and first_publish->>'pending_role_notice' is null for update`, id, lease).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOutboxLeaseLost
+	}
+	return err
+}
+
+func KeepPendingRoleNotice(ctx context.Context, tx pgx.Tx, id int64, lease, key string, pending PendingRoleNotice) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish =
+		case when first_publish ? 'notice_recorded' then first_publish else first_publish ||
+			jsonb_build_object('pending_role_notice',
+				jsonb_build_object('role', $4::text, 'holder', $5::text)) end
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
+		id, lease, key, pending.Role, pending.Holder)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrOutboxLeaseLost
+	}
+	return err
+}
+
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+	tag, err := tx.Exec(ctx, `update outbox
+		set first_publish = (first_publish - 'pending_role_notice') || '{"notice_recorded":true}'::jsonb
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
 		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
 	return tag.RowsAffected() != 0, err

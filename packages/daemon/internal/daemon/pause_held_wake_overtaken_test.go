@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T) {
@@ -71,8 +72,8 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other row's take: %v", err)
 	}
-	if err := testwait.Receive(t, "the overtaken notice's result", done); !errors.Is(err, errNoticeWaits) {
-		t.Fatalf("the overtaken notice = %v, want it waiting for the architect it woke", err)
+	if err := testwait.Receive(t, "the overtaken notice's result", done); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the overtaken notice = %v, want it published, its architect started and the row waiting for Envoy's receipt", err)
 	}
 
 	if lines := loggedLines(t, logs.String(), stuck); len(lines) != 0 {

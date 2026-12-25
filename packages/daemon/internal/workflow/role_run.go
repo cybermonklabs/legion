@@ -65,7 +65,7 @@ func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 }
 
 func StartsWork(request record.SuperviseRequest) bool {
-	return request.Op == "start" && !request.News
+	return request.StartsWork()
 }
 
 func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int64) bool {
@@ -89,10 +89,5 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 }
 
 func queuedStart(run record.RoleRun) bool {
-	for _, queued := range run.Queued {
-		if StartsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
+	return run.HasQueuedWorkStart()
 }

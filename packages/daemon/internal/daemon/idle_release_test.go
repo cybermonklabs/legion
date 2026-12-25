@@ -251,7 +251,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		now: func() time.Time { return time.Now().Add(time.Minute) }, alerts: noTopicAlerts(t, quietLogger()),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
@@ -278,6 +278,9 @@ func (r *idleRig) drain(t *testing.T) {
 		if err := r.runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
+	}
+	if delivered := deliveredBy(r.runner.notices); len(delivered) > 0 {
+		sessionsTakeDelivered(t, r.runner, delivered, r.runner.now())
 	}
 }
 

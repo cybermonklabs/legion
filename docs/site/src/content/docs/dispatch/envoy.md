@@ -641,6 +641,11 @@ message is kept stores nothing new and names the first `kept_until`. A request w
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept.
+With `connected_only: true` and `keep: false`, a Legion daemon publishing under its own session
+can set `take_before` to an absolute time in Unix milliseconds. Envoy does not wake a session
+for that message or copy it to a new holder. It sends the message only before that time and
+reports a take only when the holder's session acknowledges the message. The receipt names the
+original request key. HTTP `200` confirms storage, not a take.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the

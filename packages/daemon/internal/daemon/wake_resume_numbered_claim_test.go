@@ -43,37 +43,6 @@ func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 			t.Fatalf("the role's own claim's resume reads pod_ready_at %t, first_turn_at %t; want neither stamped", ready, turn)
 		}
 	})
-
-	t.Run("wakeComing", func(t *testing.T) {
-		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		st := outboxTreeStore(t, pool, "LEGION-208")
-		r := &outbox{trees: st, project: "legion", now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
-		own := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-		numbered := secondAgentToken(t, "LEGION-208", claim.RoleImplementer)
-		numberedID := recordPodWake(t, st, store.PodResume{Project: "legion", Issue: "LEGION-208",
-			Role: string(claim.RoleImplementer), Claim: string(numbered), Kind: pods.WakeRoleMessage, At: at})
-		recordPodWake(t, st, store.PodResume{Project: "legion", Issue: "LEGION-208",
-			Role: string(claim.RoleImplementer), Claim: string(own), Kind: pods.WakeRoleMessage, At: at})
-
-		wake := claimWake{view: supervise.ClaimView{Claim: supervise.Claim{Token: numbered,
-			Role: claim.RoleImplementer, State: supervise.StateLaunching}}}
-
-		if coming, err := r.wakeComing(ctx, "LEGION-208", wake); err != nil || !coming {
-			t.Fatalf("wakeComing for the launching numbered claim with its resume open = %t, %v; want true", coming, err)
-		}
-
-		if err := st.MarkPodResumeFirstTurn(ctx, numberedID, at.Add(time.Minute)); err != nil {
-			t.Fatalf("stamp the numbered claim's first turn: %v", err)
-		}
-		if _, _, found, err := st.OpenPodResume(ctx, "legion", "LEGION-208", own); err != nil || !found {
-			t.Fatalf("the role's own claim's open resume = %t, %v; want it still open: the control the numbered claim's read must not read", found, err)
-		}
-		if coming, err := r.wakeComing(ctx, "LEGION-208", wake); err != nil || coming {
-			t.Fatalf("wakeComing for the numbered claim once its resume has its first turn = %t, %v; want false: the role's own claim's open resume does not count for it", coming, err)
-		}
-	})
 }
 
 func stampedTimes(t *testing.T, pool *store.Pool, id int64) (ready, turn bool) {

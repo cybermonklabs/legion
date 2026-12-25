@@ -69,6 +69,7 @@ type newsPathRig struct {
 	rt        *fake.Runtime
 	conns     *fake.Conns
 	client    *changeSetDispatch
+	posts     *noticeDispatch
 	notices   *outboxPublisher
 	root      string
 	seen      map[int64]pathRow
@@ -88,8 +89,10 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	steps := config.DesignGateRootIssues.Steps()
 	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger(), answers.workflowCore)
+	board := &noticeDispatch{postingDispatch: postingDispatch{t: t}}
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
-		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
+		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()),
+		client:    &changeSetDispatch{Client: board, t: t}, posts: board,
 		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
 	keys := make([]string, len(members))
 	for i, member := range members {
@@ -110,6 +113,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
+		alerts:  noticeAlertsForTest(t, quietLogger()),
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
 		now:           func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
 		owedDelivered: answers.owedTaskDelivered,
@@ -302,11 +306,36 @@ func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
 	rows := r.held(match)
 	for _, row := range rows {
-		if err := r.runner.runRow(r.ctx, record.OutboxRow{ID: row.id, Kind: row.kind, Issue: row.issue}); err != nil {
+		before := len(r.notices.delivered())
+		listed := record.OutboxRow{ID: row.id, Kind: row.kind, Issue: row.issue}
+		if err := r.runner.runRow(r.ctx, listed); err != nil {
 			r.t.Fatalf("run outbox row %d (%s of %s): %v", row.id, row.kind, row.issue, err)
+		}
+		if row.kind == record.OutboxKindRoleMessage {
+			r.takeRoleMessage(listed, r.notices.delivered()[before:])
 		}
 	}
 	return rows
+}
+
+func (r *newsPathRig) takeRoleMessage(row record.OutboxRow, accepted []outboxPublish) {
+	r.t.Helper()
+	for _, p := range accepted {
+		if id, ok := record.NoticeRowOfKey(p.key); !ok || id != row.ID {
+			continue
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix),
+			Key: p.key, At: r.runner.now()}
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "envoy", "news-take/"+p.key, report, noticeReports{r: r.runner}); err != nil {
+			r.t.Fatalf("take the published role message %d: %v", row.ID, err)
+		}
+		if err := r.runner.runRow(r.ctx, row); err != nil {
+			r.t.Fatalf("finish role message %d after the take: %v", row.ID, err)
+		}
+		if _, still := outboxRowOf(r.t, r.pool, row.ID); still {
+			r.t.Fatalf("role message %d still queued after Envoy took it", row.ID)
+		}
+	}
 }
 
 func (r *newsPathRig) still(row pathRow) (bool, int) {
@@ -771,9 +800,15 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if got := holder.Claim(); got.Pending != nil {
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
+	if _, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{
+		Token: mustClaimToken(t, pathRoot, claim.RoleArchitect), Project: "legion", Tree: pathRoot,
+		Issue: pathRoot, Role: claim.RoleArchitect, State: supervise.StateIdle, Session: "ses-design-architect",
+	}, ""); err != nil {
+		t.Fatalf("create the live architect claim: %v", err)
+	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages := r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedTo(token)
 	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed: version 5 of its spec document (artifact-800)") {
 		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
@@ -785,14 +820,14 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages = append(roleMessages, r.run(ofKind(record.OutboxKindRoleMessage))...)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
 	sent := r.delivered(holder)
 	r.startTurn(holder)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	roleMessages = append(roleMessages, r.run(ofKind(record.OutboxKindRoleMessage))...)
 
 	addressed := r.seenSince(mark, addressedTo(pathRoot, role, token))
 	if len(addressed) != 1 || addressed[0].kind != record.OutboxKindSupervise || !addressed[0].payload.(record.SuperviseRequest).News {
@@ -800,6 +835,13 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 	if published := r.publishedTo(token); len(published) != 1 {
 		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
+	}
+	for _, post := range r.posts.postsOn(pathRoot) {
+		for _, row := range roleMessages {
+			if strings.HasSuffix(post, record.MessageMarker(row.id)) {
+				t.Errorf("role message row %d also got a fallback post on %s: %q", row.id, pathRoot, post)
+			}
+		}
 	}
 	prompted := promptsAfter(conn, promptsBefore)
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {

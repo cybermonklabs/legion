@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -1357,10 +1358,7 @@ func keyedEventID(key string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-const (
-	deadLetterKeyPrefix = "envoy.dead-letter."
-	receiptKeyPrefix    = "envoy.receipt."
-)
+const deadLetterKeyPrefix = "envoy.dead-letter."
 
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
@@ -1410,7 +1408,7 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
 		return bus.KeptReceipt{}
 	}
-	return bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role}
+	return bus.KeptReceipt{ID: listenerwire.RoleReceiptKey(role, msgID), Key: key, Role: role}
 }
 
 func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {

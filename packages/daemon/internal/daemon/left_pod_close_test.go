@@ -350,6 +350,8 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	resumeAsOperator(t, rig)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
+	posted := &leftPodDispatch{}
+	rig.runner.dispatch = posted
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	parkTeardowns := rig.rt.teardownsAsked()
 
@@ -385,9 +387,12 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if held := holdsOf(t, rig, workflow.IdleHoldUnpushedWork); len(held) != 1 {
 		t.Fatalf("holds = %+v, want one %s", rig.records(t).Holds, workflow.IdleHoldUnpushedWork)
 	}
-	messages := roleMessages(publisher, string(rig.token))
-	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
-		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
+	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
+		t.Fatalf("messages to %s = %q, want the live planner to get the decline once, naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
+	}
+	sessionsTakeDelivered(t, rig.runner, publisher.delivered(), rig.runner.now())
+	if posts := posted.posts.postsOn(rig.issue.Key); len(posts) != 0 {
+		t.Fatalf("messages on %s = %q, want no fallback for a decline the planner took", rig.issue.Key, posts)
 	}
 
 	rows := rig.sequenceValue(t, "outbox")
@@ -402,11 +407,23 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 		t.Fatalf("the passes after the decline queued outbox rows (the sequence moved from %d to %d), want none", rows, after)
 	}
 	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
-		t.Fatalf("messages to %s after the passes = %d, want the decline's one", rig.token, len(messages))
+		t.Fatalf("messages to %s after the passes = %q, want only the original decline", rig.token, messages)
+	}
+	if posts := posted.posts.postsOn(rig.issue.Key); len(posts) != 0 {
+		t.Fatalf("messages on %s after the passes = %q, want no fallback", rig.issue.Key, posts)
 	}
 	if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
 		t.Fatalf("the planner after the passes = %s, want it still live", got.State)
 	}
+}
+
+type leftPodDispatch struct {
+	roleHoldersDispatch
+	posts noticeDispatch
+}
+
+func (d *leftPodDispatch) PostComment(ctx context.Context, issue, body, marker string) error {
+	return d.posts.PostComment(ctx, issue, body, marker)
 }
 
 func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testing.T) {

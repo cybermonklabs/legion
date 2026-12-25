@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1136,6 +1137,59 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	}
 	err := r.personRead("/api/v1/issues/"+issue, &shown)
 	return shown.Status, err
+}
+
+func (r *doneByChecksRig) takeNotice(sent listenerPublish, recipient claim.Token, session string) int64 {
+	r.t.Helper()
+	row, ok := record.NoticeRowOfKey(sent.DedupeKey)
+	if !ok || session == "" || sent.Topic != notify.RoleTopicPrefix+string(recipient) {
+		r.t.Fatalf("cannot take notice %+v as %s in %q", sent, recipient, session)
+	}
+	report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(recipient), Session: session,
+		Key: sent.DedupeKey, At: time.Now().UTC(), Report: "done-by-checks-take/" + sent.DedupeKey}
+	result, err := r.apply(r.t.Context(), "envoy-report", report.Report, report)
+	if err != nil || result.Refusal != nil || result.Unspent {
+		r.t.Fatalf("%s did not take notice %s: %+v, %v", session, sent.DedupeKey, result, err)
+	}
+	return row
+}
+
+func (r *doneByChecksRig) takeControllerTick(sent listenerPublish) {
+	r.t.Helper()
+	row := r.takeNotice(sent, claim.ControllerToken(r.project), r.controllerSession)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the taken controller tick row to finish", func() bool {
+		var queued bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from outbox where id = $1)`, row).Scan(&queued); err != nil {
+			r.t.Fatalf("read the controller tick row %d: %v", row, err)
+		}
+		return !queued
+	})
+}
+
+func (r *doneByChecksRig) awaitArchitectTakes(issue string) {
+	r.t.Helper()
+	architect := r.workerOf(issue, claim.RoleArchitect)
+	topic := notify.RoleTopicPrefix + string(architect.token)
+	taken := map[string]bool{}
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the architect's notices on "+issue+" to finish", func() bool {
+		for _, sent := range r.notices.acceptedOn(topic) {
+			if taken[sent.DedupeKey] {
+				continue
+			}
+			var payload record.Notice
+			if json.Unmarshal([]byte(sent.Payload), &payload) != nil || payload.Kind == "" {
+				continue
+			}
+			r.takeNotice(sent, architect.token, architect.session)
+			taken[sent.DedupeKey] = true
+		}
+		var pending bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
+			issue, string(record.OutboxKindNotice)).Scan(&pending); err != nil {
+			r.t.Fatalf("read the pending notices of %s: %v", issue, err)
+		}
+		return !pending
+	})
 }
 
 func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {

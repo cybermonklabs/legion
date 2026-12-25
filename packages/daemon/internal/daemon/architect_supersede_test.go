@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *testing.T) {
@@ -120,8 +122,12 @@ func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.
 	}
 
 	catchUp.LeaseToken = leaseOutboxRow(t, r.pool, catchUp.ID)
-	if err := r.runner.execute(r.ctx, catchUp); err != nil {
+	if err := r.runner.execute(r.ctx, catchUp); err != nil && !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the catch-up %d: %v", catchUp.ID, err)
+	}
+	sessionsTakeDelivered(t, r.runner, deliveredBy(r.runner.notices), time.Now())
+	if err := r.runner.execute(r.ctx, catchUp); err != nil {
+		t.Fatalf("run the catch-up %d after Envoy's receipt: %v", catchUp.ID, err)
 	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.FinishOutbox(r.ctx, tx, catchUp.ID, catchUp.LeaseToken)

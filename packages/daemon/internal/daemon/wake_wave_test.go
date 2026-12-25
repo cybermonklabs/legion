@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,18 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -150,10 +145,12 @@ func turnSpread(due, head time.Time) time.Duration { return due.Sub(head) / 3 }
 
 type waveRuntime struct {
 	runtime.Runtime
-	clock  *waveClock
-	mu     sync.Mutex
-	runs   []waveLaunch
-	held   chan struct{}
+	clock *waveClock
+	mu    sync.Mutex
+	runs  []waveLaunch
+
+	held chan struct{}
+
 	sweeps *sweepGate
 }
 
@@ -194,9 +191,11 @@ func (r *waveRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Know
 
 type sweepGate struct {
 	waiting chan *sweepHold
-	opened  chan struct{}
-	once    sync.Once
-	held    *sweepHold
+
+	opened chan struct{}
+	once   sync.Once
+
+	held *sweepHold
 }
 
 type sweepHold struct {
@@ -724,6 +723,7 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
 			t.Fatalf("start the running architect of %s: %v", key, err)
 		}
+
 		if i == waveSize/2 {
 			single := fmt.Sprintf("LEGION-%d", waveSize+i)
 			runningArchitect(t, pool, records, sup, single)
@@ -901,6 +901,7 @@ func TestAnOperatorsResumeAndTheControllersOwnWakeNeverWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	suspended, err := claim.NewToken(project, cfg.Project+"-901", claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -993,6 +994,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	t.Parallel()
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
+
 	workers := waveWorkers(t, cfg, 2)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1001,6 +1003,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 
 	waiting := awaitWave(t, d, rt, append(slices.Clone(architects), workers...))
+
 	listed := indexClaims(t, d)
 	roots := make([]claim.Token, 0, waveSize)
 	var stopped claim.Token
@@ -1102,6 +1105,7 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	t.Parallel()
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
+
 	workers := waveWorkers(t, cfg, 2)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1115,6 +1119,7 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	for _, wake := range waiting {
 		inQueue[wake.Claim] = true
 	}
+
 	var worker, architect claim.Token
 	for _, wake := range waiting {
 		if listed.isRoot(wake.Claim) {
@@ -1159,6 +1164,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	cfg := waveConfig(t)
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1178,6 +1184,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		}
 		running[wake.Claim] = *c.Locator
 	}
+
 	for _, call := range rt.fake().Calls() {
 		if _, waiting := running[call.Spec.Claim]; waiting && call.Method != "ReconcileOrphans" {
 			t.Fatalf("the runtime was asked to %s %s while its relaunch waits, want nothing: the process runs until its turn",
@@ -1221,6 +1228,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 			t.Fatalf("%s was relaunched %d times, want once", token, got)
 		}
 	}
+
 	moments := launchMoments(rt.launches())
 	assertSpread(t, "the stale-plugin relaunch wave", moments, origin)
 	assertWakeLines(t, logged, "plugin-refresh", moments)
@@ -1338,16 +1346,19 @@ func claimsOfWakes(waiting []api.WakeWaiting) map[claim.Token]bool {
 func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
+
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	stale := 3 * testWakeRate
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, stale, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+
 		c.State = supervise.StateIdle
 		return c
 	})
 	controller := staleController(t, cfg)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
+
 	release := rt.holdLaunches()
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
@@ -1411,7 +1422,9 @@ const staleRelaunchHeldLine = "supervise: the process speaks another plugin cont
 func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
+
 	inATurn := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, 2*testWakeRate,
+
 		func(i int, token claim.Token) supervise.Claim {
 			return liveClaim(i, token, supervise.PodUpdateContract-1)
 		})
@@ -1422,9 +1435,11 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 	})
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
+
 	release := rt.holdLaunches()
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
+
 	t.Cleanup(release)
 
 	testwait.Eventually(t, "the boot pass to say how many claims it left to a later sweep", func() bool {
@@ -1454,6 +1469,7 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 			}
 			return false
 		})
+
 		if got := rt.launchesOf(token); got != 0 {
 			t.Fatalf("%s was relaunched %d times while its turn runs, want none: the turn's end is what raises its relaunch", token, got)
 		}
@@ -1533,6 +1549,7 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
 	awaitWave(t, d, rt, tokens)
+
 	recorded := d.claim(dead)
 	death := runtime.Observation{Locator: *recorded.Locator, Kind: runtime.Gone, At: clock.Now(), OutOfMemory: true,
 		Detail: "pod legion-acme-1 (uid 1) role implementer's launcher reports no child; container roles restarted 1 times"}
@@ -1776,6 +1793,7 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 	if _, still := waitingWakeOf(t, tree, claim.RoleArchitect); still.At != wake.At {
 		t.Fatalf("the wake is due at %s after the second start, want the turn it already held, %s", still.At, wake.At)
 	}
+
 	turn := pacedWakes().Pace()
 	probe := tree.runner.supervisor.deps.WakePace.Pacer.Join(wakepace.Second)
 	defer probe.Leave()
@@ -1783,124 +1801,4 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 		t.Fatalf("a place joined after the second start is due at %s, %s past this claim's turn, want %s past it: the second start took a place",
 			due, due.Sub(wake.At), turn)
 	}
-}
-
-func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool) {
-	t.Helper()
-	var row noticeRow
-	var pacedAt *time.Time
-	err := pool.QueryRow(context.Background(), `select id, (payload->>'paced_at')::timestamptz, created_at, next_at
-		from outbox where kind = $1 and issue = $2 order by id`, string(record.OutboxKindNotice), issue).Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return noticeRow{}, false
-	}
-	if err != nil {
-		t.Fatalf("read the notice row of %s: %v", issue, err)
-	}
-	if pacedAt != nil {
-		row.pacedAt = pacedAt.UTC()
-	}
-	row.createdAt, row.nextAt = row.createdAt.UTC(), row.nextAt.UTC()
-	return row, true
-}
-
-func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	clock := &waveClock{now: wakeOrigin}
-	draws := 0
-	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
-		draws++
-		if draws%2 == 0 {
-			return 3 * interval / 4
-		}
-		return interval / 4
-	})
-	pacing := testCatchUpPacing(t, pool, limiter, clock)
-	publisher := &holderPublisher{}
-	engine := wakeEngine(records, pacing, clock.Now)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		notices: publisher, trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())},
-		now:      clock.Now, catchUps: pacing, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-
-	for i := 1; i <= waveSize; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		runningArchitect(t, pool, records, sup, key)
-		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
-			t.Fatalf("start the running architect of %s: %v", key, err)
-		}
-	}
-
-	const woken = "LEGION-20"
-	catchUp, ok := noticeRowOf(t, pool, woken)
-	due := pacing.estimate(catchUp.id)
-	if !ok || !catchUp.pacedAt.Equal(record.CatchUpHeldAt) || !catchUp.nextAt.Equal(record.CatchUpHeldAt) ||
-		!due.After(clock.Now().Add(time.Minute)) {
-		t.Fatalf("the catch-up of %s is %+v (estimate %s), want held with its estimate more than a minute out", woken, catchUp, due)
-	}
-	architect := mustClaimToken(t, woken, claim.RoleArchitect)
-
-	if err := runner.releaseWaiting(ctx, architect); err != nil {
-		t.Fatalf("release the notices waiting for %s: %v", architect, err)
-	}
-	if after, _ := noticeRowOf(t, pool, woken); !after.nextAt.Equal(catchUp.nextAt) {
-		t.Fatalf("the catch-up of %s is due at %s after its architect's ready, want the turn the queue holds it at, %s",
-			woken, after.nextAt, catchUp.nextAt)
-	}
-	rows := noticeRows(t, pool)
-	letOut := make(map[int64]time.Time, len(rows))
-	readLetOuts := func() {
-		for _, row := range noticeRows(t, pool) {
-			if row.paced() && !row.pacedAt.Equal(record.CatchUpHeldAt) {
-				letOut[row.id] = row.pacedAt
-			}
-		}
-	}
-	readLetOuts()
-
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
-		Phase: phase.Planning, Summary: "the planner finished"}, clock.Now()))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); len(got) != 0 {
-		t.Fatalf("published %v to the architect of %s while its catch-up waits, want nothing: it is woken once, by the catch-up", got, woken)
-	}
-
-	letOutCatchUps(t, clock, 19)
-	readLetOuts()
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox at the catch-up's moment: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); fmt.Sprint(got) != "[catch-up phase-finished]" {
-		t.Fatalf("published %v to the architect of %s, want the catch-up and then the notice written behind it", got, woken)
-	}
-	letOutCatchUps(t, clock, waveSize-20)
-	readLetOuts()
-	moments := make([]time.Time, 0, len(rows))
-	for _, row := range rows {
-		moments = append(moments, letOut[row.id])
-	}
-	assertSpread(t, "the queue after the architect's ready", moments, wakeOrigin)
-}
-
-func publishedTo(t *testing.T, publisher *holderPublisher, issue string) []string {
-	t.Helper()
-	_, delivered := publisher.snapshot()
-	var kinds []string
-	for _, published := range delivered {
-		if published.topic != architectTopic(t, issue) {
-			continue
-		}
-		notice, ok := published.payload.(record.Notice)
-		if !ok {
-			t.Fatalf("the architect of %s was published %T, want a notice", issue, published.payload)
-		}
-		kinds = append(kinds, string(notice.Kind))
-	}
-	return kinds
 }

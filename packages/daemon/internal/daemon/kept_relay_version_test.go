@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt(t *testing.T) {
+func TestAKeptChangesRequestIsSupersededByALaterVersionMarkedBeforeIt(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	changes := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
@@ -61,25 +61,15 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, "LEGION-1"), controllerRoleTopic)
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			publisher.holds(legionController, "ses_controller")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
 				records: records, notices: publisher, supervisor: sup, project: "legion",
 				gatedSteps: steps, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-			for run := range 2 {
-				if err := runner.RunOnce(ctx); err != nil {
-					t.Fatalf("run %d before the clear: %v", run, err)
-				}
-			}
-			relays := func() int {
-				var queued int
-				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1
-					and payload->>'kind' = $2 and payload->>'decision' = $3`,
-					string(record.OutboxKindControllerNotice), string(record.ParkedDecisionNotice),
-					string(record.DecisionDesignChangesRequested)).Scan(&queued); err != nil {
-					t.Fatalf("count the relays of the changes request: %v", err)
-				}
-				return queued
-			}
+			outputs := captureNoticeOutputs(t, runner)
+			request := soleNoticeRow(t, pool, "design-changes-requested")
+			runNoticeRuntime(t, runner)
+			requireDesignFallbacks(t, outputs, []queuedRow{request})
 			keptRequest := func() bool {
 				for _, d := range keptDecisions(t, pool, records, "LEGION-1") {
 					if d.Decision == record.DecisionDesignChangesRequested {
@@ -88,9 +78,8 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 				}
 				return false
 			}
-			if !keptRequest() || relays() != 1 {
-				t.Fatalf("before the clear the request is kept: %v, and the outbox holds %d relays of it; "+
-					"want it kept and relayed once", keptRequest(), relays())
+			if !keptRequest() {
+				t.Fatal("the issue accepted the changes request but the tree no longer has it available for its architect")
 			}
 
 			clock = clock.Add(time.Minute)
@@ -100,11 +89,12 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			}); err != nil {
 				t.Fatalf("clear the generation: %v", err)
 			}
-			if kept, relayed := keptRequest(), relays(); kept || relayed != 0 {
-				t.Fatalf("after %s the request is still kept: %v, and the outbox holds %d relays of it; "+
-					"want neither: the person approved version 2 after reviewing version 1, which "+
-					"supersedes the request for the kept row as for its relay (one rule, one answer)",
-					tc.name, kept, relayed)
+			if keptRequest() {
+				t.Fatalf("after %s the older request is still kept; the approval of version 2 superseded it", tc.name)
+			}
+			requireDesignFallbacks(t, outputs, []queuedRow{request})
+			if attempts, deliveries := publisher.snapshot(); attempts != 0 || len(deliveries) != 0 {
+				t.Fatalf("the decision had %d attempts and %d Envoy publications; want only its issue post", attempts, len(deliveries))
 			}
 		})
 	}

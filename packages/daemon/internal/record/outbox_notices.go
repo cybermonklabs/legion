@@ -91,10 +91,13 @@ type NoticeGiveUp struct {
 }
 
 type ProjectPause struct {
-	ID     int64      `json:"id"`
-	By     PauseActor `json:"by"`
-	At     time.Time  `json:"at"`
-	Reason string     `json:"reason,omitempty"`
+	ID int64 `json:"id"`
+
+	By PauseActor `json:"by"`
+
+	At time.Time `json:"at"`
+
+	Reason string `json:"reason,omitempty"`
 }
 
 type PauseActor struct {
@@ -222,14 +225,16 @@ func cutNoticeText(text, ref, what string) string {
 }
 
 type NoticeFailure struct {
-	Cause          string        `json:"cause"`
-	Detail         string        `json:"detail,omitempty"`
+	Cause  string `json:"cause"`
+	Detail string `json:"detail,omitempty"`
+
 	LaunchFailures FailureBudget `json:"launchFailures"`
 	Deaths         FailureBudget `json:"deaths"`
 	PromptFailures FailureBudget `json:"promptFailures"`
 	PromptRetires  FailureBudget `json:"promptRetires"`
-	Death          string        `json:"death,omitempty"`
-	StartFailure   string        `json:"startFailure,omitempty"`
+
+	Death        string `json:"death,omitempty"`
+	StartFailure string `json:"startFailure,omitempty"`
 }
 
 type FailureBudget struct {

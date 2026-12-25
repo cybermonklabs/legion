@@ -29,9 +29,10 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.notices.holds(string(architect), "ses_architect")
+	r.architectClaim(changes)
 	r.boot()
 	r.waitSeeded(record.OutboxKindGateSeed, gated...)
+	r.notices.holds(string(architect), r.registerArchitect(changes).session)
 	for _, key := range gated {
 		r.board.holdDocument("spec-" + key)
 	}
@@ -170,7 +171,7 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 			t.Fatalf("design gate closed lines of %s = %v, want one", changes, lines)
 		}
 		var told map[string]any
-		testwait.Eventually(t, "the root architect's design-changes-requested notice", func() bool {
+		testwait.Eventually(t, "Envoy to store the design-changes-requested notice for the root architect", func() bool {
 			for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
 				var payload map[string]any
 				if err := json.Unmarshal([]byte(published.Payload), &payload); err == nil && payload["kind"] == "design-changes-requested" {

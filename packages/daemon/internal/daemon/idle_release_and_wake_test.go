@@ -1090,6 +1090,7 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	token := rig.token(architect)
 	held := rig.api.claim(token)
 	idleRigAwaitNothingHeld(t, rig, architect, held.Generation)
+	idleRigRequireTakeReceipt(t, rig, architect, held.Session)
 	process := rig.agents.role(architect.key, string(claim.RoleArchitect))
 	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
 		Generation: held.Generation, Reason: "the agent ended its session"}
@@ -1121,18 +1122,36 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIssue, launch uint64) {
 	t.Helper()
 	ready := terminalEventID(supervise.Claim{Token: rig.token(architect), Generation: launch}, supervise.StateReady)
-	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued", launch, architect.key), func() bool {
+	topic := notify.RoleTopicPrefix + string(rig.token(architect))
+	held := func() (bool, int) {
 		var applied bool
-		var held int
+		var rows int
 		if err := rig.pool.QueryRow(context.Background(), `select
 			exists(select 1 from processed_events where source = $1 and event_id = $2),
 			(select count(*) from outbox where issue = $3
 				and (kind = $4 or (kind = $5 and payload->>'op' = 'start' and payload->>'role' = $6)))`,
 			terminalSource, ready, architect.key, string(record.OutboxKindNotice), string(record.OutboxKindSupervise),
-			string(claim.RoleArchitect)).Scan(&applied, &held); err != nil {
+			string(claim.RoleArchitect)).Scan(&applied, &rows); err != nil {
 			t.Fatalf("read the ready of %s and the outbox rows held for its root architect: %v", architect.key, err)
 		}
-		return applied && held == 0
+		return applied, rows
+	}
+	taken := func() bool {
+		published := append(rig.listener.publishEvents(topic, http.StatusOK, "broker"), rig.listener.publishEvents(topic, http.StatusAccepted, "broker")...)
+		for _, message := range rig.agents.messages(architect.key, string(claim.RoleArchitect)) {
+			if slices.Contains(published, message.ID) {
+				return true
+			}
+		}
+		return false
+	}
+	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued or a notice of the daemon's taken", launch, architect.key), func() bool {
+		applied, rows := held()
+		return applied && (rows == 0 || taken())
+	})
+	idleRigAwaitTakeEnded(t, rig, string(rig.token(architect)), fmt.Sprintf("no notice or start of the root architect of %s queued", architect.key), func() bool {
+		_, rows := held()
+		return rows == 0
 	})
 }
 

@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    Legion sends role notices only to the intended role. An eligible role can start or resume
+    for a notice Envoy is holding. Legion confirms delivery only when the session takes the notice.
+    Design decisions on parked trees go to their architects, not the controller.
+
+    If the recipient cannot take a notice, Legion leaves it on the Dispatch issue for its current
+    architect. Legion sends no operator alert and no copy to the controller.
+
+    A project release asks only a live role and does not wake it. The ask counts toward deleting
+    its pod only if Envoy reports a take of the original ask before the deadline. Deploy the
+    Envoy listener that delivers release asks only to their original holders before upgrading Legion.
+
+    Failures to publish a notice, start its role or post on the issue share the project's outage
+    item. A normal wait for the recipient does not add to the outage.
+time: 2026-12-21T20:44:48Z
+custom:
+    Issue: INFRA-3570

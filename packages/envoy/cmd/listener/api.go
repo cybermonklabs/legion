@@ -1058,6 +1058,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "connected_only requires a role topic", "connected_only")
 			return
 		}
+		if request.TakeBefore != nil && !isRole {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "take_before requires a role topic", "take_before")
+			return
+		}
 		if refuseDispatchPost(w, r, d, record, request) {
 			return
 		}
@@ -1192,6 +1196,23 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			defer cancel()
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			keep.Receipts = daemonSendsAsItself(r, item)
+			if bound := request.TakeBefore; bound != nil {
+				const field = "take_before"
+				if !keep.Receipts {
+					record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "take_before is only for a Legion daemon publishing as its own session", field)
+					return
+				}
+				caller, _ := brokerCaller(r)
+				if _, own := roleNameOfProjects(role, caller.Projects); !own {
+					record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "take_before is only for a role of the daemon's own project", field)
+					return
+				}
+				if !request.ConnectedOnly || request.Keep == nil || *request.Keep || keepFor != 0 || *bound <= 0 {
+					record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "take_before must be a positive Unix-millisecond deadline with connected_only: true, keep: false and no keep_for", field)
+					return
+				}
+				keep.TakeBefore = *bound
+			}
 			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}

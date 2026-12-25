@@ -452,7 +452,7 @@ type sweptPass struct {
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), NoticeReportConsumerName(project)}}
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {

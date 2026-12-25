@@ -34,6 +34,53 @@ func intakeConsumers(project string) []string {
 	return []string{"legion-go-" + project + "-dispatch", "legion-go-" + project + "-github", "legion-go-" + project + "-wake"}
 }
 
+func TestNoticeRowOfKeyReadsEachKeyTheRunnerPublishesUnder(t *testing.T) {
+	t.Parallel()
+	const token = "legion-legion-legion-208-implementer"
+	for _, row := range []struct {
+		key  string
+		want int64
+		ok   bool
+	}{
+		{OutboxKey(13), 13, true},
+		{"legion-outbox:13:1797665400123456", 13, true},
+		{"legion-outbox:13:1797665400123456:012345abcdef", 13, true},
+		{"legion-outbox:13:1797665400123456:123456789012", 13, true},
+		{"legion-outbox:13:012345abcdef", 0, false},
+		{"legion-outbox:13:0:012345abcdef", 0, false},
+		{"legion-outbox:013:1797665400123456:012345abcdef", 0, false},
+		{"legion-outbox:13:1797665400123456:012345abcde", 0, false},
+		{"legion-outbox:13:1797665400123456:012345abcdef0", 0, false},
+		{"legion-outbox:13:1797665400123456:012345abcdeF", 0, false},
+		{"legion-outbox:13:1797665400123456:012345abcdeg", 0, false},
+		{"legion-outbox:13:1797665400123456:012345abcdef:012345abcdef", 0, false},
+		{"publish.legion-outbox:13:1797665400123456:012345abcdef", 0, false},
+		{"legion-update-ask:" + token + ":41:1797665400123456:012345abcdef", 0, false},
+		{UpdateAskKey(claim.Token(token), 41, outboxKeyCreatedAt), 41, true},
+		{"legion-update-ask:" + token + ":41", 41, true},
+		{"legion-outbox:0", 0, false},
+		{"legion-outbox:-3", 0, false},
+		{"legion-outbox:013", 0, false},
+		{"legion-outbox:13x", 0, false},
+		{"legion-update-ask:" + token + ":", 0, false},
+		{"legion-update-ask:" + token + ":041", 0, false},
+		{"legion-update-ask:" + token + ":041:1797665400123456", 0, false},
+		{"legion-update-ask:" + token + ":41:0", 0, false},
+		{"legion-update-ask:" + token + ":41:1797665400123456:8", 0, false},
+		{"legion-update-ask::41", 0, false},
+		{"publish.legion-outbox:13", 0, false},
+		{"publish.legion-update-ask:" + token + ":41", 0, false},
+		{"publish.legion-update-ask:" + token + ":41:1797665400123456", 0, false},
+		{"conflict:LEGION-1:abc", 0, false},
+		{"", 0, false},
+	} {
+		got, ok := NoticeRowOfKey(row.key)
+		if got != row.want || ok != row.ok {
+			t.Errorf("NoticeRowOfKey(%q) = %d, %v; want %d, %v", row.key, got, ok, row.want, row.ok)
+		}
+	}
+}
+
 func failingMessage(project string, seq uint64) IntakeMessage {
 	return IntakeMessage{
 		Project:     project,

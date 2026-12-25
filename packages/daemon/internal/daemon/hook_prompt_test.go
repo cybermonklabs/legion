@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
@@ -34,7 +38,8 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{}
-	runner, _, pool := hookRunner(t, publisher)
+	runner, sup, pool := hookRunner(t, publisher)
+	startedClaim(t, sup, claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
 	key := rowKey(t, pool, noticeRowID(t, pool))
 
@@ -58,8 +63,9 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	if published[0].key != key {
 		t.Fatalf("the prompt went under key %q, want its row's own, %q: a retry under it while the copy is kept stores nothing new (notify.HTTPPublisher.PublishKept)", published[0].key, key)
 	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the row finished", left)
+		t.Fatalf("outbox rows left after Envoy's receipt = %d, want the row finished", left)
 	}
 }
 
@@ -67,21 +73,29 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{keeps: true}
-	runner, _, pool := hookRunner(t, publisher)
+	runner, sup, pool := hookRunner(t, publisher)
+	startedClaim(t, sup, claim.RoleImplementer)
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 	publisher.setAbsent(topic)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
+	key := rowKey(t, pool, noticeRowID(t, pool))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the hook prompt: %v", err)
 	}
 
 	attempts, delivered := publisher.snapshot()
-	if attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
-		t.Fatalf("publish attempts = %d with %d delivered and %d kept, want the one attempt, kept", attempts, len(delivered), len(publisher.keptCopies()))
+	kept := publisher.keptCopies()
+	if attempts != 1 || len(delivered) != 0 || len(kept) != 1 || kept[0].topic != topic || kept[0].key != key {
+		t.Fatalf("%d attempts and %d delivered, kept %+v; want one kept copy on %s under %q", attempts, len(delivered), kept, topic, key)
 	}
+	if left := outboxRows(t, pool); left != 1 {
+		t.Fatalf("outbox rows left = %d, want the prompt held for Envoy's receipt of the kept copy", left)
+	}
+	publisher.setAbsent()
+	sessionsTakeDelivered(t, runner, kept, time.Now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the prompt finished with the listener as its keeper", left)
+		t.Fatalf("outbox rows left after Envoy's receipt = %d, want the prompt finished", left)
 	}
 }
 
@@ -98,42 +112,6 @@ func TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
 	t.Parallel()
 	keptAfterAnOperatorsResume(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
-}
-
-func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now()))
-	row.CreatedAt = time.Now()
-	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
-			err := runner.execute(ctx, row)
-			if err == nil || !errors.Is(err, tc.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
-				t.Fatalf("the hook prompt answered %v = %v, want the answer as a failure, retried", tc.err, err)
-			}
-			t.Logf("%s: %v", tc.name, err)
-		})
-	}
-	publisher.err = fmt.Errorf("publish to the implementer's topic: %w: no holder", notify.ErrNoHolder)
-	if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, notify.ErrNoHolder) || permanentRefusal(row, err) {
-		t.Fatalf("the hook prompt no session holds, inside the hour = %v, want a wait on the no-holder answer", err)
-	}
-	row.CreatedAt = time.Now().Add(-time.Hour - time.Minute)
-	if err := runner.execute(ctx, row); !errors.Is(err, errKeptRoleMessagePastItsHour) || errors.Is(err, wait.ErrWaiting) || !permanentRefusal(row, err) {
-		t.Fatalf("the hook prompt past its hour = %v, want a failure no retry repairs, which ends the row", err)
-	}
 }
 
 type storingListener struct {
@@ -171,14 +149,18 @@ func (l *storingListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-type rekeyingPublisher struct {
+type forgettingPublisher struct {
 	outboxNotices
 	attempts int
 }
 
-func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+func (p *forgettingPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, window notify.NoticeWindow) (notify.Delivery, error) {
 	p.attempts++
-	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
+	delivery, err := p.outboxNotices.PublishKeptNotice(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts), window)
+	if errors.Is(err, notify.ErrAnswerLost) {
+		return delivery, errors.New("the listener's answer did not say whether it stored the publish")
+	}
+	return delivery, err
 }
 
 func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string {
@@ -186,46 +168,53 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	listener := &storingListener{stored: map[string]bool{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "")))
+	runner, sup, pool := hookRunner(t, wrap(notify.New(server.URL, "")))
+	startedClaim(t, sup, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 	key := rowKey(t, pool, noticeRowID(t, pool))
 
 	drainAt(t, runner, 0, "the first publish, which the listener stores and answers 503 maybe_stored")
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
-		t.Fatalf("UNKNOWN: hook-prompt rows left = %d after the 503, want the row waiting for its retry, so the retry tests nothing", left)
+		t.Fatalf("UNKNOWN: hook-prompt rows left = %d after the 503, want the row standing, so the attempt after it tests nothing", left)
 	}
-	drainAt(t, runner, 2*time.Minute, "the retry the 503 invites")
+	drainAt(t, runner, 2*time.Minute, "the row's attempt after the 503")
 
 	listener.mu.Lock()
-	defer listener.mu.Unlock()
+	keys, answered, stored := slices.Clone(listener.keys), slices.Clone(listener.answered), len(listener.stored)
+	listener.mu.Unlock()
+	if len(keys) == 0 || answered[0] != http.StatusServiceUnavailable {
+		return fmt.Sprintf("the listener was sent keys %q and answered %v, want the first publish answered 503", keys, answered)
+	}
+	if stored != 1 {
+		return fmt.Sprintf("the stream stored %d copies under keys %q, want one: the holder receives the work-back %d times", stored, keys, stored)
+	}
+	if len(keys) != 1 || keys[0] != key {
+		return fmt.Sprintf("the publishes carried %q, want the one under the row's own key %q: the core waits for Envoy's keep rather than publish again", keys, key)
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+		return fmt.Sprintf("hook-prompt rows left = %d before Envoy's receipt, want the row held for it", left)
+	}
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+	sessionsTakeDelivered(t, runner, []outboxPublish{{topic: topic, key: keys[0]}}, runner.now())
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		return fmt.Sprintf("hook-prompt rows left = %d after the retry, want the row finished", left)
-	}
-	if len(listener.keys) != 2 || listener.answered[0] != http.StatusServiceUnavailable {
-		return fmt.Sprintf("the listener was sent keys %q and answered %v, want two publishes, the first answered 503", listener.keys, listener.answered)
-	}
-	if len(listener.stored) != 1 {
-		return fmt.Sprintf("the stream stored %d copies under keys %q, want one: the holder receives the work-back %d times", len(listener.stored), listener.keys, len(listener.stored))
-	}
-	if listener.keys[0] != key {
-		return fmt.Sprintf("the publishes carried %q, want the row's own key %q", listener.keys, key)
+		return fmt.Sprintf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 	}
 	return ""
 }
 
 func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
-	t.Run("the retry carries the first publish's key", func(t *testing.T) {
+	t.Run("the core waits for Envoy's keep", func(t *testing.T) {
 		t.Parallel()
 		if failure := maybeStoredRow(t, func(p outboxNotices) outboxNotices { return p }); failure != "" {
 			t.Fatal(failure)
 		}
 	})
-	t.Run("control: a retry under a new key", func(t *testing.T) {
+	t.Run("control: a daemon that publishes again under a new key", func(t *testing.T) {
 		t.Parallel()
-		failure := maybeStoredRow(t, func(p outboxNotices) outboxNotices { return &rekeyingPublisher{outboxNotices: p} })
+		failure := maybeStoredRow(t, func(p outboxNotices) outboxNotices { return &forgettingPublisher{outboxNotices: p} })
 		if failure == "" {
-			t.Fatal("the row passed with each retry under a new key, so it does not show the retry's key keeps the holder to one copy")
+			t.Fatal("the row passed with each publish under a new key after a plain failure, so it does not show the wait for Envoy's keep holds the holder to one copy")
 		}
 		t.Logf("the control fails, as it must: %s", failure)
 	})
@@ -249,8 +238,9 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 			t.Fatalf("the first attempt made %d publishes and delivered %+v, want the prompt delivered to %s: the relaunch waits over a live session",
 				attempts, delivered, topic)
 		}
+		sessionsTakeDelivered(t, runner, delivered, time.Now())
 		if left := outboxRows(t, pool); left != 0 {
-			t.Fatalf("outbox rows left = %d, want the row finished by its first attempt", left)
+			t.Fatalf("outbox rows left after Envoy's receipt = %d, want the row finished", left)
 		}
 	})
 	t.Run("an architect's notice", func(t *testing.T) {
@@ -262,10 +252,11 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 		parkedOverItsProcess(t, sup, "LEGION-1", claim.RoleArchitect)
 		publisher := &holderPublisher{}
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing}, time.Now()))
-		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
+			now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("the notice's first attempt = %v, want it published: the relaunch waits over a live session", err)
+		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the notice's first attempt = %v, want it published and waiting for Envoy's receipt: the relaunch waits over a live session", err)
 		}
 		want := architectTopic(t, "LEGION-1")
 		if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxPublishKey(row.ID, row.CreatedAt) {
@@ -277,6 +268,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
+
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
 	token := mustClaimToken(t, issue, role)
@@ -317,13 +309,28 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, issue.Tree)
+	tables, err := trees.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the pod tables: %v", err)
+	}
 	runner := &outbox{
-		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
+		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
-		now: time.Now, log: log,
+		now: time.Now, log: log, alerts: noTopicAlerts(t, log),
+		engine:        workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables, Clock: time.Now}, log, workflowtest.Core),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup
+}
+
+func noTopicAlerts(t *testing.T, log *slog.Logger) *alertline.Route {
+	t.Helper()
+	route, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
+	if err != nil {
+		t.Fatalf("make the alert route: %v", err)
+	}
+	return route
 }
 
 func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
@@ -362,32 +369,35 @@ func keptAcrossTheWake(t *testing.T, payload record.OutboxPayload, role claim.Ro
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", role))
 	publisher.setAbsent(topic)
 	machine := recordedReleasedClaim(t, runner, role)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
-	key := rowKey(t, pool, noticeRowID(t, pool))
+	row := mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute))
+	enqueueOutbox(t, pool, runner.records, row)
+	row.ID = noticeRowID(t, pool)
+	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
-	}
-	if left := outboxRows(t, pool); left != 1 {
-		t.Fatalf("outbox rows left after the first attempt = %d, want the row waiting for the woken pod", left)
-	}
 	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the %s is %s by %s after the first attempt, want the wake to have resumed it", role, held.State, held.SuspendedBy)
+		t.Fatalf("the %s is %s by %s after the first attempt, want the core's start to have woken it", role, held.State, held.SuspendedBy)
 	}
-
 	runner.now = func() time.Time { return time.Now().Add(time.Minute) }
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("the row's next attempt: %v", err)
+	heldForTheReceipt(t, runner, row)
+	keptOnce(t, runner, publisher, pool, role, record.OutboxPublishKey(row.ID, row.CreatedAt), topic, message, "the first attempt")
+}
+
+func heldForTheReceipt(t *testing.T, runner *outbox, row record.OutboxRow) {
+	t.Helper()
+	row.LeaseToken = leaseOutboxRow(t, runner.pool, row.ID)
+	waited := runner.execute(context.Background(), row)
+	if !errors.Is(waited, wait.ErrWaiting) || !wait.OnlyRoutine(waited) || !strings.Contains(waited.Error(), "Envoy's dead letter or receipt") {
+		t.Fatalf("the row's attempt before Envoy's receipt answers %v, want the routine wait for that receipt", waited)
 	}
-	keptOnce(t, publisher, pool, role, key, topic, message, "the next attempt")
 }
 
 const (
 	parkedTurn = 2 * time.Hour
-	parkFound  = 2 * time.Minute
+
+	parkFound = 2 * time.Minute
 )
 
 type parkedWake struct {
@@ -400,13 +410,13 @@ type parkedWake struct {
 	row       record.OutboxRow
 	topic     string
 	turn      time.Time
-	found     time.Time
 }
 
 func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *parkedWake {
 	t.Helper()
 	publisher := &holderPublisher{keeps: true}
 	runner, sup, pool := hookRunner(t, publisher)
+
 	clock := &heldClock{}
 	sup.deps.Clock = clock
 	sup.deps.WakePace = parkedFor(clock, parkedTurn)
@@ -427,13 +437,16 @@ func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *p
 			role, held.State, held.Locator, held.WakeWaiting)
 	}
 	p.turn = held.WakeWaiting.At.UTC()
-
-	p.found = drainAt(t, runner, parkFound, "the row's attempt that finds the park")
-	if tries, waited, _ := p.waiting(); tries != 2 || !strings.Contains(waited, "launch, which the wake pacing holds until") {
-		t.Fatalf("the row has run %d times and last waited on %q, want two attempts, the second waiting for the launch the wake pacing holds", tries, waited)
+	kept := publisher.keptCopies()
+	if attempts, _ := publisher.snapshot(); attempts != 1 || len(kept) != 1 {
+		t.Fatalf("the first attempt made %d publishes and Envoy keeps %d, want the one publish, kept for the role's next session", attempts, len(kept))
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the attempts up to the park published %d times, want none: the pod has not started, and a kept copy's hour runs from its publish", attempts)
+	if key := record.OutboxPublishKey(row.ID, row.CreatedAt); kept[0].key != key {
+		t.Fatalf("Envoy kept the notice under key %q, want its row's key %q", kept[0].key, key)
+	}
+	drainAt(t, runner, parkFound, "the row's next attempt")
+	if attempts, _ := publisher.snapshot(); attempts != 1 {
+		t.Fatalf("the attempts while the wake is parked made %d publishes, want the first attempt's one: the core holds the kept copy", attempts)
 	}
 	return p
 }
@@ -448,45 +461,30 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 	return at
 }
 
-func (p *parkedWake) waiting() (tries int, waited string, due time.Time) {
-	p.t.Helper()
-	if err := p.pool.QueryRow(context.Background(), "select attempts, last_error, next_at from outbox").Scan(&tries, &waited, &due); err != nil {
-		p.t.Fatalf("read the waiting row: %v", err)
-	}
-	return tries, waited, due
-}
-
 func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	p := parkTheWake(t, payload, role)
-	_, _, due := p.waiting()
-	if want := p.found.Add(parkedWakeBound); !due.Equal(want.Truncate(time.Microsecond)) {
-		t.Fatalf("the row is due at %s, want %s, parkedWakeBound after the attempt that found the park rather than at the wake's turn, %s: the turn lives in the machine's memory alone, and a park that ends early would hold the row to it",
-			due, want, p.turn)
+	outputs := captureNoticeOutputs(t, p.runner)
+	row := p.row
+	row.LeaseToken = leaseOutboxRow(t, p.pool, row.ID)
+	waited := p.runner.execute(t.Context(), row)
+	due, scheduled := wait.UntilAt(waited)
+	want := p.runner.now().Add(parkedWakeBound)
+	if !errors.Is(waited, wait.ErrWaiting) || !wait.OnlyRoutine(waited) ||
+		!strings.Contains(waited.Error(), "the wake pacing holds until") || !scheduled || !due.Equal(want) {
+		t.Fatalf("the row answers %v, due at %v; want a routine parked-wake wait until %v", waited, due, want)
 	}
-	waited := p.runner.execute(context.Background(), p.row)
-	if at, named := wait.UntilAt(waited); !errors.Is(waited, wait.ErrWaiting) || !wait.OnlyRoutine(waited) || !named || !at.Equal(p.found.Add(parkedWakeBound)) {
-		t.Fatalf("the parked attempt answers %v, naming %s (%t), want a routine wait (wait.OnlyRoutine) naming the bound, %s: settle warns at every attempt from the seventh of a wait that is not routine, about once a minute over an hour's park",
-			waited, at, named, p.found.Add(parkedWakeBound))
+	outputs.requireCount(t, "LEGION-208", 0)
+	drainAt(p.t, p.runner, parkFound+parkedWakeBound+time.Minute, "the row's attempt inside the core's bound")
+	if left := outboxRows(t, p.pool); left != 1 {
+		t.Fatalf("outbox rows inside the core's bound = %d, want one row while the launch is parked", left)
 	}
-	drainAt(p.t, p.runner, parkFound+parkedWakeBound/2, "a drain before the bound")
-	if tries, _, _ := p.waiting(); tries != 2 {
-		t.Fatalf("the row has run %d times after a drain before the bound, want the two it had: it is due at the bound", tries)
+	drainAt(p.t, p.runner, parkedTurn+time.Minute, "an attempt past the core's bound and the wake's turn")
+	if attempts, _ := p.publisher.snapshot(); attempts != 1 {
+		t.Fatalf("the attempts while the wake waits made %d publishes, want the first attempt's one: the core holds the kept copy", attempts)
 	}
-	again := drainAt(p.t, p.runner, parkFound+parkedWakeBound+time.Minute, "the row's attempt past the bound")
-	tries, _, due := p.waiting()
-	if want := again.Add(parkedWakeBound); tries != 3 || !due.Equal(want.Truncate(time.Microsecond)) {
-		t.Fatalf("the row has run %d times and is due at %s after an attempt past the bound, want three attempts and the row due at the next bound, %s, the park still holding",
-			tries, due, want)
-	}
-	drainAt(p.t, p.runner, parkedTurn+time.Minute, "an attempt past the turn whose wake has not run yet")
-	tries, _, due = p.waiting()
-	if tries != 4 || !due.After(p.turn) {
-		t.Fatalf("the row has run %d times and is due at %s after an attempt past the turn %s, want four attempts and the row due on its backoff, past the turn",
-			tries, due, p.turn)
-	}
-	if attempts, _ := p.publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the attempts while the wake waits published %d times, want none: the pod has not started, and a kept copy's hour runs from its publish", attempts)
+	if bodies := outputs.requireCount(t, "LEGION-208", 1); !strings.Contains(bodies[0], string(role)) {
+		t.Fatalf("messages on the issue = %q, want one naming the %s", bodies, role)
 	}
 
 	if fired := p.clock.fireAt(p.turn); fired != 1 {
@@ -495,8 +493,9 @@ func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role cla
 	if held := p.machine.View(); held.WakeWaiting != nil || held.Locator == nil {
 		t.Fatalf("the %s is %s recording %+v with wake %+v after the wake's turn, want the resume launched", role, held.State, held.Locator, held.WakeWaiting)
 	}
-	drainAt(p.t, p.runner, parkedTurn+3*time.Minute, "the row's attempt after the resume launched")
-	keptOnce(t, p.publisher, p.pool, role, record.OutboxPublishKey(p.row.ID, p.row.CreatedAt), p.topic, message, "the attempt after the launch")
+	if attempts, _ := p.publisher.snapshot(); attempts != 1 {
+		t.Fatalf("%d publishes after the resume, want the first attempt's one", attempts)
+	}
 }
 
 func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
@@ -509,15 +508,10 @@ func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role
 		t.Fatalf("the %s is %s recording %+v with wake %+v after the operator's resume, want the resume launched at once", role, held.State, held.Locator, held.WakeWaiting)
 	}
 	drainAt(p.t, p.runner, parkFound+parkedWakeBound, "the row's attempt at the bound")
-	if attempts, _ := p.publisher.snapshot(); attempts == 0 {
-		_, _, due := p.waiting()
-		t.Fatalf("the row's attempt at the bound after the operator's resume published nothing, the row due at %s: a row due at the wake's turn, %s, waits out a turn the operator's resume has already ended",
-			due, p.turn)
-	}
-	keptOnce(t, p.publisher, p.pool, role, record.OutboxPublishKey(p.row.ID, p.row.CreatedAt), p.topic, message, "the attempt at the bound")
+	keptOnce(t, p.runner, p.publisher, p.pool, role, record.OutboxPublishKey(p.row.ID, p.row.CreatedAt), p.topic, message, "the first attempt")
 }
 
-func keptOnce(t *testing.T, publisher *holderPublisher, pool *store.Pool, role claim.Role, key, topic, message, what string) {
+func keptOnce(t *testing.T, runner *outbox, publisher *holderPublisher, pool *store.Pool, role claim.Role, key, topic, message, what string) {
 	t.Helper()
 	attempts, delivered := publisher.snapshot()
 	kept := publisher.keptCopies()
@@ -531,10 +525,15 @@ func keptOnce(t *testing.T, publisher *holderPublisher, pool *store.Pool, role c
 	if kept[0].key != key {
 		t.Fatalf("the message went under key %q, want its row's own, %q, which a retry of the row repeats", kept[0].key, key)
 	}
+	if left := outboxRows(t, pool); left != 1 {
+		t.Fatalf("outbox rows left before Envoy's receipt = %d, want the row held for it", left)
+	}
+	publisher.setAbsent()
+	sessionsTakeDelivered(t, runner, kept, runner.now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left after %s = %d, want the row finished with the listener as the message's keeper", what, left)
+		t.Fatalf("outbox rows left after Envoy's receipt = %d, want the row ended", left)
 	}
 	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes of the %s = %d, want the one wake the row's first attempt took", role, resumes)
+		t.Fatalf("recorded resumes of the %s = %d, want the one start the row's first attempt made", role, resumes)
 	}
 }

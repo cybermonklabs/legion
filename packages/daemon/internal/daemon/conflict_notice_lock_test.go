@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -36,12 +37,19 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 		t.Fatalf("the role messages of %s once its conflict was confirmed = %+v, want the conflict notice alone", key, notices)
 	}
 
+	at := drainAt(t, runner, 4*time.Minute, "publish the conflict notice")
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(tester) ||
+		!strings.Contains(delivered[0].message, "https://github.com/acme/widgets/pull/86") ||
+		!strings.Contains(delivered[0].message, read.HeadSHA) {
+		t.Fatalf("delivered %+v, want the conflict for pull request 86 at %s once, to the tester", delivered, read.HeadSHA)
+	}
+	takePublishedNotice(t, runner, delivered[0], at)
+
 	implementer := supervise.Claim{Token: mustClaimToken(t, key, claim.RoleImplementer), Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
 	createDuringEnd(t, runner, pool, notices[0].ID, implementer, 4*time.Minute, "the conflict notice")
-	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(tester) ||
-		delivered[0].message != want {
-		t.Errorf("delivered %+v, want the conflict notice once, to the tester", delivered)
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 {
+		t.Errorf("settling the receipt delivered %+v, want only the original conflict notice", delivered)
 	}
 }

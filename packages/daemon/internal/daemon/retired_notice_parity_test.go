@@ -1,11 +1,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,159 +20,131 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type retiredNoticeResult struct {
-	queued    []string
-	remaining int
-	delivered int
-	log       string
+func putRetiredNoticeClaim(t *testing.T, sup *supervisor, pool *store.Pool, c supervise.Claim, keep bool) {
+	t.Helper()
+	st := openClaimsStore(t, pool)
+	onTheClaimsStore(sup, st, keep)
+	c.State = supervise.StateRetired
+	if err := st.PutClaim(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, c.Token)
+	requireRetiredMachines(t, sup, keep)
 }
 
-func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
+func checkRetiredNoticeFallback(t *testing.T, outputs noticeTestOutputs, issue string, kind record.NoticeKind, words string, original int64) {
 	t.Helper()
-	ctx := context.Background()
+	posts := outputs.requireCount(t, issue, 1)
+	if !strings.Contains(posts[0], string(kind)+": ") || !strings.Contains(posts[0], words) ||
+		!strings.Contains(posts[0], record.MessageMarker(original)) {
+		t.Fatalf("issue %s got %q, want row %d's undelivered %s notice with %q", issue, posts[0], original, kind, words)
+	}
+}
+
+func retiredNoticeOutcome(t *testing.T, keep bool) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateRetired, Session: "ses_arch"}); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
-	var logged bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-		if a.Key == slog.TimeKey {
-			return slog.Attr{}
-		}
-		return a
-	}}))
+	putRetiredNoticeClaim(t, sup, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+		Role: claim.RoleArchitect, Session: "ses_arch"}, keep)
 	publisher := &holderPublisher{}
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: func() time.Time { return now }}
-	notice := record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "approved the head"}
-	report := laneReport{"evt-exception", "delivery_failed", architectTopic(t, "LEGION-1"), "phase-finished on LEGION-2", notice, "legion-outbox:78", "ses_arch"}
-	if err := runner.rehold(ctx, report.envelope(t)); err != nil {
-		t.Fatal(err)
+	clock := outboxKeyTestTime()
+	now := func() time.Time { return clock }
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		project: "legion", now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	outputs := captureNoticeOutputs(t, runner)
+
+	applyFact(t, pool, "envoy", "evt-expired", intake.NoticeReport{Kind: intake.NoticeReportExpired, Role: string(token),
+		Key: "legion-outbox:78", At: clock, Report: "evt-expired"}, noticeReports{r: runner})
+	if left := outboxRows(t, pool); left != 0 {
+		t.Fatalf("keep=%t: unmatched dead letter queued %v, want no notice", keep, standingRows(t, pool))
 	}
-	queued := queuedNotices(t, pool)
-	copied := notice
-	copied.Resends, copied.ResendOf = 1, 78
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", copied, now))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
+	outputs.requireCount(t, "LEGION-2", 0)
+
+	copied := record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Summary: "approved the head", Resends: 1, ResendOf: 78}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", copied, clock))
+	runOnce(t, runner)
+	runOnce(t, runner)
+	if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 0 {
+		t.Fatalf("keep=%t: made %d publishes and left %v; want no publish and the legacy copy finished", keep, attempts, standingRows(t, pool))
 	}
-	_, delivered := publisher.snapshot()
-	return retiredNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
+	checkRetiredNoticeFallback(t, outputs, "LEGION-2", copied.Kind, "approved the head", 78)
 }
 
 func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	t.Parallel()
-	retained := retiredNoticeOutcome(t, true)
-	evicted := retiredNoticeOutcome(t, false)
-	if !reflect.DeepEqual(retained, evicted) {
-		t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
-	}
-	if len(evicted.queued) != 0 || evicted.remaining != 0 || evicted.delivered != 0 {
-		t.Fatalf("the retired architect's notice was not ended undelivered: %+v", evicted)
-	}
+	t.Run("held", func(t *testing.T) { retiredNoticeOutcome(t, true) })
+	t.Run("evicted", func(t *testing.T) { retiredNoticeOutcome(t, false) })
 }
 
-func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
+func retiredUpdateAskOutcome(t *testing.T, keep bool) {
 	t.Helper()
-	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	records := record.NewStore()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses_fixed", UpdateRound: "round-old"}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
-	var logged bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-		if a.Key == slog.TimeKey {
-			return slog.Attr{}
-		}
-		return a
-	}}))
+	putRetiredNoticeClaim(t, sup, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209",
+		Role: claim.RoleTester, Session: "ses_fixed", UpdateRound: "round-old"}, keep)
+	logged := &syncBuffer{}
+	log := slog.New(slog.NewJSONHandler(logged, nil))
 	publisher := &holderPublisher{}
-	runner := &outbox{log: log, project: "legion", notices: publisher, supervisor: sup}
-	row := record.OutboxRow{ID: 42, Issue: "LEGION-209"}
+	clock := outboxKeyTestTime()
+	now := func() time.Time { return clock }
+	runner := &outbox{log: log, pool: pool, records: records, dispatchProject: "LEGION", project: "legion", notices: publisher, supervisor: sup,
+		now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	outputs := captureNoticeOutputs(t, runner)
 	ask := record.UpdateAsk{Role: claim.RoleTester, Round: "round-new", Pod: "pod", Text: "answer the round"}
-	if err := runner.updateAsk(ctx, row, ask); err != nil {
-		t.Fatal(err)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-209", ask, clock))
+	runOnce(t, runner)
+	if attempts, _ := publisher.snapshot(); attempts != 0 || outboxRows(t, pool) != 0 {
+		t.Fatalf("keep=%t: the stale ask made %d publishes and left %v, want no publish and the row finished", keep, attempts, standingRows(t, pool))
 	}
-	attempts, _ := publisher.snapshot()
-	return logged.String(), attempts
+	outputs.requireCount(t, "LEGION-209", 0)
+	lines := loggedLines(t, logged.String(), "outbox update ask finished without a publish: the claim no longer records its round")
+	if len(lines) != 1 || lines[0]["current"] != "round-old" || lines[0]["round"] != "round-new" {
+		t.Fatalf("keep=%t: stale ask's end = %+v, want the one round-new ask dropped because the claim records round-old", keep, lines)
+	}
 }
 
 func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained, retainedAttempts := retiredUpdateAskOutcome(t, true)
-	evicted, evictedAttempts := retiredUpdateAskOutcome(t, false)
-	if retained != evicted || retainedAttempts != evictedAttempts {
-		t.Fatalf("retained: %q, %d publishes; evicted: %q, %d publishes", retained, retainedAttempts, evicted, evictedAttempts)
-	}
-	if evictedAttempts != 0 || !strings.Contains(evicted, "current=round-old") {
-		t.Fatalf("retired ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
-	}
+	t.Run("held", func(t *testing.T) { retiredUpdateAskOutcome(t, true) })
+	t.Run("evicted", func(t *testing.T) { retiredUpdateAskOutcome(t, false) })
 }
 
-type retiredConflictResult struct {
-	attempts  int
-	remaining int
-	notice    record.ConflictNoticeState
-	logState  string
-}
-
-func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
+func retiredConflictOutcome(t *testing.T, keep bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	publisher := &holderPublisher{}
-	runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	onTheClaimsStore(sup, st, keep)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
+	clock := time.Now().UTC()
+	runner.now = func() time.Time { return clock }
+	runner.coreNow = runner.now
+	outputs := captureNoticeOutputs(t, runner)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
-		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
-	if err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	putRetiredNoticeClaim(t, sup, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleTester, Session: "ses_fixed", Generation: 2}, keep)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories, Clock: runner.now}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: clock.Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
-	drainAt(t, runner, 0, "the retired tester's conflict notice")
-	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the role's claim has failed or retired")
-	if len(lines) != 1 {
-		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
+	var id int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = 'LEGION-208' and kind = 'role_message' and payload ? 'conflict'`).Scan(&id); err != nil {
+		t.Fatalf("keep=%t: read the retired tester's queued conflict notice: %v", keep, err)
 	}
+	runOnce(t, runner)
+	runOnce(t, runner)
+	if attempts, _ := publisher.snapshot(); attempts != 0 || rowsOf(t, pool, record.OutboxKindRoleMessage) != 0 {
+		t.Fatalf("keep=%t: retired conflict notice made %d publishes and left %v; want no publish and the row finished", keep, attempts, standingRows(t, pool))
+	}
+	checkRetiredNoticeFallback(t, outputs, "LEGION-208", record.RoleMessageUndeliveredNotice, "at sha-1 conflicts with main", id)
 	var notice record.ConflictNoticeState
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
@@ -189,36 +159,26 @@ func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state, _ := lines[0]["state"].(string)
-	return retiredConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, logState: state}
+	want := record.ConflictNoticeState{Head: "sha-1", Generation: 1, Phase: phase.Testing, Owner: token}
+	if notice != want {
+		t.Fatalf("keep=%t: the conflict notice record is %+v, want %+v: the tester owns the notice but no launch took it", keep, notice, want)
+	}
 }
 
 func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained := retiredConflictOutcome(t, true)
-	evicted := retiredConflictOutcome(t, false)
-	if retained != evicted {
-		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
-	}
-	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
-		t.Fatalf("retired conflict notice = %+v, want no publish, no credited launch and the retired log", evicted)
-	}
+	t.Run("held", func(t *testing.T) { retiredConflictOutcome(t, true) })
+	t.Run("evicted", func(t *testing.T) { retiredConflictOutcome(t, false) })
 }
 
 func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
-	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	onTheClaimsStore(sup, st, keep)
 	token := agentClaimToken(t, "LEGION-208", "reviewer-2")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, State: supervise.StateRetired, Session: "ses_reviewer_2", Generation: 2}); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, sup, token)
-	requireRetiredMachines(t, sup, keep)
+	putRetiredNoticeClaim(t, sup, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, Session: "ses_reviewer_2", Generation: 2}, keep)
 	logs := &syncBuffer{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: record.NewStore(), supervisor: sup,
 		project: "legion", now: time.Now}

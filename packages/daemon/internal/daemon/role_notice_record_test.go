@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -83,10 +81,9 @@ func ownerStepCase(t *testing.T) (*endCase, *wireListener, *outbox) {
 	t.Helper()
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
 	listener := &wireListener{}
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	runner := ownerRunner(c.pool, c.records, notify.New(server.URL, ""), c.sup, c.clock.Now)
+	runner := ownerRunner(c.pool, c.records, wireNoticePublisher(t, listener), c.sup, c.clock.Now)
 	runner.queueWorkerEvent = (&workflowRuntime{records: c.records, dispatchProject: "LEGION", stateRun: stateTestRun}).queueWorkerEvent
+	runner.runs = func(lane record.OutboxLane) bool { return lane != record.LaneWorker }
 	return c, listener, runner
 }
 
@@ -99,6 +96,52 @@ func sentReason(t *testing.T, sent wireEnvelope) string {
 	return notice.Reason
 }
 
+func acceptedOwnerStep(t *testing.T, c *endCase, listener *wireListener) (wireEnvelope, int64) {
+	t.Helper()
+	sent := listener.envelopes()
+	if len(sent) != 1 {
+		t.Fatalf("the listener was sent %d publishes of the owner-step, want one", len(sent))
+	}
+	if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 1 {
+		t.Fatalf("%d owner-step rows after listener acceptance, want one pending a take receipt", rows)
+	}
+	id, ok := record.NoticeRowOfKey(sent[0].key)
+	if !ok {
+		t.Fatalf("the owner-step was published without an outbox key: %q", sent[0].key)
+	}
+	if want := rowKey(t, c.pool, id); sent[0].key != want {
+		t.Fatalf("the owner-step was published under %q, want its dated key %q", sent[0].key, want)
+	}
+	if ended := noticeEndedOf(t, c.pool, c.key, 1); !ended.IsZero() {
+		t.Fatalf("listener acceptance ended the owner-step at %s, want no end before the take receipt", ended)
+	}
+	return sent[0], id
+}
+
+func takeOwnerStep(t *testing.T, c *endCase, runner *outbox, sent wireEnvelope) {
+	t.Helper()
+	reportNoticeTakenBy(t, runner, outboxPublish{topic: sent.topic, key: sent.key},
+		runner.supervisedClaim(c.architect).Claim, c.clock.Now())
+}
+
+func unrecordedOwnerStepLease(t *testing.T, c *endCase, id int64) time.Time {
+	t.Helper()
+	if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 1 {
+		t.Fatalf("%d owner-step rows while the database refuses the notice, want the row kept", rows)
+	}
+	if notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice); len(notices) != 0 {
+		t.Fatalf("worker lane holds %+v while the database refuses notices", notices)
+	}
+	if ended := noticeEndedOf(t, c.pool, c.key, 1); !ended.IsZero() {
+		t.Fatalf("the owner-step ended at %s while its audit event was unwritten", ended)
+	}
+	lease := rowStateOf(t, c.pool, id)
+	if lease.leaseToken == "" || lease.leaseUntil == nil || !lease.leaseUntil.After(c.clock.Now()) {
+		t.Fatalf("owner-step row %d has lease %q until %v, want a live lease after the audit write failed", id, lease.leaseToken, lease.leaseUntil)
+	}
+	return *lease.leaseUntil
+}
+
 func TestANoticeWhoseRecordFailsIsRecordedOnceAndItsMessageSentOnce(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []struct {
@@ -109,36 +152,33 @@ func TestANoticeWhoseRecordFailsIsRecordedOnceAndItsMessageSentOnce(t *testing.T
 			t.Parallel()
 			c, listener, runner := ownerStepCase(t)
 			heal := refuseWorkerNotices(t, c.pool, refusal.times)
-			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-			if err := runner.RunOnce(c.ctx); err != nil {
-				t.Fatalf("run the owner-step: %v", err)
-			}
-			if sent := listener.envelopes(); len(sent) != 1 {
-				t.Fatalf("the listener was sent %d publishes of the owner-step, want one", len(sent))
-			}
+			enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
+			runNoticeRuntime(t, runner)
+			first, id := acceptedOwnerStep(t, c, listener)
+			want := workerevent.Event{Kind: workerevent.Notice, Issue: c.key, Role: string(claim.RoleArchitect), Notice: string(record.OwnerStepNotice),
+				Reason: "owner decision required", TextSHA256: workerevent.TextDigest(first.payload)}
 			if refusal.times == 0 {
-				if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 1 {
-					t.Fatalf("%d owner-step rows while the database refuses the notice, want the row kept: its finish would leave the notice the listener took unrecorded for good", rows)
-				}
-				if notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice); len(notices) != 0 {
-					t.Fatalf("worker lane holds %+v while the database refuses notices", notices)
-				}
+				lease := unrecordedOwnerStepLease(t, c, id)
+				takeOwnerStep(t, c, runner, first)
+				c.clock.advance(lease.Sub(c.clock.Now()) + time.Second)
+				runNoticeRuntime(t, runner)
+				lease = unrecordedOwnerStepLease(t, c, id)
 				heal()
-				c.clock.advance(outboxLease + time.Second)
-				if err := runner.RunOnce(c.ctx); err != nil {
-					t.Fatalf("run the owner-step again once the database recovered: %v", err)
+				c.clock.advance(lease.Sub(c.clock.Now()) + time.Second)
+			} else {
+				if notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice); len(notices) != 1 || notices[0] != want {
+					t.Fatalf("worker lane notices before the take = %+v, want exactly one %+v", notices, want)
 				}
+				takeOwnerStep(t, c, runner, first)
 			}
-			sent := listener.envelopes()
-			if len(sent) != 1 {
-				t.Fatalf("the listener was sent %d publishes of the owner-step, want one: the run that records the owed notice sends nothing", len(sent))
+			runNoticeRuntime(t, runner)
+			if sent := listener.envelopes(); len(sent) != 1 {
+				t.Fatalf("the listener was sent %d publishes of the owner-step, want one after the audit repair and take", len(sent))
 			}
 			if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 0 {
 				t.Fatalf("%d owner-step rows left, want the row finished once its notice is recorded", rows)
 			}
 			notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice)
-			want := workerevent.Event{Kind: workerevent.Notice, Issue: c.key, Role: string(claim.RoleArchitect), Notice: string(record.OwnerStepNotice),
-				Reason: "owner decision required", TextSHA256: workerevent.TextDigest(sent[0].payload)}
 			if len(notices) != 1 || notices[0] != want {
 				t.Fatalf("worker lane notices = %+v, want exactly one %+v", notices, want)
 			}
@@ -146,35 +186,34 @@ func TestANoticeWhoseRecordFailsIsRecordedOnceAndItsMessageSentOnce(t *testing.T
 	}
 }
 
-func TestAFreshOutboxSendsTheFirstPublishAgainAndRecordsTheNoticeOnce(t *testing.T) {
+func TestAFreshOutboxRecordsAnAcceptedNoticeOnceWithoutRepublishing(t *testing.T) {
 	t.Parallel()
 	c, listener, runner := ownerStepCase(t)
 	heal := refuseWorkerNotices(t, c.pool, 0)
-	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-	if err := runner.RunOnce(c.ctx); err != nil {
-		t.Fatalf("run the owner-step: %v", err)
-	}
-	if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 1 {
-		t.Fatalf("%d owner-step rows while the database refuses the notice, want the row kept", rows)
-	}
-	if notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice); len(notices) != 0 {
-		t.Fatalf("worker lane holds %+v while the database refuses notices", notices)
-	}
-	heal()
-	c.clock.advance(outboxLease + time.Second)
+	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
+	runNoticeRuntime(t, runner)
+	first, id := acceptedOwnerStep(t, c, listener)
+	lease := unrecordedOwnerStepLease(t, c, id)
 	restarted := ownerRunner(c.pool, c.records, runner.notices, c.sup, c.clock.Now)
 	restarted.queueWorkerEvent = runner.queueWorkerEvent
-	if err := restarted.RunOnce(c.ctx); err != nil {
-		t.Fatalf("run the owner-step again from a fresh outbox once the database recovered: %v", err)
+	restarted.runs = runner.runs
+	takeOwnerStep(t, c, restarted, first)
+	runNoticeRuntime(t, restarted)
+	if stillLeased := unrecordedOwnerStepLease(t, c, id); !stillLeased.Equal(lease) {
+		t.Fatalf("the restarted outbox changed the live lease from %s to %s on the take", lease, stillLeased)
 	}
-	sent := listener.envelopes()
-	sameEnvelopeAgain(t, "the owner-step", sent)
+	heal()
+	c.clock.advance(lease.Sub(c.clock.Now()) + time.Second)
+	runNoticeRuntime(t, restarted)
+	if sent := listener.envelopes(); len(sent) != 1 {
+		t.Fatalf("the listener was sent %d publishes of the accepted owner-step across restart, want one", len(sent))
+	}
 	if rows := outboxRowsOfKind(t, c.pool, c.key, record.OutboxKindNotice); rows != 0 {
 		t.Fatalf("%d owner-step rows left, want the row finished once its notice is recorded", rows)
 	}
 	notices := eventsOfKind(workerLane(t, c.pool), workerevent.Notice)
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: c.key, Role: string(claim.RoleArchitect), Notice: string(record.OwnerStepNotice),
-		Reason: "owner decision required", TextSHA256: workerevent.TextDigest(sent[0].payload)}
+		Reason: "owner decision required", TextSHA256: workerevent.TextDigest(first.payload)}
 	if len(notices) != 1 || notices[0] != want {
 		t.Fatalf("worker lane notices = %+v, want exactly one %+v", notices, want)
 	}
@@ -186,7 +225,7 @@ func TestOwnerStepsThatDifferOnlyInTheirInstructionsHaveDifferentDigests(t *test
 	var notices []workerevent.Event
 	for _, reason := range []string{"Accept LEGION-208 as its spec says.", "Accept LEGION-208 once its benchmark passes."} {
 		c, listener, runner := ownerStepCase(t)
-		step := ownerStepOf("default", 1, 0)
+		step := ownerStepOf("default", 1)
 		step.Reason = reason
 		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, step, c.at.Add(-time.Minute)))
 		if err := runner.RunOnce(c.ctx); err != nil {
@@ -216,7 +255,7 @@ func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T
 	t.Run("a move back", func(t *testing.T) {
 		t.Parallel()
 		c, listener, runner := ownerStepCase(t)
-		step := ownerStepOf("default", 1, 0)
+		step := ownerStepOf("default", 1)
 		if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 			issue, err := c.records.Issue(ctx, tx, c.key)
 			if err != nil || issue == nil {
@@ -256,7 +295,7 @@ func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T
 	t.Run("a forward entry", func(t *testing.T) {
 		t.Parallel()
 		c, listener, runner := ownerStepCase(t)
-		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
 		if err := runner.RunOnce(c.ctx); err != nil {
 			t.Fatalf("run the owner-step: %v", err)
 		}

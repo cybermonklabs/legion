@@ -114,7 +114,7 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
 		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
+	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree is kept and sent as a parked-decision notice"`); n != 1 ||
 		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
 		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
 	}

@@ -2,16 +2,20 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
@@ -26,7 +30,7 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 	}{
 		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
 		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
-			architect: "not delivered: its architect legion-legion-legion-1-architect will not hold its role again", written: 1},
+			architect: "not delivered: written on its issue", written: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -37,12 +41,15 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 			architectClaim(t, sup, "LEGION-1", tc.state)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
+			publisher.holds(legionController, "ses_controller")
 			if tc.absent {
 				publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			}
 			clock := time.Now().UTC().Truncate(time.Microsecond)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-				supervisor: sup, project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				supervisor: sup, project: "legion", now: func() time.Time { return clock },
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+			outputs := captureNoticeOutputs(t, runner)
 
 			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
@@ -83,11 +90,29 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 				t.Fatalf("the observation names a controller row %+v, want none", ids.Controller)
 			}
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
+			architectRow.CreatedAt = rowCreatedAt(t, pool, architectRow.ID)
 
-			for range 2 {
-				if err := runner.notice(ctx, architectRow, architect); err != nil {
-					t.Fatalf("run the architect's row: %v", err)
+			err = runner.notice(ctx, architectRow, architect)
+			if tc.delivered {
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the architect's row = %v, want it held for Envoy's receipt", err)
 				}
+				if early := observed(); early.Architect.Outcome != "" || !early.Architect.DeliveredAt.IsZero() {
+					t.Fatalf("the architect's record before Envoy's receipt = %+v, want no outcome: Envoy only stored the publish", early.Architect)
+				}
+				_, accepted := publisher.snapshot()
+				if len(accepted) != 1 || accepted[0].topic != architectTopic(t, "LEGION-1") {
+					t.Fatalf("accepted publishes %+v, want the architect's notice alone", accepted)
+				}
+				sessionsTakeDelivered(t, runner, accepted, clock)
+				if err := runner.notice(ctx, architectRow, architect); err != nil {
+					t.Fatalf("run the architect's row after Envoy's receipt: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("run the architect's row: %v", err)
+			}
+			if err := runner.notice(ctx, architectRow, architect); err != nil {
+				t.Fatalf("rerun the architect's ended notice: %v", err)
 			}
 			got := observed()
 			if !strings.HasPrefix(got.Architect.Outcome, tc.architect) || got.Architect.DeliveredAt.IsZero() == tc.delivered ||
@@ -97,10 +122,18 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 			if n := count(controllerRows); n != 0 {
 				t.Fatalf("the architect's row queued %d controller rows, want none", n)
 			}
-			const messages = `select count(*) from outbox where kind = 'dispatch_message' and issue = 'LEGION-1'
-				and payload->>'body' like '%workspace-no-reader notice%' and payload->>'body' like '%No path of the pod can read its workspace.%'`
-			if n := count(messages); n != tc.written {
-				t.Fatalf("the architect's row wrote %d messages on the issue with the notice's words, want %d", n, tc.written)
+			for _, message := range outputs.requireCount(t, "LEGION-1", tc.written) {
+				if !strings.Contains(message, string(record.WorkspaceNoReaderNotice)) || !strings.Contains(message, reason) {
+					t.Fatalf("fallback message = %q, want the words of the workspace-no-reader notice", message)
+				}
+			}
+			attempts, accepted := publisher.snapshot()
+			wantPublishes := 0
+			if tc.delivered {
+				wantPublishes = 1
+			}
+			if attempts != wantPublishes || len(accepted) != wantPublishes {
+				t.Fatalf("architect notice attempts = %d, accepted = %+v; want %d before the legacy row runs", attempts, accepted, wantPublishes)
 			}
 
 			controller := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}
@@ -114,24 +147,84 @@ func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 				t.Fatalf("queue the controller's copy as an earlier release did: %v", err)
 			}
 			controllerRow.LeaseToken = leaseOutboxRow(t, pool, controllerRow.ID)
-			if err := runner.controllerNotice(ctx, controllerRow, controller); err == nil {
-				t.Fatal("the controller's row ran while no controller holds its role, want it to wait")
-			}
-			if got := observed(); got.Controller.Outcome != "" || !got.Controller.Queued {
-				t.Fatalf("the controller's record while its row waits = %+v, want no outcome and the row queued", got.Controller)
-			}
-			publisher.holds(legionController, "ses_controller")
-			clock = clock.Add(time.Minute)
+			controllerRow.CreatedAt = rowCreatedAt(t, pool, controllerRow.ID)
 			if err := runner.controllerNotice(ctx, controllerRow, controller); err != nil {
-				t.Fatalf("run the controller's row once the controller holds its role: %v", err)
+				t.Fatalf("end the legacy controller row even with a live controller: %v", err)
+			}
+			if err := runner.finish(ctx, controllerRow); err != nil {
+				t.Fatalf("finish the settled legacy controller row: %v", err)
+			}
+			if now, sent := publisher.snapshot(); now != attempts {
+				t.Fatalf("legacy controller row made %d extra publishes (%+v), want none", now-attempts, sent)
 			}
 			done := observed()
-			if done.Controller.Outcome != store.NoReaderDelivered || !done.Controller.DeliveredAt.Equal(clock) {
-				t.Fatalf("the controller's record after its row = %+v, want delivered at %s", done.Controller, clock)
+			if done.Controller.OutboxID != controllerRow.ID || done.Controller.Queued ||
+				done.Controller.Outcome != "not delivered: kept for the issue architect" || !done.Controller.DeliveredAt.IsZero() {
+				t.Fatalf("legacy controller bookkeeping = %+v, want row %d ended without delivery and kept for the issue architect", done.Controller, controllerRow.ID)
 			}
 			if done.Architect != got.Architect {
 				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)
 			}
+			outputs.requireCount(t, "LEGION-1", tc.written)
 		})
 	}
+
+	t.Run("retries_the_outcome_without_repeating_the_fallback", func(t *testing.T) {
+		ctx := context.Background()
+		const issue = "LEGION-1"
+		listener := &coreListener{}
+		listener.refuse(architectTopic(t, issue), notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "too large"})
+		rig := newNoReaderRig(t, false, listener)
+		registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
+		listener.holds(legionController, "ses_controller")
+		outputs := captureNoticeOutputs(t, rig.runner)
+		row := record.OutboxRow{ID: rig.row, Issue: issue, Kind: record.OutboxKindNotice}
+		outputs.requireCount(t, issue, 0)
+
+		if _, err := rig.pool.Exec(ctx, `alter table workspace_no_reader_observations
+			add constraint reject_notice_outcome check (architect_outcome is null)`); err != nil {
+			t.Fatalf("inject the outcome write failure: %v", err)
+		}
+		if err := rig.runner.runRow(ctx, row); err != nil {
+			t.Fatalf("run the notice with the outcome writer blocked: %v", err)
+		}
+		outputs.requireCount(t, issue, 1)
+		if sent := listener.to(architectTopic(t, issue)); len(sent) != 1 || sent[0].key != rowKey(t, rig.pool, row.ID) {
+			t.Fatalf("Envoy saw %+v, want the one refused publish under the live row's key", sent)
+		}
+		if copies, queued := listener.to(controllerRoleTopic), outboxRowsOfKind(t, rig.pool, issue, record.OutboxKindControllerNotice); len(copies) != 0 || queued != 0 {
+			t.Fatalf("the first attempt published %+v to the controller and queued %d controller rows, want neither", copies, queued)
+		}
+		rig.wantOutcome(t, "after the failed observation write", "", time.Time{})
+		var attempts int
+		var due time.Time
+		var lastError, lease string
+		if err := rig.pool.QueryRow(ctx, `select attempts, next_at, last_error, lease_token
+			from outbox where id = $1`, row.ID).Scan(&attempts, &due, &lastError, &lease); err != nil {
+			t.Fatalf("read the notice scheduled for retry: %v", err)
+		}
+		if attempts != 1 || !due.After(rig.clock) || lease != "" || !strings.Contains(lastError, "reject_notice_outcome") {
+			t.Fatalf("notice was not rescheduled after the observation write failed: attempts=%d, due=%s, lease=%q, error=%q",
+				attempts, due, lease, lastError)
+		}
+
+		if _, err := rig.pool.Exec(ctx, `alter table workspace_no_reader_observations drop constraint reject_notice_outcome`); err != nil {
+			t.Fatalf("allow the next outcome write: %v", err)
+		}
+		rig.clock = due.UTC()
+		if err := rig.runner.runRow(ctx, row); err != nil {
+			t.Fatalf("run the notice at its retry time: %v", err)
+		}
+		rig.wantOutcome(t, "after the retry", "not delivered: written on its issue", time.Time{})
+		if _, queued := outboxRowOf(t, rig.pool, row.ID); queued {
+			t.Fatal("the notice is still queued after its observation settled")
+		}
+		outputs.requireCount(t, issue, 1)
+		if sent := listener.to(architectTopic(t, issue)); len(sent) != 1 {
+			t.Fatalf("Envoy saw %+v after the outcome retry, want only the first attempt", sent)
+		}
+		if copies, queued := listener.to(controllerRoleTopic), outboxRowsOfKind(t, rig.pool, issue, record.OutboxKindControllerNotice); len(copies) != 0 || queued != 0 {
+			t.Fatalf("the outcome retry published %+v to the controller and queued %d controller rows, want neither", copies, queued)
+		}
+	})
 }

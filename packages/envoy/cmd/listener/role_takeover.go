@@ -498,6 +498,10 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
 		}
+		if message.Keep.TakeBefore != 0 {
+			next = message.Sequence + 1
+			continue
+		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 			kind = takenNone
@@ -769,7 +773,11 @@ type roleFrameResult struct {
 }
 
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
+	takeBefore := bus.RoleTakeBefore(msg.Header)
+	if takeBefore != 0 && m.clk().Now().UnixMilli() >= takeBefore {
+		return m.endBoundedRoleFrame(sessionID, msg, reserve)
+	}
+	if m.cfg.edge != nil && takeBefore == 0 {
 		return roleFrameResult{}
 	}
 	frame, err := readRoleFrame(msg.Data)
@@ -792,6 +800,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
+		if takeBefore != 0 && m.clk().Now().UnixMilli() >= takeBefore {
+			return m.endBoundedRoleFrame(sessionID, msg, reserve)
+		}
 		return roleFrameResult{}
 	}
 	if reserve != nil && !reserve() {
@@ -799,6 +810,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	}
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)
+	}
+	if takeBefore != 0 {
+		return m.endBoundedRoleFrame(sessionID, msg, nil)
 	}
 	item := frame.envelope()
 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), item, msg.StoredAt)); err != nil {
@@ -821,6 +835,18 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		slog.Uint64("stream_seq", msg.StreamSeq))
 	startHandover(m.cfg, role, runKeptRoleDrain)
 	return roleFrameResult{handled: true, ended: ended}
+}
+
+func (m *sessionRelays) endBoundedRoleFrame(sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
+	if reserve != nil && !reserve() {
+		return roleFrameResult{}
+	}
+	err := msg.Ack()
+	if err != nil {
+		m.logger.Warn("listener could not acknowledge a live-only role forward",
+			slog.String("session_id", sessionID), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
+	}
+	return roleFrameResult{handled: true, ended: err == nil}
 }
 
 func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {

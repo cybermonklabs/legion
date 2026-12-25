@@ -373,7 +373,6 @@ var rebuildFields = map[string]string{
 	"enrollmentSent":        "kept: where the row records its process",
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
-	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
@@ -1342,7 +1341,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	}
 }
 
-func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
+func TestARefusedUpdateAskMarkWaitsAndThenRecordsTheSameTake(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
@@ -1351,15 +1350,12 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		h.openUpdate(testRound, testReasons)
 		return h, s
 	}
-	wantBusy := func(t *testing.T, h *harness, publisher *askPublisher, published int, at time.Time) {
+	wantBusy := func(t *testing.T, h *harness, at time.Time) {
 		t.Helper()
-		outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, publisher.publish)
+		outcome, err := h.m.MarkUpdateAskTaken(h.ctx, testRound, time.Time{})
 		due, until := wait.UntilAt(err)
 		if outcome != 0 || !errors.Is(err, ErrMachineBusy) || !errors.Is(err, wait.ErrWaiting) || !until || !due.Equal(at) {
-			t.Fatalf("the ask = %v, %v; want no outcome and the machine's busy answer, a wait until %s", outcome, err, at)
-		}
-		if publisher.calls != published {
-			t.Fatalf("the ask was published %d times, want %d", publisher.calls, published)
+			t.Fatalf("marking the take gave %v, %v; want no outcome and the machine's busy answer, a wait until %s", outcome, err, at)
 		}
 	}
 	wantStoredMark := func(t *testing.T, h *harness, marked bool) {
@@ -1369,32 +1365,28 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 	}
 
-	t.Run("a delivered ask whose mark the store refuses answers delivered, and the round is asked no more", func(t *testing.T) {
+	t.Run("a refused write returns the error and leaves the take to be recorded again", func(t *testing.T) {
 		h, s := inRound(t)
-		reached := &askPublisher{delivered: true}
 		s.refuseCalls("PutClaim")
 		refusedAt := h.clock.Now()
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the delivered ask whose mark the store refused = %v, %v; want it delivered with no error, so its row ends", outcome, err)
+		if outcome, err := h.m.MarkUpdateAskTaken(h.ctx, testRound, time.Time{}); !errors.Is(err, s.err) || outcome != UpdateAskDelivered {
+			t.Fatalf("the taken ask whose mark the store refused = %v, %v; want the store's refusal so the receipt stays pending", outcome, err)
 		}
 		h.wantMemoryIsTheRow()
 		if c := h.claim(); c.UpdateTaskedAt != nil {
 			t.Fatalf("the rebuilt claim holds the mark %v, want none: the row holds none", c.UpdateTaskedAt)
 		}
-		wantBusy(t, h, reached, 1, refusedAt.Add(testProbe))
+		wantBusy(t, h, refusedAt.Add(testProbe))
 
 		s.refuseWhere(nil)
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
-			t.Fatalf("a later ask of the round = %v, %v; want it already delivered", outcome, err)
+		if outcome, err := h.m.MarkUpdateAskTaken(h.ctx, testRound, time.Time{}); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("retrying the same take after the window = %v, %v; want its mark recorded", outcome, err)
 		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask was published %d times, want once", reached.calls)
-		}
-		wantStoredMark(t, h, false)
+		wantStoredMark(t, h, true)
 	})
 
-	t.Run("a repair the store refuses at the head of the ask publishes nothing", func(t *testing.T) {
+	t.Run("a refused repair at the head of the receipt leaves no mark", func(t *testing.T) {
 		h, s := inRound(t)
 		h.store.fail("PutClaim", brokenConnection())
 		if err := h.handle(StreamTurnStart{Claim: h.token}); err == nil {
@@ -1402,13 +1394,12 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 		h.store.fail("PutClaim", nil)
 		s.refuseCalls("PutClaim")
-		reached := &askPublisher{delivered: true}
-		wantBusy(t, h, reached, 0, h.clock.Now().Add(testProbe))
+		wantBusy(t, h, h.clock.Now().Add(testProbe))
 		h.wantMemoryIsTheRow()
 		wantStoredMark(t, h, false)
 	})
 
-	t.Run("an ask in the window after a refusal publishes nothing until the window ends", func(t *testing.T) {
+	t.Run("a take in a refusal window leaves no mark until the window ends", func(t *testing.T) {
 		h, s := inRound(t)
 		s.refuseCalls("PutClaim")
 		refusedAt := h.clock.Now()
@@ -1416,17 +1407,16 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 			t.Fatalf("the turn start returned %v, want the store's refusal", err)
 		}
 		s.refuseWhere(nil)
-		reached := &askPublisher{delivered: true}
-		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
+		wantBusy(t, h, refusedAt.Add(testProbe))
 
 		h.advance(testProbe)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskDelivered {
-			t.Fatalf("the ask after the window = %v, %v; want it delivered", outcome, err)
+		if outcome, err := h.m.MarkUpdateAskTaken(h.ctx, testRound, time.Time{}); err != nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the take after the window = %v, %v; want it recorded", outcome, err)
 		}
 		wantStoredMark(t, h, true)
 	})
 
-	t.Run("an ask while the read of the claim is owed publishes nothing", func(t *testing.T) {
+	t.Run("a take while a claim read is owed leaves no mark", func(t *testing.T) {
 		h, s := inRound(t)
 		h.store.fail("ReadClaim", brokenConnection())
 		s.refuseCalls("PutClaim")
@@ -1434,8 +1424,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
 			t.Fatalf("the turn start returned %v, want the store's refusal", err)
 		}
-		reached := &askPublisher{delivered: true}
-		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
+		wantBusy(t, h, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
 	})
 }

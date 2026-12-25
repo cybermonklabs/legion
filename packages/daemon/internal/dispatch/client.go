@@ -749,6 +749,7 @@ const eventPageLimit = 200
 type NoticeBody struct {
 	Event string
 	Body  string
+	Actor Actor
 }
 
 func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
@@ -806,7 +807,7 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				}
 				body = read
 			}
-			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body, Actor: Actor(event.Actor)})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil

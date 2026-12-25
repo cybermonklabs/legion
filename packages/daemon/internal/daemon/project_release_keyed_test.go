@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -382,6 +383,29 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 				lineJSON(line), impl1, impl2)
 		}
 	})
+
+	t.Run("answers without takes leave the pod at the bound", func(t *testing.T) {
+		t.Parallel()
+		r, records, boundAt, m1, m2, askedCh := setup(t, time.Second, nil)
+		checkAsks(t, testwait.Receive(t, "the release to enqueue both agents' asks", askedCh))
+		for _, pair := range []struct {
+			m       *supervise.Machine
+			token   claim.Token
+			session string
+		}{{m1, impl1, "ses_impl_1"}, {m2, impl2, "ses_impl_2"}} {
+			if err := r.Answer(t.Context(), pair.token, pair.session, 1, passedOverHead); err != nil {
+				t.Fatalf("%s answered without a take: %v", pair.token, err)
+			}
+			if err := pair.m.Handle(t.Context(), supervise.StreamTurnEnd{Claim: pair.token}); err != nil {
+				t.Fatalf("end %s's turn: %v", pair.token, err)
+			}
+			pair.m.Wait()
+		}
+		line := releaseLine(t, api.ProjectReleaseResponse{Result: finishResult(t, records, 3*time.Second)}, podName)
+		if line.Outcome != api.ReleaseLeft || line.Reason != releaseAskUnreached || len(line.Asked) != 0 || time.Now().Before(boundAt) {
+			t.Fatalf("both roles answered and neither took its ask; got %s, want the pod left at its bound with no reached ask", lineJSON(line))
+		}
+	})
 }
 
 func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
@@ -454,13 +478,22 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, token := range []claim.Token{keyed, own} {
+		if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+			Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+			Generation: 1, State: supervise.StateReady, Session: string(token), Locator: workingPane(token),
+		}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	var reached []claim.Token
 	mark := &projectRelease{}
 	mark.mark()
+	bound := time.Now().Add(time.Minute)
 	mark.recorded(releaseAskHook{
 		id:      1,
-		bound:   time.Now().Add(time.Minute),
+		bound:   bound,
 		reached: func(token claim.Token) { reached = append(reached, token) },
 	})
 
@@ -482,6 +515,15 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	wantTopics := []string{notify.RoleTopicPrefix + string(keyed), notify.RoleTopicPrefix + string(own)}
 	if got := publisher.topics(); !slices.Equal(got, wantTopics) {
 		t.Fatalf("updateAsk published to topics %v, want %v", got, wantTopics)
+	}
+	if len(reached) != 0 {
+		t.Fatalf("store credited %v before either claim took its ask", reached)
+	}
+	for _, sent := range publisher.publishes() {
+		reportTakingSession(t, runner, sent, strings.TrimPrefix(sent.topic, notify.RoleTopicPrefix))
+	}
+	if ran := runDue(t, runner, time.Now().UTC()); ran != 2 {
+		t.Fatalf("rows run = %d, want both taken asks to finish", ran)
 	}
 	wantReached := []claim.Token{keyed, own}
 	if !slices.Equal(reached, wantReached) {

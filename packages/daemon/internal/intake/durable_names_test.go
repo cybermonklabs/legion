@@ -505,8 +505,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	if line["physical"] != current {
 		t.Fatalf("the ERROR line names %v, want the current %s whose dial failed", line["physical"], current)
 	}
-	if names := consumerNames(t, stream); len(names) != 3 {
-		t.Fatalf("the stream holds %v, want the first boot's three consumers and nothing created", names)
+	if names := consumerNames(t, stream); len(names) != len(fixedNames(spec.Project)) {
+		t.Fatalf("the stream holds %v, want the first boot's four consumers and nothing created", names)
 	}
 }
 
@@ -605,7 +605,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 		slices.Sort(currents)
 		if names := consumerNames(t, stream); !slices.Equal(names, currents) {
-			t.Fatalf("the stream holds %v, want the three currents %v and nothing else", names, currents)
+			t.Fatalf("the stream holds %v, want the selected consumers %v and nothing else", names, currents)
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
 		if deleted := calls.deletedBeyondEarlier(t, spec.Project); len(deleted) != 0 {

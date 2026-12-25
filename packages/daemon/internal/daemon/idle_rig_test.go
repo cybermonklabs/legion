@@ -200,6 +200,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 			Database: ompsessions.Database{Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool)}},
 		IdleRelease: config.IdleReleaseConfig{IdleMinutes: idleRigIdleMinutes, BackstopMinutes: idleRigBackstopMinutes},
 	}}
+	useScratchBrokerListener(&cfg)
 	if options.configure != nil {
 		options.configure(&cfg)
 	}
@@ -378,6 +379,146 @@ func (r *idleWakeRig) daemonReadsWakes() bool {
 	}
 	r.t.Logf("read the daemon's consumer of the listener's wake reports: %v", err)
 	return false
+}
+
+const idleRigReceiptPrefix = "envoy.receipt."
+
+type idleRigReport struct {
+	EventID         string `json:"event_id"`
+	Source          string `json:"source"`
+	Topic           string `json:"topic"`
+	DedupeKey       string `json:"dedupe_key"`
+	SourceEventID   string `json:"source_event_id"`
+	SourceDedupeKey string `json:"source_dedupe_key"`
+	Payload         string `json:"payload"`
+}
+
+func idleRigReportSubject(rig *idleWakeRig) string {
+	return "notifications.legion." + rig.cfg.Project + ".reports"
+}
+
+func idleRigReports(t *testing.T, rig *idleWakeRig) []idleRigReport {
+	t.Helper()
+	subject := idleRigReportSubject(rig)
+	var reports []idleRigReport
+	for _, data := range idleRigStoredOn(t, rig, subject) {
+		var report idleRigReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatalf("decode a report on %s: %v", subject, err)
+		}
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+func idleRigStoredOn(t *testing.T, rig *idleWakeRig, subject string) [][]byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, err := rig.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the listener's notification stream: %v", err)
+	}
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(subject))
+	if err != nil {
+		t.Fatalf("read how many messages the stream holds on %s: %v", subject, err)
+	}
+	stored := 0
+	for _, count := range info.State.Subjects {
+		stored += int(count)
+	}
+	if stored == 0 {
+		return nil
+	}
+	consumer, err := stream.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{
+		FilterSubjects: []string{subject}, DeliverPolicy: jetstream.DeliverAllPolicy, InactiveThreshold: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", subject, err)
+	}
+	var messages [][]byte
+	for len(messages) < stored {
+		batch, err := consumer.Fetch(stored-len(messages), jetstream.FetchMaxWait(10*time.Second))
+		if err != nil {
+			t.Fatalf("fetch %s: %v", subject, err)
+		}
+		got := 0
+		for msg := range batch.Messages() {
+			got++
+			messages = append(messages, msg.Data())
+		}
+		if got == 0 {
+			t.Fatalf("fetch %s: %d of the %d messages the stream holds were read, and the next fetch read none: %v",
+				subject, len(messages), stored, batch.Error())
+		}
+	}
+	return messages
+}
+
+func idleRigRequireTakeReceipt(t *testing.T, rig *idleWakeRig, issue idleRigIssue, holder string, sourceEvents ...string) {
+	t.Helper()
+	token := string(rig.token(issue))
+	subject := idleRigReportSubject(rig)
+	reports := idleRigReports(t, rig)
+	var taken []idleRigReport
+	for _, report := range reports {
+		if len(sourceEvents) != 0 && !slices.Contains(sourceEvents, report.SourceEventID) {
+			continue
+		}
+		if report.Source == "envoy" && report.Topic == subject && strings.HasPrefix(report.DedupeKey, idleRigReceiptPrefix) &&
+			strings.Contains(report.DedupeKey, token) && strings.Contains(report.Payload, "Session "+holder+", which holds role ") {
+			taken = append(taken, report)
+		}
+	}
+	if len(taken) == 0 {
+		t.Fatalf("%s holds no take receipt of a notice to %s that session %s took, want one: a notice row of %s ended with no receipt from the listener; the subject holds %+v",
+			subject, token, holder, issue.key, reports)
+	}
+	for _, receipt := range taken {
+		row, ok := record.NoticeRowOfKey(receipt.SourceDedupeKey)
+		if !ok {
+			t.Fatalf("the take receipt %s names the key %q, which names no outbox row", receipt.DedupeKey, receipt.SourceDedupeKey)
+		}
+		var processed, held bool
+		if err := rig.pool.QueryRow(context.Background(), `select
+			exists(select 1 from processed_events where source = 'envoy' and event_id = $1),
+			exists(select 1 from outbox where id = $2)`, receipt.EventID, row).Scan(&processed, &held); err != nil {
+			t.Fatalf("read the daemon's mark of the take receipt %s and its outbox row %d: %v", receipt.DedupeKey, row, err)
+		}
+		if !processed || held {
+			t.Errorf("the take receipt %s of outbox row %d is processed by the daemon %t, and the outbox still holds the row %t; want it processed and the row ended",
+				receipt.DedupeKey, row, processed, held)
+		}
+	}
+	if !testwait.Holds(idleRigTakeReceiptWait, idleRigPoll, func() bool {
+		sent := rig.listener.receiptsSent(holder)
+		for _, receipt := range taken {
+			if !slices.Contains(sent, receipt.DedupeKey) {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatalf("the listener logged no line of some take receipt of a notice to %s that session %s took within %s of finding it on %s: %v",
+			token, holder, idleRigTakeReceiptWait, subject, taken)
+	}
+}
+
+const idleRigTakeReceiptWait = 3 * time.Minute
+
+func idleRigAwaitTakeEnded(t *testing.T, rig *idleWakeRig, role, what string, ended func() bool) {
+	t.Helper()
+	if testwait.Holds(idleRigTakeReceiptWait, idleRigPoll, ended) {
+		return
+	}
+	var receipts []string
+	for _, report := range idleRigReports(t, rig) {
+		if strings.HasPrefix(report.DedupeKey, idleRigReceiptPrefix+role+".") {
+			receipts = append(receipts, report.DedupeKey)
+		}
+	}
+	t.Fatalf("%s did not happen within %s of the take it waits on: it needs Envoy's take receipt of each notice, and %s holds %d take receipts of %s: %v",
+		what, idleRigTakeReceiptWait, idleRigReportSubject(rig), len(receipts), role, receipts)
 }
 
 func (r *idleWakeRig) stopDaemonAndPods() {
@@ -768,7 +909,10 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	r.built.address = address
 	r.built.mu.Unlock()
 	k := *r.cfg.Runtime.Kubernetes
-	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
+	k.AgentSecrets = nil
+	podConfig := r.cfg
+	podConfig.Runtime.Kubernetes = &k
+	opts, err := rigSandboxOptions(podConfig, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}

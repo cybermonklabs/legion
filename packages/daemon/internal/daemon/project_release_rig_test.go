@@ -638,9 +638,12 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	ended := rig.issue("ended")
 
 	rig.startRelease("15s")
-	idleRigEventually(t, "the release's ask to the pod's role", func() bool {
-		return len(rig.releaseAsks(ended.key, ended.role)) == 1
+	idleRigEventually(t, "the release's ask to the pod's role to settle after its take", func() bool {
+		asks := rig.releaseAsks(ended.key, ended.role)
+		return len(asks) == 1 && !rig.releaseAskPending(t, ended, idleRigReleaseAsk.FindStringSubmatch(asks[0].Text)[1])
 	})
+	ask := rig.releaseAsks(ended.key, ended.role)[0]
+	idleRigRequireTakeReceipt(t, rig, ended, ask.Session, ask.ID)
 	rig.stopRole(ended)
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, ended.pod)
@@ -655,6 +658,18 @@ func TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead(t *tes
 	if rig.kube.sandbox(ended.pod) != nil {
 		t.Error("the pod's Sandbox is still there")
 	}
+}
+
+func (r *idleWakeRig) releaseAskPending(t *testing.T, issue idleRigIssue, round string) bool {
+	t.Helper()
+	var pending bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (
+		select 1 from outbox where issue = $1 and kind = 'update_ask'
+			and payload->>'round' = $2 and payload->>'role' = $3
+	)`, issue.key, round, issue.role).Scan(&pending); err != nil {
+		t.Fatalf("read the release ask of %s's %s: %v", issue.key, issue.role, err)
+	}
+	return pending
 }
 
 func (r *idleWakeRig) refuseAsks() {

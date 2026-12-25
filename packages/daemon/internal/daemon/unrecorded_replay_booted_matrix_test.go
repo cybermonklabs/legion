@@ -1,15 +1,21 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -222,6 +228,87 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 	}
 }
 
+func (b *replayBoot) serveHandoffSettlementOutages(issues []string) {
+	b.t.Helper()
+	project := b.cfg.Project
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/legion-outages"
+	listener := testport.Refused(b.t)
+	b.cfg.EnvoyURL = "http://" + listener
+	reasons := make(map[string]string, 2*len(issues))
+	for _, issue := range issues {
+		for _, role := range []string{"implementer", "tester"} {
+			topic := "notifications.role.legion-" + b.project + "-" + strings.ToLower(issue) + "-" + role
+			reason := fmt.Sprintf("publish notice to %s: %s/v1/messages/publish: dial tcp %s: connect: connection refused",
+				topic, b.cfg.EnvoyURL, listener)
+			reasons[reason] = issue
+		}
+	}
+	type outageWrite struct {
+		Action    string `json:"action"`
+		Item      int64  `json:"item"`
+		Effect    int64  `json:"effect"`
+		Kind      string `json:"kind"`
+		Subject   string `json:"subject"`
+		Episode   int64  `json:"episode"`
+		LastError string `json:"last_error"`
+	}
+	var mu sync.Mutex
+	var active int64
+	writes := map[int64]outageWrite{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != path {
+			b.serveDispatch(w, req)
+			return
+		}
+		caller, minted := sharedScratchBroker().presented(req)
+		if !minted || caller.Session != dispatch.DaemonSession(project) || !slices.Equal(caller.Projects, []string{project}) {
+			b.t.Error("the handoff outage write did not come from this project's daemon")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var write outageWrite
+		key := req.Header.Get(dispatch.IdempotencyKeyHeader)
+		decoder := json.NewDecoder(req.Body)
+		decoder.DisallowUnknownFields()
+		err := decoder.Decode(&write)
+		issue, failedPublish := reasons[write.LastError]
+		join := write.Action == "join" && write.Kind == "notice-publish" && write.Episode > 0 && failedPublish && write.Subject == issue
+		end := write.Action == "end" && write.Kind == "" && write.Subject == "" && write.Episode == 0 && write.LastError == ""
+		if err != nil || req.URL.RawQuery != "" || write.Item <= 0 || write.Effect < write.Item ||
+			key != dispatch.OutageKey(project, write.Item, write.Effect) || (!join && !end) {
+			b.t.Errorf("unexpected handoff outage write %+v under key %q: %v", write, key, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if prior, repeated := writes[write.Effect]; repeated {
+			if prior != write {
+				b.t.Errorf("the handoff outage reused key %q for a different write: %+v, first %+v", key, write, prior)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+		} else {
+			if (join && active != 0 && write.Item != active) || (end && write.Item != active) {
+				b.t.Errorf("handoff outage %s on item %d, active item %d", write.Action, write.Item, active)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			active = write.Item
+			if end {
+				active = 0
+			}
+			writes[write.Effect] = write
+		}
+		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"project": project, "item": write.Item, "issue": project + "-99", "ended": end})
+	}))
+	b.t.Cleanup(server.Close)
+	b.cfg.DispatchURL = server.URL
+}
+
 func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	t.Parallel()
 	run, wait := subtestsAtOnce(t)
@@ -236,6 +323,7 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 				ran               bool
 			}
 			var runs []*matrixRun
+			var settlementIssues []string
 			for _, kind := range replayKinds {
 				for _, before := range []bool{true, false} {
 					for _, factFirst := range []bool{true, false} {
@@ -243,9 +331,15 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 						if recorder == "branch read" {
 							row.seedOther()
 						}
+						if recorder == "handoff" && kind == "settlement" {
+							settlementIssues = append(settlementIssues, row.key)
+						}
 						runs = append(runs, &matrixRun{kind: kind, before: before, factFirst: factFirst, row: row})
 					}
 				}
+			}
+			if recorder == "handoff" {
+				b.serveHandoffSettlementOutages(settlementIssues)
 			}
 			b.boot(nil)
 			began := time.Now()

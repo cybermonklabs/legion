@@ -141,11 +141,21 @@ type DirectSend struct {
 
 type PublishRequest struct {
 	MessageBody
-	Topic         string        `json:"topic,omitempty"`
-	Keep          *bool         `json:"keep,omitempty"`
-	ConnectedOnly bool          `json:"connected_only,omitempty"`
-	KeepFor       string        `json:"keep_for,omitempty"`
-	DispatchPost  *DispatchPost `json:"dispatch_post,omitempty"`
+	Topic string `json:"topic,omitempty"`
+	Keep  *bool  `json:"keep,omitempty"`
+
+	ConnectedOnly bool   `json:"connected_only,omitempty"`
+	TakeBefore    *int64 `json:"take_before,omitempty"`
+
+	KeepFor string `json:"keep_for,omitempty"`
+
+	DispatchPost *DispatchPost `json:"dispatch_post,omitempty"`
+}
+
+const RoleReceiptKeyPrefix = "envoy.receipt."
+
+func RoleReceiptKey(role, forwardID string) string {
+	return RoleReceiptKeyPrefix + role + "." + forwardID
 }
 
 const (

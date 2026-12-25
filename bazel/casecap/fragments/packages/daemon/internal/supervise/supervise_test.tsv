@@ -329,7 +329,6 @@
 ["TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas"]	300
 ["TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind"]	300
 ["TestARefusedClaimWriteFreesNoNameOfARelease"]	300
-["TestARefusedMarkOfADeliveredAskPublishesItNoMore"]	300
 ["TestARefusedPromptIsChargedAndRetriedAtTheNextSweep"]	300
 ["TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold"]	300
 ["TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing"]	300
@@ -959,7 +958,6 @@
 ["TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds"]	300
 ["TestPodUpdateLeavesTheTaskAWorkingClaimHolds"]	300
 ["TestPodUpdateOpensARoundAndSendsTheWorkerNothing"]	300
-["TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession"]	300
 ["TestPodUpdatePublishUpdateAskWaitsForNoLock"]	300
 ["TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft"]	300
 ["TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered"]	300

@@ -44,7 +44,6 @@ var keyTable = []Key{
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
 	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp}},
-	{&keyData{id: 5, name: "hook-prompts-message", label: "hook_prompts", form: oneText, namespace: "hook-prompts-message:", scope: transaction, mode: exclusive, sql: takeHookPrompts}},
 	{&keyData{id: 6, name: "merge_read", label: "merge_read", form: oneFixed, namespace: `hashtext('legion.merge_read')`, scope: session, mode: exclusive, sql: tryMergeRead}},
 	{&keyData{id: 7, name: "pause.issue", label: "pause_issue", form: twoKey, namespace: `hashtext('legion.pause.issue')`, scope: transaction, mode: exclusive, sql: takePause}},
 	{&keyData{id: 8, name: "daemon", label: "project", form: oneText, namespace: "legion.daemon:", scope: session, mode: exclusive, sql: tryDaemon}},
@@ -61,17 +60,16 @@ var (
 	KeyIntakeGiveUpNotice = keyTable[0]
 	KeyOutboxLifecycle    = keyTable[1]
 	KeyOutboxCatchUp      = keyTable[2]
-	KeyHookPromptsMessage = keyTable[3]
-	KeyMergeRead          = keyTable[4]
-	KeyPauseIssue         = keyTable[5]
-	KeyDaemon             = keyTable[6]
-	KeyMigrate            = keyTable[7]
-	KeyLeader             = keyTable[8]
-	KeyClaimIndexBuild    = keyTable[9]
-	KeyTree               = keyTable[10]
-	KeyBarrier            = keyTable[11]
-	KeyEngine             = keyTable[12]
-	KeyEvidenceTable      = keyTable[13]
+	KeyMergeRead          = keyTable[3]
+	KeyPauseIssue         = keyTable[4]
+	KeyDaemon             = keyTable[5]
+	KeyMigrate            = keyTable[6]
+	KeyLeader             = keyTable[7]
+	KeyClaimIndexBuild    = keyTable[8]
+	KeyTree               = keyTable[9]
+	KeyBarrier            = keyTable[10]
+	KeyEngine             = keyTable[11]
+	KeyEvidenceTable      = keyTable[12]
 )
 
 func Keys() []Key { return slices.Clone(keyTable) }

@@ -647,7 +647,6 @@ type Machine struct {
 	rereadOwed            string
 	rereadDropped         map[eventKind]int
 	writesWaitUntil       time.Time
-	askDelivered          string
 	awaitingRecord        afterRecord
 	sentThrough           uint64
 	markedThrough         uint64
@@ -1134,19 +1133,42 @@ type UpdateAskOutcome int
 
 const (
 	UpdateAskDelivered UpdateAskOutcome = iota + 1
-	UpdateAskUndelivered
+	UpdateAskAttempted
 	UpdateAskAlreadyDelivered
 	UpdateAskOutOfRound
 	UpdateAskSuspended
 	UpdateAskAnswered
 )
 
-func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
+func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, opened time.Time, publish func(context.Context) error) (UpdateAskOutcome, error) {
+	return m.withUpdateAsk(ctx, round, opened, "PublishUpdateAsk", func() (UpdateAskOutcome, error) {
+		switch {
+		case m.claim.UpdateSignalledAt != nil:
+			return UpdateAskAnswered, nil
+		case m.claim.PassedOverByRound():
+			return UpdateAskSuspended, nil
+		}
+		if err := publish(ctx); err != nil {
+			return 0, err
+		}
+		return UpdateAskAttempted, nil
+	})
+}
+
+func (m *Machine) MarkUpdateAskTaken(ctx context.Context, round string, opened time.Time) (UpdateAskOutcome, error) {
+	return m.withUpdateAsk(ctx, round, opened, "MarkUpdateAskTaken", func() (UpdateAskOutcome, error) {
+		at := m.deps.Clock.Now()
+		m.claim.UpdateTaskedAt = &at
+		return UpdateAskDelivered, m.persist(context.WithoutCancel(ctx))
+	})
+}
+
+func (m *Machine) withUpdateAsk(ctx context.Context, round string, opened time.Time, section string, act func() (UpdateAskOutcome, error)) (UpdateAskOutcome, error) {
 	if !m.mu.TryLock() {
 		return 0, ErrMachineBusy
 	}
 	defer m.unlock()
-	m.section = "PublishUpdateAsk"
+	m.section = section
 	if err := m.askHeld(); err != nil {
 		return 0, err
 	}
@@ -1155,34 +1177,14 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
 	}
 	switch {
-	case m.claim.UpdateRound != round:
+	case m.claim.UpdateRound != round || !opened.IsZero() && (m.claim.UpdateOpenedAt == nil || opened.UnixMicro() != m.claim.UpdateOpenedAt.UnixMicro()):
 		return UpdateAskOutOfRound, nil
-	case m.askDelivered == round:
-		return UpdateAskAlreadyDelivered, nil
 	case m.claim.UpdateTaskedAt != nil && m.owedWrite != nil:
 		return UpdateAskAlreadyDelivered, fmt.Errorf("the mark of the ask of round %s that reached the role waits on a claim write the store has not taken", round)
 	case m.claim.UpdateTaskedAt != nil:
 		return UpdateAskAlreadyDelivered, nil
-	case m.claim.UpdateSignalledAt != nil:
-		return UpdateAskAnswered, nil
-	case m.claim.PassedOverByRound():
-		return UpdateAskSuspended, nil
 	}
-	delivered, err := publish(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if !delivered {
-		return UpdateAskUndelivered, nil
-	}
-	at := m.deps.Clock.Now()
-	m.claim.UpdateTaskedAt = &at
-	err = m.persist(context.WithoutCancel(ctx))
-	if m.refusal != nil {
-		m.askDelivered = round
-		return UpdateAskDelivered, nil
-	}
-	return UpdateAskDelivered, err
+	return act()
 }
 
 func (m *Machine) askHeld() error {

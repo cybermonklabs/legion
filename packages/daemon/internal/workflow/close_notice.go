@@ -75,7 +75,7 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 			continue
 		}
 		body := closedTurnNotice(issue.Key, status, by, at, slices.Contains(retro, token))
-		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(token), Body: body}); err != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(token), Body: body, CloseTurnStop: true}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a close kept a claim in a turn of its phase work and told it the work stops",

@@ -117,10 +117,41 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 		if generation == 0 {
 			return fmt.Errorf("owed effect %d has no original generation", effect.ID)
 		}
-		queue.identities[effect.ID] = owedIdentity{ref: record.ObligationRef{Kind: ref.Kind, Subject: ref.Subject, Episode: ref.Episode},
+		identity := owedIdentity{ref: record.ObligationRef{Kind: ref.Kind, Subject: ref.Subject, Episode: ref.Episode},
 			generation: generation}
+		if effect.Kind == workflow.EffectOweTask && effect.Owe.FromAgentWait {
+			refusal, err := c.releasedWaitRefusal(ctx, tx, subject, generation, effect.Owe, next.Table.Entries)
+			if err != nil {
+				return err
+			}
+			identity.waitRefusal = refusal
+		}
+		queue.identities[effect.ID] = identity
 	}
 	return nil
+}
+
+func (c composedCore) releasedWaitRefusal(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
+	owe workflow.Owe, remaining []composed.Entry,
+) (string, error) {
+	on, err := c.Core.owedOn(ctx, tx, issue, owe.Task, owe.Place)
+	if err != nil {
+		return "", err
+	}
+	wait, err := c.Core.liveWaitFor(ctx, tx, on.issue, on.line, on.place)
+	if err != nil || wait.ref.Episode == 0 {
+		return "", err
+	}
+	if want := agentWaitIdentityOf(issue, generation, owe.Task, owe.Place, owe.Role, wait.ref.Episode); wait != want {
+		return "", nil
+	}
+	for _, entry := range remaining {
+		if entry.ID == composed.ID(wait.ref) {
+			return "", nil
+		}
+	}
+	refusal, _, err := c.Core.store.StartFailure(ctx, tx, on.issue.Project, issue, int64(wait.generation), wait.ref.Episode)
+	return refusal, err
 }
 
 type StepEntryCandidate struct {

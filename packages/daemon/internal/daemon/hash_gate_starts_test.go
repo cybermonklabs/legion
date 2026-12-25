@@ -103,6 +103,7 @@ type startsRig struct {
 	trees   *store.Store
 	logs    *syncBuffer
 	clock   time.Time
+	heldRow record.OutboxRow
 }
 
 func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGate) *startsRig {
@@ -230,7 +231,11 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 func (r *startsRig) heldWake(role claim.Role) error {
 	r.t.Helper()
 	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
+	removal := r.heldRow
+	if removal.ID == 0 {
+		removal = leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock))
+		r.heldRow = removal
+	}
 	if role == claim.RoleMerger {
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
@@ -241,7 +246,7 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		return r.runner.execute(r.ctx, removal)
 	}
 	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
+		role: role, what: "the held message of " + startsRoot, message: "a held message", delivered: "delivered",
 		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 
@@ -501,7 +506,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		r := newStartsRig(t, steps, startsGate())
 		r.client.answers(startsNotStanding())
 		machine := r.released(claim.RoleImplementer)
-		if err := r.heldWake(claim.RoleImplementer); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "released pod") {
+		if err := r.heldWake(claim.RoleImplementer); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the held wake = %v, want it waiting for the pod it woke", err)
 		}
 		if machine.Claim().Released() || r.client.reads() != 0 {

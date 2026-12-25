@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,7 +52,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 			return
 		}
 		t.Logf("the consumer's log:\n%s", logs.String())
-		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)} {
+		for _, name := range fixedNames(spec.Project) {
 			consumer, err := stream.Consumer(context.Background(), name)
 			if err != nil {
 				t.Logf("look up consumer %s: %v", name, err)
@@ -77,6 +78,14 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	}
 	stop := startConsume(t, js, spec, counted, writeHandler("applied", nil))
 	defer stop()
+
+	reportSubject := noticeReportSubject(spec.Project)
+	foreign := reportJSON(t, spec.Project, "foreign-report", "envoy", "envoy.dead-letter.OTHER.legion-other-OTHER-1-architect.7",
+		"legion-outbox:13", time.Now().UTC())
+	waitAcknowledged(t, stream, NoticeReportConsumerName(spec.Project), publishAt(t, js, reportSubject, foreign))
+	if got := locks.taken.Load(); got != 0 {
+		t.Fatalf("a report of another project's role took the fact lock %d times, want none", got)
+	}
 
 	onOtherBranch := func(name string) []byte {
 		t.Helper()

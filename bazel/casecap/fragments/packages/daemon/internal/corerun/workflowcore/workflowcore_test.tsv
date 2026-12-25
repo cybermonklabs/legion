@@ -43,7 +43,6 @@
 ["TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook"]	300
 ["TestATestersMoveBackCountsOnePassAndItsPair"]	300
 ["TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade"]	300
-["TestAlertPointQueuesTheIssueMessageAndOneAlert"]	300
 ["TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler"]	300
 ["TestAnAttestationReadIsQueuedOnce"]	300
 ["TestAnAwaitAgentStartsOnceFromTheCoresWait"]	300

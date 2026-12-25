@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -75,6 +77,30 @@ func requireKeepFrameExpiry(t *testing.T, rig *crashRig, role, originalKey strin
 	if err := json.Unmarshal(notice.Data, &expiry); err != nil || expiry.EventID != copy.item.EventID || expiry.DedupeKey != originalKey || expiry.Sequence != copy.seq {
 		t.Fatalf("expiry = %+v (%v), want event %s under original key %s at %d", expiry, err, copy.item.EventID, originalKey, copy.seq)
 	}
+}
+
+func TestATakeoverScanLeavesAnUnreadBoundedForwardWithItsOriginalHolder(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const first, next, role = "ses_bounded_scan_first", "ses_bounded_scan_next", "bounded-scan"
+	rig.gone(first)
+	rig.claim(rig.away, first, role)
+	ordinary := rig.sendTo(first, role, 1, "an unread ordinary role message")
+	item, header, _ := owedFrame(role, receiptDaemon, first, "legion-outbox:48", true)
+	header.Set("Envoy-Take-Before", strconv.FormatInt(time.Now().Add(time.Second).UnixMilli(), 10))
+	client := rig.harness.client
+	if _, err := client.JS().PublishMsg(&natsgo.Msg{
+		Subject: contracts.LegacyAgentSubject(first), Data: marshalListenerEnvelope(t, item), Header: header,
+	}); err != nil {
+		t.Fatalf("store the second, live-only frame for the first holder: %v", err)
+	}
+
+	rig.clock.advance(time.Minute)
+	rig.gone(next)
+	rig.claim(rig.mux, next, role)
+	rig.sweep(rig.cfg(), role)
+	rig.idle(rig.cfg(), role)
+	crashRequireOneEach(t, "the new holder's kept lane", rig.kept(role), ordinary)
 }
 
 func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {

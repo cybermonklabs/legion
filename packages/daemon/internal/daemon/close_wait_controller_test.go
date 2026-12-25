@@ -216,6 +216,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		launchMark = len(r.rt.Calls())
 	}
+	r.awaitArchitectTakes(m)
 	testwait.Eventually(t, "the notice and worker lanes to finish "+m+"'s pre-exit messages", func() bool {
 		var drained bool
 		if err := pool.QueryRow(ctx, `select not exists (
@@ -364,6 +365,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 	}
 
+	type receivedTick struct {
+		notice  record.Notice
+		publish listenerPublish
+	}
 	for day := 1; day <= 3; day++ {
 		at := mAt.Add(time.Duration(day) * 24 * time.Hour)
 		clock.pass(at.Sub(clock.Now()))
@@ -378,15 +383,17 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		testwait.Eventually(t, "the daemon to commit the controller tick", func() bool { return controllerTicks(t, pool) > before })
 		bringDue(r.cfg.Project, "controller_notice")
 		bringDue(m, "close_read", "notice", "dispatch_message")
-		held := testwait.Until(t, "the controller to receive the ordinary tick", func() (record.Notice, bool) {
+		tick := testwait.Until(t, "the controller to receive the ordinary tick", func() (receivedTick, bool) {
 			for _, message := range r.notices.acceptedOn(controllerTopic)[publishMark:] {
 				var tick record.Notice
 				if json.Unmarshal([]byte(message.Payload), &tick) == nil && tick.Kind == record.TickNotice {
-					return tick, true
+					return receivedTick{notice: tick, publish: message}, true
 				}
 			}
-			return record.Notice{}, false
-		}).Held
+			return receivedTick{}, false
+		})
+		r.takeControllerTick(tick.publish)
+		held := tick.notice.Held
 		if !slices.ContainsFunc(held, func(entry record.HeldIssue) bool {
 			return entry.Issue == m && entry.Reason == record.HeldCloseWaits
 		}) {

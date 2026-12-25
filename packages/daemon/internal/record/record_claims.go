@@ -62,15 +62,22 @@ type WaitingStart struct {
 }
 
 type RoleRunKey struct {
-	token  claim.Token
-	issue  string
-	role   claim.Role
-	starts uint64
-	others uint64
+	token          claim.Token
+	issue          string
+	tree           string
+	role           claim.Role
+	generation     uint64
+	treeGeneration uint64
 }
 
 func RunKey(token claim.Token, issue Issue, role claim.Role) RoleRunKey {
-	return RoleRunKey{token: token, issue: issue.Key, role: role, starts: issue.GenerationOf("start", role), others: issue.Generation}
+	return RoleRunKey{token: token, issue: issue.Key, tree: issue.Tree, role: role,
+		generation: issue.Generation, treeGeneration: issue.TreeGeneration}
+}
+
+func (k *RoleRunKey) startGeneration(role claim.Role) uint64 {
+	issue := Issue{Key: k.issue, Tree: k.tree, Generation: k.generation, TreeGeneration: k.treeGeneration}
+	return issue.GenerationOf("start", role)
 }
 
 func (k RoleRunKey) Token() claim.Token { return k.token }
@@ -78,6 +85,17 @@ func (k RoleRunKey) Token() claim.Token { return k.token }
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
+}
+
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
+
+func (r RoleRun) HasQueuedWorkStart() bool {
+	for i := range r.Queued {
+		if r.Queued[i].Request.StartsWork() {
+			return true
+		}
+	}
+	return false
 }
 
 type QueuedSupervise struct {

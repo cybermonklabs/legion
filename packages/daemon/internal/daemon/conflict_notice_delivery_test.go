@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -30,15 +31,20 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	natsURL := testnats.URL(t)
 	listener := startIdleRigListener(t, natsURL, "held-notice-compatibility")
 	publisher := notify.New(listener.url, "")
-	runner, id, topic := queueConflictNoticeOn(t, publisher)
+	runner, _, _, id, _ := queueConflictNoticeOn(t, publisher)
 	leased := claimedRow(t, runner, id)
 	if leased.LeaseUntil == nil {
 		t.Fatal("the prior daemon's send must leave a leased row to retry")
 	}
 
 	token := mustClaimToken(t, leased.Issue, claim.RoleTester)
+	topic := notify.RoleTopicPrefix + string(token)
 	launch := runner.supervisedClaim(token)
 	session := launch.Session
+	if _, err := runner.pool.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
+		terminalSource, terminalEventID(launch.Claim, supervise.StateReady), leased.CreatedAt.Add(-time.Second)); err != nil {
+		t.Fatalf("record launch %d ready before the prior daemon's publish: %v", launch.Generation, err)
+	}
 	if status, body := listener.call("/v1/interests/subscribe", map[string]any{
 		"session_id": session, "title": "tester", "topics": []string{}, "self_subscribed": true,
 		"capabilities": []string{"prompt_async"}, "delivery": map[string]any{"consumer": true, "epoch": session + "-epoch"},
@@ -110,21 +116,36 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	if len(retries) != 1 || retries[0].Topic != topic || retries[0].DedupeKey != legacyKey || retries[0].Message != body {
 		t.Fatalf("retry requests = %+v, want the prior publish under %q on %s with the same text", retries, legacyKey, topic)
 	}
-	if _, queued := outboxRowOf(t, runner.pool, id); queued {
-		t.Fatal("the retry did not finish the row")
+	if _, queued := outboxRowOf(t, runner.pool, id); !queued {
+		t.Fatal("the retry ended the row before the tester took the stored copy")
 	}
-	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, leased.Issue, claim.IssueBranch(leased.Issue))
-		if err != nil {
-			return err
+	credited := func(want uint64) {
+		t.Helper()
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, leased.Issue, claim.IssueBranch(leased.Issue))
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.ConflictNotice == nil || pr.ConflictNotice.Delivered != (want != 0) || pr.ConflictNotice.SentLaunch != want {
+				return fmt.Errorf("the conflict notice did not record launch %d of %s (zero means no credit)", want, token)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		if pr == nil || pr.ConflictNotice == nil || !pr.ConflictNotice.Delivered || pr.ConflictNotice.SentLaunch != launch.Generation {
-			return fmt.Errorf("the retry did not credit delivery to launch %d of %s", launch.Generation, token)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	credited(0)
+	take := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(token), Session: session, Key: legacyKey, At: runner.now()}
+	if _, err := intake.ApplyFact(ctx, runner.pool, "envoy", "tester-took-legacy-conflict", take, noticeReports{r: runner}); err != nil {
+		t.Fatalf("apply the tester's take of the original forward: %v", err)
+	}
+	if err := runner.runRow(ctx, leased); err != nil {
+		t.Fatalf("settle the conflict notice after its take: %v", err)
+	}
+	if _, queued := outboxRowOf(t, runner.pool, id); queued || len(retries) != 1 {
+		t.Fatalf("after the take: row queued = %t, publish requests = %+v; want a finished row and no further publish", queued, retries)
+	}
+	credited(launch.Generation)
 }
 
 func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
@@ -132,9 +153,19 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
+	outputs := captureNoticeOutputs(t, runner)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: mustClaimToken(t, key, claim.RoleTester)})
+	}); err != nil {
+		t.Fatalf("record the tester's phase: %v", err)
+	}
+	seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 1}, time.Time{})
+	openTree(t, pool, "legion", key)
+	runner.coreNow = runner.now
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
-	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
+	token := mustClaimToken(t, key, claim.RoleTester)
+	topic := notify.RoleTopicPrefix + string(token)
 	publisher.setAbsent(topic)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
@@ -142,43 +173,104 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
-	drainAt(t, runner, 0, "the conflict was confirmed before the tester started")
-	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-		t.Fatalf("published %+v before a session held the tester role", delivered)
+	conflictRow := func() record.OutboxRow {
+		t.Helper()
+		rows := roleMessageRows(t, pool, key)
+		if len(rows) != 1 {
+			t.Fatalf("conflict rows = %+v, want one", rows)
+		}
+		return rows[0]
 	}
-
-	token := launchedClaim(t, sup, key, key, claim.RoleTester)
-	machine, ok := sup.Machine(token)
-	if !ok {
-		t.Fatal("the tester has no claim")
+	first := conflictRow()
+	firstKey := rowKey(t, pool, first.ID)
+	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
+	machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: key, Issue: key, Role: claim.RoleTester, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("launch the tester: %v", err)
+	}
+	machine.Wait()
+	drainAt(t, runner, 0, "the tester's launch has not registered")
+	if attempts, stored := publisher.snapshot(); attempts != 0 || len(stored) != 0 || conflictRow().ID != first.ID {
+		t.Fatalf("before registration: %d attempts, stored %+v; want no publish and the original row %d still owed", attempts, stored, first.ID)
+	}
+	readyClaimAs(t, sup, token, claim.RoleTester, "ses-tester")
+	machine.Wait()
+	credited := func(wantLaunch uint64) {
+		t.Helper()
+		var pr *record.PullRequest
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			pr, err = runner.records.PullRequestRowByNumber(ctx, tx, read.Repo, read.Number)
+			return err
+		}); err != nil || pr == nil {
+			t.Fatalf("read the conflicting pull request: %+v, %v", pr, err)
+		}
+		state := pr.ConflictNotice
+		if state == nil || state.Owner != token || state.Head != read.HeadSHA ||
+			state.Delivered != (wantLaunch != 0) || state.SentLaunch != wantLaunch {
+			t.Fatalf("conflict notice state = %+v, want only launch %d credited for %s at %s (0 means not taken)", state, wantLaunch, token, read.HeadSHA)
+		}
 	}
 	publisher.setAbsent()
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	drainAt(t, runner, 4*time.Minute, "the tester's launch holds the role")
+	live := machine.Claim()
+	attempts, stored := publisher.snapshot()
+	if live.Generation != 1 || live.Session == "" || conflictRow().ID != first.ID ||
+		attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].message != want ||
+		stored[0].holder != live.Session || stored[0].key != firstKey {
+		t.Fatalf("launch %d/%q: %d attempts, stored %+v; want one stored copy of original row %d for the registered tester", live.Generation, live.Session, attempts, stored, first.ID)
+	}
+	credited(0)
+	sessionsTakeDelivered(t, runner, stored, runner.now())
+	credited(1)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-repeat", read, engine)
 	drainAt(t, runner, 8*time.Minute, "another read of the same conflict")
-	_, delivered := publisher.snapshot()
-	want := record.ConflictNotice(&record.PullRequest{Repo: "acme/widgets", Number: 86, HeadSHA: "sha-1", Base: "main"})
-	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != want {
-		t.Fatalf("delivered %+v, want one conflict notice to the tester once its session holds the role", delivered)
+	if attempts, stored := publisher.snapshot(); attempts != 1 || len(stored) != 1 || len(roleMessageRows(t, pool, key)) != 0 {
+		t.Fatalf("after the first take and a repeat read: %d attempts, stored %+v; want only the original copy and no notice row", attempts, stored)
 	}
 
 	relaunchConflictRecipient(t, machine)
+	second := conflictRow()
+	secondKey := rowKey(t, pool, second.ID)
+	live = machine.Claim()
+	if second.ID == first.ID || live.Generation != 2 || live.Session == "" {
+		t.Fatalf("after relaunch: row %d and launch %d/%q; want a new row and registered launch 2", second.ID, live.Generation, live.Session)
+	}
 	drainAt(t, runner, 12*time.Minute, "a later tester launch holds the role")
+	attempts, stored = publisher.snapshot()
+	if attempts != 2 || len(stored) != 2 || stored[1].topic != topic || stored[1].message != want ||
+		stored[1].holder != live.Session || stored[1].key != secondKey || !stored[1].keep {
+		t.Fatalf("stored %+v, want the original copy and one copy under new row %d's key for launch 2", stored, second.ID)
+	}
+	credited(1)
+	if conflictRow().ID != second.ID {
+		t.Fatalf("launch 2's row %d did not wait for its take", second.ID)
+	}
+	sessionsTakeDelivered(t, runner, stored[1:], runner.now())
+	credited(2)
 	drainAt(t, runner, 16*time.Minute, "the later launch has already been told")
-	if _, delivered := publisher.snapshot(); len(delivered) != 2 || delivered[1].topic != topic || delivered[1].message != want {
-		t.Fatalf("delivered %+v, want one notice at each of the two launches", delivered)
+	if attempts, _ = publisher.snapshot(); attempts != 2 || len(roleMessageRows(t, pool, key)) != 0 {
+		t.Fatalf("after launch 2's take: %d attempts or a row still owed, want one notice per launch and no row", attempts)
 	}
 
 	relaunchConflictRecipient(t, machine)
+	stale := conflictRow()
 	applyFact(t, pool, "github", "head-replaced", intake.PullRequestSynchronized{
 		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: read.Base, HeadSHA: "sha-2", Before: read.HeadSHA,
 	}, engine)
 	drainAt(t, runner, 20*time.Minute, "the queued conflict no longer applies")
-	if _, delivered := publisher.snapshot(); len(delivered) != 2 {
-		t.Fatalf("delivered %+v after the head moved, want no stale notice", delivered)
+	if attempts, _ = publisher.snapshot(); attempts != 2 || len(roleMessageRows(t, pool, key)) != 0 {
+		t.Fatalf("after the head moved: %d publish attempts or row %d still owed, want the two earlier copies and no stale notice", attempts, stale.ID)
 	}
+	outputs.requireCount(t, key, 0)
 }
 
 func relaunchConflictRecipient(t *testing.T, machine *supervise.Machine) {
@@ -245,14 +337,18 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	_, delivered := publisher.snapshot()
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base}) +
 		machine.Claim().ReviewContract(false)
-	var topics []string
+	var conflict []outboxPublish
 	for _, message := range delivered {
 		if message.message == want {
-			topics = append(topics, message.topic)
+			conflict = append(conflict, message)
 		}
 	}
-	if len(topics) != 1 || topics[0] != notify.RoleTopicPrefix+string(token) {
-		t.Fatalf("conflict notice topics = %v, want one to the new phase owner", topics)
+	if len(conflict) != 1 || conflict[0].topic != notify.RoleTopicPrefix+string(token) {
+		t.Fatalf("conflict notices = %v, want one to the new phase owner", conflict)
+	}
+	sessionsTakeDelivered(t, runner, conflict, runner.now())
+	if rows := roleMessageRows(t, pool, key); len(rows) != 0 {
+		t.Fatalf("after the reviewer took the notice, %d role messages remain; want none", len(rows))
 	}
 }
 
@@ -281,12 +377,38 @@ func TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder(t *testing.T) {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
+	queuedKey := func() string {
+		t.Helper()
+		rows := roleMessageRows(t, pool, key)
+		if len(rows) != 1 {
+			t.Fatalf("conflict rows = %+v, want one queued row", rows)
+		}
+		return rowKey(t, pool, rows[0].ID)
+	}
+	firstKey := queuedKey()
 	drainAt(t, runner, 4*time.Minute, "the first publish named no holder")
-	drainAt(t, runner, 8*time.Minute, "the current launch received the replay")
+	drainAt(t, runner, 8*time.Minute, "storage alone has not ended the notice or queued another")
 	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].key != firstKey || delivered[0].holder != "" || outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage) != 1 {
+		t.Fatalf("storage without a named holder: publishes %+v; want one and one original row still owed", delivered)
+	}
+	takePublishedNotice(t, runner, delivered[0], runner.now())
+	drainAt(t, runner, 12*time.Minute, "the uncredited take leaves the ask owed to the current launch")
+	drainAt(t, runner, 16*time.Minute, "the current launch received the new row")
+	_, delivered = publisher.snapshot()
 	if len(delivered) != 2 || delivered[0].holder != "" || delivered[1].holder != machine.Claim().Session ||
 		delivered[0].topic != notify.RoleTopicPrefix+string(token) || delivered[1].topic != delivered[0].topic {
 		t.Fatalf("publishes = %+v, want an unnamed holder followed by one delivery to the current tester", delivered)
+	}
+	if secondKey := queuedKey(); delivered[1].key != secondKey {
+		t.Fatalf("second publish key = %q, want %q for the queued row", delivered[1].key, secondKey)
+	}
+	if delivered[0].key == delivered[1].key {
+		t.Fatal("both sends use the same outbox key; want the new row owed after an uncredited take")
+	}
+	sessionsTakeDelivered(t, runner, delivered[1:], runner.now())
+	if rows := outboxRowsOfKind(t, pool, key, record.OutboxKindRoleMessage); rows != 0 {
+		t.Fatalf("after the named launch took the notice, %d rows remain, want none", rows)
 	}
 }
 

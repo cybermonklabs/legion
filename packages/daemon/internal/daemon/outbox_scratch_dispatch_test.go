@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -346,6 +348,192 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 			t.Errorf("%s's log holds a comment.delivery event, want no delivery of either comment", issue)
 		}
 	}
+}
+
+func TestAFallbackNoticeCopiesALiveControllerLinkWithoutAMentionIntent(t *testing.T) {
+	t.Parallel()
+	const session = "ses_controller"
+	const link = "[the controller](dispatch://agent/" + session + ")"
+	const entry = `{"session_id":"` + session + `","title":"controller","state":"live","capabilities":["aside","btw","steer"]}`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+session:
+			_, _ = io.WriteString(w, entry)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = io.WriteString(w, "["+entry+"]")
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = io.WriteString(w, `{"event_id":"controller-mention","recipient":"`+session+`"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer listener.Close()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"ENVOY_URL=" + listener.URL}})
+	issue := createScratchDispatchIssue(t, scratch.base)
+	var control struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "An ordinary controller mention"}, &control)
+	var direct struct {
+		ID       string `json:"id"`
+		Mentions []struct {
+			Target    string `json:"target"`
+			SessionID string `json:"session_id"`
+		} `json:"mentions"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments",
+		map[string]string{"body": link, "delivery": "btw"}, &direct)
+	if len(direct.Mentions) != 1 || direct.Mentions[0].Target != "session:"+session || direct.Mentions[0].SessionID != session {
+		t.Fatalf("the ordinary comment did not resolve the live controller: %+v", direct.Mentions)
+	}
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	intents := func(id string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, "select count(*) from delivery_intents where post_kind = 'comment' and post_id = $1", id).Scan(&n); err != nil {
+			t.Fatalf("read the delivery intents for comment %s: %v", id, err)
+		}
+		return n
+	}
+	if got := intents(direct.ID); got != 1 {
+		t.Fatalf("the ordinary controller mention made %d delivery intents, want one", got)
+	}
+	const rowID = 42
+	copied := link + "\n```\n~~~~\n" + link
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(scratch.token, nil)),
+		log:             quietLogger(),
+	}
+	if err := runner.noticeOnIssue(ctx, record.OutboxRow{ID: rowID, Issue: issue, CreatedAt: time.Now().UTC()}, noticeJob{
+		target:     notice.ControllerTarget,
+		escalation: record.Notice{Kind: record.TriageNotice, Reason: copied},
+	}); err != nil {
+		t.Fatalf("post the fallback through Dispatch: %v", err)
+	}
+	var threads []struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &threads)
+	if len(threads) != 1 {
+		t.Fatalf("the fallback issue holds %d comments, want one", len(threads))
+	}
+	var stored struct {
+		Comment struct {
+			Body     string            `json:"body"`
+			Mentions []json.RawMessage `json:"mentions"`
+		} `json:"comment"`
+	}
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/comments/"+threads[0].ID, nil, &stored)
+	if got := intents(threads[0].ID); got != 0 || len(stored.Comment.Mentions) != 0 {
+		t.Fatalf("the copied notice made %d delivery intents and mentions %s, want neither", got, stored.Comment.Mentions)
+	}
+	const marker = "<!-- legion-outbox:42 -->"
+	beforeMarker, hasMarker := strings.CutSuffix(stored.Comment.Body, "\n\n"+marker)
+	closingLine := strings.LastIndexByte(beforeMarker, '\n')
+	if !hasMarker || closingLine < 0 {
+		t.Fatalf("the fallback did not end with row 42's marker on its own: %q", stored.Comment.Body)
+	}
+	fence := beforeMarker[closingLine+1:]
+	if len(fence) < 3 || strings.Trim(fence, "`") != "" {
+		t.Fatalf("the fallback has no closing fence before row 42's marker: %q", stored.Comment.Body)
+	}
+	_, quote, hasOpeningLine := strings.Cut(beforeMarker, "\n"+fence+"\n")
+	quote, hasClosingFence := strings.CutSuffix(quote, "\n"+fence)
+	if !hasOpeningLine || !hasClosingFence || !strings.Contains(quote, copied) {
+		t.Fatalf("the fallback did not store the copied notice inside matching fences before row 42's marker: %q", stored.Comment.Body)
+	}
+
+	var longIssue struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "A long fallback notice"}, &longIssue)
+	long := link + "\n" + strings.Repeat("`", 20_000) + "\n" + strings.Repeat("𝄞", 20_000)
+	if err := runner.noticeOnIssue(ctx, record.OutboxRow{ID: 43, Issue: longIssue.Key, CreatedAt: time.Now().UTC()}, noticeJob{
+		target:     notice.ControllerTarget,
+		escalation: record.Notice{Kind: record.TriageNotice, Reason: long},
+	}); err != nil {
+		t.Fatalf("real Dispatch refused the long quoted fallback: %v", err)
+	}
+	threads = nil
+	dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+longIssue.Key+"/comments", nil, &threads)
+	if len(threads) != 1 || intents(threads[0].ID) != 0 {
+		t.Fatalf("the long fallback holds %d comments, want one with no mention intent", len(threads))
+	}
+}
+
+func TestAFallbackKeepsItsOwnPostWhenAnotherCommentQuotesItsRowMarker(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
+		log:             quietLogger(),
+	}
+	post := func(t *testing.T, issue string, id int64, reason string) {
+		t.Helper()
+		if err := runner.noticeOnIssue(t.Context(), record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}, noticeJob{
+			target:     notice.ControllerTarget,
+			escalation: record.Notice{Kind: record.TriageNotice, Reason: reason},
+		}); err != nil {
+			t.Fatalf("post fallback for row %d of %s: %v", id, issue, err)
+		}
+	}
+	t.Run("marker inside another fallback", func(t *testing.T) {
+		const quoted = "<!-- legion-outbox:72 -->"
+		for range 2 {
+			post(t, issue, 71, "The first notice quotes:\n"+quoted)
+			post(t, issue, 72, "The second notice still needs a post.")
+		}
+		got := map[string]int{}
+		for _, event := range postEvents(t, base, token, issue) {
+			if event.Type == "comment.created" && event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION" {
+				body := strings.TrimSpace(event.Payload.Body)
+				footer := body[strings.LastIndexByte(body, '\n')+1:]
+				got[footer]++
+				if footer == "<!-- legion-outbox:71 -->" && !strings.Contains(body, quoted) {
+					t.Fatalf("the first comment does not contain the quoted marker: %q", body)
+				}
+			}
+		}
+		if len(got) != 2 || got["<!-- legion-outbox:71 -->"] != 1 || got[quoted] != 1 {
+			t.Fatalf("terminal daemon markers = %v, want one fallback comment each for rows 71 and 72", got)
+		}
+	})
+	t.Run("terminal marker in a person's comment", func(t *testing.T) {
+		var ownIssue struct {
+			Key string `json:"key"`
+		}
+		dispatchCall(t, base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "A quoted marker from a person"}, &ownIssue)
+		const footer = "<!-- legion-outbox:73 -->"
+		dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+ownIssue.Key+"/comments",
+			map[string]string{"body": "A person posted this.\n\n" + footer}, nil)
+		for range 2 {
+			post(t, ownIssue.Key, 73, "The controller's notice was not delivered.")
+		}
+		var human, daemon int
+		for _, event := range postEvents(t, base, token, ownIssue.Key) {
+			if event.Type != "comment.created" || !strings.HasSuffix(strings.TrimSpace(event.Payload.Body), "\n"+footer) {
+				continue
+			}
+			switch {
+			case event.Actor.Kind == "user" && event.Actor.ID == "smoke":
+				human++
+			case event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION":
+				daemon++
+			}
+		}
+		if human != 1 || daemon != 1 {
+			t.Fatalf("terminal marker was posted %d times by a person and %d by the daemon, want one each", human, daemon)
+		}
+	})
 }
 
 func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch(t *testing.T) {
