@@ -4915,12 +4915,13 @@ func syncNow(t *testing.T, r *rig) {
 // under the retired head at the pass two hours after the retirement and at the pass an hour short
 // of the delete age after it; and the stream is restored again once the first pass half an hour
 // past the retirement's own record's expiry ends, from an archive taken at that pass (case 26n).
-// That pass writes the head after the archive, so the record of that write is the second
-// restore's first sourced record. A test writer's sync before each pass keeps the heads provable
-// once their records leave by age. The head stays until that record has left by age, about the
-// delete age after the restore, and goes within the delete age and two hours of the restore. The
-// passes after the restore start an hour and a half after that record, past the restore and the
-// two replicas' starts, and come half an hour before and after the delete age.
+// The archive holds no record of the head, whose own record has left by then, so the restore
+// sources again the head the retirement wrote, and that record is the second restore's first
+// sourced record. A test writer's sync before each pass keeps the heads provable once their records
+// leave by age. The head stays until that record has left by age, about the delete age after the
+// restore, and goes within the delete age and two hours of the restore. The passes after the restore
+// start an hour and a half after that record, past the restore and the two replicas' starts, and
+// come half an hour before and after the delete age.
 func TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave(t *testing.T) {
 	runScaledCase(t, case26n)
 }
