@@ -11,6 +11,15 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  dispatchEligibilityAndOrderContract,
 		states: func(*testing.T) []State { return []State{committedOrderState()} },
+		carry: func(state State) State {
+			rank := AdmissionRankView{Setting: record.BoardRankAlone}
+			if state.Admission.Rank != nil {
+				rank = *state.Admission.Rank
+			}
+			rank.Revision = 7
+			state.Admission.Rank = &rank
+			return state
+		},
 	})
 }
 
