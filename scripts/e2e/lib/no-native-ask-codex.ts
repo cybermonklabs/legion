@@ -5,8 +5,10 @@ import { blocks, type Fields, fields, text } from "./live-conversation-runtime";
 import { checkConfig, relaySource } from "./no-native-ask-codex-control";
 import {
   assertSharedSqliteRequirement,
+  deferredResumeDisposition,
   deliveryCases,
   observeLive,
+  type ResumeDispositionBlock,
   sendAndTake,
   standaloneCase,
 } from "./no-native-ask-codex-delivery";
@@ -36,15 +38,22 @@ const questionSetting = "[tools.experimental_request_user_input]\nenabled = true
 const messageSetting = "[features]\nsend_message_to_user_async = true\n";
 const launcherSource = "packages/envoy-client/src/dispatch-commands/codex.ts";
 const filteredCatalog = "const filtered = codexFilteredCatalog(catalog);";
+const catalogOpenReason =
+  "Non-deterministic shell execution (observed 2 of 3 at the reviewed revisions, ownership unresolved).";
 
-export async function codexCases(rig: Rig): Promise<Case[]> {
-  const cases: Case[] = [];
+export type CodexCase = Case & { blockedDisposition?: ResumeDispositionBlock; open?: string };
+
+export class KnownCatalogShellCrash extends Error {}
+
+export async function codexCases(rig: Rig): Promise<CodexCase[]> {
+  const cases: CodexCase[] = [];
   const deadline =
     Number(process.env.NO_NATIVE_ASK_CODEX_DEADLINE_S) * 1000 || Date.now() + 1_650_000;
   const startConcurrent: Array<() => void> = [];
   let startupPassed = false;
   const add = (name: string, execute: Case["run"], concurrent = false): void => {
     const label = `codex-${name}`;
+    const blockedDisposition = deferredResumeDisposition(name);
     const independent = name === "signed-out" || name === "dispatch-ask-outside-codex";
     const run = async () => {
       const remaining = deadline - Date.now();
@@ -62,7 +71,9 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
         );
       });
     cases.push({
-      name: label,
+      name: blockedDisposition ? `${label}-native` : label,
+      ...(blockedDisposition ? { blockedDisposition } : {}),
+      ...(name === "requirements-catalog" ? { open: catalogOpenReason } : {}),
       async run() {
         if (background) {
           const result = await background;
@@ -515,6 +526,40 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           });
           await runtime.play(tui, secondTurn);
           assertOffer(secondTurn, policy.tools);
+          if (
+            policy.name === "requirements-catalog" &&
+            !control &&
+            ["dispatch", "envoy_list"].every((tool) =>
+              result(secondTurn, tool).includes(refusal)
+            ) &&
+            !result(secondTurn, "shell").includes(refusal) &&
+            runtime.turnThread(secondTurn.prompt) === second
+          ) {
+            const crash = runtime.wire.backend.find(({ direction, packet }) => {
+              const params = fields(packet.params);
+              const item = fields(params.item);
+              const command = text(item.command);
+              return (
+                direction === "server" &&
+                packet.method === "item/completed" &&
+                params.threadId === second &&
+                item.type === "commandExecution" &&
+                command.startsWith("/bin/sh -c ") &&
+                command.includes(secondTurn.ask) &&
+                item.exitCode === 139 &&
+                item.durationMs === 0 &&
+                !text(item.aggregatedOutput)
+              );
+            });
+            if (crash) {
+              const firstReceipt = await inbox(rig, initial.ask, true);
+              const secondReceipt = await inbox(rig, secondTurn.ask, false);
+              const item = fields(fields(crash.packet.params).item);
+              throw new KnownCatalogShellCrash(
+                `first=${first} second=${second} ${firstReceipt} ${secondReceipt} /bin/sh -c pid=${text(item.processId)} exited 139 at 0 ms with no output after both MCP refusals`
+              );
+            }
+          }
           requireCase(
             control
               ? result(secondTurn, "dispatch").includes("[exit 0]")

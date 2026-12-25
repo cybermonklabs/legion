@@ -35,3 +35,6 @@ Oh My Pi and interactive Claude Code also run with Dispatch disabled and must sh
 Plain Codex runs in Plan mode and must show the native question while refusing Dispatch calls.
 A negative control passes the driver only when the missing guard has the expected observable effect.
 A startup error, missing tool result or unexpected runtime failure fails the proof.
+
+The Codex summary counts the two protected resume cases as separate native and Dispatch disposition results. The `-native` cases still run the terminal, queue and take checks. The original names report the blocked Dispatch disposition assertions with the issue link.
+The requirements catalog case runs on every attempt. It remains open on success or on the observed zero-duration shell crash after both Dispatch tool refusals. Other outcomes fail the case.

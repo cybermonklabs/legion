@@ -124,4 +124,8 @@ SESSION_DELIVERY_EVIDENCE_DIR="$work/stack" \
   SESSION_DELIVERY_LISTENER_BIN="$work/services-bin/listener" \
   bash "$root/scripts/e2e/envoy-session-delivery.sh" --services-only >"$work/logs/stack.log" 2>&1 &
 agent_stack_pid=$!
-bun "$root/scripts/e2e/lib/no-native-ask.ts" "$work" "$agent_stack_pid" "$runtime"
+if [[ -z "$runtime" || "$runtime" == codex ]]; then
+  bun "$root/scripts/e2e/lib/no-native-ask-codex-report.ts" "$work" "$agent_stack_pid" "$runtime"
+else
+  bun "$root/scripts/e2e/lib/no-native-ask.ts" "$work" "$agent_stack_pid" "$runtime"
+fi

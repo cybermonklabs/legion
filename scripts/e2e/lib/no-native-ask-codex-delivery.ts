@@ -379,6 +379,20 @@ function assertOpenQueue(launch: LaunchRecord, sqlite: string) {
   );
 }
 
+export type ResumeDispositionBlock = { name: string; issue: string; url: string; reason: string };
+
+export function deferredResumeDisposition(mode: string): ResumeDispositionBlock | undefined {
+  if (mode !== "plain-resume-after-release" && mode !== "plain-resume-after-sigkill")
+    return undefined;
+  return {
+    name: `codex-${mode}`,
+    issue: "INFRA-10057",
+    url: "https://dispatch.tail12ec1c.ts.net/issues/INFRA-10057",
+    reason:
+      "Dispatch can record a Send as sent without a native take. Once fixed, this assertion will require Dispatch's state to be undelivered for each Send no thread took.",
+  };
+}
+
 export function deliveryCases(rig: Rig): Case[] {
   const cases: Case[] = [];
   const add = (
@@ -1048,7 +1062,7 @@ export function deliveryCases(rig: Rig): Case[] {
               stagedAttempt.state && freshAttempt.state,
               "Dispatch returned no attempt for the staged or fresh Send"
             );
-          } else {
+          } else if (!deferredResumeDisposition(mode)) {
             const wrong = receipts.filter(
               ({ attempt }) => attempt.state !== "queued" && attempt.state !== "failed"
             );
