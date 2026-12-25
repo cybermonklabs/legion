@@ -7,6 +7,7 @@ go_library(
     name = "writerhold",
     srcs = [
         "abort.go",
+        "authfloor.go",
         "barrier.go",
         "binding.go",
         "census.go",
@@ -38,6 +39,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/writerhold",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/infra/authreplicas",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/seed",
@@ -50,6 +52,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
@@ -88,6 +91,7 @@ go_test(
         "abort_nojournal_test.go",
         "abort_reconcile_test.go",
         "abort_rollback_test.go",
+        "authfloor_test.go",
         "barrier_removal_test.go",
         "barrier_test.go",
         "binding_test.go",
@@ -193,6 +197,8 @@ go_test(
         "//packages/envoy/infra/writerhold/race2153:__pkg__",
     ],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/authreplicas",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/streams",
         "//packages/envoy/infra/writerhold/holdtest",

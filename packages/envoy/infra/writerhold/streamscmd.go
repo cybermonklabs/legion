@@ -43,8 +43,8 @@ type RecordedSessionConsumers func(ctx context.Context, nc *nats.Conn) ([]stream
 // tell a session's consumer from a planted one, so it is UNKNOWN rather than remove either.
 var ErrNoRecordReader = errors.New("this build passes the census no reader of the recorded session consumers")
 
-const streamsUsage = `usage: envoy-infra streams update [--barrier-capture] [--hold ID] --reason R [settings] <the hold's flags>
-       envoy-infra streams lower [--hold ID] --reason R [settings] <the hold's flags>
+const streamsUsage = `usage: envoy-infra streams update [--barrier-capture] [--hold ID] --reason R --auth-floor COMMIT [settings] <the hold's flags>
+       envoy-infra streams lower [--hold ID] --reason R --auth-floor COMMIT [settings] <the hold's flags>
        envoy-infra streams census [--hold ID] --reason R [--family F]... [--listener-machine-id M]...
                                   [--daemon-consumer <name>=<filter>[,<filter>...]]...
                                   [--daemon-database <project>=<file>]... [--dispatch-database-file F]
@@ -79,6 +79,11 @@ of ConfigMap envoy-operator/envoy-operator-retired-stores (keys <project>.databa
 store whose database does not exist there is gone: the census prints it GONE, removes none of that
 daemon's consumers and prints each LEFT. A store it cannot match or read leaves it UNKNOWN.
 
+update and lower take --auth-floor COMMIT, the full id of a main commit. The barrier's capture is
+added only once every ReplicaSet of the auth service with a pod is shown to run that commit or a later
+one. --paused-consumer-floor COMMIT, which both may take, is the commit from which every build reads
+a hold row that lists paused consumers. No operation of this release writes such a row.
+
 settings: --session-max-age and --notifications-allow-msg-ttl. Copies and limits are the topology
 table's, and no setting is read from the environment.
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
@@ -96,6 +101,8 @@ type streamsOptions struct {
 	sessionMaxAge, allowMsgTTL    string
 	daemonDatabases               flagerr.StringList
 	dispatchDatabaseFile          string
+	authFloor                     string
+	pausedConsumerFloor           string
 }
 
 // StreamIDWriter reconciles each daemon store's recorded StreamID with the current identity of
@@ -370,6 +377,8 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags.BoolVar(&o.capture, "barrier-capture", false, "add the hold barrier's capture on ENVOY_NOTIFICATIONS alone")
 	flags.StringVar(&o.sessionMaxAge, "session-max-age", "", "the session bucket's age")
 	flags.StringVar(&o.allowMsgTTL, "notifications-allow-msg-ttl", "", "whether the notification stream allows per-message TTL")
+	flags.StringVar(&o.authFloor, "auth-floor", "", "the full id of a main commit: the deployed auth service runs it or a later one")
+	flags.StringVar(&o.pausedConsumerFloor, "paused-consumer-floor", "", "the full id of the main commit from which every build reads a hold row that lists paused consumers; no operation of this release writes one")
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
 		return code
 	}
@@ -380,6 +389,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.capture && o.word != "update" {
 		problems = append(problems, "--barrier-capture is streams update's alone")
 	}
+	problems = append(problems, o.floorProblems()...)
 	settings, err := streams.ReadSettings(o.sessionMaxAge, o.allowMsgTTL)
 	if err != nil {
 		problems = append(problems, err.Error())
@@ -409,11 +419,12 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	if err != nil {
 		return 0, err
 	}
+	records.SetPausedConsumersGate(d.floorGate(o.HubFlags, pausedConsumerFloorInput, o.pausedConsumerFloor))
 	op, err := d.Operator(ctx, o.HubFlags)
 	if err != nil {
 		return 0, err
 	}
-	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, denyRead: d.barrierDeny, stdout: stdout}
+	w := &heldWord{o: o, settings: settings, shapes: shapes, records: records, op: op, readers: d.Readers, denyRead: d.barrierDeny(o.HubFlags, o.authFloor), stdout: stdout}
 	table := topology.DeclaredFor
 	if d.Table != nil {
 		table = d.Table

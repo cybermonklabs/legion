@@ -188,7 +188,7 @@ func (l *lowerHub) input(t *testing.T, ledger streams.Ledger, declared ...stream
 	require.NoError(t, err)
 	l.barriers = nil
 	return streams.LowerInput{
-		Declared: declared, Phase: phase(natsgrant.OperatorPhaseHeld), Ledger: ledger,
+		Declared: declared, Phase: phase(natsgrant.OperatorPhaseHeld), Ledger: ledger, DrainWithin: 15 * time.Second,
 		HasBarrier: func(stream string) bool { return stream == lowerStore || stream == bus.Stream },
 		Barrier: func(ctx context.Context, stream string) (uint64, error) {
 			l.barriers = append(l.barriers, stream)
