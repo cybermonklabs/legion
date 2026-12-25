@@ -26,6 +26,7 @@ const (
 	authAny     routeAuth = "any"
 	authBearer  routeAuth = "bearer"
 	authBrowser routeAuth = "browser"
+	authSignIn  routeAuth = "sign-in"
 )
 
 type writeScope string
