@@ -326,8 +326,9 @@ func decodeRaw(raw Raw) decoded {
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
 // Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
 // ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
-// Held, and where the handler joins another error in front of it. ApplyAlone rolls it back to the
-// message's savepoint and returns it, as ApplyBatch does, so the caller hands the message back.
+// Held, and behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone
+// rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
+// the message back.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -475,29 +476,35 @@ func poisonous(err error) bool {
 	if errors.Is(err, ErrPoison) {
 		return true
 	}
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
+	state := store.ReadSQLState(endingPgError(err))
+	return state.DataException() || state.IntegrityConstraintViolation()
 }
 
-// lockConflict answers whether err holds a lock conflict (ApplyAlone). It reads every PostgreSQL
-// error of err's tree, not the first alone, since a handler that runs another statement after the
-// conflict ends its answer joins the 25P02 that statement answers in front of the conflict. A data
-// or an integrity error anywhere in the tree (SQLSTATE class 22 or 23) answers false whatever else
-// the tree holds: the write Postgres refused for it is refused again on every delivery, so the
-// message is poison even where a conflict ended a statement of the same apply.
+// lockConflict answers whether the PostgreSQL error that ended err's apply is a lock conflict
+// (ApplyAlone). It reads the same error poisonous reads, so the two never disagree about one apply.
 func lockConflict(ctx context.Context, err error) bool {
-	conflict := false
-	for _, pgErr := range pgErrorsOf(err) {
-		state := store.ReadSQLState(pgErr)
-		if state.DataException() || state.IntegrityConstraintViolation() {
-			return false
-		}
-		if state.Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
-			store.ReadCancellation(ctx, pgErr) == store.TimedOut {
-			conflict = true
-		}
+	ending := endingPgError(err)
+	if ending == nil {
+		return false
 	}
-	return conflict
+	return store.ReadSQLState(ending).Is(pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable) ||
+		store.ReadCancellation(ctx, ending) == store.TimedOut
+}
+
+// endingPgError answers the PostgreSQL error that ended err's apply: the first of err's tree, the
+// one errors.As answers, except that a 25P02 is never one. Postgres answers 25P02 to every
+// statement a handler runs after an error aborted its transaction, so a 25P02 reports an apply that
+// another error had already ended, and that other error is the tree's own answer. No other error of
+// the tree is read: an error a handler keeps as context, from a write of its own that it recovered
+// from, says nothing about the apply this message got.
+func endingPgError(err error) error {
+	for _, pgErr := range pgErrorsOf(err) {
+		if store.ReadSQLState(pgErr).Is(pgerrcode.InFailedSQLTransaction) {
+			continue
+		}
+		return pgErr
+	}
+	return nil
 }
 
 // pgErrorsOf answers every PostgreSQL error err holds: its own, and those of each error it wraps or
