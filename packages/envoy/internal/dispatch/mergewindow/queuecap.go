@@ -382,9 +382,6 @@ func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidat
 	return admissions
 }
 
-// appendAdmission separates a displayed verdict from the bot's group list.
-// A definite refusal from GitHub still gets a verdict but does not enter the
-// list. Native queue stays and their capacity accounting are unchanged.
 func (w *window) appendAdmission(out []Admission, i int, head string, kind VerdictKind, reason string) []Admission {
 	r := w.readiness[i]
 	if w.s.Bot != nil && !r.Ready && r.Unread == "" {

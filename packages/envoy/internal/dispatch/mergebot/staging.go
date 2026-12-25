@@ -552,8 +552,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 }
 
-// stagingLeft starts with the staged claim. The ending uses departureIssue to
-// replace it only with a known claim at that head.
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
 	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
 }
@@ -572,7 +570,6 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	left = withLayersAbove(s, left, run)
 	for i := range left {
 		if left[i].Reason == LeftNotReady {
-			// The readiness verdict already selected its claim from the read that caused it.
 			continue
 		}
 		if m, found := memberNumber(s.Members, left[i].Number); found {
@@ -582,8 +579,6 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
 }
 
-// departureIssueChanges records only overrides of the immutable staging rank.
-// An empty value clears a claim; an absent entry keeps the staged claim.
 func (b *Bot) departureIssueChanges(s Staging) map[int]string {
 	var changes map[int]string
 	for _, m := range s.Members {

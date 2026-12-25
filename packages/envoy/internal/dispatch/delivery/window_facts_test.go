@@ -387,7 +387,6 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
-// seedApprovedSeven writes #7's head, ordinary state, and a GitHub review observation.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
@@ -397,8 +396,6 @@ func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head
 	seedWindowObservation(t, ctx, pool, 7, head)
 }
 
-// seedWindowObservation supplies a reviewed, possible holder for ordinary retained-head reads.
-// Only the independent readiness-reader tests exercise the producer.
 func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
 	observation := mergewindow.GitHubReadiness{

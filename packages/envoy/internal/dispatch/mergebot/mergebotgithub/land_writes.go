@@ -45,7 +45,6 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	}
 	if beforeSend != nil {
 		if err := beforeSend(call.ctx); err != nil {
-			// This reservation did not send an HTTP request, even if its deadline passed.
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
 			_, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)

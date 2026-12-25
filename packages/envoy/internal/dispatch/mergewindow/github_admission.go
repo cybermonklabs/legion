@@ -110,15 +110,12 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 		if o.HeadChecks == nil || o.HeadChecks.Commit != pr.Head || o.MergeChecks == nil || o.MergeChecks.Commit == "" {
 			return pr.unreadAs(UnreadChecks, fmt.Sprintf("the required checks of #%d", pr.Number))
 		}
-		// GitHub uses the matching test-merge context when it has one, otherwise the head.
 		headCIOK := policy == RequireHeadCIOK && name == "ci-ok"
 		if headCIOK && len(pins) == 0 {
 			return Readiness{Failed: name, Reason: "the required check ci-ok has no App pin"}
 		}
 		checks := o.HeadChecks.Contexts
 		if slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
-			// A test-merge result can enforce GitHub's rule, but cannot prove
-			// that the pull request's own CI ran and passed.
 			if headCIOK {
 				if why := requiredGitHubCheck(name, pins, 0, checks); why != "" {
 					return Readiness{Failed: name, Reason: "the required check ci-ok on the pull request head " + why}
@@ -167,8 +164,6 @@ func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHu
 		if ownApp > 0 && check.Run > 0 && check.App == ownApp {
 			continue
 		}
-		// A newer run from one App must not hide a failed run from another App. For an
-		// unpinned context GitHub counts both a check run and a same-name commit status.
 		if slices.ContainsFunc(checks, func(other GitHubCheckEvidence) bool { return supersedesGitHubCheck(other, check) }) {
 			continue
 		}

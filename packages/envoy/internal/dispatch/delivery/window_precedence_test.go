@@ -56,7 +56,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return run
 	}
-	// reviewsUnread distinguishes a missing current decision from a known denial.
 	reviewsUnread := func(when string, n int) bool {
 		t.Helper()
 		read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
@@ -73,7 +72,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		}
 		return facts.GitHubReadiness == nil || facts.GitHubReadiness.Review == ""
 	}
-	// Deliver a review event without asking GitHub for a replacement observation.
 	reviewID := 900
 	unsettle := func(when string) {
 		t.Helper()
@@ -101,8 +99,6 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		t.Fatalf("#1's run queued with its reviews unread = %+v, want success In the merge queue: #1 lands", run)
 	}
 
-	// The queue refresh does not repair the review decision. Read GitHub
-	// separately before checking that another review invalidates it again.
 	h.Dequeue(1)
 	h.ReadGitHub(1)
 	unsettle("dequeued")

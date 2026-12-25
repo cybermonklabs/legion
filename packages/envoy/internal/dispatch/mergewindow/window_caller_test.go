@@ -68,8 +68,6 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 			t.Fatalf("the complete pass: %v", err)
 		}
 	})
-	// The review event invalidates Q's review decision. A separate queue event
-	// supplies work for the ordinary reconcile's refresh.
 	at := time.Now().UTC()
 	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) {
 		p.ReviewDecision = "APPROVED"

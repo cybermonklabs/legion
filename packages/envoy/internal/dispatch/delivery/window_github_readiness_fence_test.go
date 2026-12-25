@@ -63,8 +63,6 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	// GitHub still reports APPROVED because Bob's independent approval remains.
-	// The collector must read Alice's exact review, not a list of local votes.
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{p}

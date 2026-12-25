@@ -78,8 +78,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		seedObservedWindowPulls(t, r, fake, "APPROVED", 26)
 		fake.pulls, fake.direct[26] = append(fake.pulls, windowTestPull(26, "main")), windowTestPull(26, "main")
 	}
-	// A successful GitHub answer can still fail to save. Reject only the neighbour's draft
-	// write, so the pass must continue after its ordinary write fails.
 	rejectDraft := func(t *testing.T, r *WindowReconcile, number int) {
 		t.Helper()
 		if _, err := r.pool.Exec(t.Context(), fmt.Sprintf(`alter table pull_request_window_facts add constraint reject_draft
@@ -213,7 +211,7 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			}
 			wantReads := 1
 			if _, queue := row.facts[mergewindow.UnreadQueue]; queue {
-				wantReads = 0 // A complete queue read can answer a dequeued pull without fetching it.
+				wantReads = 0
 			}
 			if reads[row.number] != wantReads {
 				t.Errorf("the answering pass read #%d %d times, want %d", row.number, reads[row.number], wantReads)
@@ -308,8 +306,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			t.Fatalf("#%d before the retained read = %+v; want no queue place, review observation or draft answer", number, facts)
 		}
 
-		// A complete queue read would clear the mark before reading the retained pull requests.
-		// Read the retained set directly to isolate the unread-queue arm.
 		repo, err := settingRepo("acme/widgets")
 		if err != nil {
 			t.Fatal(err)

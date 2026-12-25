@@ -8,16 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A reviewsRow changes one ready pull request. The window filters the same
-// observation that the bot rechecks when an earlier evaluation freed the head.
 type reviewsRow struct {
 	name   string
 	change func(*mergewindow.PullRequest)
 	want   mergebot.LeftOut
 }
 
-// runReviewsRows checks both sides of admission: what the window lists from the
-// current observation, and what the bot does if an earlier pass freed the head.
 func runReviewsRows(t *testing.T, rows []reviewsRow) {
 	t.Helper()
 	for _, row := range rows {

@@ -212,8 +212,6 @@ func testLegionWindowIgnoresStaleVerification(t *testing.T) {
 			r.h.Settle(1, head)
 			r.h.Approve(1, head)
 			lower := r.open(2, "ACME-2", true, "s.txt")
-			// Keep GitHub's required check passing throughout. Only the direct issue
-			// fact changes after the control pass.
 			r.h.GitHub.PinCheck("Dispatch verification", 5341305)
 			for _, sha := range []string{head, lower} {
 				r.h.GitHub.SetHeadRollup(sha,

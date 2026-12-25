@@ -76,7 +76,6 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	primeReadiness(t, r)
 
-	// Inspect the real rollback tables through the same transaction wrapper.
 	audit := &eligibilityAuditStore{windowStore: r.pool}
 	tx, err := audit.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
@@ -144,7 +143,6 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		t.Fatalf("the observed approval did not pass without local votes: %+v", got)
 	}
 	t.Run("retained_rows_do_not_change_snapshot", func(t *testing.T) {
-		// Plant contradictory rollback evidence at the same pull request and base.
 		result, err := r.pool.Exec(ctx, `
 			update pull_request_window_facts
 			set conflicting_head = head_sha, conflicting_base_ref = 'main',

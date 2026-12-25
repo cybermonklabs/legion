@@ -408,7 +408,6 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, lo
 	return nil
 }
 
-// writeWindowSource writes an event's facts, readiness invalidation and journal.
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {

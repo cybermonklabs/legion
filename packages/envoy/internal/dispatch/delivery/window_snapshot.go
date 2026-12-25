@@ -198,8 +198,6 @@ func dispatchClaimKey(body string) string {
 	return ""
 }
 
-// windowPullRequest binds the observed readiness to the row's head, queue and stack.
-// StoredHeadRef is the original branch. Only the selected stack layer keeps HeadRef.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,

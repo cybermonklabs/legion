@@ -119,7 +119,6 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		x.ready(h3, h3)
 	})
 
-	// A local approval still stands after GitHub dismisses the owner's approval.
 	t.Run("an approval that GitHub dismissed", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
@@ -211,7 +210,6 @@ func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {
 	return run
 }
 
-// ready requires that GitHub conferred approval at head without a new local vote.
 func (x *laterHead) ready(head, approved string) {
 	x.t.Helper()
 	run := x.judged(head)
@@ -228,8 +226,6 @@ func (x *laterHead) notReady(head, readiness string) {
 	}
 }
 
-// A GitHub review denial is not a native publication subject. Check both the refusal
-// and the absence of a new publication without substituting the older stored vote.
 func (x *laterHead) reviewDenial(head, reason string) {
 	x.t.Helper()
 	x.h.Reconcile()

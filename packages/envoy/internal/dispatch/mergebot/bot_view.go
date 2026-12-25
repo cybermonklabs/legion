@@ -42,9 +42,6 @@ type takeAnswer struct {
 	take   bool
 }
 
-// takeDigest identifies a direct issue read made after GitHub admission passed.
-// The revision changes when Dispatch updates results, acceptance, or the design gate.
-// GitHub receipt times do not change the answer to a direct issue read.
 func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false

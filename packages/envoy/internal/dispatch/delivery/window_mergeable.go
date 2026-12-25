@@ -7,9 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// writeWindowMergeableRead keeps the ordinary census's answer for rollback readers.
-// started is the database time immediately before the GitHub query. The caller
-// holds the facts row lock and has checked its event fence.
 func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base, answer string, started time.Time) error {
 	_, err := tx.Exec(ctx, `
 		update pull_request_window_facts

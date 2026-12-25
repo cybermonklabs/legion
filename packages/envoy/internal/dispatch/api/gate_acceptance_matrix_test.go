@@ -68,26 +68,22 @@ func TestReadinessAcceptanceCarryMatrix(t *testing.T) {
 
 			accepted := own
 			var head string
-			var added []string // The commits at head that neither accepted nor main holds.
+			var added []string
 			var cleanControl string
 			if row.name == "own_commit" {
 				head = o.Commit(t, work, own, "commit after acceptance", map[string]string{"own.txt": "a new change\n"})
 				parents(head, own)
 				added = []string{head}
 			} else {
-				// The first merge takes a commit held by main, not its current tip.
 				cleanTree := git("merge-tree", "--write-tree", own, mergedBase)
 				clean := merge(cleanTree, "merge the base", own, mergedBase)
 				parents(clean, own, mergedBase)
 				switch row.name {
 				case "three_parents":
-					// Keep the clean tree and both parents; only add main's old head as a third parent.
 					head = merge(cleanTree, "merge the base with a third parent", own, mergedBase, main)
 					parents(head, own, mergedBase, main)
 					added = []string{head}
 				case "other_branch":
-					// Both branches start with clean base merges. The final merge has no parent on
-					// main, and there is no one-parent commit in the range to mask that error.
 					accepted = clean
 					other := merge(cleanTree, "merge the base on another branch", own, mergedBase)
 					parents(other, own, mergedBase)
@@ -101,8 +97,6 @@ func TestReadinessAcceptanceCarryMatrix(t *testing.T) {
 					}
 					added = []string{head, other}
 				case "replaced_head":
-					// Rewrite only the merge message. The clean tree and parents still match,
-					// but the branch no longer contains the exact commit that was accepted.
 					accepted = clean
 					head = merge(cleanTree, "rewrite the base merge", own, mergedBase)
 					parents(head, own, mergedBase)

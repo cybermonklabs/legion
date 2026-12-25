@@ -617,8 +617,6 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 	return byHeadRef
 }
 
-// observedWindowSubject keeps a possible holder until admission has checked that its
-// observation matches the current head and base. A queued entry stays a subject.
 func observedWindowSubject(p WindowPullRequest, repository *WindowRepository, every bool) bool {
 	if p.closedRead {
 		return false
@@ -632,7 +630,6 @@ func observedWindowSubject(p WindowPullRequest, repository *WindowRepository, ev
 	return windowEverySubject(p, repository)
 }
 
-// windowEverySubject keeps a non-draft head whose possible trunk is the default branch.
 func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
 	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
 		return false

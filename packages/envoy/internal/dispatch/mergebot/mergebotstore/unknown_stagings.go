@@ -105,8 +105,6 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		if err != nil {
 			return false, err
 		}
-		// The members keep the claims they were staged with; departure_issues holds only the
-		// recipients that replace them (untoldLeftQuery). pgx sends a nil map as NULL.
 		tag, err := tx.Exec(ctx, `update merge_bot_stagings
 			set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7,
 			    departure_issues=coalesce($8::jsonb,'{}'::jsonb)

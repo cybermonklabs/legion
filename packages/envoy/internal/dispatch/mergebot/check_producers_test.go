@@ -27,7 +27,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		runs           []mergewindow.GitHubCheckEvidence
 		context, state string
 		unpinned       string
-		check          string // the check that keeps #1 out, "" where #1 is ready
+		check          string
 	}{
 		{name: "lint success beside pending lint status", runs: lint(actionsApp, "SUCCESS"), context: "lint", state: "PENDING"},
 		{name: "lint success beside failed lint status", runs: lint(actionsApp, "SUCCESS"), context: "lint", state: "FAILURE"},
@@ -65,7 +65,6 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			if free != (tc.check == "") {
 				t.Fatalf("window free=%t, want %t: %+v", free, tc.check == "", window.Admissions)
 			}
-			// The bot must still check the observation if a previous window judgement freed it.
 			group := mergebot.Build(in)
 			if tc.check == "" {
 				if !slices.Equal(botMembers(group), []int{1}) || len(group.LeftOut) != 0 {

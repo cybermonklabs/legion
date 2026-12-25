@@ -212,7 +212,6 @@ func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head stri
 	}
 }
 
-// requireWindowUnread checks both the fact rendered for the current head and its stored reason.
 func requireWindowUnread(t *testing.T, r *WindowReconcile, number int, fact string, unread bool, cause string) {
 	t.Helper()
 	pull := windowOpenPullOf(t, r, number)
@@ -378,7 +377,6 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		t.Parallel()
 		way := windowDirectNotFoundWay(21)
 		r, fake, _, _ := way.start(t)
-		// Give #21 an unrelated stack failure before the direct read fails to answer its state.
 		fake.mu.Lock()
 		fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(21, "main")}, true
 		fake.mu.Unlock()

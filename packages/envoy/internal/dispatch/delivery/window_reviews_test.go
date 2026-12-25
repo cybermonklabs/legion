@@ -37,8 +37,6 @@ func TestAFencedListWriteOnlyRereadsRetainedSubjects(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The listed pull is not a draft; the concurrent event is. Only the
-			// newer, directly read observation also knows that the pull is stacked.
 			fresh := windowTestPull(7, "main")
 			fresh["reviewDecision"], fresh["isDraft"] = row.decision, true
 			fresh["stack"] = map[string]any{"number": 80, "baseRefName": "main"}

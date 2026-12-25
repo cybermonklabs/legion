@@ -16,8 +16,6 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 	return ready, judged
 }
 
-// departureIssue is the recipient rule for every departure: a known claim at
-// the staged head replaces the staged claim, even if the new claim is empty.
 func departureIssue(member Member, head string, rank mergewindow.DeliveryRank) string {
 	if claimMatchesStagedHead(member, head, rank) {
 		return landingIssueKey(rank)
@@ -25,13 +23,10 @@ func departureIssue(member Member, head string, rank mergewindow.DeliveryRank) s
 	return member.Rank.IssueKey
 }
 
-// claimMatchesStagedHead is whether rank, read at head, is a known claim of member's staged head.
 func claimMatchesStagedHead(member Member, head string, rank mergewindow.DeliveryRank) bool {
 	return head != "" && head == member.Head && rank.Known
 }
 
-// evaluatedDepartureIssue applies departureIssue to the latest evaluation's read of member at
-// head. With no such read, it keeps the staged claim.
 func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) string {
 	for _, pr := range b.latest[repo].snapshot.PullRequests {
 		if pr.Number == member.Number && pr.Head == head {

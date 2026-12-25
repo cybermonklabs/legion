@@ -260,10 +260,10 @@ func TestAFencedNullDirectReadDoesNotMarkStateUnread(t *testing.T) {
 			t.Fatalf("after the direct read: state unread=%t (%v), want %t", unread, err, wantUnread)
 		}
 	}
-	assertState(false) // fenced null
-	assertState(true)  // unfenced null
+	assertState(false)
+	assertState(true)
 	fake.direct[7] = windowTestPull(7, "main")
-	assertState(false) // a fresh answer for the known head
+	assertState(false)
 }
 
 func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
@@ -327,7 +327,6 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	return run
 }
 
-// no queued pull request, queue request or due link read stands at its start. So each
 func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time.Time, func() (time.Time, bool)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -382,7 +381,6 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 		<-release
 	})
 	run := startWindowRun(t, r, nil)
-	// The ordinary pass already tried its linked heads when it reached the list.
 	testwait.Receive(t, "the boot pass's list request", entered)
 	oweRefreshLink(t, r, fake, "acme/widgets", 20)
 	resume()
@@ -663,8 +661,6 @@ func TestAStateMarkWaitingOnAnEventHonorsTheFence(t *testing.T) {
 	}
 }
 
-// windowDueQueryFault lets the real due query fail independently of the refresh
-// context, or lets that query be the point at which the refresh is canceled.
 type windowDueQueryFault struct {
 	repo  string
 	fault func(context.Context) context.Context

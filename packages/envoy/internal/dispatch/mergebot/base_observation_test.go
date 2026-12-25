@@ -60,9 +60,6 @@ func TestMergeBotDoesNotReuseAnAffirmativeReadAfterTheBaseMoves(t *testing.T) {
 	nextBase := w.h.Commit(base, "main adds a file", map[string]string{"main.txt": "main\n"})
 	w.h.PushMain(base, nextBase)
 	w.h.Reconcile()
-	// Keep the affirmative payload from the old base despite the later write
-	// to the same subject. A reader that uses only its head and branch name
-	// will mistake that payload for a current observation.
 	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, old)
 	w.h.Exec(`update pull_request_window_facts set cross_repository=false, updated_at=clock_timestamp()
 		where repo=$1 and number=1`, mergewindowtest.Repo)
@@ -90,8 +87,6 @@ func TestAnotherEvaluatorCannotRenewGitHubCoverageWithAnOrdinaryRead(t *testing.
 		t.Fatalf("control: initial coverage did not admit the head: %+v", got)
 	}
 
-	// Age only the GitHub sweep. Wall time remains current, so a mistaken
-	// renewal by the ordinary reconcile would make coverage usable again.
 	w.h.Exec(`update merge_window_repositories set complete_read_at=null, github_readiness_complete_at=$2 where repo=$1`,
 		mergewindowtest.Repo, w.h.Clock.Now().Add(-mergewindow.GitHubReadBound-time.Minute))
 	reconcile := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).

@@ -37,9 +37,9 @@ type Snapshot struct {
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
-	QueueUnread                  string // "", or "the merge queue of <repo>"
+	QueueUnread                  string
 	QueueCap                     int
-	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
+	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	Published                    []string
@@ -510,8 +510,6 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject names the pull requests whose window publishes a verdict. The bot's window
-// publishes even for unlinked or not-ready pull requests.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
 	if w.s.Bot != nil {
@@ -527,16 +525,12 @@ func (w *window) subject(i int) bool {
 		return false
 	}
 	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
-	// An unread queue can make this head a possible holder. It does not make
-	// a non-queued review denial a subject of the native check.
 	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
 		return false
 	}
 	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
 		return true
 	}
-	// A GitHub-reviewed candidate still gets a verdict when another gate
-	// refuses it. Publication does not grant a hold or a queue place.
 	return o != nil && (o.Review == "APPROVED" ||
 		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
@@ -555,9 +549,6 @@ func (w *window) readyOnDefault(i int) bool {
 	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
-// mayLendRank keeps backlog and definite refusals out of holds by rank. A
-// confirmed queued entry keeps its protection. An unread candidate may still
-// supply an unread conflict, but only a ready one can lend a rank for a hold.
 func (w *window) mayLendRank(i int) bool {
 	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready ||
 		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
@@ -1019,9 +1010,6 @@ func (f *facts) merge(g facts) {
 	}
 }
 
-// A dependent names an unresolved stack before the head and base evidence that
-// cannot be paired without it. Otherwise it names the unread readiness, bot,
-// or queue fact.
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	if w.mayLandOnDefault(q) {

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// first; facts is each fact the pass leaves unread with the whole answer that leaves it so, and
-// stored, where set, the answer as the facts row keeps it. answer lets the next pass read the fact.
 type windowUnreadWay struct {
 	name        string
 	number      int
@@ -32,7 +30,6 @@ func windowInternalAnswer(id string) string {
 
 const windowInternalStored = "Something went wrong while executing your query."
 
-// windowUnapproved represents a pull request GitHub says needs a review.
 func windowUnapproved(number int) map[string]any {
 	pull := windowTestPull(number, "main")
 	pull["reviewDecision"] = "REVIEW_REQUIRED"
@@ -51,8 +48,6 @@ func queueEntryAt(number int, head, group string) map[string]any {
 		"pullRequest": map[string]any{"number": number, "headRefOid": head}}
 }
 
-// seedObservedWindowPulls records GitHub observations through the readiness reader. A conflict
-// lets it report the review decision without needing check evidence. The fake is locked on entry.
 func seedObservedWindowPulls(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, review any, numbers ...int) {
 	t.Helper()
 	pulls := make(map[int]map[string]any, len(numbers))
@@ -80,7 +75,6 @@ func seedObservedWindowPulls(t *testing.T, r *WindowReconcile, fake *windowTestG
 	}
 }
 
-// windowNodeRefusedAgain has GitHub refuse a field and quote a new request ID.
 func windowNodeRefusedAgain(number int, field string) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	return func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
 		fake.nodeRefused, fake.refuseInternal, fake.requestID = map[int]string{number: field}, true, id
@@ -93,8 +87,6 @@ var windowNodeRefusedStored = map[string]string{
 	mergewindow.UnreadState: "GitHub answered INTERNAL: " + windowInternalStored,
 }
 
-// windowListNodeRefusedWay refuses #26's nullable reviewDecision field. The remaining node still
-// names #26, so the list should mark its state unread and not send it to the retained read.
 func windowListNodeRefusedWay() windowUnreadWay {
 	const refused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
 	return windowUnreadWay{name: "a node of the list GitHub refuses a part of", number: 26,
@@ -130,8 +122,6 @@ func windowStackRefusedWay() windowUnreadWay {
 		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.stackRefused = false }}
 }
 
-// windowDirectNotFoundWay leaves #number's state unread when GitHub answers NOT_FOUND.
-// A prior GitHub review observation retains it even though the list omits it.
 func windowDirectNotFoundWay(number int) windowUnreadWay {
 	notFound := fmt.Sprintf("GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of %d.", number)
 	return windowUnreadWay{name: "a direct read GitHub answers no pull request for", number: number,
@@ -210,7 +200,6 @@ func windowQueueRefusedWay() windowUnreadWay {
 		answer: windowDequeued}
 }
 
-// windowUnreadWays is each failure that leaves an ordinary fact or a CI settlement unread.
 func windowUnreadWays() []windowUnreadWay {
 	return []windowUnreadWay{
 		windowDirectNotFoundWay(21),
@@ -289,13 +278,11 @@ func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHu
 	return r, fake, ci, logs
 }
 
-// leave runs the failing pass. Some failures leave a fact unread without failing the pass.
 func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	_ = r.Pass(t.Context())
 }
 
-// windowOpenPullOf reads an open head even when no review observation or queue place retains it.
 func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
 	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
@@ -316,7 +303,6 @@ func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
 	return windowOpenPullOf(t, r, n).Facts
 }
 
-// windowGitHubFacts lists the ordinary facts a complete pass reads from GitHub.
 var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadStack, mergewindow.UnreadQueue}
 
 func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string) *string {

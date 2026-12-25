@@ -14,8 +14,6 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake asks whether the bot would take pr at this head and target base,
-	// without the window's own verdict. An unread answer names the missing fact.
 	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) (take bool, unread string)
 }
 
@@ -32,8 +30,6 @@ type BotTake struct {
 	Unread string
 }
 
-// botTakes asks whether the merge bot would take each pull request that may set a stack rank
-// or hold by rank. It skips repositories where the bot's facts are absent or unread.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil

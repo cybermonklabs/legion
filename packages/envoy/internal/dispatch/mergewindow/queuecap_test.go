@@ -63,7 +63,6 @@ func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	return prs
 }
 
-// readinessObservedAt dates the GitHub read, not the start of eligibility.
 func readinessObservedAt(at time.Time) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) { p.GitHubReadiness.ReadAt = at }
 }

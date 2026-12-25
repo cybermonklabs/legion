@@ -28,7 +28,6 @@ func TestUnclassifiedEndingsSaveRecipientsBesideTheStagedClaims(t *testing.T) {
 			saved  map[string]string
 			told   map[int]string
 		}{
-			// Member 1 was relinked and member 2 cleared at the staged head; member 3 kept its claim.
 			{"replaced", map[int]string{1: "NEXT-1", 2: ""}, map[string]string{"1": "NEXT-1", "2": ""}, map[int]string{1: "NEXT-1", 2: "", 3: "TEST-3"}},
 			{"none", nil, map[string]string{}, map[int]string{1: "TEST-1", 2: "TEST-2", 3: "TEST-3"}},
 		} {

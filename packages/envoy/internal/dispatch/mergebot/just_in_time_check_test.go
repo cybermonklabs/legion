@@ -26,7 +26,6 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	var want []string
 	for _, m := range r.group.Members {
 		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
-		// The next unit waits on the old base, or the final tree is checked.
 		want = append(want, "read main")
 	}
 	if !slices.Equal(g.calls, want) {
@@ -68,7 +67,6 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 		}
 	}
 	r.landSteps(t, g, 3)
-	// GitHub reports the stack's asynchronous result on a later landing step.
 	r.step(t)
 	if !landed(t, r) || successes != len(r.group.Members) || len(unjournalled) != 0 {
 		t.Fatalf("successes=%d, unjournalled=%v; staging=%+v calls=%v", successes, unjournalled, r.first(t), g.calls)

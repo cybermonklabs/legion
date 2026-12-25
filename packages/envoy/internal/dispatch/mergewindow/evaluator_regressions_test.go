@@ -44,8 +44,6 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 	t.Fatalf("no foreign-run repair log with repository, head, run and App id:\n%s", logged.String())
 }
 
-// admissionSendClock moves the fake clock when the evaluated verdict is about to be sent.
-// The evaluator has already reserved the write and journaled its intent at that point.
 type admissionSendClock struct {
 	*clocktest.Fake
 	sendAt time.Time

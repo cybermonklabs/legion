@@ -97,9 +97,6 @@ func commitLinkChange(t *testing.T, ctx context.Context, pool *store.Pool, tx pg
 	}
 }
 
-// newWindowVerdictReconcile leaves the fixture's open heads to the caller. The
-// default #7 has no readiness observation or issue, so it can hold conflicting
-// work until read. It is not part of these link or census verdict scenarios.
 func newWindowVerdictReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -163,8 +160,6 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 40)); got != "LINK-3, read" {
 		t.Fatalf("open head while the link transaction is open: %q", got)
 	}
-	// At this head the independent readiness reader has answered GitHub's
-	// facts. The ordinary pass above only discovered and attributed #40.
 	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -719,7 +714,6 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return owed
 }
 
-// seedWindowRepository supplies the coverage of a complete sweep at the fixture's base.
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -736,7 +730,6 @@ func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank
 	}
 }
 
-// seedReadyPull writes a current observation independently of CI settlement.
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
@@ -746,7 +739,6 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	recordGreenChecks(t, ctx, pool, number, head)
 }
 
-// windowSnapshotNow reads the same clock that seeded the sweep's timestamp.
 func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time

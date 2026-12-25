@@ -46,7 +46,6 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			check := observedCheck(p, mergebot.CIOKCheck)
 			check.State, check.Conclusion = "IN_PROGRESS", ""
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		// A required context must match the observed name exactly.
 		{"a failed ci-ok at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			observedCheck(p, mergebot.CIOKCheck).Conclusion = "FAILURE"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},

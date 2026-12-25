@@ -147,7 +147,6 @@ func TestMergeBotStackLeavesNoRoomForALowerRankedUnit(t *testing.T) {
 func TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 5), plainPulls(6, 1)...)
-	// The window freed this head before the required check went away.
 	in := windowPass(t, prs)
 	removeObservedCheck(&in.Snapshot.PullRequests[2], mergebot.CIOKCheck)
 	want := slices.Concat(rows(prs, mergebot.LeftOutCIOKNotPassed, 3), rows(prs, mergebot.LeftOutWaitsForLayer, 4, 5))

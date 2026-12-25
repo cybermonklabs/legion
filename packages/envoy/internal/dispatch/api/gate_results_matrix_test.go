@@ -73,8 +73,6 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		check := checkOf(t, readResultsAt(t, r.handler, r.issue, headCommit), "c1")
 		requireMatrixCI(t, check, "not_derived_at", model.PassStandsNo, model.PassStandsReasonNoResult)
 		requireMatrixGate(t, r, headCommit, 70, nil, notPassed, c1, nil)
-		// The stale requested head also blocks the outer reader. Test the classification
-		// separately so that stale-head defense cannot hide a broadened interim.
 		classified, _ := gateResultsOf([]displaymodel.CheckBlock{check}, c1, true, nil)
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, headCommit, 70, classified), notPassed, c1, nil)
@@ -94,7 +92,6 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
 			t.Fatalf("gate with no stored head for the issue: results=%+v error=%v; want the missing head of acme/widgets#70", results, err)
 		}
-		// As above, also exercise the classifier without the outer missing-head guard.
 		classified, _ := gateResultsOf([]displaymodel.CheckBlock{check}, c1, true, nil)
 		classified.AcceptanceRequired, classified.AcceptancePassed = true, true
 		requireMatrixReadiness(t, classified, botReadiness(r.issue, headCommit, 70, classified), notPassed, c1, nil)
@@ -117,14 +114,11 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		if err != nil || state != "merged" || branch != gateBranch {
 			t.Fatalf("store the only pull request on the named branch as merged: state=%q branch=%q error=%v", state, branch, err)
 		}
-		// #71 is the issue's own pull request. The named check is not due on it,
-		// but its branch declaration still ends the interim for the whole issue.
 		requireMatrixGate(t, r, newHeadCommit, 71, nil, notPassed, k1, nil)
 	})
 	t.Run("interim_no_route_mask", func(t *testing.T) {
 		t.Parallel()
 		r := newMatrixGateRig(t, gateCheck)
-		// The readiness decision can excuse k1; neither version of the result route can.
 		requireMatrixGate(t, r, headCommit, 70, nil, ready, k1, k1)
 		requireMatrixNoResult(t, checkOf(t, readResultsAt(t, r.handler, r.issue, headCommit), "k1"))
 		response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/issues/"+r.issue+"/checks?at="+headCommit, nil, "alice")
@@ -241,8 +235,6 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 			accepted := h.Origin.SHA("p11")
 			r.head(t, 70, "b70", accepted, nil)
 			if row.legion {
-				// An authenticated implementer run makes #70 a Legion pull request
-				// independently of the branch name; it is not an owner acceptance run.
 				recordGateDaemonRun(t, r, 70, 1, "implementer", "", "", h.Clock.Now())
 			}
 			number := 70
@@ -332,8 +324,6 @@ func newMatrixLegacyGateRig(t *testing.T, verification string, checkRuns http.Ha
 	return r
 }
 
-// requireMatrixGate normally uses ResultsAt. With already-read checks it uses the same gate
-// continuation, for listing evidence the window snapshot cannot supply and for legacy ci-ok.
 func requireMatrixGate(t *testing.T, r gateRig, head string, number int, checks []displaymodel.CheckBlock, want mergebot.Readiness, failing, exempt []string) {
 	t.Helper()
 	var result mergebot.IssueResults

@@ -415,7 +415,6 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
-// pullAnswer answers a REST read of a pull request or its commits. The caller holds the lock.
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
@@ -1140,8 +1139,6 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
 }
 
-// refresh runs ordinary queue and link repair, then records a targeted observation
-// for each review the harness queued. It does not advance the sweep clock.
 func (h *Harness) refresh() {
 	h.t.Helper()
 	if err := h.windowReconcile().Refresh(h.t.Context()); err != nil {
@@ -1570,8 +1567,6 @@ func labelNodes(names []string) []any {
 	return nodes
 }
 
-// queries. It also answers a search of approved open pull requests for a negative control.
-// A reviews read that asks for writers alone is answered with those reviews only.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`

@@ -21,8 +21,6 @@ import (
 // headOf is pull request #n's head in these tests' snapshots.
 func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 
-// pull is open pull request #n at rank r, on branch b<n> and based on main.
-// GitHub reports it approved and mergeable, with ci-ok passed.
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
@@ -35,7 +33,6 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 	return p
 }
 
-// changesRequested gives GitHub's decision while a request for changes stands.
 func changesRequested(p *mergewindow.PullRequest) {
 	p.GitHubReadiness.Review = "CHANGES_REQUESTED"
 }
@@ -54,7 +51,6 @@ func restoreChecks(p *mergewindow.PullRequest) {
 	}
 }
 
-// queued puts a pull request in the merge queue with no GitHub approval.
 func queued(p *mergewindow.PullRequest) { p.Queued = true; reviewRequired(p) }
 
 // atHead moves a pull request to head, its facts and its checks with it.
@@ -83,8 +79,6 @@ func window(prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	return windowAt("base", prs...)
 }
 
-// windowAt fills only the fixture's default base and stack placeholders. An explicit stale
-// observation stays stale when the caller moves the snapshot's base after constructing it.
 func windowAt(base string, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
 	prs = slices.Clone(prs)
 	for i := range prs {
@@ -663,8 +657,6 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 			t.Errorf("#2 already has an issue, but its check gives link advice:\n%s", ranked.Summary)
 		}
 	})
-	// An explicit null review allows a required, App-pinned check to decide when
-	// GitHub's rules require no general approval.
 	checkRules := func(p *mergewindow.PullRequest) {
 		o := p.GitHubReadiness
 		o.Review, o.Rules.Reviews = "NONE", mergewindow.ReviewRules{}
@@ -1499,8 +1491,6 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		}
 		requireKind(t, mergewindow.Evaluate(s, a).Heads, 1, mergewindow.NotJudged, "Not judged: the conflict of #1 with #2")
 	})
-	// The check rollup can become readable, unread, and readable again
-	// independently of a listener settlement.
 	t.Run("through the reconcile", func(t *testing.T) {
 		reconciled := func(t *testing.T, pFile string) *pair {
 			x := newPairWith(t, pFile, false)
@@ -1950,10 +1940,10 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		unread []string
 		causes map[string]string
 		change func(*mergewindow.PullRequest)
-		fact   string // the fact both titles and both lines name
-		shown  string // the answer both lines show after it, "" for none
-		hidden string // text of an answer no line shows
-		judged []int  // the pull requests with a verdict
+		fact   string
+		shown  string
+		hidden string
+		judged []int
 	}{
 		{"its reviews", nil, map[string]string{mergewindow.UnreadReviews: reviews}, unreadReview,
 			"GitHub's review decision for #2", reviews, "", []int{1, 2}},
@@ -1966,7 +1956,6 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		{"its checks, beside an answer of its reviews alone", nil,
 			map[string]string{mergewindow.UnreadReviews: reviews}, unreadChecks,
 			"the required checks of #2", "", reviews, []int{1, 2}},
-		// A failed required check cannot settle readiness while the queue place is unread.
 		{"its queue place", []string{mergewindow.UnreadQueue}, map[string]string{mergewindow.UnreadQueue: queue},
 			failedChecks, "the queue of #2", queue, "", []int{1, 2}},
 		{"its queue place, off the default branch", []string{mergewindow.UnreadQueue},

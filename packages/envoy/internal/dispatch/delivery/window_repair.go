@@ -273,7 +273,6 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	return caughtUp, tx.Commit(ctx)
 }
 
-// limit or the end of ctx cuts the repository's read.
 func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (bool, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo)
 	if err != nil || len(due) == 0 {

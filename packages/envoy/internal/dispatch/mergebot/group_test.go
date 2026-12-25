@@ -29,8 +29,6 @@ var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", che
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
-// readyPull is #number at place on the board, with passing GitHub observations
-// on its head and base.
 func readyPull(number, place int) mergewindow.PullRequest {
 	head := botHead(number)
 	priority := 2

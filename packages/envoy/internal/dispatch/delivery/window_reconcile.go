@@ -1,12 +1,6 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
-// Ordinary window collection repairs the current head, stack, queue, issue links and
-// CI settlement. A shallow list reads 100 pulls per page. It keeps possible holders
-// and reads every open head on the Legion bot route. A missing or changed head row
-// is repaired through the attribution API with its pull request body and branches.
-// GitHub admission reads its own observations on a separate lease.
-
 import (
 	"cmp"
 	"context"
@@ -691,8 +685,6 @@ type windowStack struct {
 	BaseRef string `json:"baseRefName"`
 }
 
-// windowGitHubPull carries the fields shared by the shallow census, head
-// repair and the readiness collector. A refused stack is distinct from no stack.
 type windowGitHubPull struct {
 	Number         int             `json:"number"`
 	State          string          `json:"state"`
@@ -770,9 +762,6 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// the most GitHub answers on one page. It leaves individual refusals unread and
-// continues processing the other subjects. The retained read retries fenced
-// possible holders. Neither list nor retained read asks for check rollups.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
 	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowCorePullSelection + `}}}rateLimit{cost}}`
 	seen = map[int]bool{}
@@ -825,7 +814,6 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
 			if !wrote && err == nil {
-				// An event fenced the write. The retained read may have a newer answer.
 				continue
 			}
 			seen[pull.Number] = true
@@ -846,8 +834,6 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	}
 }
 
-// readRetained directly reads possible holders and queue entries the list did not
-// record. The Legion route also reads open head rows the list did not answer.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, cost *windowPassCost, beforeList ...int) error {
 	retained, err := r.retainedPullRequests(ctx, repo, beforeList)
 	if err != nil {
@@ -875,7 +861,6 @@ const windowRetainedTail = `
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
 		order by number`
 
-// The Legion route publishes on every non-draft open head.
 const windowRetainedOpenArm = `
 		union select number from pull_request_heads where lower(repo) = lower($1) and state = 'open'`
 
@@ -943,8 +928,6 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 	return errors.Join(failed...)
 }
 
-// readPull records ordinary head and stack facts and keeps the settlement for
-// direct issue checks. It does not collect eligibility votes.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {

@@ -82,7 +82,6 @@ func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowView(t, ctx, pool, number, head, windowGreenRecord)
 }
 
-// GitHub returns current reviewDecision and ordinary state in the shallow list.
 type windowTestGitHub struct {
 	mu                   sync.Mutex
 	requests             atomic.Int64
@@ -185,7 +184,6 @@ func windowTestPull(number int, base string) map[string]any {
 		"stack": nil, "reviewDecision": "APPROVED"}
 }
 
-// windowPullAnswer returns the fixture's mergeable field only when GitHub was asked for it.
 func windowPullAnswer(query string, pull map[string]any) map[string]any {
 	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		if word == "mergeable" {
@@ -353,7 +351,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
-						// A numbered node counts even when a nullable field was refused.
 						state.initialReads[number]++
 					}
 					nodes[i], errs = refused, append(errs, refusal)
@@ -713,7 +710,6 @@ func windowAliasNumbers(variables map[string]any) []int {
 	}
 }
 
-// windowListRead counts an ordinary shallow subject. The aliased read counts separately.
 func windowListRead(node map[string]any) (int, bool) {
 	number, _ := node["number"].(int)
 	review, _ := node["reviewDecision"].(string)

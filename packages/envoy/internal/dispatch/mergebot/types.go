@@ -411,5 +411,5 @@ type StagingLeftTold struct {
 	StagingLeft
 	Told         bool
 	CommentID    string
-	IssueProject string // empty if the departure's issue is absent
+	IssueProject string
 }

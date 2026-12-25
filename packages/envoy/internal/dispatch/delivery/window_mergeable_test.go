@@ -72,7 +72,6 @@ func TestTheOrdinaryCensusKeepsConflictAnswersBoundToHeadAndBase(t *testing.T) {
 		requireVerdicts(t, step.name, windowVerdicts(t, ctx, r.pool), held)
 	}
 
-	// The list omits a possible holder. Its direct read is fenced by a later event.
 	var fenced atomic.Bool
 	fake.mu.Lock()
 	fake.direct[60] = at("main", "head-60", "MERGEABLE")

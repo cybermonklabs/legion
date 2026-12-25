@@ -39,7 +39,6 @@ func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 	return got
 }
 
-// requireDepartureComment also requires a tell receipt when want is empty.
 func requireDepartureComment(t *testing.T, r *stagingRig, id uuid.UUID, number int, head, want string) {
 	t.Helper()
 	var recipient string

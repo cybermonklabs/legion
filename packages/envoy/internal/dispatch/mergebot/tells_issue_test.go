@@ -115,14 +115,11 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				early := phase == "held" || phase == "draft"
 				r.group.Members = nil
 				if early {
-					// Record the first hold without giving staging a turn to act on it.
 					r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
 					r.recordGroup(t)
 				}
-				// A new window evaluation sees the same head with a different claim.
 				pr.Rank.HasIssue, pr.Rank.IssueKey = tc.issue != "", tc.issue
 				if tc.issue == "" {
-					// Clearing the claim does not itself make the head unready.
 					pr.GitHubReadiness.Review = "REVIEW_REQUIRED"
 				} else {
 					publishOpenGate(t, r, tc.issue)
@@ -136,8 +133,6 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 				r.readiness.Evaluation.InputFingerprint = "changed-claim"
 				r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
 				if early {
-					// Only the claim changed in the second judgement. Let the real store
-					// decide whether to write another group row.
 					if _, err := r.s.RecordGroup(t.Context(), r.nextGroup(t)); err != nil {
 						t.Fatal(err)
 					}
@@ -161,11 +156,8 @@ func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
 	}
 }
 
-// stagedHead is the head a recipient test stages before the window reads another.
 const stagedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// stagedClaimRig records a group whose member number is at stagedHead with a known claim of
-// issue, linked to an open gate when it names one.
 func stagedClaimRig(t *testing.T, number int, issue string) *stagingRig {
 	t.Helper()
 	r := newStagingRig(t)
@@ -180,7 +172,6 @@ func stagedClaimRig(t *testing.T, number int, issue string) *stagingRig {
 	return r
 }
 
-// relinkAt makes the window read member number at head with the claim NEXT-1.
 func relinkAt(t *testing.T, r *stagingRig, number int, head string) {
 	t.Helper()
 	publishOpenGate(t, r, "NEXT-1")
@@ -189,8 +180,6 @@ func relinkAt(t *testing.T, r *stagingRig, number int, head string) {
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "NEXT-1"
 }
 
-// requireStagedIssueDeparture records the window's new read and requires that member number of
-// staging leaves once, told and not ready for fact, to the issue it claimed at staging.
 func requireStagedIssueDeparture(t *testing.T, r *stagingRig, staging uuid.UUID, number int, issue, fact string) {
 	t.Helper()
 	r.readiness.Evaluation.InputFingerprint = "changed-head"
@@ -268,7 +257,6 @@ func TestMergeBotTellsTheIssueRecordedBeforeAStagingStarts(t *testing.T) {
 			if tc.issue != "" {
 				publishOpenGate(t, r, tc.issue)
 			}
-			// Only the claim changes: the same member and head fail the same test.
 			m := &r.group.Members[1]
 			m.Rank.HasIssue, m.Rank.IssueKey = tc.issue != "", tc.issue
 			r.readiness.Snapshot.PullRequests[1].Rank = m.Rank
@@ -292,7 +280,6 @@ func TestMergeBotTellsTheIssueRecordedBeforeAStagingStarts(t *testing.T) {
 	}
 }
 
-// stallStagingRun leaves the completed run of s unreadable past the stall limit.
 func stallStagingRun(t *testing.T, r *stagingRig, s mergebot.Staging) {
 	t.Helper()
 	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
@@ -305,10 +292,7 @@ func stallStagingRun(t *testing.T, r *stagingRig, s mergebot.Staging) {
 
 func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 	for _, ending := range []struct {
-		verdict mergebot.StagingVerdict
-		// concluded is whether the run's conclusion rereads readiness first. There an
-		// unread claim ends the staging not_ready, so only a stall reaches the
-		// ending with an unread claim.
+		verdict   mergebot.StagingVerdict
 		concluded bool
 		arrange   func(t *testing.T, r *stagingRig, s mergebot.Staging)
 	}{
@@ -359,8 +343,6 @@ func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 					t.Fatalf("staging verdict = %q; want %q; logs: %s", got.Verdict, ending.verdict, r.logs.String())
 				}
 
-				// The notification may run after yet another evaluation; use the
-				// claim recorded by the ending, not the latest one at send time.
 				pr.Head, pr.GitHubReadiness.Head = m.Head, m.Head
 				pr.Rank = m.Rank
 				r.readiness.Evaluation.InputFingerprint = "claim-after-ending"

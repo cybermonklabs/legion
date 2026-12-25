@@ -115,7 +115,6 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
-	// (delivery.NewAttributor), and the API builds its own (api.NewDeps).
 	mergeWindow := boot.MergeWindowRepos
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow = nil

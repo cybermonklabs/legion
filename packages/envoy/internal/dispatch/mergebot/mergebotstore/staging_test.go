@@ -61,8 +61,6 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 	}
 }
 
-// A database action can observe its deadline before the caller's cancellation
-// reaches it. Do not insert on the strength of a context still marked live.
 type stagingDeadline struct {
 	context.Context
 	at time.Time

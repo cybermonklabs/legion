@@ -223,14 +223,14 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	sent          []conflicts.StageRequest
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
-	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	memberCommits bool
+	runs          *stagingPushRuns
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -408,8 +408,6 @@ func (r *stagingRig) step(t *testing.T) {
 func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 	t.Helper()
 	if b.Writes != nil {
-		// The landing tests drive the window independently from the bot. Record
-		// the observation before handing it to the bot as an evaluated snapshot.
 		for _, p := range r.readiness.Snapshot.PullRequests {
 			issue := ""
 			if p.Rank.HasIssue {
@@ -440,8 +438,6 @@ func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 	mergebot.StagingEvaluationForTest(b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
 
-// The readiness gate uses the pod clock. The staging deadline tests keep it
-// fixed while moving the database timestamps that control staging deadlines.
 func (r *stagingRig) freezeReadinessClock() {
 	at := botPassAt
 	r.b.Now = func() time.Time { return at }

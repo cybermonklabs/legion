@@ -375,8 +375,6 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 		g.pulls[m.Number] = &landingPull{head: m.Head, base: base}
 		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
 	}
-	// Keep the admission observation and the repository's physical cutover
-	// guard separate: the latter may later see a ruleset rollback.
 	for i := range r.readiness.Snapshot.PullRequests {
 		o := r.readiness.Snapshot.PullRequests[i].GitHubReadiness
 		o.Rules.Required = append(o.Rules.Required, checknames.MergeBotCheck)
@@ -409,7 +407,6 @@ func finishLandingRig(t *testing.T, r *stagingRig, size int, layers ...int) (*st
 		r.group.Size = size
 		r.recordGroup(t)
 	}
-	// The fixture may already carry a modified member head.
 	return startLandingRig(t, r, layers...)
 }
 
@@ -457,9 +454,6 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	return r, g
 }
 
-// landSteps gives the bot a new evaluation when GitHub's main has moved.
-// A single step still receives only one base, and upper layers keep their
-// immediate base at the lower layer's head.
 func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 	t.Helper()
 	for range n {
@@ -902,7 +896,7 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	if !slices.Equal(g.calls, want) || landed(t, r) {
 		t.Fatalf("stack request calls = %v, want %v", g.calls, want)
 	}
-	r.step(t) // GitHub finishes the pending stack call; #4 still needs the new base.
+	r.step(t)
 	r.landSteps(t, g, 1)
 	wantMerges := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, wantMerges) || !landed(t, r) {
