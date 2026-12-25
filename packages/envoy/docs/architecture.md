@@ -2510,6 +2510,7 @@ The listener whose write of the record takes counts what that write ended, lost 
 
 A project that `ENVOY_PRIVATE_WAKE_PROJECTS` names, by its Dispatch key, has its project copies stored on `private.<KEY>.notifications.legion.<project token>.wake` (`listenerwire.ProjectWakeSubject`) and never on `notifications.legion.<project token>.wake` (`legionHandoff.routed`); its wakes' shared copy on `notifications.legion.wake` continues until the cut of the shared copy.
 The setting is empty by default, and a project goes on it only once its daemon reads its private lane; the copies of every other project, a private one included, keep the public project lane.
+The listener grants and Dispatch's (`natsgrant.Dispatch`, under which the listener beside `envoy-dispatch` publishes its wakes) hold `private.*.notifications.legion.*.wake`; a host's (`natsgrant.Host`) does not, so `config.Load` refuses the setting beside `ENVOY_LISTENER_ROLE=host`, as beside `ENVOY_EDGE_PROJECTS`.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).

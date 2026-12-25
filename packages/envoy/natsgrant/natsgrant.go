@@ -148,7 +148,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 
 // Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
 // the listener that serves an outside person's sessions, which no session and no other listener
-// shares. It is Listener's set with these changes and no other. machineID must be an id
+// shares. It is Listener's set with these changes and no other: it holds no private wake lane
+// (bus.PrivateLegionWakeSubjects), since an edge publishes no Legion wake. machineID must be an id
 // MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
 // is read: a dotted id among them, which the grant's names spell as one token
 // (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
@@ -246,8 +247,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
-// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
-// nothing that list admits today. It keeps each lane refused if the list grows.
+// webhook listener's take a lane off. Its publish list names none of them, and the deny keeps each
+// lane refused if the list grows. The deny also refuses the Legion agents' owed-wake records
+// ($KV.legion_agents.wake.>), which the list's KV write admits: a shared listener publishes the wake
+// such a record names.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
@@ -539,7 +542,8 @@ func DispatchReservedDurables() []string {
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
 // lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
 // the shared wake subject (bus.LegionWakeTopic) and on each known project's
-// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (contracts.LegionWakeSubject), or on its private lane where ENVOY_PRIVATE_WAKE_PROJECTS names the
+// project (bus.PrivateLegionWakeSubjects), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
@@ -601,6 +605,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, bus.PrivateLegionWakeSubjects)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

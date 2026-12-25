@@ -478,6 +478,7 @@ func TestPrivateWakeProjectsAreOffUnlessNamedAndRefusedNamingTheVariable(t *test
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 	fixtureenv.Unset(t, EdgeProjectsEnvVar)
 	fixtureenv.Unset(t, PrivateWakeProjectsEnvVar)
+	fixtureenv.Unset(t, bus.ListenerRoleEnvVar)
 	if service, err := Load(9020); err != nil || service.PrivateWakeProjects != nil {
 		t.Fatalf("%s unset: PrivateWakeProjects %q, error %v; want none", PrivateWakeProjectsEnvVar, service.PrivateWakeProjects, err)
 	}
@@ -506,5 +507,14 @@ func TestPrivateWakeProjectsAreOffUnlessNamedAndRefusedNamingTheVariable(t *test
 	t.Setenv(EdgeProjectsEnvVar, "PRIV")
 	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
 		t.Errorf("%s beside %s: error %v, want a refusal naming both", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar, err)
+	}
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	t.Setenv(bus.ListenerRoleEnvVar, bus.ListenerRoleHost)
+	if _, err := Load(9020); err == nil || !strings.Contains(err.Error(), PrivateWakeProjectsEnvVar) || !strings.Contains(err.Error(), bus.ListenerRoleEnvVar) {
+		t.Errorf("%s beside %s=%s: error %v, want a refusal naming both", PrivateWakeProjectsEnvVar, bus.ListenerRoleEnvVar, bus.ListenerRoleHost, err)
+	}
+	fixtureenv.Unset(t, PrivateWakeProjectsEnvVar)
+	if _, err := Load(9020); err != nil {
+		t.Errorf("control: %s=%s with no %s: error %v, want none", bus.ListenerRoleEnvVar, bus.ListenerRoleHost, PrivateWakeProjectsEnvVar, err)
 	}
 }

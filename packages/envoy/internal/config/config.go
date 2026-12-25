@@ -148,6 +148,10 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if len(privateWakeProjects) > 0 && len(edgeProjects) > 0 {
 		return Service{}, fmt.Errorf("%s is set beside %s: an edge listener publishes no Legion wake, so unset it", PrivateWakeProjectsEnvVar, EdgeProjectsEnvVar)
 	}
+	if len(privateWakeProjects) > 0 && hostListener {
+		return Service{}, fmt.Errorf("%s is set beside %s=%s: a host's listener connects as the user its sessions share, which may not publish a private wake lane, so unset it",
+			PrivateWakeProjectsEnvVar, bus.ListenerRoleEnvVar, bus.ListenerRoleHost)
+	}
 	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
 		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
 	}

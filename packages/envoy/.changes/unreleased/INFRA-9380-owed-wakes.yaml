@@ -17,7 +17,8 @@ body: >-
   `envoy_listener_owed_wakes_total{outcome}` counts the wakes kept and published. The edge
   listener's grant denies writes under `$KV.legion_agents.wake.>`: a hub user copied from
   `natsgrant/testdata/edge.golden.json` needs that deny before a shared listener runs this build.
-  The listener grants publish `private.*.notifications.legion.*.wake`, and the edge's does not.
+  The listener grants and Dispatch's publish `private.*.notifications.legion.*.wake`, and the edge's
+  and a host's do not; a host's listener refuses `ENVOY_PRIVATE_WAKE_PROJECTS` at its start.
   `ENVOY_PRIVATE_WAKE_PROJECTS` lists Dispatch project keys, and is empty by default. Each project
   it names has its project copy stored only on `private.<KEY>.notifications.legion.<token>.wake`.
   `packages/contracts/fixtures/legion-wake-envelopes.json` holds the copies the listener stores.

@@ -48,7 +48,7 @@ const (
 
 func newOwedWakesCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(owedWakesMetric,
-		"Legion wakes this listener kept owed, by outcome: kept (its project lane not yet known, or its publish not yet done; in the Legion agent registry, or in memory while the registry is not open) or published (its project copy stored once its project resolved, counted by the listener whose write of the record took)")
+		"Legion wakes this listener kept owed, by outcome: kept (its project lane not yet known, or its publish not yet done; in the Legion agent registry, or in memory while the registry is not open) or published (a sweep found its project copy stored, by the report's own later attempt among others, or stored it, once its project resolved; counted by the listener whose write of the record took)")
 	for _, outcome := range []string{owedOutcomeKept, owedOutcomePublished} {
 		counter.Declare([2]string{"outcome", outcome})
 	}

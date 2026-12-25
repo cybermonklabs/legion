@@ -17,6 +17,7 @@ func TestEveryListenerButTheEdgePublishesThePrivateWakeLanes(t *testing.T) {
 		"ListenerHost":        natsgrant.ListenerHost("m"),
 		"WebhookListener":     natsgrant.WebhookListener("m"),
 		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+		"Dispatch":            natsgrant.Dispatch("m"),
 	} {
 		if !slices.Contains(grant.Publish, private) {
 			t.Errorf("%s publishes no %s, where the wake publisher stores a private project's copy", name, private)

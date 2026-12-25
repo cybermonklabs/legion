@@ -1110,7 +1110,8 @@ A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Disp
 has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and never on its
 public project wake subject; its shared copy on `notifications.legion.wake` continues. The list is
 empty by default; a project goes on it once its daemon reads that lane, and the listener's NATS
-user must publish `private.*.notifications.legion.*.wake`, which the listener grants hold.
+user must publish `private.*.notifications.legion.*.wake`, which the listener grants and
+Dispatch's hold. A host's listener (`ENVOY_LISTENER_ROLE=host`) refuses the setting.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only

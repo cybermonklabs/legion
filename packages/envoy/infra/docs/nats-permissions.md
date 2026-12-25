@@ -471,7 +471,11 @@ no other. Its publish deny refuses Dispatch's lane, GitHub's lane and the CI lan
 built on the listener grant does, since an edge listener publishes none of them; its publish list
 names none of them, and the deny keeps each refused if the list grows. The deny also refuses
 `$KV.legion_agents.wake.>`, which the list's `$KV.legion_agents.>` admits, and the list holds no
-private wake lane (`private.*.notifications.legion.*.wake`), which the listener grant publishes.
+private wake lane (`private.*.notifications.legion.*.wake`). `ListenerPermissions`,
+`ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions`, and so the
+auth service's `listener`, `webhook-listener` and `dispatch` kinds, publish that lane, where the
+wake publisher stores the copy of a project `ENVOY_PRIVATE_WAKE_PROJECTS` names; `HostPermissions`
+does not, so a host's listener refuses that setting at its start.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.

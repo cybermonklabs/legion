@@ -23,16 +23,17 @@ import (
 
 type owedReads struct {
 	t                       *testing.T
-	watch                   *natsgo.Conn
+	watch, via              *natsgo.Conn
 	gets, creates           *natsgo.Subscription
 	sessions                string
+	marks                   int
 	records, entries, lists int
 }
 
-func watchOwedReads(t *testing.T, url, sessions string) *owedReads {
+func watchOwedReads(t *testing.T, url string, via *natsgo.Conn, sessions string) *owedReads {
 	t.Helper()
 	watch := testnats.Connect(t, url)
-	reads := &owedReads{t: t, watch: watch, sessions: sessions}
+	reads := &owedReads{t: t, watch: watch, via: via, sessions: sessions}
 	var err error
 	if reads.gets, err = watch.SubscribeSync("$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + ".>"); err != nil {
 		t.Fatal(err)
@@ -46,32 +47,42 @@ func watchOwedReads(t *testing.T, url, sessions string) *owedReads {
 	return reads
 }
 
-// drain counts what the requests sent before it hold; the server queues each copy before it answers
 func (r *owedReads) drain() (records, entries, lists int) {
 	r.t.Helper()
-	// The server queues each copy before it answers the request, so a round trip on the watch
-	// connection has them all queued.
-	if err := r.watch.Flush(); err != nil {
+	// A request the server answers in line can be answered before its copy reaches the watch
+	// connection, so a round trip there proves nothing. The server routes a connection's messages
+	// in order, so a marker sent after the requests on their own connection comes after every copy.
+	r.marks++
+	mark := fmt.Sprintf("$JS.API.DIRECT.GET.KV_%s.$KV.%s.mark.%d", bus.LegionAgentBucket, bus.LegionAgentBucket, r.marks)
+	if err := r.via.Publish(mark, nil); err != nil {
 		r.t.Fatal(err)
 	}
-	for _, sub := range []*natsgo.Subscription{r.gets, r.creates} {
-		pending, _, err := sub.Pending()
+	for {
+		msg, err := r.gets.NextMsg(10 * time.Second)
+		if err != nil {
+			r.t.Fatalf("wait for the marker %s: %v", mark, err)
+		}
+		if msg.Subject == mark {
+			break
+		}
+		switch {
+		case strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys):
+			records++
+		case strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+".session."+r.sessions):
+			entries++
+		}
+	}
+	pending, _, err := r.creates.Pending()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for range pending {
+		msg, err := r.creates.NextMsg(time.Second)
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		for range pending {
-			msg, err := sub.NextMsg(time.Second)
-			if err != nil {
-				r.t.Fatal(err)
-			}
-			switch {
-			case sub == r.creates && bytes.Contains(msg.Data, []byte("$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys)):
-				lists++
-			case sub == r.gets && strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys):
-				records++
-			case sub == r.gets && strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+".session."+r.sessions):
-				entries++
-			}
+		if bytes.Contains(msg.Data, []byte("$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys)) {
+			lists++
 		}
 	}
 	r.records, r.entries, r.lists = r.records+records, r.entries+entries, r.lists+lists
@@ -99,7 +110,7 @@ func TestOwedWakeSweepsReadEachDueRecordAndItsEntryOnceAndListEveryRecordHourly(
 	owed, lost := watchOwedWakes(t, h)
 	ctx := testwait.Context(t)
 	prefix := "ses_owed_reads_" + id.New() + "_"
-	reads := watchOwedReads(t, rig.url, prefix)
+	reads := watchOwedReads(t, rig.url, rig.harness.client.Conn, prefix)
 
 	h.sweepOwed(ctx, true)
 	bound := h.bound()
@@ -133,12 +144,12 @@ func TestOwedWakeSweepsReadEachDueRecordAndItsEntryOnceAndListEveryRecordHourly(
 		reads.skip()
 		h.sweepTick(ctx, tick)
 		sweeps++
-		records, entries, _ := reads.drain()
-		switch full := tick%owedFullSweeps == 0; {
-		case !full && records != entries:
-			t.Fatalf("sweep %d read %d owed records and %d registry entries, want one entry for each record", tick, records, entries)
-		case full && records != 0:
-			t.Fatalf("full sweep %d read %d owed records one by one, want them from its list alone", tick, records)
+		records, entries, lists := reads.drain()
+		switch {
+		case lists == 0 && records != entries:
+			t.Fatalf("sweep %d listed nothing and read %d owed records and %d registry entries, want one entry for each record", tick, records, entries)
+		case lists != 0 && records != 0:
+			t.Fatalf("sweep %d listed every record and read %d of them one by one besides, want none", tick, records)
 		}
 		maxEntries = max(maxEntries, entries)
 	}
@@ -155,8 +166,8 @@ func TestOwedWakeSweepsReadEachDueRecordAndItsEntryOnceAndListEveryRecordHourly(
 	if maxEntries > sessions {
 		t.Errorf("one sweep read %d registry entries, want at most one for each of the %d records", maxEntries, sessions)
 	}
-	if want := 1 + sweeps/owedFullSweeps; reads.lists != want {
-		t.Errorf("the sweeps listed every owed record %d times, want %d: at the start and every %d sweeps", reads.lists, want, owedFullSweeps)
+	if want := 1 + hours; reads.lists != want {
+		t.Errorf("the sweeps listed every owed record %d times over %d hours, want %d: at the start and once an hour", reads.lists, hours, want)
 	}
 	if gone := lost("lost_expired_unresolved"); gone != sessions*topicsEach {
 		t.Errorf("%d owed wakes counted lost past the bound, want all %d", gone, sessions*topicsEach)
