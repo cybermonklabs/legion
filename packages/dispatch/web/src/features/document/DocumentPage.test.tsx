@@ -16,7 +16,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
-import { DELETION_IS_RECOVERABLE } from "../artifacts/DocumentWayBack";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -257,6 +256,7 @@ test("a project document without the flag hides Delete but its marked page sends
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    document_delete: false,
     markdown: "# Design notes",
     version: 1,
     unsettled: false,
@@ -312,9 +312,15 @@ test("a project document without the flag hides Delete but its marked page sends
   }
 });
 
-test("a project's delete keeps its recoverable dialog while the text is gone and the list is still loading", async () => {
+test("a project's delete keeps its dialog when the address read returns 410 before the list", async () => {
   const user = userEvent.setup();
   const listReply = Promise.withResolvers<Artifact[]>();
+  const gone = new ApiError(410, { code: "ARTIFACT_DELETED", error: "Marked deleted" });
+  const deleted: Artifact = {
+    ...artifact,
+    deleted_at: "2026-11-30T10:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+  };
   const text = spyOn(api, "getArtifactText").mockResolvedValue({
     delete_count: 0,
     document_delete: true,
@@ -324,15 +330,16 @@ test("a project's delete keeps its recoverable dialog while the text is gone and
     token: "sha256:design-notes",
   });
   const projectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
+  const getMode = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(true);
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
   const getSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
-  const list = spyOn(api, "listProjectArtifacts")
-    .mockResolvedValueOnce([artifact])
-    .mockReturnValue(listReply.promise);
+  let liveListReads = 0;
+  const list = spyOn(api, "listProjectArtifacts").mockImplementation((_key, options) => {
+    if (options?.include_deleted) return Promise.resolve([deleted]);
+    return liveListReads++ === 0 ? Promise.resolve([artifact]) : listReply.promise;
+  });
   const remove = spyOn(api, "deleteArtifact").mockImplementation(async () => {
-    text.mockRejectedValue(
-      new ApiError(410, { code: "ARTIFACT_DELETED", error: "Marked deleted" })
-    );
+    projectArtifact.mockRejectedValue(gone);
   });
   function ProjectListRead() {
     useQuery({
@@ -341,23 +348,29 @@ test("a project's delete keeps its recoverable dialog while the text is gone and
     });
     return null;
   }
-  const { queryClient, view } = renderDocumentPage(<ProjectListRead />);
-  const textKey = ["artifact", artifact.id, "text"];
+  const { queryClient, runtime, view } = renderDocumentPage(<ProjectListRead />);
+  const addressKey = ["artifact-ref", "CORE/design-notes"];
   const listKey = ["project", "CORE", "artifacts"];
 
   try {
     await waitFor(() => expect(queryClient.getQueryData<Artifact[]>(listKey)).toEqual([artifact]));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Delete" }));
     const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
     const confirm = within(dialog).getByRole("button", { name: "Delete" });
     await user.click(confirm);
-    await waitFor(() => expect(queryClient.getQueryState(textKey)?.status).toBe("error"));
+    await waitFor(() => expect(queryClient.getQueryState(addressKey)?.error).toBe(gone));
     expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("fetching");
     expect(screen.getByRole("dialog", { name: "Delete Design notes?" })).toBe(dialog);
-    expect(dialog).toHaveTextContent(DELETION_IS_RECOVERABLE);
+    expect(dialog).toHaveTextContent(/\bRestore brings it back\b/i);
+    expect(dialog).not.toHaveTextContent(/\bpermanent\b/i);
     expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).not.toBeInTheDocument();
     await act(async () => listReply.resolve([]));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeVisible();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -367,6 +380,7 @@ test("a project's delete keeps its recoverable dialog while the text is gone and
     getSubscribers.mockRestore();
     getArtifact.mockRestore();
     projectArtifact.mockRestore();
+    getMode.mockRestore();
     text.mockRestore();
   }
 });

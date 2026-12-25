@@ -1,5 +1,5 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import {
   type ArtifactOwner,
@@ -24,11 +24,12 @@ import { TitleForm } from "./TitleForm";
 export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to correct the title.";
 
 const CLOSED_ISSUE_DELETE_REFUSAL = "This issue is closed. Reopen it to delete this document.";
+const PROJECT_DELETE_REFUSAL = "This project does not allow deleting documents.";
+const DELETE_MODE_UNAVAILABLE = "Could not check whether the document can be deleted.";
 
-export const REMOVAL_IS_PERMANENT =
+const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
-export const DELETION_IS_RECOVERABLE =
-  "Comments, asks and links on it stay, and Restore brings it back.";
+const DELETION_IS_RECOVERABLE = "Comments, asks and links on it stay, and Restore brings it back.";
 
 export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
 
@@ -146,25 +147,39 @@ export function correctionIsOffered(artifact: Artifact): boolean {
 type DeletePrompt =
   | { readonly kind: "reading" }
   | { readonly kind: "refused"; readonly problem: string }
-  | { readonly kind: "confirm"; readonly recoverable: boolean };
+  | {
+      readonly kind: "confirm";
+      readonly recoverable: boolean;
+      readonly checking?: boolean;
+      readonly problem?: string;
+    };
 
 /** The Delete button comes before its refusal. */
 export function RemoveDocument({
   artifact,
   documentDelete,
   isClosed,
+  onDeleteHoldChange,
   onRemoved,
 }: {
   readonly artifact: Artifact;
-  readonly documentDelete: boolean | "read-on-press";
+  readonly documentDelete: boolean | undefined;
   readonly isClosed: boolean;
+  readonly onDeleteHoldChange?: ((held: boolean) => void) | undefined;
   readonly onRemoved?: (removed: Artifact) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const [prompt, setPrompt] = useState<DeletePrompt>();
   const confirming = prompt?.kind === "confirm";
-  const closedRefusal = isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null;
+  const modeRead = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => modeRead.current?.abort(), []);
+  const permanentRefusal =
+    artifact.issue_key === null
+      ? PROJECT_DELETE_REFUSAL
+      : isClosed
+        ? CLOSED_ISSUE_DELETE_REFUSAL
+        : null;
   const [unsettledOf, holdThrough] = useListReadBound(
     artifact.issue_key === null
       ? ["project", artifact.project, "artifacts"]
@@ -176,46 +191,89 @@ export function RemoveDocument({
     method: "DELETE",
     write: ({ id }, bounds) =>
       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),
-    onSettled: () => submitGuard.release(),
-    onMutate: pressOfWrite,
+    onMutate: () => {
+      onDeleteHoldChange?.(true);
+      return pressOfWrite();
+    },
+    onSettled: () => {
+      onDeleteHoldChange?.(false);
+      submitGuard.release();
+    },
     onSuccess: (_result, removed, press: WritePress) => {
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed);
       return holdThrough(removed.id, list, press).finally(() => setPrompt(undefined));
     },
   });
-  function openConfirmation() {
-    if (documentDelete !== "read-on-press") {
-      setPrompt({ kind: "confirm", recoverable: documentDelete });
-      return;
-    }
+  function offerConfirmation(recoverable: boolean, problem?: string) {
+    const refusal = recoverable ? null : permanentRefusal;
+    setPrompt(
+      refusal !== null
+        ? { kind: "refused", problem: refusal }
+        : { kind: "confirm", recoverable, ...(problem === undefined ? {} : { problem }) }
+    );
+  }
+
+  function readMode(confirmed?: boolean) {
     submitGuard.guard(() => {
-      setPrompt({ kind: "reading" });
-      void api
-        .getArtifactText(artifact.id)
-        .then(
-          (text) => {
-            const recoverable = text.document_delete === true;
-            setPrompt(
-              !recoverable && closedRefusal !== null
-                ? { kind: "refused", problem: closedRefusal }
-                : { kind: "confirm", recoverable }
+      const read = new AbortController();
+      modeRead.current = read;
+      setPrompt(
+        confirmed === undefined
+          ? { kind: "reading" }
+          : { kind: "confirm", recoverable: confirmed, checking: true }
+      );
+      function refuse(problem: string) {
+        submitGuard.release();
+        setPrompt(
+          confirmed === undefined
+            ? { kind: "refused", problem }
+            : { kind: "confirm", recoverable: confirmed, problem }
+        );
+      }
+      void api.getArtifactDeleteMode(artifact.id, read.signal).then(
+        (recoverable) => {
+          if (read.signal.aborted) return;
+          modeRead.current = undefined;
+          if (recoverable === undefined) {
+            refuse(DELETE_MODE_UNAVAILABLE);
+          } else if (confirmed === recoverable && (recoverable || permanentRefusal === null)) {
+            setPrompt({ kind: "confirm", recoverable });
+            if (remove.isError) remove.retry();
+            else remove.mutate(artifact);
+          } else {
+            submitGuard.release();
+            if (confirmed !== undefined) remove.reset();
+            offerConfirmation(
+              recoverable,
+              confirmed === undefined ? undefined : "The delete setting changed. Confirm again."
             );
-          },
-          (error: unknown) => {
-            setPrompt({
-              kind: "refused",
-              problem: apiErrorMessage(
-                error,
-                "Could not check whether the document can be deleted."
-              ),
-            });
           }
-        )
-        .finally(submitGuard.release);
+        },
+        (error: unknown) => {
+          if (read.signal.aborted) return;
+          modeRead.current = undefined;
+          refuse(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE));
+        }
+      );
     });
   }
-  if (documentDelete === false && artifact.issue_key === null && !confirming && !remove.isPending) {
+
+  function cancelConfirmation() {
+    if (modeRead.current !== undefined) {
+      modeRead.current.abort();
+      modeRead.current = undefined;
+      submitGuard.release();
+    }
+    setPrompt(undefined);
+  }
+
+  if (
+    documentDelete === false &&
+    artifact.issue_key === null &&
+    prompt === undefined &&
+    !remove.isPending
+  ) {
     return null;
   }
   const unsettled = unsettledOf(artifact.id);
@@ -230,15 +288,22 @@ export function RemoveDocument({
     : unsettled === undefined
       ? undefined
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;
-  const busy = remove.isPending ? "Deleting…" : undefined;
+  const busy =
+    prompt?.kind === "reading" || (confirming && prompt.checking)
+      ? "Checking…"
+      : remove.isPending
+        ? "Deleting…"
+        : undefined;
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <RefusableButton
-        busy={prompt?.kind === "reading" ? "Checking…" : busy}
+        busy={busy}
         look="secondary-compact"
-        onPress={openConfirmation}
-        refusal={documentDelete === false ? closedRefusal : null}
+        onPress={() =>
+          documentDelete === undefined ? readMode() : offerConfirmation(documentDelete)
+        }
+        refusal={documentDelete === false ? permanentRefusal : null}
       >
         Delete
       </RefusableButton>
@@ -252,11 +317,9 @@ export function RemoveDocument({
           body={prompt.recoverable ? DELETION_IS_RECOVERABLE : REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
-          onCancel={() => setPrompt(undefined)}
-          onConfirm={() =>
-            submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
-          }
-          problem={problem}
+          onCancel={cancelConfirmation}
+          onConfirm={() => readMode(prompt.recoverable)}
+          problem={prompt.problem ?? problem}
           title={`Delete ${artifact.name}?`}
         />
       ) : null}

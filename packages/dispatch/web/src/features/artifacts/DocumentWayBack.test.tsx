@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,10 +20,20 @@ import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeletedDocument } from "./DeletedDocument";
-import { DELETION_IS_RECOVERABLE, REMOVAL_IS_PERMANENT } from "./DocumentWayBack";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+const readDeleteMode = spyOn(api, "getArtifactDeleteMode");
+beforeEach(() => {
+  readDeleteMode.mockResolvedValue(false);
+});
+afterEach(() => {
+  readDeleteMode.mockReset();
+});
+afterAll(() => {
+  readDeleteMode.mockRestore();
 });
 
 function document(overrides: Partial<Artifact> = {}): Artifact {
@@ -57,6 +67,7 @@ function toolbar(): DocumentToolbar {
     artifactId: "artifact-1",
     connection: "connected",
     copyBlockLink: () => Promise.resolve(true),
+    documentDelete: false,
     isNamingVersion: false,
     pending: undefined,
     requestNamedVersion: () => {},
@@ -118,7 +129,6 @@ function Page({
   });
   const artifact =
     route?.kind === "artifact" ? read.data?.find(({ slug }) => slug === route.slug) : undefined;
-  const controls = { ...toolbar(), documentDelete };
   return (
     <>
       <nav>
@@ -134,7 +144,7 @@ function Page({
           highlight={false}
           isClosed={isClosed}
           showVersionPicker={false}
-          toolbar={controls}
+          toolbar={{ ...toolbar(), artifactId: artifact.id, documentDelete }}
           version={undefined}
         >
           {null}
@@ -144,7 +154,7 @@ function Page({
   );
 }
 
-function renderPage(path: string, isClosed = false, documentDelete?: boolean) {
+function renderPage(path: string, isClosed = false, documentDelete = false) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -411,18 +421,19 @@ async function deleteThrough(user: UserEvent): Promise<HTMLElement> {
 test.each([
   {
     mode: "permanent removal",
-    enabled: undefined,
-    explanation: REMOVAL_IS_PERMANENT,
+    enabled: false,
+    explanation: /\bnothing brings it back\b/i,
   },
   {
     mode: "recoverable delete",
     enabled: true,
-    explanation: DELETION_IS_RECOVERABLE,
+    explanation: /\bRestore brings it back\b/i,
   },
 ])(
   "$mode asks first, sends the confirmed delete, and leaves the person on the document's address",
   async ({ enabled, explanation }) => {
     const user = userEvent.setup();
+    readDeleteMode.mockResolvedValue(enabled);
     let stored: Artifact[] = [document()];
     const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
       Promise.resolve(stored)

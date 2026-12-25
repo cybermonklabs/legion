@@ -48,6 +48,29 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
+  const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
+  const stub = scriptedFetch([
+    () => Response.json({ ...text, document_delete: false }),
+    () => Response.json({ ...text, document_delete: true }),
+    () => Response.json(text),
+  ]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const { signal } = new AbortController();
+
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBe(false);
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBe(true);
+  expect(await api.getArtifactDeleteMode("notes-1", signal)).toBeUndefined();
+  expect(stub.requests).toHaveLength(3);
+  for (const { path, init } of stub.requests) {
+    const headers = new Headers(init?.headers);
+    expect(path).toBe("/api/v1/artifacts/notes-1/text");
+    expect(init?.cache).toBe("no-store");
+    expect(headers.has("Dispatch-Asks")).toBe(false);
+    expect(headers.has("Dispatch-Trees")).toBe(false);
+  }
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),
