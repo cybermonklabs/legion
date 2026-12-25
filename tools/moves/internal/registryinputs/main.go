@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"os"
@@ -14,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -67,7 +72,12 @@ type projection struct {
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
 	sums         map[string][]byte
-	programs     map[string]map[string][]byte
+	programs     map[string][]programFile
+}
+
+type programFile struct {
+	name   string
+	source []byte
 }
 
 type addedMap struct {
@@ -164,18 +174,19 @@ func goRunFiles(argv []string) []string {
 var goosGoarch = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
 	"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
 
-func nameConstrained(name string) bool {
-	stem, _, _ := strings.Cut(name, ".")
-	_, suffix, found := strings.Cut(stem, "_")
-	if !found {
+func goName(name string) bool {
+	if path.Base(name) != name || !filepath.IsLocal(name) || strings.HasPrefix(name, "-") || strings.HasSuffix(name, "_test.go") {
 		return false
 	}
+	_, suffix, found := strings.Cut(strings.TrimSuffix(name, ".go"), "_")
+	if !found {
+		return true
+	}
 	parts := strings.Split(suffix, "_")
-	last := parts[len(parts)-1]
-	return last == "test" || slices.Contains(goosGoarch, last)
+	return !slices.Contains(goosGoarch, parts[len(parts)-1])
 }
 
-func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[string][]byte) error {
+func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string][]programFile) error {
 	dir := registry + m.id
 	tree, err := r.line("rev-parse", "--verify", head+":"+dir)
 	if err != nil {
@@ -183,9 +194,9 @@ func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[st
 	}
 	for role, argv := range map[string][]string{"splitter": m.Splitter, "joiner": m.Joiner} {
 		files := goRunFiles(argv)
-		sources := map[string][]byte{}
+		var sources []programFile
 		for _, name := range files {
-			if path.Base(name) != name || !filepath.IsLocal(name) || nameConstrained(name) {
+			if !goName(name) || slices.ContainsFunc(sources, func(f programFile) bool { return f.name == name }) {
 				break
 			}
 			raw, present, err := r.file(head, dir+"/"+name)
@@ -195,7 +206,11 @@ func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[st
 			if !present {
 				break
 			}
-			sources[name] = unconstrained(raw)
+			source, alike := unconstrained(raw)
+			if !alike {
+				break
+			}
+			sources = append(sources, programFile{name, source})
 		}
 		if len(files) > 0 && len(sources) == len(files) {
 			programs[tree+"-"+role] = sources
@@ -204,17 +219,44 @@ func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[st
 	return nil
 }
 
-func unconstrained(source []byte) []byte {
-	lines := strings.SplitAfter(string(source), "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if strings.HasPrefix(line, "//go:build ") || strings.HasPrefix(line, "// +build ") {
-			lines[i] = "\n"
+func unconstrained(source []byte) ([]byte, bool) {
+	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, false
+	}
+	for _, spec := range file.Imports {
+		if imported, err := strconv.Unquote(spec.Path.Value); err != nil || imported == "C" {
+			return nil, false
 		}
 	}
-	return []byte(strings.Join(lines, ""))
+	var out []byte
+	last, goBuild := 0, false
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if strings.HasPrefix(comment.Text[2:], "go:embed") {
+				return nil, false
+			}
+			if comment.Slash > file.Package {
+				continue
+			}
+			if constraint.IsGoBuild(comment.Text) {
+				expr, err := constraint.Parse(comment.Text)
+				if err != nil || goBuild || constraint.GoVersion(expr) != "" {
+					return nil, false
+				}
+				goBuild = true
+			} else if !constraint.IsPlusBuild(comment.Text) {
+				continue
+			}
+			start := int(comment.Slash - file.FileStart)
+			out = append(out, source[last:start]...)
+			last = start + bytes.IndexByte(source[start:], '\n')
+		}
+	}
+	if last == 0 {
+		return source, true
+	}
+	return append(out, source[last:]...), true
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -386,7 +428,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	entries := []comparison{}
 	trees, commits := map[string]bool{}, map[string]bool{}
 	sums := map[string][]byte{}
-	programs := map[string]map[string][]byte{}
+	programs := map[string][]programFile{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -608,15 +650,26 @@ func run(checkout, out string) error {
 			return err
 		}
 	}
+	order := map[string][]string{}
 	for key, files := range data.programs {
 		dir := filepath.Join(out, "programs", key)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		for name, content := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+		for _, file := range files {
+			if err := os.WriteFile(filepath.Join(dir, file.name), file.source, 0o644); err != nil {
 				return err
 			}
+			order[key] = append(order[key], file.name)
+		}
+	}
+	if len(order) > 0 {
+		raw, err := json.Marshal(order)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(out, "programs.json"), raw, 0o644); err != nil {
+			return err
 		}
 	}
 	raw, err := json.Marshal(data)

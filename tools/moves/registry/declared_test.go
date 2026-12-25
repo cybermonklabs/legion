@@ -182,18 +182,17 @@ func withPrograms(programs string, m manifest.Loaded) (prebuiltMap, error) {
 		key := m.Registry + "-" + role.name
 		program := filepath.Join(programs, "program-"+key)
 		if _, err := os.Stat(program); len(argv) < 3 || argv[1] != "run" || n == 2 || err != nil {
-			return prebuiltMap{}, fmt.Errorf("no program built for the %s of map %s (%s): the registry test runs a Go %s only as the program Bazel builds from `go run <files> <arguments>`, each file a plain name beside manifest.json (tools/moves/README.md)", role.name, m.ID, command, role.name)
+			return prebuiltMap{}, fmt.Errorf("no program built for the %s of map %s (%s): the registry test runs a Go %s only as the program Bazel builds from `go run <files> <arguments>`, each file named once, a plain name beside manifest.json that starts with no '-' and names no test, GOOS or GOARCH; each file must parse, import no \"C\", hold no //go:embed directive and at most one //go:build line above its package clause, naming no Go version (tools/moves/README.md)", role.name, m.ID, command, role.name)
 		}
-		entries, err := os.ReadDir(filepath.Join(programs, "programs", key))
+		raw, err := os.ReadFile(filepath.Join(programs, "programs.json"))
 		if err != nil {
 			return prebuiltMap{}, err
 		}
-		var built []string
-		for _, e := range entries {
-			built = append(built, e.Name())
+		var order map[string][]string
+		if err := json.Unmarshal(raw, &order); err != nil {
+			return prebuiltMap{}, err
 		}
-		named := slices.Sorted(slices.Values(argv[2:n]))
-		if !slices.Equal(built, named) {
+		if built, named := order[key], argv[2:n]; !slices.Equal(built, named) {
 			return prebuiltMap{}, fmt.Errorf("the program built for the %s of map %s (%s) comes from %v, not from the files its command names, %v", role.name, m.ID, command, built, named)
 		}
 		*role.argv = append([]string{program}, argv[n:]...)
