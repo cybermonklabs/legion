@@ -120,16 +120,18 @@ const leaf: FleetTreeRow = {
   hasChildren: false,
 };
 // The store's title can be older than the registry's: the selected session shows the roster's.
+// Its first record has no time: the kind shows, and the time is a dash.
 const selectedNode: FleetTreeRow = {
   host,
   id: "session-901",
   title: "Recorded title of the stuck build",
   parent: { host, id, title },
   launchRead: true,
-  firstEvent: null,
-  starter: null,
+  firstEvent: { at: null, kind: "user" },
+  starter: { at: null, kind: "scheduled" },
   hasChildren: false,
 };
+const checkpoint = "1767225600000";
 const pricedSpend: FleetTree["spend"] = {
   usd: 0,
   pricedMembers: 1,
@@ -199,6 +201,7 @@ function respond(url: URL): { status: number; body: unknown } {
     const body: Fleet = {
       receipt,
       observedAt: to,
+      checkpoint,
       order,
       repeatWindow: { from, to },
       rosterState: "complete",
@@ -252,8 +255,10 @@ function respond(url: URL): { status: number; body: unknown } {
   if ((branchId || branchHost) && (branchId !== branch.id || branchHost !== branch.host))
     return invalid("Use both parts of the branch key.");
   if (cursor && (!branchId || cursor !== "branch-page-2")) return invalid("Unknown child cursor.");
+  if (p.get("checkpoint") !== checkpoint) return invalid("Use the fleet page's checkpoint.");
   const body: FleetTree = {
     receipt,
+    checkpoint,
     root,
     spend: project ? unpricedSpend : pricedSpend,
     children: branchId
@@ -487,6 +492,18 @@ try {
   assert.equal(
     await evaluate(`document.body.textContent.includes(${JSON.stringify(selectedNode.title)})`),
     false
+  );
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const member = document.querySelector('.fleet-tree [data-selected]').closest('.fleet-member');
+      return [
+        member.querySelector('[data-first]')?.dataset.first,
+        member.querySelector('[data-starter]')?.dataset.starter,
+        member.querySelectorAll('[data-dash="untimed"]').length,
+      ];
+    })()`),
+    ["user", "scheduled", 2],
+    "An untimed first record keeps its kind and shows a dash for its time"
   );
   const spend = () =>
     evaluate(`(() => { const p = document.querySelector('[data-priced-members]');

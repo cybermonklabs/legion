@@ -29,7 +29,12 @@ import {
 
 export { spendBucketMs } from "./transcript-sql";
 
-export type FleetFirst = { at: number; kind: string; starter: "agent" | "scheduled" | null } | null;
+// A first record; `at` is null when the record has no time.
+export type FleetFirst = {
+  at: number | null;
+  kind: string;
+  starter: "agent" | "scheduled" | null;
+} | null;
 
 export interface FleetTranscript {
   host: string;
@@ -163,7 +168,6 @@ function pickParent<T extends Identity>(child: Identity, copies: readonly T[] | 
 }
 
 function firstEvent(row: z.infer<typeof firstRow>): FleetFirst {
-  if (row.firstAt === null) return null;
   const starter =
     row.firstKind !== "user"
       ? null
@@ -179,7 +183,7 @@ function firstEvent(row: z.infer<typeof firstRow>): FleetFirst {
 // 128 KiB form field limit.
 export const membersPerRead = 1_500;
 const parentsPerRead = 3_000;
-const parallelReads = 4;
+export const parallelReads = 4;
 // A first-record read scans each member's whole file, so fewer run at once.
 const firstReads = 2;
 // More members than this, new or changed since the last kept preparation, are read again with the
@@ -187,7 +191,11 @@ const firstReads = 2;
 export const changeLimit = 15_000;
 
 const dayMs = 24 * 3_600_000;
-const bucketStart = (at: number) => Math.floor(at / spendBucketMs) * spendBucketMs;
+// Stored prices reach from the start of a UTC hour, and every price read covers whole hours and
+// replaces exactly those, so no five-minute bucket is ever half read.
+export const hourMs = 3_600_000;
+export const hourStart = (at: number) => Math.floor(at / hourMs) * hourMs;
+export const hourEnd = (at: number) => Math.ceil(at / hourMs) * hourMs;
 
 export type FleetMember = Pick<FleetTranscript, "host" | "id" | "startedAt">;
 interface DayState {
@@ -225,9 +233,9 @@ export async function readDay(
   }
   const top = Math.max(pricesTop ?? -Infinity, firstsTop ?? -Infinity);
   const day = Math.floor((top - 1) / dayMs) * dayMs;
-  const from = Math.max(day, bucketStart(cut.from));
+  const from = Math.max(day, hourStart(cut.from));
   const priceTo = pricesTop === null ? null : Math.min(day + dayMs, pricesTop);
-  const last = from <= bucketStart(cut.from);
+  const last = from <= hourStart(cut.from);
   const started = last ? unread : unread.filter(({ startedAt }) => startedAt >= day);
   const [priced, firstRows] = await Promise.all([
     priceTo !== null && from < priceTo
@@ -510,7 +518,7 @@ export async function readFleetTranscripts(
   // so are the live sessions. A first fill, or more changes than one refresh reads, starts the
   // backlog over from the cut's end.
   const liveKeys = new Set(liveFiles.map(sessionKey));
-  let progress: FleetProgress = { pricesFrom: cut.to, firstsFrom: cut.to };
+  let progress: FleetProgress = { pricesFrom: hourEnd(cut.to), firstsFrom: cut.to };
   let restart = true;
   let again = members.filter((member) => liveKeys.has(sessionKey(member)));
   if (stored) {
@@ -533,20 +541,20 @@ export async function readFleetTranscripts(
   }
   const prices: FleetPriceRead[] = [];
   const firsts: FleetFirstRead[] = [];
-  const priceFrom = () => bucketStart(Math.max(progress.pricesFrom, cut.from));
   if (again.length) {
-    // With no stored prices yet, the backlog reads the live sessions' prices with every member's.
-    const from = progress.pricesFrom < cut.to ? priceFrom() : cut.to;
+    // A member read again replaces its prices from the stored reach to the end of the cut's hour;
+    // with no stored prices yet, the history fill reads them with every member's.
+    const from = hourStart(Math.max(progress.pricesFrom, cut.from));
+    const to = hourEnd(cut.to);
     const [priced, firstRows] = await Promise.all([
-      from < cut.to
+      from < to
         ? inParallel([...chunks(again, membersPerRead)], parallelReads, (part) =>
-            priceRead(part, from, cut.to)
+            priceRead(part, from, to)
           )
         : Promise.resolve([]),
       inParallel([...chunks(again, membersPerRead)], firstReads, firstRead),
     ]);
-    if (from < cut.to)
-      prices.push({ members: again, from, to: cut.to, buckets: (priced ?? []).flat() });
+    if (from < to) prices.push({ members: again, from, to, buckets: (priced ?? []).flat() });
     firsts.push({ members: again, rows: (firstRows ?? []).flat() });
   }
 

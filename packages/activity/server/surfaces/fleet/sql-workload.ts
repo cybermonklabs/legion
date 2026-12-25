@@ -159,7 +159,9 @@ export async function runFleetSqlWorkload(read: ReadSql) {
       { host, id: "child", bucket: 0, usd: 1, responses: 1 },
       { host, id: "grandchild", bucket: 0, usd: 3, responses: 1 },
       { host, id: "late-grandchild", bucket: 0, usd: 4, responses: 1 },
-      { host, id: "session", bucket: 0, usd: 0.375, responses: 3 },
+      // Reads cover whole hours, so the response at the cut's end, imported before the
+      // observation, counts with the rest of its five-minute bucket.
+      { host, id: "session", bucket: 0, usd: 1.375, responses: 4 },
       { host, id: "stale-row", bucket: 0, usd: 2, responses: 1 },
     ],
     "Full spend buckets"

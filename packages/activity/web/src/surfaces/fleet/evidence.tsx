@@ -297,12 +297,14 @@ export function LaunchEvidence({
       )}
       {starter && (
         <div className="fleet-evidence" data-starter={starter.kind}>
-          Started by <strong>{starterLabels[starter.kind]}</strong> · <Utc at={starter.at} />
+          Started by <strong>{starterLabels[starter.kind]}</strong> ·{" "}
+          {starter.at === null ? <Dash state="untimed" /> : <Utc at={starter.at} />}
         </div>
       )}
       {firstEvent && (
         <div className="fleet-evidence" data-first={firstEvent.kind}>
-          First recorded event: {recordLabel(firstEvent.kind)} · <Utc at={firstEvent.at} />
+          First recorded event: {recordLabel(firstEvent.kind)} ·{" "}
+          {firstEvent.at === null ? <Dash state="untimed" /> : <Utc at={firstEvent.at} />}
         </div>
       )}
       {!launchRead && (

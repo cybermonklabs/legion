@@ -12,6 +12,8 @@ import {
   type FleetStored,
   type FleetTranscript,
   type FleetTranscripts,
+  hourMs,
+  hourStart,
   readFleetTranscripts,
   readHistoryDay,
   sessionKey,
@@ -223,8 +225,9 @@ export function prepareFleetWrite(
       );
     }
     writeFacts(db, transcripts.prices, transcripts.firsts);
+    // The hour that holds the window's start stays whole.
     db.query("DELETE FROM fleet_member_spend WHERE bucket < ?").run(
-      Math.floor(cut.from / spendBucketMs)
+      hourStart(cut.from) / spendBucketMs
     );
     db.exec(`
       DELETE FROM fleet_member_spend WHERE (host, id) NOT IN (SELECT host, id FROM fleet_nodes);
@@ -294,7 +297,7 @@ export function readStored(db: Database, since: number | null): FleetStored | nu
   return {
     members: new Set(members.map(sessionKey)),
     progress: {
-      pricesFrom: Math.max(snapshot.pricesFrom, snapshot.callFrom),
+      pricesFrom: Math.max(snapshot.pricesFrom, hourStart(snapshot.callFrom)),
       firstsFrom: snapshot.firstsFrom,
     },
     since,
@@ -337,22 +340,19 @@ export function readTreeSpend(
 // Time kept for a history part's write.
 const historyWriteMs = 5_000;
 
-// Data is complete from where the stored prices reach, and complete once they reach the window's
-// start, since that day also reads every older member's first record.
-const checkpoint = (
-  write: WriteGeneration,
-  progress: FleetProgress,
-  cut: ReadCut,
-  invalidates: boolean
-) =>
-  progress.pricesFrom > Math.floor(cut.from / spendBucketMs) * spendBucketMs ||
-  progress.firstsFrom > 0
-    ? {
-        write,
-        completeFrom: progress.pricesFrom,
-        ...(invalidates ? { invalidates: true as const } : {}),
-      }
-    : write;
+// Data is complete from the later of the two reaches: where the stored prices reach, and, while
+// first records are open, the end of the window's first hour, since the part that holds the
+// window's start reads every older member's first record. The refresh's checkpoint is exact, so
+// it replaces the core's (`invalidates`), which the window may have passed.
+const checkpoint = (write: WriteGeneration, progress: FleetProgress, cut: ReadCut) => {
+  const firstsOpen = progress.firstsFrom > 0;
+  if (progress.pricesFrom <= hourStart(cut.from) && !firstsOpen) return write;
+  const completeFrom = Math.max(
+    progress.pricesFrom,
+    firstsOpen ? Math.max(progress.firstsFrom, hourStart(cut.from) + hourMs) : 0
+  );
+  return { write, completeFrom };
+};
 
 export function refresh(
   store: StoreReader,
@@ -367,7 +367,8 @@ export function refresh(
           stored: readStored(db, last?.observedAt ?? null),
         });
         const write = prepareFleetWrite(cut, roster, transcripts);
-        return checkpoint(write, transcripts.progress, cut, transcripts.restart);
+        const result = checkpoint(write, transcripts.progress, cut);
+        return typeof result === "function" ? result : { ...result, invalidates: true };
       },
       // One UTC day of the backlog for every stored member, newest first.
       async prepareHistory(cut, signal, { db, budgetEndsAt }) {
@@ -400,7 +401,7 @@ export function refresh(
             .query("UPDATE fleet_snapshot SET prices_from = ?, firsts_from = ?")
             .run(day.progress.pricesFrom, day.progress.firstsFrom);
         };
-        return checkpoint(write, day.progress, cut, false);
+        return checkpoint(write, day.progress, cut);
       },
     },
   ];

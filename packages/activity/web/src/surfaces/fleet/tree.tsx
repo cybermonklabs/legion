@@ -15,6 +15,9 @@ import { LaunchEvidence, WindowBounds } from "./evidence";
 interface TreeContext {
   selection: Selection;
   generation: string;
+  // The fleet page's surface checkpoint: a history part moves it, so cached tree pages read at an
+  // earlier one are not reused.
+  checkpoint: string | null;
   placement: FleetRow;
   reload: () => void;
 }
@@ -82,11 +85,12 @@ function TreeLevel({
   depth: number;
   branch?: FleetTreeRow;
 }) {
-  const { selection, generation, placement, reload } = tree;
+  const { selection, generation, checkpoint, placement, reload } = tree;
   const params: Record<string, string> = {
     host: placement.host,
     session: placement.id,
     generation,
+    ...(checkpoint === null ? {} : { checkpoint }),
   };
   if (branch) {
     params.branchHost = branch.host;

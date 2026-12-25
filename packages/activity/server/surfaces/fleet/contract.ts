@@ -12,9 +12,11 @@ export const argumentKinds = ["none", "empty", "object", "text"] as const;
 const key = z.string().min(1);
 const referenceSchema = z.strictObject({ host: key, id: key, title: key });
 // Only an explicit attribution of the first input names a starter: an agent's or a schedule's.
+// `at` is null when the first record has no time.
 const starterSchema = z
-  .strictObject({ at: timestampSchema, kind: z.enum(["agent", "scheduled"]) })
+  .strictObject({ at: timestampSchema.nullable(), kind: z.enum(["agent", "scheduled"]) })
   .nullable();
+const firstEventSchema = z.strictObject({ at: timestampSchema.nullable(), kind: key }).nullable();
 const activitySchema = z.strictObject({ at: timestampSchema, kind: key }).nullable();
 const callSchema = z
   .strictObject({
@@ -49,16 +51,20 @@ export const fleetRowSchema = z.strictObject({
   call: callSchema,
   // False until the session's first record is read; first event and starter are then unknown.
   launchRead: z.boolean(),
-  firstEvent: activitySchema,
+  firstEvent: firstEventSchema,
   starter: starterSchema,
   parent: referenceSchema.nullable(),
   importHost: key.nullable(),
   tree: z.boolean(),
 });
 
+// The surface checkpoint the page was read at: pass it to the tree, which refuses a read after a
+// history part changed the data (`stale_generation`).
+const checkpointSchema = z.string().nullable();
 export const fleetSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
+  checkpoint: checkpointSchema,
   // partial: a roster source other than the session registry could not be read.
   rosterState: z.enum(["complete", "partial"]),
   order: z.enum(rosterOrders),
@@ -89,12 +95,13 @@ export const treeRowSchema = z.strictObject({
   title: key,
   parent: referenceSchema.nullable(),
   launchRead: z.boolean(),
-  firstEvent: activitySchema,
+  firstEvent: firstEventSchema,
   starter: starterSchema,
   hasChildren: z.boolean(),
 });
 export const treeSchema = z.strictObject({
   receipt: receiptSchema,
+  checkpoint: checkpointSchema,
   root: treeRowSchema,
   spend: z.strictObject({
     usd: z.number().nonnegative().nullable(),

@@ -49,6 +49,11 @@ const treeParameters = [
     name: "branchSession",
     description: "The identifier of the expanded tree member. Supply branchHost too.",
   },
+  {
+    name: "checkpoint",
+    description:
+      "The checkpoint from the fleet page, so a tree read after a history part answers stale_generation.",
+  },
   cursorParameter,
 ];
 
@@ -94,9 +99,11 @@ function launch({ firstRead, firstAt, firstKind, starter }: StoredFirst) {
   if (!firstRead) return { launchRead: false, firstEvent: null, starter: null };
   return {
     launchRead: true,
+    // A first record with no time keeps its kind; its time shows as a dash.
     firstEvent:
-      firstAt === null || firstKind === null ? null : { at: iso(firstAt), kind: firstKind },
-    starter: firstAt === null || starter === null ? null : { at: iso(firstAt), kind: starter },
+      firstKind === null ? null : { at: firstAt === null ? null : iso(firstAt), kind: firstKind },
+    starter:
+      starter === null ? null : { at: firstAt === null ? null : iso(firstAt), kind: starter },
   };
 }
 
@@ -218,7 +225,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
           context,
           order,
           [rosterOrder],
-          ({ read, after, page }) => {
+          ({ read, after, page, checkpoint }) => {
             const snapshot = snapshotFor(db);
             const roster = scopedRoster(db, read);
             const counts = db
@@ -256,6 +263,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
                 surfacePreparation(db, "fleet")
               ),
               observedAt: iso(snapshot.observedAt),
+              checkpoint,
               rosterState: snapshot.rosterState,
               order: rosterOrder,
               repeatWindow: { from: iso(snapshot.callFrom), to: iso(snapshot.callTo) },
@@ -281,7 +289,8 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
               ),
             };
           },
-          param(context.url, "generation", identifier)
+          param(context.url, "generation", identifier),
+          { name: "fleet" }
         );
       },
     }),
@@ -308,7 +317,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
           context,
           childOrder,
           [host, session, branchHost ?? "", branchSession ?? ""],
-          ({ read, after, page }) => {
+          ({ read, after, page, checkpoint }) => {
             const snapshot = snapshotFor(db);
             const scoped = scopedRoster(db, read);
             const placement = db
@@ -357,6 +366,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
                 receiptFor(read, snapshot.coverage, participating),
                 surfacePreparation(db, "fleet")
               ),
+              checkpoint,
               root: treeRow(root),
               spend: readTreeSpend(db, root, read.from, read.to),
               children: page(
@@ -366,7 +376,8 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
               ),
             };
           },
-          generation
+          generation,
+          { name: "fleet", checkpoint: param(context.url, "checkpoint", identifier) }
         );
       },
     }),

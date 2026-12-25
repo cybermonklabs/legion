@@ -184,6 +184,7 @@ function Roster({
                     tree={{
                       selection,
                       generation: first.receipt.generation,
+                      checkpoint: first.checkpoint,
                       placement: row.original,
                       reload,
                     }}

@@ -5,11 +5,13 @@ import { maxTreeDepth } from "./transcript-sql";
 import {
   FleetStoreRowError,
   type FleetTranscripts,
+  hourEnd,
+  hourStart,
   membersPerRead,
+  parallelReads,
   readFleetTranscripts,
   readHistoryDay,
   sessionKey,
-  spendBucketMs,
 } from "./transcripts";
 
 const cut = { from: 10_000, to: 20_000, observedAt: 21_000, previous: null };
@@ -395,7 +397,7 @@ test("keeps the last call's argument shape and returns spend for the members rea
     {
       members: null,
       from: 0,
-      to: cut.to,
+      to: hourEnd(cut.to),
       buckets: [
         { host: "box", id: "session", bucket: 0, usd: 0.35, responses: 2 },
         { host: "box", id: "child", bucket: 0, usd: 0, responses: 1 },
@@ -437,9 +439,7 @@ test("reads prices and first records again only for live, new and changed member
   ]);
   expect(
     result.prices.map(({ members, from, to }) => [members?.map(({ id }) => id), from, to])
-  ).toEqual([
-    [["session", "changed", "new"], Math.floor(cut.from / spendBucketMs) * spendBucketMs, cut.to],
-  ]);
+  ).toEqual([[["session", "changed", "new"], hourStart(cut.from), hourEnd(cut.to)]]);
   expect(result.progress).toEqual(stored.progress);
 });
 
@@ -454,7 +454,7 @@ test("more changes than one refresh reads start the stored facts over", async ()
     stored: { members: new Set(), progress: { pricesFrom: 0, firstsFrom: 0 }, since: 15_000 },
   });
   expect(result.restart).toBe(true);
-  expect(result.progress).toEqual({ pricesFrom: cut.to, firstsFrom: cut.to });
+  expect(result.progress).toEqual({ pricesFrom: hourEnd(cut.to), firstsFrom: cut.to });
   expect(result.firsts.flatMap(({ members }) => members.map(({ id }) => id))).toEqual(["session"]);
 });
 
@@ -552,7 +552,8 @@ test("a history day whose reads cannot all start before its deadline is not kept
       readSignal,
       start + 10_000
     );
-    expect(reads).toBe(4);
+    // One read for each part that starts at once; none starts after the deadline.
+    expect(reads).toBe(parallelReads);
     expect(day).toBeNull();
   } finally {
     setSystemTime();
@@ -586,7 +587,7 @@ test("rejects unsafe store data instead of publishing it under a valid cut", asy
   await expect(failure).rejects.toMatchObject({ statement: "import" });
 });
 
-test("names a starter only from an explicit attribution of a timed first input", async () => {
+test("names a starter only from an explicit attribution, and keeps an untimed first record's kind", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "agent"))
       return ["agent", "scheduled", "person", "untimed"].map((id) => session(id));
@@ -617,8 +618,14 @@ test("names a starter only from an explicit attribution of a timed first input",
       firstOf(result, id)?.starter ?? null,
     ])
   );
-  expect(starters).toEqual({ agent: "agent", scheduled: "scheduled", person: null, untimed: null });
-  expect(firstOf(result, "untimed")).toBeNull();
+  expect(starters).toEqual({
+    agent: "agent",
+    scheduled: "scheduled",
+    person: null,
+    untimed: "agent",
+  });
+  // A record with no time is still a record: its kind is kept, apart from a read that found none.
+  expect(firstOf(result, "untimed")).toEqual({ at: null, kind: "user", starter: "agent" });
 });
 
 test("a failed record or call read marks the session's read as failed, not as an older value", async () => {

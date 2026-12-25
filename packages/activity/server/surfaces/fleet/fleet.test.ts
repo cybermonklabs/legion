@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { pageSize } from "../../../shared/contract";
 import { createHandler } from "../../http";
 import { type Model, openModel, surfacePreparation, type TimeRange } from "../../model";
 import type { Sources } from "../../sources/types";
@@ -398,7 +399,7 @@ test("roster pages keep the generation, do not carry trees and never substitute 
   await serve(placements, transcripts({ imports: [] }), async (fetch, generation) => {
     const page = await roster(fetch);
     expect(page.counts).toMatchObject({ sessions: 64, noTranscript: 64 });
-    expect(page.sessions.rows).toHaveLength(50);
+    expect(page.sessions.rows).toHaveLength(pageSize);
     expect(page.sessions.next).not.toBeNull();
     const second = await roster(fetch, `&cursor=${page.sessions.next}`);
     expect(second.receipt.generation).toBe(generation);

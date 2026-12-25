@@ -76,7 +76,7 @@ const memberIds = (params: Params) =>
 
 function storeFor(
   history: History,
-  failing: () => boolean,
+  failing: (name: string | undefined, params: Params) => boolean,
   firstReads = new Map<string, number>()
 ): StoreReader {
   return async function* <T>(
@@ -86,8 +86,8 @@ function storeFor(
     signal: AbortSignal
   ) {
     signal.throwIfAborted();
-    if (failing()) throw new Error("the store refused the read");
     const name = /^-- fleet: (\w+)/.exec(sql)?.[1];
+    if (failing(name, params)) throw new Error("the store refused the read");
     if (name === "firsts")
       for (const id of memberIds(params))
         firstReads.set(String(id), (firstReads.get(String(id)) ?? 0) + 1);
@@ -303,7 +303,7 @@ function liveRoster(ids: string[], at: number): FleetRuntime {
 
 // A launch tree that grows over three days: new sessions, prices imported and re-imported, first
 // records that arrive in a later batch than their session, record and price resets.
-function generate(seed: number) {
+function generate(seed: number, offset = 0) {
   const next = random(seed);
   const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)] as T;
   const history: History = { loads: new Map(), sessions: [], usage: [], messages: [], resets: [] };
@@ -313,7 +313,7 @@ function generate(seed: number) {
   const cost = () => Math.ceil(next() * 64) / 8;
   const times: number[] = [];
   for (let step = 0; step < 10; step++) {
-    const at = base + 3 * day + 2 * hour + step * 4 * hour;
+    const at = base + 3 * day + 2 * hour + step * 4 * hour + offset;
     times.push(at);
     for (let load = 0; load < 2; load++) {
       batch++;
@@ -367,6 +367,32 @@ function generate(seed: number) {
         const id = pick(ids);
         const ts = now - Math.floor(next() * 3 * day);
         history.usage.push({ batch, id, ts, cost: cost(), response: `r${response++}` });
+      }
+      if (load === 1) {
+        // Responses just after this cut, just after its window's start, and early in the hour
+        // that holds the window's start, so a price read or a drop that ends or starts inside an
+        // hour shows.
+        history.usage.push({
+          batch: batch + 1,
+          id: pick(ids),
+          ts: at + 30_000,
+          cost: cost(),
+          response: `r${response++}`,
+        });
+        history.usage.push({
+          batch,
+          id: pick(ids),
+          ts: at - day + 30_000,
+          cost: cost(),
+          response: `r${response++}`,
+        });
+        history.usage.push({
+          batch,
+          id: pick(ids),
+          ts: Math.floor((at - day) / hour) * hour + 2 * minute,
+          cost: cost(),
+          response: `r${response++}`,
+        });
       }
       if (next() < 0.3) {
         // Prices imported again: a reset of prices alone, then the same responses at new costs.
@@ -466,9 +492,13 @@ async function models() {
   };
 }
 
-for (const seed of [1, 2, 3, 4, 5, 6]) {
+// The cuts of the first six are on the hour; the last six are off it, as production's are, and the
+// first wait has no time, so a refresh comes before any history part.
+for (const [seed, offset] of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(
+  (seed) => [seed, seed > 6 ? 17 * minute + 23_456 : 0] as const
+)) {
   test(`history ${seed}: refreshes carried over three days equal a cold read at the last cut`, async () => {
-    const { history, times, live } = generate(seed);
+    const { history, times, live } = generate(seed, offset);
     let failing = false;
     const store = storeFor(history, () => failing);
     const { paths, carried, cold, done } = await models();
@@ -487,7 +517,7 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
           store,
           liveRoster(live, at),
           { from: at - span, to: at },
-          40_000
+          step === 0 && offset ? 0 : 40_000
         );
         const preparation = surfacePreparation(carried.db, "fleet");
         partial ||= (preparation?.completeFrom ?? null) !== null;
@@ -623,6 +653,131 @@ test("a refresh that starts the facts over retracts the checkpoint, and the hist
       AbortSignal.timeout(60_000)
     );
     expect(surfacePreparation(model.db, "fleet")?.completeFrom ?? null).toBeNull();
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("a window-start part that stalls while the window moves leaves the fill open until it lands", async () => {
+  // An hourly refresh of a 6-hour window. The old member's first record cannot be read for six
+  // refreshes, so the part that holds the window's start fails while the window moves on.
+  const history: History = { loads: new Map(), sessions: [], usage: [], messages: [], resets: [] };
+  const start = base + 3 * day + 17 * minute;
+  history.loads.set(1, start - hour);
+  history.sessions.push(
+    {
+      batch: 1,
+      id: "root",
+      parentId: null,
+      title: "Root",
+      startedAt: start - 2 * hour,
+      endedAt: null,
+      lines: 1,
+    },
+    {
+      batch: 1,
+      id: "old",
+      parentId: "root",
+      title: "Old",
+      startedAt: base,
+      endedAt: null,
+      lines: 1,
+    }
+  );
+  history.messages.push(
+    { batch: 1, id: "root", ts: start - 2 * hour + minute, kind: "user", role: "user", line: 1 },
+    { batch: 1, id: "old", ts: base + minute, kind: "user", role: "user:agent", line: 1 }
+  );
+  history.usage.push({ batch: 1, id: "old", ts: start - 3 * hour, cost: 2, response: "r0" });
+  let stalled = true;
+  const store = storeFor(
+    history,
+    (name, params) => stalled && name === "firsts" && memberIds(params).has("old")
+  );
+  const { paths, carried, cold, done } = await models();
+  try {
+    for (let refresh = 0; refresh < 7; refresh++) {
+      const at = start + refresh * hour;
+      await refreshAndWait(
+        carried,
+        paths[0],
+        store,
+        liveRoster(["root"], at),
+        { from: at - 6 * hour, to: at },
+        600_000
+      );
+      // The old member's first record is not read, so the fill is not complete.
+      expect(surfacePreparation(carried.db, "fleet")?.completeFrom ?? null).not.toBeNull();
+    }
+    stalled = false;
+    const last = start + 7 * hour;
+    const window = { from: last - 6 * hour, to: last };
+    await refreshAndWait(carried, paths[0], store, liveRoster(["root"], last), window, 600_000);
+    await refreshAndWait(cold, paths[1], store, liveRoster(["root"], last), window, 600_000);
+    expect(surfacePreparation(carried.db, "fleet")?.completeFrom ?? null).toBeNull();
+    expect(await collect(carried, window)).toEqual(await collect(cold, window));
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("a second page of a tree read across a history part is refused as stale", async () => {
+  const history: History = { loads: new Map(), sessions: [], usage: [], messages: [], resets: [] };
+  const at = base + 3 * day + 17 * minute;
+  history.loads.set(1, at - hour);
+  history.sessions.push({
+    batch: 1,
+    id: "root",
+    parentId: null,
+    title: "Root",
+    startedAt: at - 2 * day,
+    endedAt: null,
+    lines: 1,
+  });
+  for (let n = 0; n < 60; n++) {
+    const id = `child-${String(n).padStart(2, "0")}`;
+    history.sessions.push({
+      batch: 1,
+      id,
+      parentId: "root",
+      title: null,
+      startedAt: at - 2 * day + n * 30 * minute,
+      endedAt: null,
+      lines: 1,
+    });
+    history.messages.push({
+      batch: 1,
+      id,
+      ts: at - 2 * day + n * 30 * minute + minute,
+      kind: "user",
+      role: "user:agent",
+      line: 1,
+    });
+  }
+  const store = storeFor(history, () => false);
+  const { paths, carried: model, done } = await models();
+  try {
+    const window = { from: at - 2 * day, to: at };
+    // A refresh with no wait leaves the older members' first records to the history fill.
+    await refreshAndWait(model, paths[0], store, liveRoster(["root"], at), window, 0);
+    const handle = createHandler(routes({ model }));
+    const bounds = `from=${new Date(window.from).toISOString()}&to=${new Date(window.to).toISOString()}`;
+    const generation = model.current()?.id;
+    const tree = `http://localhost/api/fleet/tree?scope=all&${bounds}&host=${host}&session=root&generation=${generation}`;
+    const first = treeSchema.parse(await (await handle(new Request(tree, { headers }))).json());
+    expect(first.children.next).not.toBeNull();
+    // One history part lands between the two pages.
+    await fillSurfaceHistory(
+      model,
+      paths[0],
+      () => refresh(store, async () => liveRoster(["root"], at)),
+      Date.now() + 600_000,
+      AbortSignal.timeout(30_000)
+    );
+    const second = await handle(new Request(`${tree}&cursor=${first.children.next}`, { headers }));
+    expect(second.status).toBe(409);
   } finally {
     setSystemTime();
     await done();
