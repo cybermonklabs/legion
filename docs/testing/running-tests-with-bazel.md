@@ -102,10 +102,11 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
-A Go case's measured time includes both its subtests' work and their wait for a parallel slot.
-Only a wait for a Dispatch test process slot is taken off a case's time: the time in which every running test of the case waited in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), which the check names with the seconds left.
+After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
+For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
 A test counts as waiting beside such a wait only once a parallel subtest of it has started, that is, once its own function has returned.
-Work in goroutines or processes that the test started still runs during such a wait, and the check does not count it.
+Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
+The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
