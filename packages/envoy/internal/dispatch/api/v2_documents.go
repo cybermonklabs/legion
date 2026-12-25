@@ -799,7 +799,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	if !ok || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}

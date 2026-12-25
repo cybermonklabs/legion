@@ -584,6 +584,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     legion-state-events.
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
+//   - key-fill: the fill of the rows' keys (api.RunKeyFill), on the caller of the embeddings
+//     project_key fill, once that fill is done.
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
