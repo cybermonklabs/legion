@@ -306,6 +306,14 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 	}
 }
 
+func unjudge(r *stagingRig, number int, head string) mergewindow.Evaluation {
+	original := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(original.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
+	r.readiness.Evaluation.Heads = append(slices.Clone(original.Heads), mergewindow.HeadVerdict{Head: head,
+		PullRequests: []mergewindow.PullRequestVerdict{{Number: number, Kind: mergewindow.NotJudged}}})
+	return original
+}
+
 // After main moves, GitHub recomputes each pull request's mergeability, and a read in that gap
 // answers UNKNOWN; a readiness read taken before the move is a read at an older main. Neither is
 // a fact against the member, so the conclusion waits on the completed run for the next read: a
@@ -336,12 +344,14 @@ func TestStagingConclusionWaitsForAMembersMergeabilityToBeReadAgain(t *testing.T
 			started := r.first(t)
 			o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
 			tc.unread(o)
+			judged := unjudge(r, 1, "head-1")
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != 0 {
 				t.Fatalf("an unread mergeability ended the staging or dropped its member: %+v, departures %+v", st, departures(t, r, st.ID))
 			}
 			o.Base, o.Conflict = "base", tc.next
+			r.readiness.Evaluation = judged
 			r.step(t)
 			st := r.first(t)
 			if st.ID != started.ID || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
@@ -368,6 +378,7 @@ func TestStagingConclusionStallsAMemberWhoseMergeabilityStaysUnread(t *testing.T
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
 	r.readiness.Snapshot.PullRequests[0].GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+	unjudge(r, 1, "head-1")
 	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
 	st := r.first(t)
@@ -380,5 +391,46 @@ func TestStagingConclusionStallsAMemberWhoseMergeabilityStaysUnread(t *testing.T
 	r.step(t)
 	if got := r.first(t); got.Verdict != mergebot.StagingStalled || len(got.Pushes) != 1 || len(departures(t, r, got.ID)) != 0 {
 		t.Fatalf("a mergeability unread past the stall bound did not end the staging stalled: %+v, departures %+v", got, departures(t, r, got.ID))
+	}
+}
+
+// A failed requirement GitHub's mergeability does not decide still drops the member while that
+// mergeability is unread, so the staging does not wait on a member that cannot pass.
+func TestStagingConclusionDropsAMemberWithAnUnreadMergeabilityAndAFailedRequirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ failed, want string }{
+		{"issue_results", string(mergebot.LeftOutIssueResultsNotPassed)},
+		{"required_check", string(mergebot.LeftOutCheckNotPassed) + ": pr-title"},
+	} {
+		t.Run(tc.failed, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			publishOpenGate(t, r, "TEST-1")
+			failing := false
+			r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				if failing {
+					return acceptedIssueResults("before_merge"), nil
+				}
+				return acceptedIssueResults(), nil
+			}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			pr.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+			unjudge(r, 1, "head-1")
+			if tc.failed == "issue_results" {
+				failing = true
+			} else {
+				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if one := departures(t, r, st.ID)[1]; st.Verdict != mergebot.StagingNotReady || one.test != tc.want || one.run != 100 {
+				t.Fatalf("an unread mergeability kept a member whose %s failed: %+v, departures %+v", tc.failed, st, departures(t, r, st.ID))
+			}
+		})
 	}
 }

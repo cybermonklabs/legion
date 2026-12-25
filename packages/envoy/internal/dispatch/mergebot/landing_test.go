@@ -720,11 +720,13 @@ func TestMergeBotLandsDirectAfterAMembersMergeabilityIsReadAgain(t *testing.T) {
 			} else {
 				o.Base = "base-before-main-moved"
 			}
+			judged := unjudge(r, 2, "head-2")
 			r.step(t)
 			if st := r.first(t); len(g.calls) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" || len(departures(t, r, started.ID)) != 0 {
 				t.Fatalf("an unread mergeability wrote to GitHub or ended the landing: calls=%v staging=%+v failure=%q", g.calls, st, landingFailure(t, r))
 			}
 			o.Base, o.Conflict = "base", mergewindow.MergeableYes
+			r.readiness.Evaluation = judged
 			r.landSteps(t, g, 4)
 			if ended := r.first(t); len(g.merges()) != len(r.group.Members) || !landed(t, r) || ended.ID != started.ID || ended.Pushes[0].Run != started.Pushes[0].Run {
 				t.Fatalf("the MERGEABLE read did not release the waiting landing: calls=%v staging=%+v", g.calls, ended)
