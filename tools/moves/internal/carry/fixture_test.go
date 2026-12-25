@@ -3,15 +3,98 @@ package carry_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
+
+var histories struct {
+	sync.Mutex
+	dir   string
+	built map[string]*movedRepo
+}
+
+type movedRepo struct {
+	once             sync.Once
+	dir, base, moved string
+}
+
+func TestMain(m *testing.M) {
+	code := testwait.Run(m)
+	if histories.dir != "" {
+		_ = os.RemoveAll(histories.dir)
+	}
+	os.Exit(code)
+}
+
+type historyTB struct{ testing.TB }
+
+func (h historyTB) TempDir() string {
+	h.Helper()
+	histories.Lock()
+	defer histories.Unlock()
+	if histories.dir == "" {
+		dir, err := os.MkdirTemp("", "carry-test-histories-")
+		if err != nil {
+			h.Fatal(err)
+		}
+		histories.dir = dir
+	}
+	dir, err := os.MkdirTemp(histories.dir, "")
+	if err != nil {
+		h.Fatal(err)
+	}
+	return dir
+}
+
+func movedHistory(t *testing.T, files map[string]string, splits, later []manifest.Manifest) (dir, base, moved string) {
+	t.Helper()
+	key, err := json.Marshal([]any{files, splits, later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	histories.Lock()
+	if histories.built == nil {
+		histories.built = map[string]*movedRepo{}
+	}
+	h := histories.built[string(key)]
+	if h == nil {
+		h = &movedRepo{}
+		histories.built[string(key)] = h
+	}
+	histories.Unlock()
+	h.once.Do(func() {
+		dir := testrepo.Init(historyTB{t}, files)
+		r := openRepo(t, dir)
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		moved := base
+		for _, m := range splits {
+			moved = splittest.MoveCommit(t, r, moved, m)
+		}
+		for _, m := range later {
+			moved = testrepo.MoveCommit(t, r, moved, m)
+		}
+		h.dir, h.base, h.moved = dir, base, moved
+	})
+	if h.dir == "" {
+		t.Fatal("the history of these files and maps failed where another test built it")
+	}
+	dir = t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(h.dir)); err != nil {
+		t.Fatal(err)
+	}
+	return dir, h.base, h.moved
+}
 
 const (
 	asksID  = "20261201120000-asks"
@@ -47,7 +130,6 @@ func asksMap() manifest.Manifest {
 
 type rename struct {
 	dir, base, upstream, head string
-	repo                      *gitx.Repo
 }
 
 func baseFiles() map[string]string {
@@ -65,18 +147,11 @@ func baseFiles() map[string]string {
 
 func newRename(t *testing.T, branch map[string]string) rename {
 	t.Helper()
-	ctx := testrepo.Context(t.Context())
-	dir := testrepo.Init(t, baseFiles())
-	r, err := gitx.Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	upstream := testrepo.MoveCommit(t, r, base, asksMap())
+	dir, base, upstream := movedHistory(t, baseFiles(), nil, []manifest.Manifest{asksMap()})
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	head := testrepo.Commit(t, dir, branch, nil, "branch work")
-	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
+	return rename{dir: dir, base: base, upstream: upstream, head: head}
 }
 
 func branchWork() map[string]string {
@@ -135,13 +210,18 @@ func openRepo(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
-func noLeftovers(t *testing.T, ws string) {
+func revParse(t *testing.T, dir string, revs ...string) []string {
 	t.Helper()
-	refs, err := openRepo(t, ws).Line(context.Background(), "for-each-ref", "refs/heads/legion-carry/")
+	return strings.Split(testrepo.Git(t, dir, append([]string{"rev-parse"}, revs...)...), "\n")
+}
+
+func noLeftovers(t *testing.T, ws *gitx.Repo) {
+	t.Helper()
+	refs, err := ws.Line(context.Background(), "for-each-ref", "refs/heads/legion-carry/")
 	if err != nil || refs != "" {
 		t.Fatalf("refs under refs/heads/legion-carry/ are left: %q, %v", refs, err)
 	}
-	if bookmarks := testrepo.JJ(t, ws, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(bookmarks, "legion-carry") {
+	if bookmarks := testrepo.JJ(t, ws.Dir, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(bookmarks, "legion-carry") {
 		t.Fatalf("legion-carry bookmarks are left:\n%s", bookmarks)
 	}
 }

@@ -38,14 +38,13 @@ func entryPath(name string) string { return splitDir + "/entry-" + name }
 
 type split struct {
 	dir, base, upstream, head string
+	repo                      *gitx.Repo
 }
 
 func newSplit(t *testing.T, m manifest.Manifest, onMain map[string]string, removeOnMain []string, onBranch map[string]string) split {
 	t.Helper()
-	dir := testrepo.Init(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"})
-	r := openRepo(t, dir)
-	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
-	s.upstream = splittest.MoveCommit(t, r, s.base, m)
+	dir, base, moved := movedHistory(t, map[string]string{splitShared: splitGuide, "README.md": "readme\n"}, []manifest.Manifest{m}, nil)
+	s := split{dir: dir, base: base, upstream: moved, repo: openRepo(t, dir)}
 	testrepo.Git(t, dir, "checkout", "-q", "--detach")
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", s.upstream)
 	if onMain != nil || removeOnMain != nil {
@@ -63,7 +62,7 @@ func splitBranchWork() (map[string]string, map[string]string) {
 	return onMain, onBranch
 }
 
-func checkSplitCarried(t *testing.T, dir, rev string) {
+func checkSplitCarried(t *testing.T, r *gitx.Repo, rev string) {
 	t.Helper()
 	want := map[string]string{
 		entryPath("alpha"): "# Alpha's reason.\nentry alpha\n  value 1 on main\n\n",
@@ -72,21 +71,37 @@ func checkSplitCarried(t *testing.T, dir, rev string) {
 		entryPath("gamma"): "# Gamma's reason.\nentry gamma\n  value 3\n",
 		splitShared:        "# The guide.\nRead each entry twice.\n\n@entry docs/guide/entry-alpha\n@entry docs/guide/entry-beta\n@entry docs/guide/entry-delta\n@entry docs/guide/entry-gamma\n",
 	}
-	r := openRepo(t, dir)
-	for p, content := range want {
-		if got, ok := splitShow(r, rev, p); !ok || got != content {
-			t.Fatalf("%s at %s = %q (present %v), want %q", p, rev, got, ok, content)
-		}
+	if got := filesUnder(t, r, rev, "docs/"); !maps.Equal(got, want) {
+		t.Fatalf("the carried tree holds under docs/\n%q\nwant\n%q", got, want)
 	}
-	var docs []string
-	for _, p := range testrepo.Paths(t, dir, rev) {
-		if strings.HasPrefix(p, "docs/") {
-			docs = append(docs, p)
-		}
+}
+
+func filesUnder(t *testing.T, r *gitx.Repo, rev, prefix string) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	entries, err := r.LsTree(ctx, rev)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(docs, []string{splitShared, entryPath("alpha"), entryPath("beta"), entryPath("delta"), entryPath("gamma")}) {
-		t.Fatalf("the carried tree holds %v under docs/", docs)
+	entries = slices.DeleteFunc(entries, func(e gitx.Entry) bool { return !strings.HasPrefix(e.Path, prefix) })
+	return blobsOf(t, r, entries)
+}
+
+func blobsOf(t *testing.T, r *gitx.Repo, entries []gitx.Entry) map[string]string {
+	t.Helper()
+	oids := make([]string, len(entries))
+	for i, e := range entries {
+		oids[i] = e.OID
 	}
+	blobs, err := r.Blobs(context.Background(), oids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]string, len(entries))
+	for _, e := range entries {
+		files[e.Path] = string(blobs[e.OID])
+	}
+	return files
 }
 
 func TestTransformedBaseCarrySplit(t *testing.T) {
@@ -102,14 +117,15 @@ func TestTransformedBaseCarrySplit(t *testing.T) {
 		if !slices.Equal(o.result.Moves, []string{splitID}) {
 			t.Fatalf("Moves = %v, want [%s]", o.result.Moves, splitID)
 		}
-		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
-			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		p := revParse(t, s.dir, "HEAD^1", "HEAD^2", "HEAD^{tree}")
+		if p[0] != s.head || p[1] != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], s.head, s.upstream)
 		}
-		checkSplitCarried(t, s.dir, "HEAD")
+		checkSplitCarried(t, s.repo, "HEAD")
 		if status := testrepo.Git(t, s.dir, "status", "--porcelain"); status != "" {
 			t.Fatalf("the checkout is not clean after the carry: %s", status)
 		}
-		want := testrepo.Git(t, s.dir, "rev-parse", "HEAD^{tree}")
+		want := p[2]
 
 		plain := t.TempDir()
 		testrepo.Git(t, plain, "clone", "-q", "--no-local", s.dir, ".")
@@ -135,18 +151,19 @@ func TestTransformedBaseCarrySplit(t *testing.T) {
 					if ran, _ := os.ReadFile(runs); string(ran) != "run\nrun\n" {
 						t.Fatalf("the jj carry ran the splitter %d times, want 2 (B's copy and H's)", strings.Count(string(ran), "run\n"))
 					}
-					if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
+					merge, parents, _ := strings.Cut(testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`), " ")
+					if parents != s.head+" "+s.upstream {
 						t.Fatalf("the jj merge has parents %s, want %s %s", parents, s.head, s.upstream)
 					}
-					merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-					got, err := openRepo(t, ws).Tree(context.Background(), merge)
+					r := openRepo(t, ws)
+					got, err := r.Tree(context.Background(), merge)
 					if err != nil {
 						t.Fatal(err)
 					}
 					if got != want {
 						t.Fatalf("the jj carry gave tree %s, the git carry %s", got, want)
 					}
-					noLeftovers(t, ws)
+					noLeftovers(t, r)
 				})
 			}
 		})
@@ -210,16 +227,13 @@ type mainSplit struct {
 
 func newSplitHistory(t *testing.T, files, branch map[string]string, splits []mainSplit, later []manifest.Manifest) split {
 	t.Helper()
-	dir := testrepo.Init(t, files)
+	moves := make([]manifest.Manifest, len(splits))
+	for i, sp := range splits {
+		moves[i] = sp.m
+	}
+	dir, base, moved := movedHistory(t, files, moves, later)
 	r := openRepo(t, dir)
-	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
-	moved := s.base
-	for _, sp := range splits {
-		moved = splittest.MoveCommit(t, r, moved, sp.m)
-	}
-	for _, l := range later {
-		moved = testrepo.MoveCommit(t, r, moved, l)
-	}
+	s := split{dir: dir, base: base, repo: r}
 	tree := moved
 	for _, sp := range splits {
 		tree = splitTreeOf(t, r, tree, sp.m, sp.main)
@@ -298,18 +312,12 @@ func mapFiles(t *testing.T, r *gitx.Repo, rev string, m manifest.Manifest) map[s
 	if skeleton >= 0 {
 		files = append(files, entries[skeleton])
 	}
-	held := map[string]string{}
-	for _, e := range files {
-		content, _ := splitShow(r, rev, e.Path)
-		held[e.Path] = content
-	}
-	return held
+	return blobsOf(t, r, files)
 }
 
 func checkSplitOf(t *testing.T, s split, rev string, m manifest.Manifest, whole string) {
 	t.Helper()
-	r := openRepo(t, s.dir)
-	if got, want := mapFiles(t, r, rev, m), mapFiles(t, r, splitTreeOf(t, r, s.upstream, m, whole), m); !maps.Equal(got, want) {
+	if got, want := mapFiles(t, s.repo, rev, m), mapFiles(t, s.repo, splitTreeOf(t, s.repo, s.upstream, m, whole), m); !maps.Equal(got, want) {
 		t.Fatalf("the files of map %s at %s are\n%q\nwant the split of\n%s\nwhich is\n%q", m.ID, rev, got, whole, want)
 	}
 }
@@ -324,17 +332,17 @@ func checkWholeConflict(t *testing.T, s split, o outcome, run string, whole ...w
 	if unmerged := testrepo.Git(t, s.dir, "diff", "--name-only", "--diff-filter=U"); o.err != nil || o.code != 2 || unmerged != strings.Join(shared, "\n") {
 		t.Fatalf("want exit 2 with %v alone in conflict, and the unmerged paths are %q:\n%s", shared, unmerged, o)
 	}
-	r := openRepo(t, s.dir)
 	for _, w := range whole {
 		p, dest := w.m.Sources[0], w.m.Destinations[0]
 		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [conflict]: map "+w.m.ID+": "+p+": base lines "+run+"\n")
-		mainBlob, err := r.HashBlob(context.Background(), []byte(w.main))
+		mainBlob, err := s.repo.HashBlob(context.Background(), []byte(w.main))
 		if err != nil {
 			t.Fatal(err)
 		}
+		sides := revParse(t, s.dir, s.base+":"+p, s.head+":"+p)
 		want := strings.Join([]string{
-			"100644 " + testrepo.Git(t, s.dir, "rev-parse", s.base+":"+p) + " 1\t" + p,
-			"100644 " + testrepo.Git(t, s.dir, "rev-parse", s.head+":"+p) + " 2\t" + p,
+			"100644 " + sides[0] + " 1\t" + p,
+			"100644 " + sides[1] + " 2\t" + p,
 			"100644 " + mainBlob + " 3\t" + p,
 		}, "\n")
 		if got := testrepo.Git(t, s.dir, "ls-files", "-s", "--", p, dest); got != want {
@@ -475,8 +483,8 @@ func wholeFileMerges(t *testing.T) {
 				t.Fatalf("the carry says it did not merge the map whole:\n%s", o)
 			}
 			checkSplitOf(t, s, "HEAD", tc.m, tc.want)
-			if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
-				t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+			if p := revParse(t, s.dir, "HEAD^1", "HEAD^2"); p[0] != s.head || p[1] != s.upstream {
+				t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], s.head, s.upstream)
 			}
 			if status := testrepo.Git(t, s.dir, "status", "--porcelain"); status != "" {
 				t.Fatalf("the checkout is not clean after the carry: %s", status)
@@ -500,11 +508,11 @@ func wholeFileMerges(t *testing.T) {
 			entryPath("alpha"): "# Alpha's reason.\nentry alpha\n  value 1\n  value 1b\n  value 1c\n  value 2\n  value 2b\n  value 2c by the branch\n\n",
 			entryPath("gamma"): "# Gamma's reason.\nentry gamma\n  value 3\n  value 3b\n  value 3c\n",
 		}
-		if got := mapFiles(t, openRepo(t, s.dir), "HEAD", m); !maps.Equal(got, want) {
+		if got := mapFiles(t, s.repo, "HEAD", m); !maps.Equal(got, want) {
 			t.Fatalf("the carried files are\n%q\nwant\n%q", got, want)
 		}
-		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
-			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		if p := revParse(t, s.dir, "HEAD^1", "HEAD^2"); p[0] != s.head || p[1] != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], s.head, s.upstream)
 		}
 	})
 
@@ -514,14 +522,14 @@ func wholeFileMerges(t *testing.T) {
 		base := "Preamble.\n\nbody 1\nbody 2\nbody 3\nbody 4\nbody 5\nbody 6\nbody 7\nbody 8\nbody 9\nbody 10\n"
 		main := edited(t, base, "body 2\n", "body 2\nentry alpha\n")
 		s := newWholeSplit(t, m, base, main, edited(t, base, "body 8\n", "body 8 by the branch\n"))
-		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
-		if o.code != 0 {
-			t.Fatalf("legion-carry did not merge clean:\n%s", o)
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+		if o.err != nil || o.code != 0 {
+			t.Fatalf("the carry did not merge clean:\n%s", o)
 		}
 		testrepo.Contains(t, "the carry's report", o.stdout, "legion-carry: MERGED WHOLE [clean]: map "+splitID+": "+splitShared+": base lines 1-12\n")
 		checkSplitOf(t, s, "HEAD", m, edited(t, main, "body 8\n", "body 8 by the branch\n"))
-		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, s.dir, "rev-parse", "HEAD^2"); p1 != s.head || p2 != s.upstream {
-			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		if p := revParse(t, s.dir, "HEAD^1", "HEAD^2"); p[0] != s.head || p[1] != s.upstream {
+			t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], s.head, s.upstream)
 		}
 	})
 
@@ -551,7 +559,7 @@ func wholeFileMerges(t *testing.T) {
 			notes.Sources[0]: edited(t, both, "  value 1c on main\n", "  value 1c by the branch\n"),
 		}
 		s := newWholeSplits(t, twoMaps...)
-		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		checkWholeConflict(t, s, o, "5-10", twoMaps...)
 
 		testrepo.Write(t, s.dir, resolved)
@@ -563,16 +571,17 @@ func wholeFileMerges(t *testing.T) {
 			checkSplitOf(t, s, "HEAD", w.m, resolved[w.m.Sources[0]])
 		}
 		merge := testrepo.Git(t, s.dir, "rev-list", "--merges", "HEAD")
-		if p1, p2 := testrepo.Git(t, s.dir, "rev-parse", merge+"^1"), testrepo.Git(t, s.dir, "rev-parse", merge+"^2"); p1 != s.head || p2 != s.upstream {
-			t.Fatalf("the resolved merge has parents %s %s, want H %s and U %s", p1, p2, s.head, s.upstream)
+		p := revParse(t, s.dir, merge+"^1", merge+"^2", "HEAD~2", "HEAD^{tree}")
+		if p[0] != s.head || p[1] != s.upstream {
+			t.Fatalf("the resolved merge has parents %s %s, want H %s and U %s", p[0], p[1], s.head, s.upstream)
 		}
-		if below := testrepo.Git(t, s.dir, "rev-parse", "HEAD~2"); below != merge {
-			t.Fatalf("HEAD~2 is %s, want the merge %s under one commit of each map's split", below, merge)
+		if p[2] != merge {
+			t.Fatalf("HEAD~2 is %s, want the merge %s under one commit of each map's split", p[2], merge)
 		}
 		if status := testrepo.Git(t, s.dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
 			t.Fatalf("the checkout is not clean after the recovery: %s", status)
 		}
-		want := testrepo.Git(t, s.dir, "rev-parse", "HEAD^{tree}")
+		want := p[3]
 		for _, w := range twoMaps {
 			if out, err := testrepo.Try(s.dir, bin, "apply", "-C", s.dir, w.m.ID); err != nil {
 				t.Fatalf("legion-carry apply %s on the move's layout: %v\n%s", w.m.ID, err, out)
@@ -590,24 +599,26 @@ func wholeFileMerges(t *testing.T) {
 					ws := filepath.Join(t.TempDir(), "ws")
 					testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
 					testrepo.JJ(t, ws, "new", s.head)
-					o := runCarryCommand(t, bin, ws, "-C", ws)
-					if o.code != 2 {
+					o := runCarry(t, carry.Options{Dir: ws})
+					if o.err != nil || o.code != 2 {
 						t.Fatalf("want exit 2 with the shared files in conflict:\n%s", o)
 					}
 					testrepo.Write(t, ws, resolved)
 					runShell(t, ws, bin, finishCommand(t, o))
-					if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@---", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != s.head+" "+s.upstream {
+					last, merge, _ := strings.Cut(testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@- | @---", "-T", `commit_id ++ " " ++ parents.map(|c| c.commit_id()).join(" ") ++ "\n"`), "\n")
+					last, _, _ = strings.Cut(last, " ")
+					if _, parents, _ := strings.Cut(merge, " "); parents != s.head+" "+s.upstream {
 						t.Fatalf("@---, under one commit of each map's split, has parents %s, want the merge's %s %s", parents, s.head, s.upstream)
 					}
-					last := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-					got, err := openRepo(t, ws).Tree(context.Background(), last)
+					r := openRepo(t, ws)
+					got, err := r.Tree(context.Background(), last)
 					if err != nil {
 						t.Fatal(err)
 					}
 					if got != want {
 						t.Fatalf("the jj recovery gave tree %s, the git recovery %s", got, want)
 					}
-					noLeftovers(t, ws)
+					noLeftovers(t, r)
 				})
 			}
 		})
@@ -620,7 +631,7 @@ func wholeFileMerges(t *testing.T) {
 		w := wholeMap{m: m, base: wholeGuide, main: mainWhole,
 			branch: edited(t, boundaryBranch, "Read each entry.\n", "Read each entry twice.\n")}
 		s := newWholeSplits(t, w)
-		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "main")
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		checkWholeConflict(t, s, o, "5-10", w)
 
 		repaired := edited(t, mainWhole, "Read each entry.\n", "Read each entry twice.\n", "  value 1c on main\n", "  value 1c by the branch\n")
@@ -899,7 +910,7 @@ func newWholePatchSplit(t *testing.T, w wholeMap, patched string) (split, manife
 	ctx := testrepo.Context(t.Context())
 	m := w.m
 	s := newWholeSplit(t, m, w.base, w.main, w.branch)
-	r := openRepo(t, s.dir)
+	r := s.repo
 	kind := splitTreeOf(t, r, s.upstream, m, w.base)
 	postimage := splitTreeOf(t, r, s.upstream, m, patched)
 	branchKind := splitTreeOf(t, r, s.upstream, m, w.branch)
@@ -943,8 +954,8 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 		testrepo.Write(t, s.dir, map[string]string{
 			".git/info/attributes": splitShared + " -merge\n" + entryPath("alpha") + " merge=text\n",
 		})
-		o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "--no-commit", "main")
-		if o.code != 2 {
+		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main", NoCommit: true})
+		if o.err != nil || o.code != 2 {
 			t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
 		}
 		testrepo.Contains(t, "whole-file report", o.stdout, "legion-carry: MERGED WHOLE [conflict]: map "+m.ID+": "+splitShared+":")
@@ -1033,14 +1044,14 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 					testrepo.JJ(t, dir, "new", s.head)
 					onto = "main@origin"
 				}
-				o := runCarryCommand(t, bin, dir, "-C", dir, "--no-commit", onto)
-				if o.code != 2 {
+				o := runCarry(t, carry.Options{Dir: dir, Target: onto, NoCommit: true})
+				if o.err != nil || o.code != 2 {
 					t.Fatalf("whole patched file must conflict before recovery:\n%s", o)
 				}
 				if got := testrepo.Git(t, s.dir, "show-ref"); got != remoteBefore {
 					t.Fatalf("carry changed fixture refs:\nbefore %s\nafter %s", remoteBefore, got)
 				}
-				s.dir = dir
+				s.dir, s.repo = dir, openRepo(t, dir)
 				testrepo.Write(t, dir, map[string]string{splitShared: resolved})
 				if mode == "git" {
 					testrepo.Git(t, dir, "add", "--", splitShared)
@@ -1052,11 +1063,12 @@ func TestCarrySplitWholePatchRecovery(t *testing.T) {
 				}
 				rev := "HEAD"
 				if mode != "git" {
-					rev = testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-					if got := testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", "conflict"); got != "false" {
-						t.Fatalf("recovered jj result still conflicts: %s", got)
+					var conflict string
+					rev, conflict, _ = strings.Cut(testrepo.JJ(t, dir, "log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " " ++ conflict`), " ")
+					if conflict != "false" {
+						t.Fatalf("recovered jj result still conflicts: %s", conflict)
 					}
-					noLeftovers(t, dir)
+					noLeftovers(t, s.repo)
 				} else if got := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); got != "" {
 					t.Fatalf("recovery left changes or conflicts: %s", got)
 				}
@@ -1160,8 +1172,8 @@ func TestCarrySplitWholePatchConflict(t *testing.T) {
 			}
 			s, _, native := newWholePatchSplit(t, wholeMap{m: m, base: base, main: target, branch: head}, patched)
 
-			o := runCarryCommand(t, bin, s.dir, "-C", s.dir, "--no-commit", "main")
-			if o.code != 2 {
+			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main", NoCommit: true})
+			if o.err != nil || o.code != 2 {
 				t.Fatalf("native patch conflict must survive the whole-file merge:\n%s", o)
 			}
 			const companion = ".legion-carry-patch-0"
@@ -1278,7 +1290,7 @@ func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) 
 
 	dir := testrepo.Init(t, map[string]string{splitShared: wholeGuide, "README.md": "readme\n"})
 	r := openRepo(t, dir)
-	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
+	s := split{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD"), repo: r}
 	patchesBase := testrepo.Commit(t, dir, map[string]string{splitShared: mainLine}, nil, "main edits the guide before the move")
 	moved := splittest.MoveCommit(t, r, patchesBase, m)
 	diff, err := r.Run(ctx, nil, "diff", "--full-index", "--no-ext-diff",
@@ -1335,7 +1347,7 @@ func TestApplyKindOnly(t *testing.T) {
 	s, m, _ := newWholePatchSplit(t, wholeMap{m: splittest.JoinedMap(splitID, shared, splitDir, "^entry "), base: wholeGuide, main: target, branch: head}, patched)
 	testrepo.Git(t, s.dir, "checkout", "-q", "main")
 	var remove []string
-	for path := range mapFiles(t, openRepo(t, s.dir), "HEAD", m) {
+	for path := range mapFiles(t, s.repo, "HEAD", m) {
 		if path != shared {
 			remove = append(remove, path)
 		}
@@ -1349,7 +1361,7 @@ func TestApplyKindOnly(t *testing.T) {
 		shared: target,
 		manifest.RegistryDir + "/" + m.ID + "/manifest.json": string(data),
 	}, remove, "resolved whole file with formatting pending")
-	r := openRepo(t, s.dir)
+	r := s.repo
 	want := splitTreeOf(t, r, before, m, target)
 	plain := runCarryCommand(t, bin, s.dir, "-C", s.dir, "apply", m.ID)
 	if plain.code != 1 || testrepo.Git(t, s.dir, "status", "--porcelain") != "" {
