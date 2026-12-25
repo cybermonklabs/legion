@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const coverageClaudeEnv = "LEGION_CAPTURE_COVERAGE_CLAUDE"
@@ -909,8 +910,7 @@ func coverageCases() []coverageCase {
 				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
 			},
 			drive: func(run *coverageRun) {
-				run.send(run.marker)
-				run.waitFor("the non-streaming request", func() bool { return run.saw("non-streaming fallback") })
+				run.sendWithin(run.marker, 6*time.Minute)
 			},
 			callers: map[string]func(*coverageRun, *coverageRequest) bool{
 				"streamed main turn":     func(run *coverageRun, req *coverageRequest) bool { return req.stream && active(run, req) },
@@ -2397,7 +2397,8 @@ func (run *coverageRun) waitFor(what string, holds func() bool) {
 
 func (run *coverageRun) waitWithin(what string, bound time.Duration, holds func() bool) {
 	run.t.Helper()
-	deadline := time.Now().Add(min(bound, waitBound(run.t)))
+	bound = testwait.Bounded(run.t, bound, deadlineMargin)
+	deadline := time.Now().Add(bound)
 	for !holds() {
 		if time.Now().After(deadline) {
 			run.t.Fatalf("waited %s for %s; the bridge logged:\n%s", bound, what, run.log)
