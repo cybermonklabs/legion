@@ -38,6 +38,7 @@ export async function commandContext(
   const { owner, documentOwner, resolveDocument } = await documentTargets(
     client,
     ownerArguments,
+    input,
     reading
   );
   const issueArgument = optionalString(input.args, "issue");

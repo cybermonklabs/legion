@@ -72,7 +72,10 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   ) {
     text = `${names.text} was permanently removed. You cannot restore it. You can upload a document with the same name.`;
   } else {
-    text = `Dispatch accepted the delete request for ${names.text}. The follow-up read could not confirm the document's state.`;
+    const check = commandLine("dispatch_api", { path: `/api/v1/artifacts/${artifact.id}/text` });
+    text =
+      `Dispatch accepted the delete request for ${names.text}. The follow-up read could not confirm the document's state.` +
+      ` Check the same document before retrying:\n${check}\nIf it returns 404, also check the owner's document list.`;
   }
   return withWriteRecipients(
     {

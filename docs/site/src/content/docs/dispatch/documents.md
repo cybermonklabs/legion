@@ -101,7 +101,9 @@ the 1 MiB limit without opening it.
 
 **Delete** is in the document header and on the document's row in the issue's Artifacts tab.
 A document owned directly by a project shows **Delete** in its header only when the project allows recoverable deletion.
-The issue's spec and documents that play a role, such as `plan.md`, show no **Delete**.
+The page hides **Delete** for the issue's spec and for documents with a stored role.
+An older document without a stored role, such as a legacy `plan.md`, may still show **Delete**.
+The server can infer the role from the slug and refuse deletion with its own explanation.
 When you choose **Delete**, the page checks whether deletion is recoverable.
 If deletion would be permanent, the page refuses a project document or a closed issue's document instead of asking for confirmation.
 If a dialog opens, it asks `Delete <name>?` and says whether the delete is recoverable.
@@ -147,11 +149,14 @@ The delete and restore routes use a five-second transaction limit.
 After `503 TRANSACTION_TIMEOUT`, the transaction stopped before commit and changed nothing.
 An HTTP client can send the same request again.
 After confirmation, the page checks the delete setting and count before the first send and before each retry.
-After an earlier send, it stops without sending again if the document is gone, is marked deleted or has a higher count.
-It asks for fresh confirmation if the setting or count changed in another way.
-It also asks if an older request was sent without a count and the current count is above zero.
-If the check fails, the page stops before sending and reports that it could not check.
-If it asks for fresh confirmation, open the document again.
+After an earlier send, the page stops without sending again if it confirms the document is gone or marked deleted, or sees a higher delete count.
+If the setting or count changes in another way and the new setting allows deletion, the open dialog says **Confirm again**.
+If the new setting disallows deletion, the dialog shows the refusal instead.
+An earlier send without a count also needs fresh confirmation if the current count is above zero.
+If the check fails, the page reports that it could not check and sends nothing more.
+If a sent delete stays unconfirmed after the dialog closes, the notice stays under **Pending changes**, even after a reload.
+The notice tells you to check the issue's **Artifacts** tab or the project's **Documents** list.
+If a retry asks for fresh confirmation after the dialog closes, open the document again.
 After `503 TRANSACTION_OUTCOME_UNKNOWN`, the change may have committed.
 Before trying again, reload the page or read the exact document with `dispatch api --path /api/v1/artifacts/<full-ID>/text`.
 A `410 ARTIFACT_DELETED` text response means the mark is present.

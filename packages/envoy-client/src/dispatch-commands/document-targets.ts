@@ -353,6 +353,7 @@ export interface DocumentTargets {
 export async function documentTargets(
   client: DispatchClient,
   resolution: OwnerResolution,
+  { tool, args }: Pick<DispatchCallCheckInput, "tool" | "args">,
   reading?: Pick<Reading, "cut">
 ): Promise<DocumentTargets> {
   const read: AsOfRead = reading?.cut ?? {};
@@ -365,18 +366,51 @@ export async function documentTargets(
     resolution.owner?.kind === "issue"
       ? { kind: "issue", issue: await resolveExistingIssue(client, resolution.owner.issue, read) }
       : resolution.owner;
+  const refOwner =
+    tool === "dispatch_ask" && (args.issue !== undefined || args.project !== undefined)
+      ? undefined
+      : ref?.owner;
+  const usesRef = (target: Owner, reference: string | undefined) =>
+    reference !== undefined &&
+    reference === refDocument &&
+    (target.kind === "issue"
+      ? refOwner?.kind === "issue" && refOwner.issue === target.issue
+      : refOwner?.kind === "project" && refOwner.project === target.project);
+  const resolve = (target: Owner, reference: string | undefined, canonical: boolean) =>
+    resolveArtifact(client, target, reference, { canonical, read, retired: reading !== undefined });
+  const explicit = optionalString(args, "artifact");
+  const refText = optionalString(resolution.args, "ref");
+  let agreed: ResolvedArtifact | undefined;
+  if (
+    owner !== null &&
+    explicit !== undefined &&
+    refText !== undefined &&
+    usesRef(owner, explicit) &&
+    normalizeUUID(explicit) !== undefined
+  ) {
+    const [bare, canonical] = await Promise.all([
+      resolve(owner, explicit, false),
+      resolve(owner, explicit, true),
+    ]);
+    if (bare.artifact.id !== canonical.artifact.id) {
+      throw new ToolInputError(tool, [
+        `--artifact ${explicit} names ${bare.artifact.name} (${bare.artifact.id}), but --ref ${refText} names ${canonical.artifact.name} (${canonical.artifact.id}). Use only one selector.`,
+      ]);
+    }
+    agreed = canonical;
+  }
   return {
     owner,
     documentOwner: () => {
       if (owner === null) throw new Error("issue or project is required");
       return owner;
     },
-    resolveDocument: (documentOwner, reference) =>
-      resolveArtifact(client, documentOwner, reference, {
-        canonical: reference !== undefined && reference === refDocument,
-        read,
-        retired: reading !== undefined,
-      }),
+    resolveDocument: (documentOwner, reference) => {
+      const canonical = usesRef(documentOwner, reference);
+      return canonical && agreed !== undefined
+        ? Promise.resolve(agreed)
+        : resolve(documentOwner, reference, canonical);
+    },
   };
 }
 
@@ -659,7 +693,10 @@ export async function readDocumentBlocks(
     ...ownerConflictProblems(tool, args, resolution.ref, optionalString(resolution.args, "ref"))
   );
   if (problems.length > 0) throw new ToolInputError(tool, problems);
-  const { documentOwner, resolveDocument } = await documentTargets(client, resolution);
+  const { documentOwner, resolveDocument } = await documentTargets(client, resolution, {
+    tool,
+    args,
+  });
   let resolved: ResolvedArtifact;
   try {
     resolved = await resolveDocument(documentOwner(), stringArg(resolution.args, "artifact"));

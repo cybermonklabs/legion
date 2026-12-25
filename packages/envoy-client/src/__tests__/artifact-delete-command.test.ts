@@ -375,6 +375,85 @@ const idCases = (
   idSpellings.map((reference) => [flag, owner, issue, reference] as const)
 );
 
+test.each([
+  ["DSP-1", "DSP-1"],
+  ["DSP", null],
+] as const)(
+  "doc-read refuses an ID and a ref that name different documents (%s)",
+  async (owner, issue) => {
+    documents.push(
+      {
+        id: collisionId,
+        slug: "real-id",
+        name: "Real ID.md",
+        kind: "doc",
+        primary: false,
+        issue,
+        markdown: "# Real ID body",
+      },
+      {
+        id: "alias-7",
+        slug: collisionId,
+        name: collisionId,
+        kind: "doc",
+        primary: false,
+        issue,
+        markdown: "# Alias body",
+      }
+    );
+    const ref = `dispatch://${owner}/artifact/${collisionId}`;
+    const ownerFlags = [issue === null ? "--project" : "--issue", owner];
+    const byId = await run(["doc-read", ...ownerFlags, "--artifact", collisionId]);
+    const byRef = await run(["doc-read", "--ref", ref]);
+    expect(byId.code, byId.stdout).toBe(0);
+    expect(byId.stdout).toContain("# Real ID body");
+    expect(byRef.code, byRef.stdout).toBe(0);
+    expect(byRef.stdout).toContain("# Alias body");
+    requests = [];
+
+    const result = await run([
+      "doc-read",
+      ...(issue === null ? ownerFlags : []),
+      "--artifact",
+      collisionId,
+      "--ref",
+      ref,
+    ]);
+
+    expect(result.code, result.stdout).not.toBe(0);
+    expect(result.stdout).toContain(ref);
+    expect(result.stdout).toContain(`--artifact ${collisionId}`);
+    expect(result.stdout).toContain(`Real ID.md (${collisionId})`);
+    expect(result.stdout).toContain("alias-7");
+    expect(requests.filter((request) => request.includes("/text"))).toEqual([]);
+  }
+);
+
+test("doc-read accepts both selectors when their ID and slug name the same document", async () => {
+  documents.push({
+    id: collisionId,
+    slug: collisionId,
+    name: "Same document.md",
+    kind: "doc",
+    primary: false,
+    issue: "DSP-1",
+    markdown: "# Same body",
+  });
+  const result = await run([
+    "doc-read",
+    "--artifact",
+    collisionId,
+    "--ref",
+    `dispatch://DSP-1/artifact/${collisionId}`,
+  ]);
+
+  expect(result.code, result.stdout).toBe(0);
+  expect(result.stdout).toContain("# Same body");
+  expect(requests.filter((request) => request.includes("/text"))).toEqual([
+    `GET /api/v1/artifacts/${collisionId}/text`,
+  ]);
+});
+
 test.each(idCases)(
   "restore by ID ignores a live title matching the ID (%s %s, issue %s, spelling %s)",
   async (flag, owner, issue, reference) => {
@@ -669,7 +748,9 @@ describe("dispatch artifact-delete", () => {
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
       "GET /api/v1/artifacts/design-2",
     ]);
-    expect(deleted.stdout).not.toBe(removal.stdout);
+    expect(deleted.stdout).toContain("could not confirm the document's state");
+    expect(deleted.stdout).toContain("dispatch api --path /api/v1/artifacts/design-2/text");
+    expect(deleted.stdout).not.toContain("was permanently removed");
     expect(deleted.stdout).not.toContain("dispatch artifact-restore");
   });
 
