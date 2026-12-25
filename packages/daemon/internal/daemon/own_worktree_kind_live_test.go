@@ -160,6 +160,9 @@ func runOwnWorktreeArm(t *testing.T, env map[string]string, name string, arm own
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
 	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
+	// Nobody approves the issue's spec in scratch Dispatch, and the default spec gate holds every
+	// implementer task, so a, b and d would never start.
+	r.cfg.Gates.Design = config.DesignGateOff.Steps()
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("parse the test store URL: %v", err)
