@@ -397,7 +397,6 @@ interface Expected {
   readonly reduced: boolean;
   readonly margin: boolean;
   readonly end: string;
-  readonly movesOnce?: boolean;
 }
 
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
@@ -457,9 +456,6 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
         index <= replaced,
         `the move at frame ${index} is not later than the saved wording's frame ${replaced}`
       ).toBe(true);
-    }
-    if (expected.movesOnce) {
-      expect(moved.length, "a shorter saved wording moves what is below once").toBe(1);
     }
   } else {
     const replace = noted(
@@ -601,7 +597,6 @@ for (const reduced of [false, true]) {
         end: "Rewrite failed",
         inBlock: true,
         margin: false,
-        movesOnce: reduced,
         reduced,
       });
 

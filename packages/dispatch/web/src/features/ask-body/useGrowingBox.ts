@@ -38,18 +38,7 @@ export function useGrowingBox(
         return undefined;
       }
       box.style.height = `${innerHeight()}px`;
-      let freed = window.setTimeout(free, EASE_MS + 40);
-      const settle = (): void => {
-        window.clearTimeout(freed);
-        box.style.height = `${innerHeight()}px`;
-        freed = window.setTimeout(free, EASE_MS + 40);
-      };
-      const settling = new ResizeObserver(settle);
-      if (inner !== null) settling.observe(inner);
-      return () => {
-        window.clearTimeout(freed);
-        settling.disconnect();
-      };
+      return undefined;
     }
     floor.current = Math.max(
       box.getBoundingClientRect().height,
@@ -71,14 +60,25 @@ export function useGrowingBox(
     return () => watch.disconnect();
   }, [box, growing, floorSource]);
   useLayoutEffect(() => {
-    if (box === null) return;
-    if (!filled && !growing) {
+    if (box === null) return undefined;
+    if (filled) {
+      if (growing && box.style.height === "") box.style.height = `${floor.current}px`;
+      return undefined;
+    }
+    if (box.style.height === "") return undefined;
+    const free = (): void => {
       box.style.removeProperty("height");
       box.style.removeProperty("overflow");
       box.style.removeProperty("transition");
-    } else if (filled && growing && box.style.height === "") {
-      box.style.height = `${floor.current}px`;
+    };
+    const height = box.firstElementChild?.getBoundingClientRect().height ?? 0;
+    if (height === 0 || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true) {
+      free();
+      return undefined;
     }
+    box.style.height = `${height}px`;
+    const freed = window.setTimeout(free, EASE_MS + 40);
+    return () => window.clearTimeout(freed);
   }, [box, growing, filled]);
   return setBox;
 }

@@ -320,7 +320,7 @@ export function AskBody({
   const questionBox = useGrowingBox(
     drafting,
     questionSlot === null ? null : rewriting.blockText,
-    questionSlot === null || ownWording !== undefined
+    ownWording !== undefined
   );
   const optionsBox = useGrowingBox(drafting, null, true);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
