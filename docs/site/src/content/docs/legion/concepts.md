@@ -645,11 +645,10 @@ The proof binds both merge commits, the repository and the base branch to that r
 A missing or failed proof leaves the check unread.
 A `before_merge` check applies at the required pull request's final head. A result for a repair's different revision cannot stand for it.
 
-What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
-`closeWait`.
-Legion writes the document again whole at each change of the wait, and posts no comment for such
-a change.
-The document's versions are the history, and its last version says that the issue closed and when.
+Legion asks Dispatch for the close once the issue's workflow snapshot shows every task delivered or
+passed, every pull request merged into a protected branch, and every current check passed; it reads
+none of that from GitHub, and Dispatch refuses the close while its own verification has not passed.
+Legion writes no `close-wait.md` document.
 When production verification ends, Dispatch tells the architect which required checks still lack a pass.
 
 ### The next change
@@ -668,12 +667,6 @@ a missing branch at the default branch tip.
 Its pull request needs the applicable checks at its own head.
 A change that only corrects an external record can use the independent-result procedure below.
 An earlier merge keeps its delivery even when a new task is needed.
-A `todo` on a live tree's child whose next change runs does not restart it.
-The daemon keeps its generation, task, gates and carried reports, then reasserts the workflow status.
-The same rule applies to a newer `todo` recovered at boot.
-Legion stops no next change for a count: each next change starts as the one before it did.
-The tree's architect keeps its run through a next change of its root: its pending task and a
-request for approval in flight stand, and the notice `next-change` tells it of the change.
 The next change is no deferral, because the issue stays open and Legion starts the work by itself.
 
 **A next change's branch.**
@@ -683,11 +676,7 @@ points to `<head>` or one of its ancestors, the command moves the branch and wor
 that tip. It leaves a branch tip outside that ancestry in place. It refuses a checkout that would leave work behind.
 The `jj` fallback in the brief can only check out a branch that needs no change on origin.
 If origin needs a new branch or a reset, use a Legion binary that supports the command above.
-`<head>` is the final head of the pull request that merged. Legion reads it from the record or
-from GitHub when the record has none.
-Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
-The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
-`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot).
+`<head>` is the final head of the pull request that merged, as the brief gives it.
 An implementing task on its own branch uses
 `legion working-copy --branch legion/<KEY>.<part> --from <revision>` instead.
 For a missing branch, the first input commit in the brief supplies `<revision>`. With no inputs, use the default branch tip.
@@ -812,49 +801,16 @@ no claim of the root but its architect's ever began a turn, no branch of its pla
 its default branch lacks, and no pull request of it is open. Every other held root ends through
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
-A later request for new work can start the next change described below.
+A later `todo` on the closed issue runs its tree again as a new generation, from its architect.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
 notice, `closed-check-failed`.
 
 **New work on a merged issue.**
-A request for new work on a closed issue whose work merged starts one next change of it, never a
-new run of its tree.
-A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
-A `todo` on an issue in `verifying` is a request too.
-The approved design gate, the branch and the other issues' work stay.
-Before the change ends, its owner writes the requested work as checks of the Verification document
-that run after the merge.
-It reads that work in the comment that begins `Reopened after an early close:`, or else in the
-reason of whoever asked.
-A request of a person ends with no pull request only on that person's `done`.
-Another person's `done` closes the issue and leaves that request open; a session's is set back.
-Legion's comment on the issue names each request left open and who ends it: that person sets the
-issue to `icebox`, then to `done`, which starts no change.
-The next request on the issue carries an open request on.
-A request that waits for its merge read, or that Legion keeps for a child its tree cannot place
-yet, ends the same way.
-Where Legion could not tell who asked, as for a `todo` a session wrote or one through the
-operator's grant, any person's own `done` ends the request.
-A request of the controller or of an architect ends so when the owner withdraws it with evidence
-that the work is done.
-Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
-results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
-A person then ends the wait in one of two ways.
-They link the merged pull request to the issue (`dispatch issue-update --external-links`).
-A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
-Or they confirm that the work never merged: they set the issue to `backlog`, then `todo`, in
-Dispatch.
-A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
-A `backlog` that Legion reads only in its boot listing is that person's own where the issue's event log shows the person made that change, so it confirms that the work never merged.
-Where the log shows no person, it names nobody and leaves the issue closed.
-That holds for the operator's `legion issue status` too: under `controller: operator`, the
-controller's agent holds the operator token as well.
-For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
-architect.
-An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
-runs its tree again as a new generation, from its architect.
+A `todo` on a closed issue whose work merged runs its tree again as a new generation, from its
+architect, as a `todo` on any closed issue does.
+Legion reads no merge from GitHub to decide it and starts no next change from the merge: new work
+on the issue is a new task of its plan, which the architect plans from the defects and requests
+Dispatch records.
 
 ## The production check
 

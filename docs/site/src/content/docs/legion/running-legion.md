@@ -173,35 +173,14 @@ until you add it in the App's settings on GitHub and each account that installed
 approves it. The controller, which works no repository, holds a read lease of the review App on
 each account instead: read access to contents, metadata, pull requests, issues, Actions, checks,
 commit statuses and attestations (`appauth.readPermissions`), cut down the same way. The daemon
-itself reads GitHub with the implement App too, at these moments and at no other: as the workflow
-runtime starts, each open pull request whose record owes the start a read (below), and a start read
-that finds GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
-been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
-ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
-and a push to the base asks for each such issue whose pull request is open on that base; after a
-ladder whose five
-reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
-state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
-answers a state, the head moves or the pull request is no longer open, each
-read logged with its wait; a minute after a read found the head conflicting with its base, to
-read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue, unless GitHub's reason is `MERGE`: the daemon then applies the merge that
-removal reports, or leaves the merge to the pull request's `closed` event where it reports none.
-For an issue in `merging`, or held from it but not for its children, a push to its base, and the
-daemon's start where the record owes it a read, each ask for a single merge-state read, with no
-ladder or follow-up on `unknown`.
-Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
-The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
-A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
-The daemon learns the commit from that read only where it names the commit the newest push it heard left the branch at, or comes an hour or more after that push; a read that names another commit sooner, as GitHub can answer just after a push, is read once more a few seconds later, and the launch takes the file at the commit the second read names.
-A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer gives the launch the copy the daemon last read, or, with no copy, reads the head and the file at a commit a push named and fails the launch at a commit the head named, which the daemon retries.
+itself reads GitHub with the implement App too, for a launch's role file and skills, for
+admission's reads of its blockers' pull requests, and for the rate reading below. It reads no
+merge state, no merge queue and no conflict of a pull request.
+Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit: it reads the branch's head, then the file at that commit.
+A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer fails the launch, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
-A read that finds a conflicting head does not read branch rules or check runs. The daemon records
-a conflict when a second pull-request read confirms it. The ordinary merger resolves it.
 Envoy's settlement names the head's check runs and commit statuses. The listener records each
 `success`, `failure` or `error` status that its own App's webhook delivers (`ENVOY_MERGE_WINDOW_APP_ID`).
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.

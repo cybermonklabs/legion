@@ -80,8 +80,8 @@ When production does not carry the merge yet, or
 carries it with a requirement only the deploy can show still unobserved, it reports `pending` with
 `wake_at`, the time it wants to look again, and the daemon brings it back at that time. On the
 check's last look, such a requirement still unobserved is `pending`, which closes the check as not
-run and leaves the issue open. A requirement observed as not met is a `fail`, which starts the
-next change of the issue by itself. Nothing else starts a look of an open check. Between looks a
+run and leaves the issue open. A requirement observed as not met is a `fail`, which Dispatch
+records as a defect for the architect to plan a new task of the issue. Nothing else starts a look of an open check. Between looks a
 message to the checking role still reaches its saved session, and it starts no look. The look that
 finds the merge in production drives the change and records a result of each check of the issue
 that runs after the merge (for a check with `subject` `production` or `graph`, at the commit
