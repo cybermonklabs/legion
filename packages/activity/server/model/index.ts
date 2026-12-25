@@ -106,14 +106,16 @@ export interface Model extends ReadModel {
      * the refresh calls it after it validates the cut, so a bad setting fails the refresh and is
      * recorded as one. */
     steps?: readonly RefreshStep[] | (() => readonly RefreshStep[]),
-    /** Called with each stage's name as the refresh starts it, in `refreshOperations` order. */
+    /** Called with each stage's name as the refresh starts it. Each name is in
+     * `refreshOperations`; a refresh can skip a stage, read coverage early or late, and read
+     * recovery proofs twice, so the calls do not always follow the list's order. */
     onOperation?: (operation: string) => void
   ): Promise<Generation>;
 }
 
 type ObservedCut = ReadCut & { observedAt: number };
 
-/** The stages of a refresh, in the order a refresh starts them. Some stages can be skipped. */
+/** The stages of a refresh, in the order a refresh with recovery proofs starts them. */
 export const refreshOperations: readonly string[] = [
   "validating the refresh cut",
   "preparing the read model",
@@ -122,8 +124,8 @@ export const refreshOperations: readonly string[] = [
   "reading experiment memberships",
   "reading classifier revisions",
   "reading session changes",
-  // A refresh that reads recovery proofs reads coverage first; one that does not reads it after
-  // the stage marks, so its step number then goes back once.
+  // A refresh that reads recovery proofs reads coverage here; one that does not reads it after
+  // the stage marks. The warming words show the furthest step, so the step never goes back.
   "reading coverage",
   "reading recoverable classifier proofs",
   "reading markers",
