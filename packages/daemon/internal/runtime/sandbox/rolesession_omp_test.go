@@ -80,9 +80,10 @@ func TestPodLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
 				argv[i] = strings.ReplaceAll(arg, from, mounted+"/")
 			}
 			argv = append(argv, "--", probe.Script)
-			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, probe.Operator, probe.Role) })
+			configured := []string{probe.Operator, probe.Role}
+			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, true, configured...) })
 			t.Run("without runtime overlay", func(t *testing.T) {
-				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env), false, probe.Operator, probe.Role)
+				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env, configured...), false, true, configured...)
 			})
 		})
 	}

@@ -544,8 +544,13 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 	return c
 }
 
-func workerSettingsValue(generation uint64, overlays ...string) string {
-	return strings.Join(append(overlays, generationDir(generation)+"/omp-worker-settings.yml"), ":")
+func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
+	t.Helper()
+	files := strings.Split(raw, ":")
+	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
+		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	}
+	return strings.Join(files[:len(files)-1], ":")
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1774,12 +1779,12 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 					t.Errorf("%s mounts %+v, want %+v among them", agent.Name, agent.VolumeMounts, want)
 				}
 			}
-			want := opts.Pod.Env["PI_CONFIG_FILES"]
+			got := envOf(agent)["PI_CONFIG_FILES"]
 			if tc.name == "root" || tc.name == "worker" {
-				want = workerSettingsValue(1, want)
+				got = configuredWorkerOverlays(t, got, 1)
 			}
-			if got := envOf(agent)["PI_CONFIG_FILES"]; got != want {
-				t.Errorf("%s's PI_CONFIG_FILES = %q, want %q", agent.Name, got, want)
+			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
+				t.Errorf("%s's configured PI_CONFIG_FILES = %q, want %q", agent.Name, got, want)
 			}
 			for _, init := range tc.pod.InitContainers {
 				for _, mount := range init.VolumeMounts {

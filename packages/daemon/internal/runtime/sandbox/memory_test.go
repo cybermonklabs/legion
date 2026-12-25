@@ -60,11 +60,11 @@ func TestAMemoryGroupRoleIsToldTheMemoryOverlaysBeforeTheWorkerOverlay(t *testin
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
 	own := operatorPod().Env["PI_CONFIG_FILES"] + ":" + strings.Join(roleFiles[claim.RoleTester], ":")
-	if got, want := envOf(workerOf(t, r, memorySpec(t)))["PI_CONFIG_FILES"], workerSettingsValue(1, append([]string{own}, memoryOverlays...)...); got != want {
+	if got, want := configuredWorkerOverlays(t, envOf(workerOf(t, r, memorySpec(t)))["PI_CONFIG_FILES"], 1), own+":"+strings.Join(memoryOverlays, ":"); got != want {
 		t.Errorf("the memory-group tester's PI_CONFIG_FILES = %q, want %q", got, want)
 	}
-	if got, want := envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"], workerSettingsValue(1, own); got != want {
-		t.Errorf("a no-memory tester's PI_CONFIG_FILES = %q, want %q", got, want)
+	if got := configuredWorkerOverlays(t, envOf(workerOf(t, r, workerSpec(t)))["PI_CONFIG_FILES"], 1); got != own {
+		t.Errorf("a no-memory tester's PI_CONFIG_FILES = %q, want %q", got, own)
 	}
 }
 

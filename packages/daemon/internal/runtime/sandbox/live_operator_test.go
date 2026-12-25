@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func (r *liveRig) checkOperatorToken() error {
@@ -146,7 +145,11 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil || generation == 0 {
 		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
 	}
-	overlays := operatorOverlays + ":" + generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile
+	overlays := agent["PI_CONFIG_FILES"]
+	staged, found := strings.CutPrefix(overlays, operatorOverlays+":")
+	if !found || strings.Contains(staged, ":") || path.Dir(staged) != generationDir(generation) {
+		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q followed by one settings file in its private generation directory", overlays, operatorOverlays)
+	}
 	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",

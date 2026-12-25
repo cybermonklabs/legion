@@ -343,8 +343,10 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a role started in a kept pod is told.**
   The daemon records each role's operator and role files and every project's arm files in the
   pod template's `legion.dev/settings-overlays` annotation when it creates the pod. A kept pod's
-  launch uses those recorded entries in order, then the files from the unit's arms, subject to
-  the mount checks below. Oh My Pi refuses to start if an overlay file is missing.
+  launch leaves that annotation unchanged. It uses the recorded entries in order, followed by
+  the unit's arm files the pod holds, subject to the mount checks below. The current configuration
+  may name files under mounts that the pod was created too early to have. Passing those paths
+  would prevent Oh My Pi from starting because it refuses a missing overlay.
   The daemon then sends the worker settings file with each Oh My Pi issue role's launch,
   including a relaunch in a kept pod whose image predates the setting. The launcher stages the file
   in the role's private generation directory. When no configured entry survives filtering, the

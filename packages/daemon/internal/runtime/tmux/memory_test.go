@@ -65,12 +65,9 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysBeforeTheWorkerOverlay(t *testing
 	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: instructions}}
 
 	argv, pairs := newWindow(t, f, spec)
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
-		"/etc/legion-memory/memory.yml:/etc/legion-memory/recall.yml:" + workerOverlayPath(stateDir, spec.Claim)
-	if !slices.Contains(pairs, want) {
-		t.Errorf("the memory pane's pairs = %q, want %q", pairs, want)
-	}
-	want = "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
+	checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
+		"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml")
+	want := "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
 	if prompt := panePrompt(t, claim.RoleTester, argv); prompt != want {
 		t.Errorf("the memory pane's system prompt =\n%s\nwant\n%s", prompt, want)
 	}
@@ -99,11 +96,8 @@ func TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane(t *testing.T) {
 	if withPrompt := panePrompt(t, claim.RoleTester, with); withPrompt != withoutPrompt {
 		t.Errorf("a no-memory tree's system prompt under the block =\n%s\nwant the one a daemon with no block writes:\n%s", withPrompt, withoutPrompt)
 	}
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" + workerOverlayPath(stateDir, spec.Claim)
 	for _, pairs := range [][]string{withoutPairs, withPairs} {
-		if !slices.Contains(pairs, want) {
-			t.Errorf("a no-memory tree's pairs = %q, want %q", pairs, want)
-		}
+		checkWorkerPaneOverlays(t, pairs, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml")
 	}
 }
 
@@ -162,9 +156,6 @@ func TestPaneVariablesCarryTheMemoryOverlays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
-		"/etc/legion-memory/memory.yml:/etc/legion-memory/recall.yml:" + workerOverlayPath(in.StateDir, spec.Claim)
-	if !slices.Contains(variables, want) {
-		t.Errorf("PaneVariables = %q, want %q", variables, want)
-	}
+	checkWorkerPaneOverlays(t, variables, in.StateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
+		"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml")
 }

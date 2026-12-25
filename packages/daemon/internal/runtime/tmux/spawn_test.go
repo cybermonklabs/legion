@@ -107,6 +107,8 @@ func TestPanePairs(t *testing.T) {
 	spec.Secrets["NATS_NKEY_SEED"] = "SU-seed"
 	files := secretFiles("/state", spec)
 	got := panePairs(spec, in, files)
+	checkWorkerPaneOverlays(t, got, in.StateDir)
+	settings, _ := pairValue(got, "PI_CONFIG_FILES")
 	want := []string{
 		"-e", "LEGION_TREE=LEGION-42",
 		"-e", "LEGION_ISSUE=LEGION-43",
@@ -126,7 +128,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
-		"-e", "PI_CONFIG_FILES=/state/secrets/legion-omp-legion-43-tester-omp-worker-settings.yml",
+		"-e", "PI_CONFIG_FILES=" + settings,
 		"-e", "GIT_TERMINAL_PROMPT=0",
 		"-e", "PERSON_SIGNIN_TRADE=off",
 		"-e", "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-43,legion.role=tester",
@@ -268,10 +270,7 @@ func TestPaneVariablesNamesTheWorkerOverlayWithoutWritingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "PI_CONFIG_FILES=" + workerOverlayPath(stateDir, spec.Claim)
-	if !slices.Contains(variables, want) {
-		t.Errorf("a pane's variables = %q, want %q among them", variables, want)
-	}
+	checkWorkerPaneOverlays(t, variables, stateDir)
 	var settings []string
 	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
 		switch {

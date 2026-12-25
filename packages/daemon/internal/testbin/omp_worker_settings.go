@@ -73,19 +73,18 @@ done
 	return p
 }
 
-// WithoutRuntimeOverlay removes launch-provided overlays and retains the fixture's operator and role files.
-func (p *OMPSettingsProbe) WithoutRuntimeOverlay(env []string) []string {
+func (p *OMPSettingsProbe) WithoutRuntimeOverlay(env []string, configured ...string) []string {
 	const variable = "PI_CONFIG_FILES"
 	files := filepath.SplitList(shimwire.EnvValue(env, variable))
-	files = slices.DeleteFunc(files, func(file string) bool { return file != p.Operator && file != p.Role })
+	files = slices.DeleteFunc(files, func(file string) bool { return !slices.Contains(configured, file) })
 	return append(shimwire.WithoutEnv(env, variable), variable+"="+strings.Join(files, string(filepath.ListSeparator)))
 }
 
-func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython bool, wantOverlays ...string) {
+func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython, wantBash bool, wantOverlays ...string) {
 	t.Helper()
 	overlays := filepath.SplitList(shimwire.EnvValue(env, "PI_CONFIG_FILES"))
 	if len(overlays) < len(wantOverlays) || !slices.Equal(overlays[:len(wantOverlays)], wantOverlays) {
-		t.Fatalf("launch overlays = %q, want operator and role files first: %q", overlays, wantOverlays)
+		t.Errorf("launch overlays = %q, want the configured files first: %q", overlays, wantOverlays)
 	}
 	ctx := testwait.Context(t)
 	deadline, _ := ctx.Deadline()
@@ -123,7 +122,7 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython bo
 	if err := testwait.Receive(t, "the worker shim to use the daemon connection", acked); err != nil {
 		t.Fatalf("worker shim connection: %v", err)
 	}
-	for name, want := range map[string]bool{"async.enabled": true, "bash.autoBackground.enabled": true, "eval.autoBackground.enabled": wantPython} {
+	for name, want := range map[string]bool{"async.enabled": true, "bash.autoBackground.enabled": wantBash, "eval.autoBackground.enabled": wantPython} {
 		raw, err := os.ReadFile(filepath.Join(output, name))
 		if err != nil {
 			t.Fatal(err)
