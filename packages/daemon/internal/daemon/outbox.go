@@ -104,6 +104,7 @@ type outbox struct {
 	applyMergeabilityAnswer func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	mergeStateWait          func() time.Duration
 	queueMergeStateFollow   func(follow *record.PullRequest)
+	readBaseBatch           func(context.Context, record.OutboxRow, record.BaseMergeRead) error
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead                func(repo string, number int, answered, branch string)
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
@@ -385,7 +386,8 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		}
 		return
 	}
-	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
+	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass ||
+		row.Kind == record.OutboxKindBaseSettlement || row.Kind == record.OutboxKindBaseRecheck {
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
@@ -1022,6 +1024,15 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeRead(ctx, row, value)
 	case record.ForwardMergeRead:
 		return r.forwardMergeRead(ctx, row, value)
+	case record.BaseSettlement:
+		return r.baseSettlement(ctx, row)
+	case record.BaseRecheck:
+		return r.baseRecheck(ctx, row, value)
+	case record.BaseMergeRead:
+		if r.readBaseBatch == nil {
+			return errors.New("base mergeability read has no batch worker")
+		}
+		return r.readBaseBatch(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:

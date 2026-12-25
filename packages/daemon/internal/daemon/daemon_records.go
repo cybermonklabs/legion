@@ -185,6 +185,17 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	return nil
 }
 
+func (s projectRecords) EnqueueBaseSettlements(ctx context.Context, tx pgx.Tx, _ string, keys []string, nextAt time.Time) ([]string, error) {
+	issues, err := s.Store.EnqueueBaseSettlements(ctx, tx, s.project, keys, nextAt)
+	if err != nil {
+		return nil, err
+	}
+	for _, issue := range issues {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindBaseSettlement})
+	}
+	return issues, nil
+}
+
 func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
 	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
 	if err == nil && ok && given.NoticeID != 0 {

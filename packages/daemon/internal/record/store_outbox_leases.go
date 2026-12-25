@@ -65,6 +65,47 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+func (s *Postgres) PendingBaseReadTargets(ctx context.Context, tx pgx.Tx, id int64, targets []BaseReadTarget) ([]BaseReadTarget, error) {
+	rows, err := tx.Query(ctx, `select repo, number from base_merge_read_outcomes where outbox_id = $1`, id)
+	if err != nil {
+		return nil, fmt.Errorf("read the completed targets of outbox row %d: %w", id, err)
+	}
+	type targetKey struct {
+		repo   string
+		number int
+	}
+	completed := map[targetKey]bool{}
+	var key targetKey
+	if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.number}, func() error {
+		completed[key] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the completed targets of outbox row %d: %w", id, err)
+	}
+	var pending []BaseReadTarget
+	for _, target := range targets {
+		if target.Outcome == "" && !completed[targetKey{repo: target.Repo, number: target.Number}] {
+			pending = append(pending, target)
+		}
+	}
+	return pending, nil
+}
+
+func (s *Postgres) CompleteBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget, outcome BaseReadOutcome) (bool, error) {
+	const targetMatches = `p @> jsonb_build_object('repo', $3::text, 'number', $4::int) and not (p ? 'outcome')`
+	tag, err := tx.Exec(ctx, `insert into base_merge_read_outcomes (outbox_id, repo, number, outcome)
+		select id, $3, $4, $6 from outbox
+		where id = $1 and lease_token = $2 and lease_until > clock_timestamp() and kind = $5
+		and exists (select 1 from jsonb_array_elements(payload->'pulls') as p where `+targetMatches+`)
+		for no key update
+		on conflict (outbox_id, repo, number) do nothing`,
+		row.ID, row.LeaseToken, target.Repo, target.Number, string(OutboxKindBaseMergeRead), string(outcome))
+	if err != nil {
+		return false, fmt.Errorf("complete the read of %s#%d for outbox row %d: %w", target.Repo, target.Number, row.ID, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {

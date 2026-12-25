@@ -157,7 +157,6 @@ type Store interface {
 
 	OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 
-	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error)
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
@@ -167,7 +166,7 @@ type Store interface {
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
-	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
+	MoveOpenPullRequestBases(ctx context.Context, tx pgx.Tx, project, base, head string, at time.Time, names []string, partners map[string]string) ([]MovedPullRequestBase, error)
 
 	MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error
 
@@ -627,6 +626,7 @@ type Store interface {
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	EnqueueBaseSettlements(ctx context.Context, tx pgx.Tx, project string, keys []string, nextAt time.Time) ([]string, error)
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 
@@ -664,6 +664,10 @@ type Store interface {
 	FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
+
+	PendingBaseReadTargets(ctx context.Context, tx pgx.Tx, id int64, targets []BaseReadTarget) ([]BaseReadTarget, error)
+
+	CompleteBaseReadTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, target BaseReadTarget, outcome BaseReadOutcome) (bool, error)
 
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error)
 

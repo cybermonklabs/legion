@@ -90,6 +90,14 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 }
 
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	return e.settleFact(ctx, tx, nil)
+}
+
+func (e *Engine) SettleIssue(ctx context.Context, tx pgx.Tx, issue string) error {
+	return e.settleFact(e.OpenFact(ctx), tx, []string{issue})
+}
+
+func (e *Engine) settleFact(ctx context.Context, tx pgx.Tx, issues []string) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
 		return nil
@@ -99,7 +107,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	lingered := map[string]bool{}
 	for {
 		var own []string
-		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
+		for _, key := range slices.Concat(issues, record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
 			if !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
