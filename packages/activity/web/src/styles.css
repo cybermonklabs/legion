@@ -850,9 +850,10 @@ h1 {
     margin: 0;
   }
   .timeline-grid {
-    /* Fits a whole issue key such as "INFRA-10234" beside its fold and status, and "21,700 h",
-       "Unknown" and "1.2K/2.7K" in full. */
-    --lane-columns: minmax(140px, 38%) minmax(0, 1fr) 64px;
+    /* Fits a whole 15-character issue key such as "BACKENDS-712345" beside its fold and status,
+       and "21,700 h", "Unknown" and "1.2K/2.7K" in full. A longer experiment ID ends in an
+       ellipsis. */
+    --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 64px;
   }
   .row-description,
   .row-effort small:not(.row-work-coverage),
@@ -867,10 +868,6 @@ h1 {
   }
   .row-label[data-level="session"] {
     padding-inline-start: 24px;
-  }
-  /* An issue key is never cut: the title, not the key, gives way. */
-  .row-label[data-level="issue"] .row-key {
-    flex: none;
   }
   .row-label svg[data-status-glyph] {
     width: 13px;

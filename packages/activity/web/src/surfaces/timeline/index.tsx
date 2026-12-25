@@ -283,8 +283,9 @@ function TimelineRows({
                 group.kind === expandedGroup.kind &&
                 group.key === expandedGroup.key
               : target.kind === "role" && role === target.role.role;
-          // Both group kinds use the existing top-level label layout.
-          const level = target.kind === "group" ? "issue" : target.kind;
+          // An issue key is never cut. An experiment ID can be long, so it ends in an ellipsis
+          // when it does not fit; the button's title and the inspector keep the whole ID.
+          const level = target.kind === "group" ? group.kind : target.kind;
           return (
             <div className="row-label" data-level={level}>
               {target.kind !== "session" && (
