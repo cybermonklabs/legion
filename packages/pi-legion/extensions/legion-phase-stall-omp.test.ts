@@ -11,12 +11,12 @@ import {
   calls,
   daemonRoutes,
   expectOwedAnswers,
+  expectOwedGap,
   legionToolDescription,
   NEVER,
   noWakeAfterNewestTurn,
   OWED_ROUTE,
   OWES_NOTHING,
-  owedReadsByGap,
   STALL_WORK,
   stallCounts,
   toolNames,
@@ -126,12 +126,7 @@ test.skipIf(skip)(
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1, 2, 3, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
-    const fifthTurnEnd = owedReadsByGap(pane, pane.owedAnswers(), [5]).get(5);
-    expect(fifthTurnEnd).toMatchObject({ reported: true, turnEnd: [OWES_NOTHING] });
-    const timerReadsOwing = fifthTurnEnd?.timer.filter(
-      (answer) => !Bun.deepEquals(answer, OWES_NOTHING)
-    );
-    expect(timerReadsOwing).toEqual([]);
+    expectOwedGap(pane, pane.owedAnswers(), 5, { turnEnd: [OWES_NOTHING] });
     expect(pane.publishes()).toHaveLength(1);
     expect(pane.completions()).toHaveLength(1);
     expect(wakesAfter(pane, 5)).toEqual([]);
@@ -306,8 +301,8 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(2);
     expectOwedAnswers(pane, answers, {
-      1: { turnEnd: [owed] },
-      2: { turnEnd: [], timer: OWES_NOTHING },
+      1: { turnEnd: [owed], timerReads: "none" },
+      2: { turnEnd: [], firstTimerRead: OWES_NOTHING },
     });
     expect(pane.publishes()).toEqual([]);
     const entries = await pane.phaseEntries();
