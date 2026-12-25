@@ -384,6 +384,7 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
+    await stall?.built();
     if (templateArchive !== undefined) {
       mkdirSync(data);
       await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
@@ -394,7 +395,6 @@ function binariesProvider(
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
       { env: { ...process.env, TZ: "UTC" } }
     );
-    await stall?.built();
     await startCluster(
       bin,
       data,
