@@ -3549,6 +3549,16 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	switch {
 	case err == nil:
+		if d.known != nil && !admission.Found() {
+			followCtx, cancelFollow := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
+			defer cancelFollow()
+			if followErr := followRowAfterFirstRecord(followCtx, d, record); followErr != nil {
+				logger.Warn("listener could not take the topics its interest row lost off a first registration's known-session record; the registration is refused with the store's answer",
+					slog.String("session_id", record.SessionID), slog.String("error", followErr.Error()))
+				d.registrationRefusals.writeStoreError(followCtx, w, r, refusedAnswerStoreError, followErr, http.StatusServiceUnavailable)
+				return false
+			}
+		}
 		if d.known != nil && record.KeyThumbprint != "" {
 			bucketCtx, cancelBucket := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordLeaderRead)
 			bucket := d.known.RegistrationBucket(bucketCtx, admission)
@@ -3586,6 +3596,20 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 	return err == nil && d.known != nil
+}
+
+func followRowAfterFirstRecord(ctx context.Context, d *listenerDeps, record session.KnownSession) error {
+	row, _, err := d.registry.FromLeader(ctx, record.SessionID)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
+		return nil
+	case err != nil:
+		return err
+	case !slices.ContainsFunc(record.Topics, func(topic string) bool { return !slices.Contains(row.Topics, topic) }):
+		return nil
+	}
+	entry, _ := d.sessions.Get(record.SessionID)
+	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: row.Topics}, entry, true, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {

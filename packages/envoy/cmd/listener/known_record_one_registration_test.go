@@ -232,6 +232,21 @@ func loseKnownRecordChunk(t *testing.T, rig *privateRig, target string) {
 	}
 }
 
+func deleteKnownRecord(t *testing.T, rig *privateRig, target string) {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if err := kv.Delete(target); err != nil {
+		t.Fatalf("delete the known-session record of %s: %v", target, err)
+	}
+	testwait.Eventually(t, "the known-session copy to drop the record of "+target, func() bool {
+		_, found := rig.deps.known.Get(target)
+		return !found
+	})
+}
+
 func publishCounts(t *testing.T, rig *privateRig, token, topic, key string) (recipients, connected int) {
 	t.Helper()
 	body := fmt.Sprintf(`{"topic":%q,"message":"who follows this","source_session":%q,"idempotency_key":%q}`, topic, privIntruder, key)
@@ -642,6 +657,53 @@ func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *
 			}
 			if got.Code != http.StatusServiceUnavailable || slices.Contains(record.Topics, added) {
 				t.Errorf("the retry held behind the unsubscribe of %s answered %d %s and the record holds %v; want it fenced and %s not landed", added, got.Code, got.Body.String(), record.Topics, added)
+			}
+		})
+	}
+}
+
+func TestAnAdminDeleteOverNoRecordOrAMarkerFencesAFirstRegistrationHeldBehindIt(t *testing.T) {
+	t.Parallel()
+	const kept, deleted = "notifications.team.first-registration-kept", "notifications.team.first-registration-deleted"
+	for _, row := range []struct {
+		name        string
+		marker      bool
+		adminDelete bool
+	}{
+		{"no_record", false, true},
+		{"a_delete_marker", true, true},
+		{"control_a_delete_marker_and_no_admin_delete", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const target = "ses_first_registration_fenced"
+			rig, _ := newSnapshotRig(t, false)
+			pub := oneRegistrations["PUB"]
+			if row.marker {
+				requireStatus(t, pub.register(t, rig, target, kept), http.StatusOK, "the registration of "+kept)
+				deleteKnownRecord(t, rig, target)
+			}
+			rig.harness.sessionClock.Advance(time.Minute + 13*time.Millisecond)
+			reached, release := holdRegistrationRecordWrite(t, rig, target)
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodPost, subscribeRoute, pub.token(rig, target), pub.body(t, target, kept, deleted)))
+			testwait.Receive(t, "the record write of the registration adding "+deleted+" to be held", reached)
+			if row.adminDelete {
+				requireStatus(t, rig.call(t, http.MethodDelete, pub.token(rig, target), "/v1/interests/"+target, ""), http.StatusNoContent, "the admin delete of the interests of "+target)
+			}
+			release()
+			got := testwait.Receive(t, "the answer of the registration adding "+deleted, answers)
+			record, found, err := rig.deps.known.Read(testwait.Context(t), target)
+			if err != nil {
+				t.Fatalf("read the record of %s: %v", target, err)
+			}
+			if !row.adminDelete {
+				if got.Code != http.StatusOK || !found || !slices.Contains(record.Topics, deleted) {
+					t.Errorf("control: the registration with no admin delete behind it answered %d %s and the record holds %v (found %t); want 200 and %s", got.Code, got.Body.String(), record.Topics, found, deleted)
+				}
+				return
+			}
+			if got.Code != http.StatusServiceUnavailable && (got.Code != http.StatusOK || slices.Contains(record.Topics, deleted)) {
+				t.Errorf("the first registration held behind the admin delete answered %d %s and the record holds %v (found %t); want it fenced (503) or landed without %s", got.Code, got.Body.String(), record.Topics, found, deleted)
 			}
 		})
 	}

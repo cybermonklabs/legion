@@ -2163,8 +2163,11 @@ principal the bucket's stream leader holds, writing over the revision they read 
 listener whose copy has not applied another listener's registration yet never writes the
 principal that registration replaced back over it; where the leader does not answer they write
 nothing, and where it holds no record, or a delete or purge marker, they create none
-(`session.KnownSessions.RecordWithin`, `TouchWithin`): only a registration creates a record. Where
-it holds one whose chunks are gone, an interest change writes the entry's title and capabilities
+(`session.KnownSessions.RecordWithin`, `TouchWithin`): only a registration creates a record. Such
+an interest change cannot fence a first registration's write held behind it, so once that write
+lands the listener reads the session's interest row from the bucket's leader and takes off the
+record each topic the row no longer holds (`answerRegistration`). Where the leader holds a record
+whose chunks are gone, an interest change writes the entry's title and capabilities
 and the row's topics, keeps the principal, its recorded flag, the key thumbprint and the proof hash
 the record's head still holds, and writes no scope, since it cannot tell whether that entry is the
 head's registration, so the gate and the next registration's key read the kept fields, and the

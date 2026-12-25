@@ -98,6 +98,7 @@ func (k *KnownSession) markRegistration() {
 type Admission struct {
 	revision      uint64
 	streamCreated time.Time
+	found         bool
 	holds         bool
 	scope         []string
 	scoped        bool
@@ -108,6 +109,11 @@ type Admission struct {
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
+
+// Found reports whether the bucket's leader held a record of the session when the registration
+// was admitted: over no record, or a delete or purge marker, an interest change writes nothing, so
+// it cannot fence that registration's write.
+func (a Admission) Found() bool { return a.found }
 
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
@@ -174,7 +180,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	}
 	held := leaderKnownSession(stored)
 	admission := Admission{
-		revision: stored.Revision, streamCreated: streamCreated,
+		revision: stored.Revision, streamCreated: streamCreated, found: stored.Kind == bus.LeaderPut,
 		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
 	if !held.PrincipalRecorded || held.Principal == principal {
