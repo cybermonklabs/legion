@@ -490,9 +490,11 @@ test.each([
       expect(first.mock.calls[1]?.[1].key).toBe(key);
     } else {
       expect(first).toHaveBeenCalledTimes(1);
-      await waitFor(() =>
-        expect(afterReload.rows()[0]?.status).toBe(count > 7 ? undefined : "refused")
-      );
+      await waitFor(() => {
+        const write = afterReload.rows()[0];
+        if (count > 7) expect(write).toBeUndefined();
+        else expect(write).toMatchObject({ status: "refused" });
+      });
     }
   } finally {
     view.unmount();
@@ -561,10 +563,11 @@ test.each([
   );
   try {
     act(() => writes.resume("alice"));
-    const finishes = row.stopping || row.mode ? "refused" : undefined;
+    const refused = row.stopping || row.mode;
     await waitFor(() => {
-      expect(trace).toEqual(row.trace);
-      expect(writes.rows()[0]?.status).toBe(finishes);
+      expect(trace).toEqual([...row.trace]);
+      if (refused) expect(writes.rows()[0]).toMatchObject({ status: "refused" });
+      else expect(writes.rows()).toEqual([]);
     });
     if (row.mode) {
       expect(await screen.findByText(/open the document and confirm delete again/i)).toBeVisible();
