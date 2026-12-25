@@ -3,16 +3,38 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+type historicalDocumentTraceKey struct{}
+
+type historicalDocumentTrace struct{ statementCounter }
+
+func (*historicalDocumentTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if trace, ok := ctx.Value(historicalDocumentTraceKey{}).(*statementCounter); ok {
+		return trace.TraceQueryStart(ctx, conn, data)
+	}
+	return ctx
+}
+
+func (*historicalDocumentTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if trace, ok := ctx.Value(historicalDocumentTraceKey{}).(*statementCounter); ok {
+		return trace.TraceBatchStart(ctx, conn, data)
+	}
+	return ctx
+}
 
 // If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
@@ -21,13 +43,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	fixture := seedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.database
 	cut := cutReadsCutNow(t, database)
-	statements := &statementCounter{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: statements, embedder: fixture.embedder,
+		store: database, tracer: &historicalDocumentTrace{}, embedder: fixture.embedder,
 	})
 	defer served.detached.Wait()
+	fence := holdCutPlannerInputs(t, database)
 
-	bind := func(sql string) string {
+	bind := func(t *testing.T, sql string) string {
 		t.Helper()
 		bound, err := asof.Bind(sql, cut)
 		if err != nil {
@@ -35,9 +57,9 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		}
 		return bound
 	}
-	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
+	artifactReads := func(t *testing.T, statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
+		plan, _ := explainSearchSamplesWithPlannerFence(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2, fence.inputsHeld)
 		nodes := explaintest.Nodes(t, plan)
 		var artifacts float64
 		for at, node := range nodes {
@@ -69,7 +91,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		return artifacts, nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 	}
 
-	for _, project := range []string{"", fixture.project} {
+	verifyProject := func(project string) {
 		for _, kind := range []struct {
 			names []string
 			set   searchKinds
@@ -78,7 +100,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			{[]string{"document", "comment"}, searchNoKind &^ searchMeaningUnindexedKinds},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
-				var oldKeyword explaintest.Statement
+				var want statementAnswer
 				var mainArtifacts, mainTotal, oldArtifacts, oldTotal float64
 				for _, explicit := range []bool{false, true} {
 					query := url.Values{"q": {"survey"}, "kind": kind.names}
@@ -89,34 +111,39 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						query.Set("keywords_only", "true")
 					}
 					target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-					live := searchStatementSent(t, statements, handler, target, cut.String(), "historical keyword statement",
+					statements := &statementCounter{}
+					perRequest := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						handler.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), historicalDocumentTraceKey{}, statements)))
+					})
+					live := searchStatementSent(t, statements, perRequest, target, cut.String(), "historical keyword statement",
 						func(sql string) bool {
 							return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
 						}, cutRoutedPageCheck(0))
 					if !explicit {
 						set := uint8(kind.set)
-						oldKeyword = explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
+						oldKeyword := explaintest.Statement{
+							SQL:  bind(t, mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
 							Args: slices.Clone(live.Args),
 						}
 						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(queryVector()), searchMeaningFloor, fixture.embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
+							SQL:  bind(t, mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
 							Args: meaningArgs,
 						}
-						mainArtifacts, mainTotal = artifactReads(mainMeaning, searchMeaningScan, target+" frozen main full")
-						oldArtifacts, oldTotal = artifactReads(oldKeyword, searchKeywordScan, target+" frozen main keyword")
+						mainArtifacts, mainTotal = artifactReads(t, mainMeaning, searchMeaningScan, target+" frozen main full")
+						oldArtifacts, oldTotal = artifactReads(t, oldKeyword, searchKeywordScan, target+" frozen main keyword")
 						if oldArtifacts <= mainArtifacts {
 							t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 						}
+						// Both requests compare with this same frozen keyword statement.
+						want = readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					}
-					want := readStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					got := readStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchScanSettings(searchKeywordScan, time.Minute))
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
-					artifacts, total := artifactReads(live, searchKeywordScan, target)
+					artifacts, total := artifactReads(t, live, searchKeywordScan, target)
 					artifactBound, totalBound := mainArtifacts, mainTotal
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
@@ -128,4 +155,9 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			})
 		}
 	}
+	var work sync.WaitGroup
+	for _, project := range []string{"", fixture.project} {
+		work.Go(func() { verifyProject(project) })
+	}
+	work.Wait()
 }
