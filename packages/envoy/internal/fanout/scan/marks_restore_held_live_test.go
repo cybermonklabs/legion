@@ -524,11 +524,16 @@ func TestEveryHeldMarkerIsSettledOrSwept(t *testing.T) {
 		if _, ok := w.marksKey(t, native.HeldKeyPrefix+sid); !ok {
 			t.Fatalf("held.%s went before the owner's sweep was due", sid)
 		}
-		testwait.Until(t, "the minute sweep to delete held."+sid, func() (bool, bool) {
-			fake.Advance(5 * time.Second)
+		due := fake.Now().Add(time.Minute + 15*time.Second)
+		if !testwait.Holds(time.Minute+15*time.Second, 100*time.Millisecond, func() bool {
+			if fake.Now().Before(due) {
+				fake.Advance(5 * time.Second)
+			}
 			_, ok := w.marksKey(t, native.HeldKeyPrefix+sid)
-			return ok, !ok
-		})
+			return !ok
+		}) {
+			t.Fatalf("held.%s stands past the minute sweep's bound, want it deleted", sid)
+		}
 	})
 
 	t.Run("a deposed owner paused before its markheld create", deposedOwnersMarkheldCreate)

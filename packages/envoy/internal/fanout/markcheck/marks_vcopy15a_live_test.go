@@ -1825,19 +1825,17 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	craAwaitMarkersGone(t, r, late)
 	pause.Release()
 	created := testwait.Until(t, "the deposed owner's late create of held."+late, func() (time.Time, bool) {
-		return time.Now(), r.HeldStands(t, late)
+		key, ok := r.MarksAt(t, native.HeldKeyPrefix+late)
+		return key.Time, ok
 	})
 	passes.Release()
 	if !craGateOn(b.Owner(0).MarksGate().MarksOn(testnats.Context(t))) {
 		t.Errorf("the new owner's gate is not On when the orphan lands, want the sweep outside any reconcile")
 	}
-	testwait.Until(t, "the new owner's minute sweep to delete the orphan held."+late, func() (bool, bool) {
+	within(t, "the orphan held."+late+" to go; want within about a minute of its creation", time.Until(created.Add(time.Minute+15*time.Second)), func() (bool, bool) {
 		stands := r.HeldStands(t, late)
 		return stands, !stands
 	})
-	if took := time.Since(created); took > time.Minute+15*time.Second {
-		t.Errorf("the orphan held.%s went %s after it landed, want within about a minute", late, took)
-	}
 	if _, ok := r.MarkHeldOf(t, late); ok {
 		t.Errorf("markheld.%s stands beside the swept orphan, want none", late)
 	}
