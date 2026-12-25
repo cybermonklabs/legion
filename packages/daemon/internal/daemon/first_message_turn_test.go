@@ -176,3 +176,46 @@ func TestAFirstMessageStartHoldsTheRolesPhaseStartUntilItsSessionSaysReady(t *te
 		})
 	}
 }
+
+func TestAFirstMessageStartWhoseClaimFailedAfterItWasQueuedFinishes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newAgentStartRig(t, false)
+	putTwoStepPlan(t, rig)
+	rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
+	rig.runner.supervisor.deps.Limits.LaunchFailures = 1
+	rig.rt.OnSpawn = func(context.Context) error { return errors.New("the runtime refused the launch") }
+	token := mustClaimToken(t, rig.issue.Key, claim.RoleReviewer)
+	queued := time.Now().UTC().Truncate(time.Microsecond)
+	row := firstMessageRow(t, rig, token, queued)
+	row.ID = 905
+	row.CreatedAt = queued
+	answer := rig.runner.execute(ctx, row)
+	machine, found := rig.runner.supervisor.Machine(token)
+	if !found {
+		t.Fatalf("the first-message start made no claim for %s; it answered %v", token, answer)
+	}
+	failed := func(when string) {
+		t.Helper()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		if c := machine.Claim(); c.State != supervise.StateFailed || c.Budgets.LaunchFailures != 1 {
+			t.Fatalf("%s the claim is %s with %d launch failures, want failed with 1", when, c.State, c.Budgets.LaunchFailures)
+		}
+	}
+	failed("after its refused launch")
+	if err := rig.runner.execute(ctx, row); err != nil {
+		t.Fatalf("the first-message start run again after its claim failed = %v, want it finished", err)
+	}
+	failed("after the first-message start finished,")
+
+	later := firstMessageRow(t, rig, token, time.Now().UTC())
+	later.ID = 906
+	later.CreatedAt = time.Now().UTC()
+	if err := rig.runner.execute(ctx, later); err == nil {
+		t.Fatalf("a first-message start queued after the claim failed finished at once, want it to start the claim again")
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if c := machine.Claim(); c.State == supervise.StateFailed && c.FailedAt.Before(later.CreatedAt) {
+		t.Fatalf("a first-message start queued after the claim failed left it failed from before (%s), want it started again", c.FailedAt)
+	}
+}
