@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,43 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 				t.Errorf("recorded rerank outcomes %v, want %q", outcomes, wantOutcome)
 			}
 		})
+	}
+}
+
+func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
+	t.Parallel()
+	const query = "RCOND-1 -slate"
+	const excludedTitle, excludedSpec = "Slate roster", "Check the slate each morning."
+	const literalTitle, literalSpec = "Harbour inventory", "The inventory refers to RCOND-1."
+	const meaningTitle, meaningSpec = "Coastal duties", "The keeper records each visit."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		query: queryVector(),
+		issueEmbeddingText(excludedTitle, excludedSpec): angledVector(0.9, 2),
+		issueEmbeddingText(literalTitle, literalSpec):   angledVector(0.85, 3),
+		issueEmbeddingText(meaningTitle, meaningSpec):   angledVector(0.8, 4),
+	}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	excluded := createInteractionIssue(t, handler, "RCOND", excludedTitle, excludedSpec).Key
+	literal := createInteractionIssue(t, handler, "RLIT", literalTitle, literalSpec).Key
+	meaning := createInteractionIssue(t, handler, "RMEAN", meaningTitle, meaningSpec).Key
+	processAllPending(t, database, embedder)
+	lookup := url.Values{"q": {query}, "kind": {"issue"}}.Encode()
+	control := searchResponse(t, handler, lookup)
+	if control.Degraded != "" || control.Query.Broadened || len(control.Results) != 3 ||
+		control.Results[0].ID != literal || control.Results[1].ID != excluded || control.Results[2].ID != meaning {
+		t.Fatalf("fixture must find the named issue by meaning without giving it the lead: %+v", control)
+	}
+
+	served.deps.SearchReranking = SearchReranking{
+		Timeout: time.Second,
+		Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+			return []int{0, 2, 1}, nil
+		}),
+	}
+	got := searchResponse(t, handler, lookup)
+	if got.RerankFallback != "" || len(got.Results) != 3 ||
+		got.Results[0].ID != literal || got.Results[1].ID != meaning || got.Results[2].ID != excluded {
+		t.Fatalf("a named meaning hit must keep its reranked position when its text fails the exclusion: %+v", got)
 	}
 }
 
