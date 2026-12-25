@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -898,25 +898,72 @@ type lateMark struct {
 	sent   []relayedFrame
 }
 
-// markLateForward has the publish route send body to role's holder, store its forward W there late
-// with its own fresh receipt and then mark it (answeredLateForward, withdrawLateForward): the forward
-// the row selects waits inside the listener until the row's clock passes the route's fence, the route
-// pauses before the claim read its withdrawal follows, holder's relay, where stand is it, sends W
-// while holder still holds role, the claim moves to other, and the route marks W and answers 504.
-// The sender does not send again.
+type lateMarkWindowKey struct{}
+
+type lateMarkRouteClock struct {
+	clock.Clock
+}
+
+func newLateMarkRouteClock() lateMarkRouteClock {
+	held := clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+	return lateMarkRouteClock{Clock: held}
+}
+
+func (c lateMarkRouteClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	window, _ := parent.Value(lateMarkWindowKey{}).(*pausedForwardWindow)
+	if window != nil && timeout == publishDeliveryWindow {
+		return window.WithTimeout(parent, timeout)
+	}
+	return c.Clock.WithTimeout(parent, timeout)
+}
+
 func markLateForward(t *testing.T, rig *crashRig, pause *withdrawalPause, holder, other, role, body, message string, stand *sessionStandIn, forward func(contracts.Envelope) bool) lateMark {
 	t.Helper()
 	ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(holder)
 	marksBefore := withdrawalMarks(t, rig, role, "")
-	held, release := rig.holdForwardOf(forward)
+	var requestBody listenerwire.PublishRequest
+	if err := json.Unmarshal([]byte(body), &requestBody); err != nil {
+		t.Fatalf("decode the publish request: %v", err)
+	}
+	requestKey := bus.PublishDedupePrefix + requestBody.IdempotencyKey
+	previous, hasPrevious := lateForwardOn(rig, subject, message)
+	var first atomic.Pointer[contracts.Envelope]
+	var attempts atomic.Int32
+	held, release := rig.holdForwardOf(func(item contracts.Envelope) bool {
+		forwardedRole, isRole := roleOfLaneTopic(item.Topic)
+		if !isRole || forwardedRole != role || item.PayloadSummary != message || item.KeptAt != nil || strings.TrimPrefix(item.DedupeKey, roleForwardDedupePrefix) != requestKey {
+			return false
+		}
+		first.CompareAndSwap(nil, &item)
+		if item.EventID != first.Load().EventID && (!hasPrevious || item.EventID != previous.item.EventID) {
+			return false
+		}
+		attempts.Add(1)
+		return forward(item)
+	})
+	installed := rig.hold.Load()
+	defer rig.hold.CompareAndSwap(installed, nil)
+	defer release()
 	pause.armed.Store(true)
 	defer pause.armed.Store(false)
+	windowClock := clocktest.New(time.Unix(0, 0))
+	windowRelease := make(chan struct{})
+	releaseWindow := sync.OnceFunc(func() { close(windowRelease) })
+	defer releaseWindow()
+	requestCtx := context.WithValue(ctx, lateMarkWindowKey{}, &pausedForwardWindow{Fake: windowClock, release: windowRelease})
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(requestCtx, http.MethodPost, "/v1/messages/publish", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		rig.mux.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
 	beforeAnswer(t, "the publish's forward to "+holder+" waiting inside the listener", held, answered)
 	rig.clock.advance(56 * time.Minute)
 	release()
 	beforeAnswer(t, "the publish route's withdrawal of its late forward to "+holder+", before its claim read", pause.held, answered)
+	attemptsBeforeContinuation := attempts.Load()
 	var sent []relayedFrame
 	if stand != nil {
 		var seq uint64
@@ -927,10 +974,25 @@ func markLateForward(t *testing.T, rig *crashRig, pause *withdrawalPause, holder
 	}
 	rig.claim(rig.away, other, role)
 	pause.resume <- struct{}{}
-	answer := testwait.Receive(t, "the publish's answer once its late forward was withdrawn", answered)
+	beforeAnswerWhen(t, "the withdrawn publish's new continuation budget to arm while its return is held", func() bool {
+		return len(windowClock.Armed()) != 0
+	}, answered)
+	windowClock.Advance(publishDeliveryWindow)
+	releaseWindow()
+	answer := testwait.Receive(t, "the publish's answer after its continuation budget ended", answered)
+	if got := attempts.Load(); got != attemptsBeforeContinuation {
+		t.Fatalf("the withdrawn publish started %d more related native forwards after withdrawal", got-attemptsBeforeContinuation)
+	}
+	published := first.Load()
+	if published == nil {
+		t.Fatal("the publish reached withdrawal without a recorded native forward")
+	}
 	var failure listenerwire.RoleSendFailure
-	if err := json.Unmarshal(answer.Body.Bytes(), &failure); err != nil || answer.Code != http.StatusGatewayTimeout || failure.Holder != holder || !strings.Contains(failure.Error, roles.ErrForwardStoredTooLate.Error()) {
-		t.Fatalf("the publish answered %d %s, want 504 delivery_failed naming %s and %q", answer.Code, answer.Body.String(), holder, roles.ErrForwardStoredTooLate)
+	if err := json.Unmarshal(answer.Body.Bytes(), &failure); err != nil {
+		t.Fatalf("decode the publish's terminal failure: %v: %s", err, answer.Body.String())
+	}
+	if answer.Code != http.StatusGatewayTimeout || failure.Reason != "delivery_failed" || failure.Holder != holder || failure.EventID != published.EventID || failure.DedupeKey != requestKey || failure.Attempts != int(attemptsBeforeContinuation) {
+		t.Fatalf("the publish answered %d %s, want 504 delivery_failed for event %s, key %q, holder %s and %d attempts", answer.Code, answer.Body.String(), published.EventID, requestKey, holder, attemptsBeforeContinuation)
 	}
 	w, found := lateForwardOn(rig, subject, message)
 	if !found {
@@ -1063,7 +1125,7 @@ func requireSharedForwardID(t *testing.T, first contracts.Envelope, holder strin
 // E2's event id, F is acknowledged only after the onward replacement is stored, which has one
 // arbitration copy, and recovery logs and counts its one pass of W's mark and one stored acceptance.
 func runPublishMarkedWinner(t *testing.T, consumedWhileAway bool) {
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashRouteClock(newLateMarkRouteClock()))
 	const origin, holder, next, role, message = "ses_marked_origin", "ses_marked_holder", "ses_marked_next", "marked-winner", "the marked late winner's message"
 	rig.gone(origin)
 	rig.gone(holder)
@@ -1178,7 +1240,7 @@ func runConsumedWhileAwayDuplicateWinner(t *testing.T) { runPublishMarkedWinner(
 // mark with the marked replacement's own stream sequence and counts each, and the chain's measured
 // length is the number of marks.
 func runRelaySentBeforeMark(t *testing.T, chain bool) {
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashRouteClock(newLateMarkRouteClock()))
 	const origin, holder, other, role, message = "ses_sent_origin", "ses_sent_holder", "ses_sent_other", "sent-before-mark", "the message a relay sent before its mark"
 	rig.gone(origin)
 	rig.gone(other)
@@ -1243,7 +1305,7 @@ func runRelaySentBeforeMark(t *testing.T, chain bool) {
 // back unsettled, and after the bound nothing is forwarded, nothing is acknowledged, the kept cursor
 // does not move, nothing is accepted and no line names a session that received the message.
 func runChainDeadlineAfterSwitch(t *testing.T) {
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashRouteClock(newLateMarkRouteClock()))
 	const origin, holder, other, role, message = "ses_deadline_origin", "ses_deadline_holder", "ses_deadline_other", "chain-deadline", "the message whose chain passes its bound"
 	rig.gone(origin)
 	rig.gone(holder)
@@ -1382,7 +1444,7 @@ func awaitRecoveredAck(t *testing.T, rig *crashRig, sessionID string, seq uint64
 // The two go-past lines carry W's stream sequence, the counter counts both, and the chain's measured
 // length is one.
 func runChainReplay(t *testing.T) {
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashRouteClock(newLateMarkRouteClock()))
 	const origin, holder, other, role, message = "ses_replay_origin", "ses_replay_holder", "ses_replay_other", "chain-replay", "the message whose recovery runs twice"
 	rig.gone(origin)
 	rig.gone(holder)
