@@ -151,6 +151,7 @@ WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 CANDIDATE_BUILD = Path(".github/workflows/image-candidate-build.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -168,6 +169,7 @@ RELEASE_PUSH = ".github/scripts/release-push.sh"
 # this exact path (the header says what each runs).
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
+    ".github/scripts/dispatch-ci-input-inventory.py",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-publish-npm.sh",
     ".github/scripts/release-publish-index.sh",
@@ -181,7 +183,7 @@ WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
