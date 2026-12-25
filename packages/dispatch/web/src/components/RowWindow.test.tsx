@@ -113,3 +113,28 @@ test("RowWindow requests no page while its rows have no layout", async () => {
     view.unmount();
   }
 });
+
+test("RowWindow asks for no next page when the page that landed moved the end off the screen", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const continuation = (cursor: string): Continuation => ({
+    cursor,
+    load: async () => {
+      load.push(cursor);
+      return true;
+    },
+    query: "idle",
+  });
+  const view = render(<List after={continuation("c1")} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(load).toEqual(["c1"]);
+
+    view.rerender(<List after={continuation("c2")} rows={rowsOf(0, 200)} />);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(load, "the window asked for the next page with its end off the screen").toEqual(["c1"]);
+  } finally {
+    view.unmount();
+  }
+});

@@ -173,11 +173,11 @@ export function useRowWindow({
   }, []);
   useEffect(() => {
     if (after === undefined) return;
-    if (after.cursor !== paging.current.cursor) send({ cursor: after.cursor, type: "cursor" });
-    if (after.query !== paging.current.query) send({ query: after.query, type: "query" });
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
     if (drawn !== paging.current.drawn) send({ drawn, type: "drawn" });
+    if (after.query !== paging.current.query) send({ query: after.query, type: "query" });
+    if (after.cursor !== paging.current.cursor) send({ cursor: after.cursor, type: "cursor" });
   });
 
   const items = virtualizer.getVirtualItems();
