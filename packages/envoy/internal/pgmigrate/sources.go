@@ -65,11 +65,11 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 		}
 		start := from + len(blanked[from:to]) - len(strings.TrimLeftFunc(blanked[from:to], unicode.IsSpace))
 		line := 1 + strings.Count(sql[:start], "\n")
-		tree, err := parseTree(sql[from:to])
+		tree, err := ParseTree(sql[from:to])
 		if err != nil {
 			return nil, fmt.Errorf("migration %s line %d: parse a statement that names a listed table: %w", migration.Name, line, err)
 		}
-		statements, ok := statementsOf(sql[from:to], tree)
+		statements, ok := StatementsOf(sql[from:to], tree)
 		if !ok {
 			return nil, fmt.Errorf("migration %s line %d: the parser's tree of a statement that names a listed table does not fit the statement's text", migration.Name, line)
 		}

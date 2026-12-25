@@ -1,0 +1,17 @@
+{
+  "basis": "drop table merge_bot_queue_actions, drop table merge_bot_foreign_dequeues, drop index merge_bot_tree_checks_refs_to_delete and alter table merge_bot_tree_checks drop column …: the two dropped tables and merge_bot_tree_checks are the touches, merge_bot_tree_checks is also the dropped index's table, and merge_bot_stagings is the table the foreign key of merge_bot_queue_actions (20261213174558_merge_bot_queue_actions.up.sql) references; the first lock takes all four.",
+  "mode": "transactional",
+  "allowed": [
+    "merge_bot_foreign_dequeues",
+    "merge_bot_queue_actions",
+    "merge_bot_stagings",
+    "merge_bot_tree_checks"
+  ],
+  "required": ["merge_bot_foreign_dequeues", "merge_bot_queue_actions", "merge_bot_tree_checks"],
+  "first": [
+    "merge_bot_foreign_dequeues",
+    "merge_bot_queue_actions",
+    "merge_bot_stagings",
+    "merge_bot_tree_checks"
+  ]
+}
