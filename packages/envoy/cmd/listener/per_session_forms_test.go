@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -460,6 +461,19 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 	if err != nil || len(records) != 1 {
 		t.Fatalf("read the handover record: %v, %v", records, err)
 	}
+	type cursorAttempt struct {
+		next     uint64
+		finished bool
+	}
+	var attemptsMu sync.Mutex
+	var attempts []cursorAttempt
+	setTakeoverFaults(t, cfg, takeoverFaultSet{beforeRecordWrite: func(r, p string, next uint64, finished bool) {
+		if r == role && p == previous {
+			attemptsMu.Lock()
+			attempts = append(attempts, cursorAttempt{next: next, finished: finished})
+			attemptsMu.Unlock()
+		}
+	}})
 	read := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+agent+`"`)
 	t.Cleanup(read.Release)
 	readCtx, cancel := context.WithCancel(ctx)
@@ -486,6 +500,13 @@ func TestAHandoverRetriesFailedMetadataWithoutAdvancingItsPersistedCursor(t *tes
 		t.Fatalf("the handover's metadata failure is %v, want cancellation", failed.err)
 	}
 	read.Release()
+	attemptsMu.Lock()
+	for _, attempt := range attempts {
+		if attempt.next > sequences[0] || attempt.finished {
+			t.Errorf("the failed metadata read attempted cursor Next=%d, Finished=%v; want no advance past unread mail %d and no finish", attempt.next, attempt.finished, sequences[0])
+		}
+	}
+	attemptsMu.Unlock()
 	persisted, err := harness.client.TakeoverRecords(ctx, role)
 	if err != nil || len(persisted) != 1 {
 		t.Fatalf("read the handover cursor after the metadata failure: %v, %v", persisted, err)
