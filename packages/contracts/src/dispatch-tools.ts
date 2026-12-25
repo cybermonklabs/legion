@@ -2921,17 +2921,21 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_delete",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
-      "Only a person's credential removes one; a session's credential is refused 403 OAUTH_SCOPE_REQUIRED. " +
-      "The removal is permanent: Dispatch keeps no row of the document and marks nothing deleted, appends artifact.removed to the issue's history, " +
-      "and the document's name takes a new upload. No restore brings it back. " +
-      "A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link is refused 409 ARTIFACT_NOT_UNTOUCHED, saying which; " +
-      "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
-      "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
-      "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
-      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
-      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
-      "Sending the delete again after either is safe: a second delete changes nothing. " +
+      "Delete a document without erasing it when Dispatch's document_delete flag allows it for the project. " +
+      "This includes project documents and documents of open or closed issues, with or without writing. " +
+      "Dispatch records who deleted it and when. It keeps its text, versions, comments, asks, reviews, check results and links. " +
+      "Dispatch withdraws open block asks and approval requests. Answered asks stay answered. " +
+      "Delete succeeds without waiting for open editors to close. A text read returns 410 ARTIFACT_DELETED until restore. " +
+      "Run dispatch artifact-restore to bring the document back when the flag allows it. No upload can reuse its name or slug while it is deleted. " +
+      "Deleting an already-deleted document changes nothing. " +
+      "Dispatch refuses the issue's spec or a protected role document with 409 ARTIFACT_NOT_DELETABLE, and a file or image with 400 ARTIFACT_KIND_MISMATCH. " +
+      "When the flag is off for the project, only a credential with the person scope can permanently remove an untouched document of an open issue. " +
+      "Without that scope, Dispatch returns 403 OAUTH_SCOPE_REQUIRED. " +
+      "Dispatch refuses permanent removal of a written issue document with 409 ARTIFACT_NOT_UNTOUCHED, which identifies why removal was refused. " +
+      "When the flag prevents deletion, the refusal names the flag. " +
+      "Dispatch refuses a project document with 400 ARTIFACT_PROJECT_DOCUMENT and a closed issue's document with 409 ISSUE_CLOSED. " +
+      "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
+      "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the delete took effect. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2949,15 +2953,18 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_restore",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
-      "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
-      "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
-      "its events, comments, asks, reviews, check results and links still read as for a live document. " +
+      "Restore a deleted document of an issue or project when Dispatch's document_delete flag allows it for that project. " +
+      "Dispatch restores the stored text and keeps the versions, comments, asks, reviews, check results, links and delete count. " +
+      "Block asks that the delete withdrew reopen if their issue is open. On a closed issue they stay withdrawn until the issue reopens. " +
+      "Restoring a live document changes nothing. The command gives you a dispatch doc-read command to read the document. " +
+      "When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag. " +
+      "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
+      "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the restore took effect. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
-      artifact: z.string().describe("The deleted document's artifact id, slug, or filename."),
+      artifact: z.string().describe("The document's artifact id, slug, or filename."),
     }),
     validation: documentOwnerValidation(true),
     strict: true,

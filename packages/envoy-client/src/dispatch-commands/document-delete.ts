@@ -1,4 +1,5 @@
 import { actorText } from "../actor-text";
+import { commandLine } from "../dispatch-command";
 import { documentLabel } from "../dispatch-owner";
 import {
   type CommandContext,
@@ -6,37 +7,81 @@ import {
   type ResolvedArtifact,
   stringArg,
 } from "./context";
-import { resolveArtifact } from "./document-targets";
+import { listWithDeleted, resolveArtifact } from "./document-targets";
+import { dispatchAnswered } from "./failures";
 import { withWriteRecipients, writeResultDetails } from "./results";
 
-function documentNames(resolved: ResolvedArtifact): string {
+function documentNames(resolved: ResolvedArtifact): {
+  readonly args: Record<string, string>;
+  readonly text: string;
+} {
   const { owner, artifact } = resolved;
   const named = `${artifact.name} (${artifact.slug}) of`;
-  return owner.kind === "project"
-    ? `${named} ${documentLabel(owner.project, artifact.slug)}`
-    : `${named} ${owner.issue}`;
+  if (owner.kind === "project") {
+    return {
+      args: { project: owner.project, artifact: artifact.slug },
+      text: `${named} ${documentLabel(owner.project, artifact.slug)}`,
+    };
+  }
+  const issue = resolved.issue?.key ?? owner.issue;
+  return { args: { issue, artifact: artifact.slug }, text: `${named} ${issue}` };
 }
 
 export async function artifactDeleteCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner } = context;
-  const owner = documentOwner();
-  const resolved = await resolveArtifact(client, owner, stringArg(args, "artifact"), {
+  const resolved = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {
     deleted: true,
   });
-  const { deleted_at: at, deleted_by: by } = resolved.artifact;
-  const answer = await client.deleteArtifact(resolved.artifact.id, actor);
-  const names = documentNames(resolved);
-  const text =
-    at === undefined
-      ? `Removed ${names} permanently: Dispatch keeps no row of it, and its name takes a new upload.`
-      : `${names} was already deleted${by === undefined ? "" : ` by ${actorText(by)}`} at ${at}; this delete changed nothing, and this Dispatch does not restore documents yet.`;
+  const { artifact } = resolved;
+  const answer = await client.deleteArtifact(artifact.id, actor);
+
+  const owner = resolved.owner;
+  const listed = await listWithDeleted(
+    client,
+    owner.kind === "project" ? owner : { kind: "issue", issue: resolved.issue?.key ?? owner.issue }
+  ).catch(() => undefined);
+  const current = listed?.find((entry) => entry.id === artifact.id);
+  const mark = current?.deleted_at === undefined ? undefined : current;
+  const read =
+    mark === undefined
+      ? await client.getArtifact(artifact.id).then(
+          () => undefined,
+          (error: unknown) => error
+        )
+      : undefined;
+  const marked =
+    mark !== undefined || (dispatchAnswered(read, 410) && read.code === "ARTIFACT_DELETED");
+  // A by-ID 404 also hides inaccessible documents, so require a successful owner list.
+  const removed =
+    listed !== undefined &&
+    current === undefined &&
+    dispatchAnswered(read, 404) &&
+    read.code === "ARTIFACT_NOT_FOUND";
+  const at = mark?.deleted_at;
+  const by = mark?.deleted_by;
+  const unchanged = at !== undefined && at === artifact.deleted_at;
+  const names = documentNames(mark === undefined ? resolved : { ...resolved, artifact: mark });
+  let text: string;
+  if (marked) {
+    const recorded = at === undefined || by === undefined ? "" : ` by ${actorText(by)} at ${at}`;
+    text = unchanged
+      ? `${names.text} was already deleted${recorded}. This delete changed nothing.`
+      : `Deleted ${names.text}${recorded}.`;
+    text += " Dispatch keeps its versions, comments, asks, reviews, check results and links.";
+    text += ` If the document_delete flag enables restore for this project, run:\n${commandLine("dispatch_artifact_restore", names.args)}`;
+  } else if (removed) {
+    text = `Removed ${names.text} permanently. You cannot restore it. You can upload a document with the same name.`;
+  } else {
+    text = `Dispatch completed the delete request for ${names.text}. The follow-up read could not confirm whether it can be restored.`;
+  }
   return withWriteRecipients(
     {
       text,
       details: writeResultDetails(resolved, {
-        artifact: resolved.artifact.id,
-        ...(at === undefined ? {} : { deleted_at: at, changed: false }),
+        artifact: artifact.id,
+        ...(at === undefined ? {} : { deleted_at: at }),
         ...(by === undefined ? {} : { deleted_by: by }),
+        ...(unchanged ? { changed: false } : {}),
       }),
     },
     answer
@@ -48,12 +93,21 @@ export async function artifactRestoreCommand(context: CommandContext): Promise<D
   const named = await resolveArtifact(client, documentOwner(), stringArg(args, "artifact"), {
     deleted: true,
   });
-  const { write_recipients, ...answered } = await client.restoreArtifact(named.artifact.id, actor);
-  const resolved: ResolvedArtifact = { ...named, artifact: answered };
+  const wasDeleted = named.artifact.deleted_at !== undefined;
+  const { write_recipients, ...restored } = await client.restoreArtifact(named.artifact.id, actor);
+  const resolved: ResolvedArtifact = { ...named, artifact: restored };
+  const names = documentNames(resolved);
+  const read = commandLine("dispatch_doc_read", names.args);
+  const text = wasDeleted
+    ? `Restored ${names.text}. It reads again with every version, comment, ask, review and link it kept.`
+    : `${names.text} is not deleted. The restore changed nothing.`;
   return withWriteRecipients(
     {
-      text: `Dispatch answered the restore of ${documentNames(resolved)}.`,
-      details: writeResultDetails(resolved, { artifact: resolved.artifact.id }),
+      text: `${text} Read it with:\n${read}`,
+      details: writeResultDetails(resolved, {
+        artifact: restored.id,
+        ...(wasDeleted ? {} : { changed: false }),
+      }),
     },
     { write_recipients }
   );
