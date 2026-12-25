@@ -1,0 +1,199 @@
+import copy
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+JUDGE = Path(__file__).with_name('own-worktree-judge.py')
+spec = importlib.util.spec_from_file_location('judge', JUDGE)
+judge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(judge)
+
+ISSUE = '/state/workspaces/sjawhar/legion-smoke/snab-1'
+HEAD = 'a' * 40
+
+
+def proc(cwd, pod='host', alive=True, **extra):
+    return {'pod': pod, 'cwd': cwd, 'alive': alive, **extra}
+
+
+def state(file='edited\n', branch='legion/SNAB-1', head=HEAD):
+    return {'head': head, 'branch': branch, 'file': file}
+
+
+def trace(*commands):
+    rows = []
+    for index, (at, argv, ancestry) in enumerate(commands):
+        sid = f'sid-{index}'
+        rows += [
+            {'event': 'start', 'sid': sid, 'time': at, 'argv': argv},
+            {'event': 'cmd_ancestry', 'sid': sid, 'time': at, 'ancestry': ancestry},
+            {'event': 'exit', 'sid': sid, 'time': at, 'code': 0},
+        ]
+    return '\n'.join(json.dumps(row) for row in rows) + '\n'
+
+
+DAEMON_FETCH = ('2026-12-25T10:00:00Z', ['git', 'fetch', 'origin'], ['legion', 'tmux'])
+AGENT_STATUS = ('2026-12-25T10:05:30Z', ['git', 'status', '--porcelain'], ['bash', 'omp', 'legion'])
+RUNTIME_STATUS = ('2026-12-25T10:05:30Z', ['git', 'status', '--porcelain'], ['legion', 'tmux'])
+
+
+def placed(runtime='tmux'):
+    pod = 'host' if runtime == 'tmux' else 'issue-uid'
+    shared = lambda: proc(ISSUE, pod)
+    row = {
+        'runtime': runtime,
+        'issue_copy': ISSUE,
+        'tasks': {'a': shared(), 't': shared(), 'r': shared(), 'b': proc(ISSUE + '.b', pod), 'j': shared()},
+        'foreground': {'ticks_before': 3, 'ticks_joined': 9, 'ticks_after': 20,
+                       'a': shared(), 't': shared(), 'r': shared(), 'before': state(), 'after': state()},
+        'background': {'ticks_before': 40, 'ticks_joined': 44, 'ticks_after': 60,
+                       'a': shared(), 't': shared(), 'before': state(), 'after': state()},
+        'copies': [ISSUE + '.b', ISSUE + '.a'],
+        'git': trace(DAEMON_FETCH, AGENT_STATUS),
+        'attaches': [
+            {'task': 't', 'from': '2026-12-25T10:05:00Z', 'to': '2026-12-25T10:06:00Z'},
+            {'task': 'r', 'from': '2026-12-25T10:05:00Z', 'to': '2026-12-25T10:06:00Z'},
+            {'task': 't', 'from': '2026-12-25T10:20:00Z', 'to': '2026-12-25T10:21:00Z'},
+        ],
+        'plan_change': {
+            'first': proc(ISSUE + '.b', pod, attempt='att-1', launch=1, started_at='2026-12-25T10:01:00Z'),
+            'selected_at': '2026-12-25T10:10:00Z',
+            'relaunch': proc(ISSUE + '.b', pod, attempt='att-1', launch=2, started_at='2026-12-25T10:12:00Z'),
+            'next': proc(ISSUE, pod, attempt='att-2', launch=1, started_at='2026-12-25T10:30:00Z'),
+        },
+    }
+    if runtime == 'kubernetes':
+        row['tasks']['d'] = proc(ISSUE + '.d', 'task-uid')
+        row['pods'] = ['issue-uid', 'task-uid']
+    return row
+
+
+class PlacedTest(unittest.TestCase):
+    def failures(self, row):
+        return judge.placed_failures(row)
+
+    def test_the_run_on_each_runtime_holds(self):
+        self.assertEqual(self.failures(placed('tmux')), set())
+        self.assertEqual(self.failures(placed('kubernetes')), set())
+
+    def test_each_control_fails_only_its_own_check(self):
+        def control(name, change, runtime='tmux'):
+            row = placed(runtime)
+            change(row)
+            return name, row
+
+        cases = [
+            control('shared-copy', lambda row: row['foreground']['t'].update(cwd=ISSUE + '.t')),
+            control('overlap', lambda row: row['foreground'].update(ticks_before=0)),
+            control('overlap', lambda row: row['foreground'].update(ticks_after=9)),
+            control('background-overlap', lambda row: row['background'].update(ticks_after=44)),
+            control('preserved', lambda row: row['foreground']['after'].update(file='')),
+            control('preserved', lambda row: row['background']['after'].update(branch='legion/SNAB-1.t')),
+            control('b-placement', lambda row: row['tasks']['b'].update(cwd=ISSUE + '.x')),
+            control('resources', lambda row: row['copies'].append(ISSUE + '.t')),
+            control('forbidden-trace', lambda row: row.update(git=trace(DAEMON_FETCH, RUNTIME_STATUS))),
+            control('plan-change', lambda row: row['plan_change']['relaunch'].update(cwd=ISSUE)),
+            control('plan-change', lambda row: row['plan_change']['next'].update(cwd=ISSUE + '.b')),
+            control('plan-change', lambda row: row['plan_change']['relaunch'].update(attempt='att-2')),
+            control('plan-change', lambda row: row['plan_change'].update(selected_at='2026-12-25T10:13:00Z')),
+            control('d-placement', lambda row: row['tasks']['d'].update(pod='issue-uid'), 'kubernetes'),
+        ]
+        for name, row in cases:
+            with self.subTest(name):
+                self.assertEqual(self.failures(row), {name})
+
+    def test_a_copy_left_out_of_place_fails_placement_and_resources(self):
+        row = placed()
+        row['tasks']['b']['cwd'] = ISSUE
+        row['copies'].remove(ISSUE + '.b')
+        self.assertEqual(self.failures(row), {'b-placement', 'resources'})
+        row = placed('kubernetes')
+        row['tasks']['d']['pod'] = 'issue-uid'
+        row['pods'] = ['issue-uid']
+        self.assertEqual(self.failures(row), {'d-placement', 'resources'})
+
+    def test_a_pod_task_on_tmux_fails_placement(self):
+        row = placed()
+        row['tasks']['d'] = proc(ISSUE, 'host')
+        self.assertEqual(self.failures(row), {'d-placement'})
+
+    def test_an_agents_own_git_status_is_not_the_runtimes(self):
+        row = placed()
+        row['git'] = trace(DAEMON_FETCH, AGENT_STATUS)
+        self.assertEqual(self.failures(row), set())
+
+    def test_a_blind_trace_or_missing_evidence_is_unknown(self):
+        blind = [
+            lambda row: row.update(git=trace(AGENT_STATUS)),
+            lambda row: row.update(git=''),
+            lambda row: row.update(git=trace(DAEMON_FETCH).replace('"cmd_ancestry"', '"other"')),
+            lambda row: row['tasks'].pop('t'),
+            lambda row: row['foreground'].pop('ticks_joined'),
+            lambda row: row['background']['before'].update(head='short'),
+            lambda row: row['attaches'].pop(),
+            lambda row: row['attaches'][0].update(to=row['attaches'][0]['from']),
+            lambda row: row['plan_change'].pop('next'),
+            lambda row: row.update(runtime='docker'),
+        ]
+        for index, change in enumerate(blind):
+            with self.subTest(index):
+                row = placed()
+                change(row)
+                with self.assertRaises(judge.Unknown):
+                    self.failures(row)
+
+
+class RefusedTest(unittest.TestCase):
+    ANSWER = ('PLAN_REFUSED: Legion refused this plan and recorded nothing: '
+              'task d asks for a pod of its own, and this deployment runs no pods')
+
+    def test_a_refusal_naming_d_and_its_pod_holds(self):
+        self.assertEqual(judge.refused_failures({'answer': self.ANSWER, 'selected_plan': None}), set())
+
+    def test_a_refusal_of_another_task_or_cause_or_a_selected_plan_fails(self):
+        for row in (
+            {'answer': self.ANSWER.replace('task d', 'task b'), 'selected_plan': None},
+            {'answer': self.ANSWER + ' task b names no role', 'selected_plan': None},
+            {'answer': self.ANSWER.replace('pod', 'copy'), 'selected_plan': None},
+            {'answer': 'Registered plan version 1 with tasks a, t, r, b, d, j', 'selected_plan': None},
+            {'answer': self.ANSWER, 'selected_plan': {'id': 'plan-1'}},
+        ):
+            with self.subTest(row['answer'][:40]):
+                self.assertEqual(judge.refused_failures(row), {'refusal'})
+
+    def test_a_refusal_without_the_plan_read_back_is_unknown(self):
+        with self.assertRaises(judge.Unknown):
+            judge.refused_failures({'answer': self.ANSWER})
+
+
+class CommandLineTest(unittest.TestCase):
+    def run_judge(self, row, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'arm.json'
+            path.write_text(json.dumps(row))
+            return subprocess.run([sys.executable, '-B', str(JUDGE), *args[:1], str(path), *args[1:]],
+                                  capture_output=True, text=True, check=False)
+
+    def test_a_control_passes_only_when_it_fails_exactly_its_check(self):
+        row = placed()
+        row['tasks']['b']['cwd'] = ISSUE + '.x'
+        rejected = self.run_judge(row, 'placed', '--reject', 'b-placement')
+        self.assertEqual((rejected.returncode, rejected.stdout.strip()), (0, 'PASS arm: rejected b-placement'))
+        unrejected = self.run_judge(placed(), 'placed', '--reject', 'b-placement')
+        self.assertEqual(unrejected.returncode, 1)
+        self.assertTrue(unrejected.stdout.startswith('FAIL arm:'), unrejected.stdout)
+
+    def test_unknown_evidence_never_passes_a_control(self):
+        row = copy.deepcopy(placed())
+        row['git'] = ''
+        answer = self.run_judge(row, 'placed', '--reject', 'forbidden-trace')
+        self.assertEqual(answer.returncode, 1)
+        self.assertTrue(answer.stdout.startswith('UNKNOWN arm:'), answer.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,206 @@
+import argparse
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+
+class Unknown(ValueError):
+    pass
+
+
+SHARED = ('a', 't', 'r')
+ABSENT = ('a', 'j')
+AGENT_PROCESSES = {'omp', 'bun', 'node', 'claude'}
+FORBIDDEN_GIT = {'branch-update', 'checkout', 'checkout-index', 'read-tree', 'reset', 'restore', 'status', 'switch'}
+
+
+def require(record, key, kind=str):
+    if not isinstance(record, dict):
+        raise Unknown(f'missing record holding {key}')
+    value = record.get(key)
+    if type(value) is not kind or (kind in (str, list, dict) and not value):
+        raise Unknown(f'missing or invalid {key}')
+    return value
+
+
+def instant(record, key):
+    try:
+        return datetime.fromisoformat(require(record, key).replace('Z', '+00:00'))
+    except ValueError as err:
+        raise Unknown(f'invalid time {key}') from err
+
+
+def process(row):
+    for field in ('pod', 'cwd'):
+        require(row, field)
+    require(row, 'alive', bool)
+    return row
+
+
+def state(row):
+    if not re.fullmatch('[0-9a-f]{40}', require(row, 'head')):
+        raise Unknown('invalid HEAD')
+    require(row, 'branch')
+    if type(row.get('file')) is not str:
+        raise Unknown('missing file observation')
+    return row
+
+
+def git_subcommand(argv):
+    if not argv or not all(isinstance(arg, str) for arg in argv):
+        raise Unknown(f'invalid Git argv: {argv!r}')
+    if Path(argv[0]).name != 'git':
+        return None
+    args = iter(argv[1:])
+    for arg in args:
+        if arg == '--':
+            return next(args, None)
+        if not arg.startswith('-'):
+            if arg in ('symbolic-ref', 'update-ref'):
+                operands = list(args)
+                positional = [word for word in operands if not word.startswith('-')]
+                if arg == 'symbolic-ref':
+                    return 'branch-update' if len(positional) > 1 or {'-d', '--delete'}.intersection(operands) else None
+                if '--stdin' in operands or positional and (positional[0] == 'HEAD' or positional[0].startswith('refs/heads/')):
+                    return 'branch-update'
+            return arg
+        if arg in ('-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'):
+            if next(args, None) is None:
+                raise Unknown(f'Git option {arg} is missing its value')
+    return None
+
+
+def git_commands(text):
+    """The Git commands of the trace that no agent ran: (start time, subcommand) of each."""
+    starts, ancestry, ends = {}, {}, set()
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as err:
+            raise Unknown('invalid Git Trace2 JSON') from err
+        if not isinstance(row, dict):
+            raise Unknown('invalid Git Trace2 record')
+        event, sid = require(row, 'event'), require(row, 'sid')
+        if event == 'start':
+            if sid in starts:
+                raise Unknown(f'duplicate Git start {sid}')
+            starts[sid] = (instant(row, 'time'), git_subcommand(require(row, 'argv', list)))
+        elif event == 'cmd_ancestry':
+            ancestry[sid] = {Path(name).name for name in require(row, 'ancestry', list)}
+        elif event == 'exit':
+            if sid in ends:
+                raise Unknown(f'duplicate Git exit {sid}')
+            require(row, 'code', int)
+            ends.add(sid)
+    if not starts or starts.keys() != ends or starts.keys() != ancestry.keys():
+        raise Unknown('no complete Git Trace2 command stream with each command\'s ancestry')
+    commands = [starts[sid] for sid in starts if not ancestry[sid] & AGENT_PROCESSES and starts[sid][1]]
+    if not commands:
+        raise Unknown('the Git trace holds no command of the daemon, its panes\' launchers or the runtime')
+    return commands
+
+
+def overlap_failure(period, writer, attached):
+    start, joined, end = (require(period, key, int) for key in ('ticks_before', 'ticks_joined', 'ticks_after'))
+    return not writer['alive'] or not all(row['alive'] for row in attached) or not 0 < start <= joined < end
+
+
+def placed_failures(row):
+    runtime = require(row, 'runtime')
+    if runtime not in ('tmux', 'kubernetes'):
+        raise Unknown(f'unknown runtime {runtime}')
+    issue_copy = require(row, 'issue_copy')
+    tasks = require(row, 'tasks', dict)
+    a, t, r, b = (process(require(tasks, key, dict)) for key in ('a', 't', 'r', 'b'))
+    issue_pod = a['pod']
+    shared = lambda proc: (proc['pod'], proc['cwd']) == (issue_pod, issue_copy)
+    failures = set()
+
+    foreground, background = require(row, 'foreground', dict), require(row, 'background', dict)
+    fg_attached = [process(require(foreground, key, dict)) for key in ('t', 'r')]
+    bg_attached = [process(require(background, 't', dict))]
+    if not all(shared(proc) for proc in (a, t, r, *fg_attached, *bg_attached)):
+        failures.add('shared-copy')
+    if overlap_failure(foreground, process(require(foreground, 'a', dict)), fg_attached):
+        failures.add('overlap')
+    if overlap_failure(background, process(require(background, 'a', dict)), bg_attached):
+        failures.add('background-overlap')
+    for period in (foreground, background):
+        before, after = state(require(period, 'before', dict)), state(require(period, 'after', dict))
+        if not before['file'] or any(before[key] != after[key] for key in ('head', 'branch', 'file')):
+            failures.add('preserved')
+
+    if not b['alive'] or b['pod'] != issue_pod or b['cwd'] != issue_copy + '.b':
+        failures.add('b-placement')
+    copies = set(require(row, 'copies', list))
+    beside = {issue_copy + '.' + key for key in ABSENT}
+    if issue_copy + '.b' not in copies or copies - beside - {issue_copy + '.b'}:
+        failures.add('resources')
+    if runtime == 'kubernetes':
+        d = process(require(tasks, 'd', dict))
+        pods = set(require(row, 'pods', list))
+        if not d['alive'] or d['pod'] == issue_pod or d['pod'] not in pods or d['cwd'] != issue_copy + '.d':
+            failures.add('d-placement')
+        if issue_pod not in pods or len(pods) != 2:
+            failures.add('resources')
+    elif 'd' in tasks:
+        failures.add('d-placement')
+
+    commands = git_commands(require(row, 'git'))
+    for attach in require(row, 'attaches', list):
+        opened, closed = instant(attach, 'from'), instant(attach, 'to')
+        if not opened < closed:
+            raise Unknown('an attach window that does not open before it closes')
+        if any(opened <= at <= closed and name in FORBIDDEN_GIT for at, name in commands):
+            failures.add('forbidden-trace')
+    if len(row['attaches']) != 3:
+        raise Unknown('expected the tester\'s and reviewer\'s attaches and the attach beside the background writer')
+
+    change = require(row, 'plan_change', dict)
+    first, again, following = (process(require(change, key, dict)) for key in ('first', 'relaunch', 'next'))
+    for proc in (first, again, following):
+        require(proc, 'attempt')
+        require(proc, 'launch', int)
+    selected = instant(change, 'selected_at')
+    if (first['cwd'] != issue_copy + '.b' or not instant(first, 'started_at') < selected < instant(again, 'started_at')
+            or again['attempt'] != first['attempt'] or again['launch'] <= first['launch'] or again['cwd'] != issue_copy + '.b'
+            or following['attempt'] == first['attempt'] or following['cwd'] != issue_copy or following['pod'] != issue_pod):
+        failures.add('plan-change')
+    return failures
+
+
+def refused_failures(row):
+    answer = require(row, 'answer')
+    selected = row.get('selected_plan', 'missing')
+    if selected == 'missing':
+        raise Unknown('missing the selected plan after the refusal')
+    refused = 'PLAN_REFUSED' in answer or 'refused this plan' in answer
+    named = re.findall(r'\btask ([a-z]+)\b', answer)
+    if not refused or named != ['d'] or 'pod' not in answer or selected is not None:
+        return {'refusal'}
+    return set()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('row', choices=('placed', 'refused'))
+    parser.add_argument('observations', type=Path)
+    parser.add_argument('--reject', action='append', default=[])
+    args = parser.parse_args()
+    arm = args.observations.stem
+    try:
+        row = json.loads(args.observations.read_text())
+        failures = {'placed': placed_failures, 'refused': refused_failures}[args.row](row)
+    except (ValueError, AttributeError, TypeError, OSError) as err:
+        print(f'UNKNOWN {arm}: {err}')
+        return 1
+    if failures != set(args.reject):
+        print(f'FAIL {arm}: observed {sorted(failures)}, expected {sorted(args.reject)}')
+        return 1
+    print(f'PASS {arm}: ' + (f'rejected {", ".join(sorted(failures))}' if failures else 'all observations hold'))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
