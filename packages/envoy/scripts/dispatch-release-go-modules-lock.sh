@@ -37,9 +37,7 @@ go=$(go env GOROOT)/bin/go
   exit 1
 }
 
-base=${DISPATCH_RELEASE_LOCK_WORK:-/dev/shm}
-[ -d "$base" ] && [ -w "$base" ] || base=${TMPDIR:-/tmp}
-work=$(mktemp -d "$base/dispatch-release-go-modules-lock.XXXXXX")
+work=$(mktemp -d "${DISPATCH_RELEASE_LOCK_WORK:-${TMPDIR:-/tmp}}/dispatch-release-go-modules-lock.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/tmp" "$work/trees"
 
