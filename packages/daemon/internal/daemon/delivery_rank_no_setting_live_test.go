@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,136 +101,6 @@ func (p *deliveryRankProof) noSettingReader() {
 		p.t.Fatalf("Dispatch's decision for %s names rank_order %s and bands %+v, want board_rank_alone and the one band all", a.cfg.Project, decision.setting(), decision.Bands)
 	}
 	p.note("Dispatch's decision for %s read at %s names rank_order %s and one band %q starting %v", a.cfg.Project, decision.ReadAt.Format(time.RFC3339Nano), decision.setting(), decision.Bands[0].Band, decision.Bands[0].Starting)
-}
-
-func rankMemberWalk(raw []byte, name string) string {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return ""
-	}
-	var walk func(any, string) string
-	walk = func(v any, path string) string {
-		switch v := v.(type) {
-		case map[string]any:
-			for key, member := range v {
-				if key == name {
-					return path + "/" + key
-				}
-				if found := walk(member, path+"/"+key); found != "" {
-					return found
-				}
-			}
-		case []any:
-			for i, member := range v {
-				if found := walk(member, fmt.Sprintf("%s/%d", path, i)); found != "" {
-					return found
-				}
-			}
-		}
-		return ""
-	}
-	return walk(value, "")
-}
-
-func (p *deliveryRankProof) noRankOrder(what string, raw []byte) {
-	p.t.Helper()
-	if path := rankMemberWalk(raw, "rank_order"); path != "" {
-		p.t.Fatalf("%s carries rank_order at %s: %s", what, path, raw)
-	}
-	p.note("%s carries no rank_order", what)
-}
-
-type rankLogEvent struct {
-	ID        int64           `json:"id"`
-	Type      string          `json:"type"`
-	Project   string          `json:"project"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
-func (p *deliveryRankProof) noSettingProject() {
-	board := p.board()
-	a := board.project("A", 1)
-	key := a.cfg.Project
-	kept := board.rankRow(key)
-	status, patched := dispatchAnswerAs(p.t, a.baseURL, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("PATCH /api/v2/projects/%s naming rank_order = %d %s", key, status, patched)
-	}
-	p.noRankOrder("PATCH /api/v2/projects/"+key+" naming rank_order priority_first", patched)
-	status, put := dispatchAnswerAs(p.t, a.baseURL, http.MethodPut, "/api/v1/projects/"+key+"/gated-steps", map[string]any{"steps": []string{"criteria", "spec"}, "rank_order": "priority_first"}, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("PUT /api/v1/projects/%s/gated-steps naming rank_order = %d %s", key, status, put)
-	}
-	p.noRankOrder("PUT /api/v1/projects/"+key+"/gated-steps naming rank_order priority_first", put)
-	if row := board.rankRow(key); row != kept {
-		p.t.Fatalf("the writes naming rank_order moved %s's row of project_rank_orders from %s to %s", key, kept, row)
-	}
-	board.note("%s's row of project_rank_orders holds %s before and after the writes that named rank_order", key, kept)
-	for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
-		status, read := dispatchAnswerAs(p.t, a.baseURL, http.MethodGet, path, nil, asPerson)
-		if status != http.StatusOK || !bytes.Contains(read, []byte(key)) {
-			p.t.Fatalf("GET %s = %d, want 200 listing %s: %s", path, status, key, read)
-		}
-		p.noRankOrder("GET "+path, read)
-	}
-	events := p.projectEvents(a.baseURL, key, "")
-	cut := events[len(events)-1].CreatedAt.UTC().Format(time.RFC3339Nano)
-	for _, at := range []string{"", cut} {
-		read := p.projectEvents(a.baseURL, key, at)
-		updated := 0
-		for _, event := range read {
-			if event.Type == "project.updated" {
-				updated++
-			}
-			p.noRankOrder(fmt.Sprintf("%s %d of %s in GET /api/v1/events/log (as_of %q)", event.Type, event.ID, key, at), event.Payload)
-		}
-		if updated == 0 {
-			p.t.Fatalf("GET /api/v1/events/log (as_of %q) holds no project.updated of %s: %+v", at, key, read)
-		}
-	}
-	js := workflowJetStream(p.t, p.broker)
-	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	subject := "notifications.dispatch.project." + key + ".project.updated"
-	last := fmt.Sprintf("dispatch-%d", events[len(events)-1].ID)
-	var envelope struct {
-		EventID string `json:"event_id"`
-		Payload string `json:"payload"`
-	}
-	testwait.WithinPolling(p.t, 30*time.Second, 100*time.Millisecond, "the envelope of "+last+" on "+subject, func() bool {
-		msg, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
-		return err == nil && json.Unmarshal(msg.Data, &envelope) == nil && envelope.EventID == last
-	})
-	p.noRankOrder("the project.updated envelope "+envelope.EventID+" on "+subject, []byte(envelope.Payload))
-}
-
-func (p *deliveryRankProof) projectEvents(base, project, at string) []rankLogEvent {
-	p.t.Helper()
-	path := "/api/v1/events/log?limit=1000"
-	if at != "" {
-		path += "&as_of=" + url.QueryEscape(at)
-	}
-	status, body := dispatchAnswerAs(p.t, base, http.MethodGet, path, nil, asPerson)
-	if status != http.StatusOK {
-		p.t.Fatalf("GET %s = %d %s", path, status, body)
-	}
-	var all []rankLogEvent
-	if err := json.Unmarshal(body, &all); err != nil {
-		p.t.Fatalf("decode GET %s: %v: %s", path, err, body)
-	}
-	var events []rankLogEvent
-	for _, event := range all {
-		if event.Project == project && strings.HasPrefix(event.Type, "project.") {
-			events = append(events, event)
-		}
-	}
-	if len(events) == 0 {
-		p.t.Fatalf("GET %s holds no project event of %s", path, project)
-	}
-	return events
 }
 
 func (p *deliveryRankProof) noSettingUpgrade() {
@@ -643,8 +512,8 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 	w5 := pp.file("W5: first priority, place 60", 1, nil)
 	w6 := q.file("W6: third priority, place 40", 3, nil)
 	board.order(w6, w5)
-	pr5 := win.open(1, w5, win.commit(win.base, "W5 edits s", map[string]string{"s.txt": "w5\n"}), "main", nil)
-	pr6 := win.open(2, w6, win.commit(win.base, "W6 edits s", map[string]string{"s.txt": "w6\n"}), "main", nil)
+	pr5 := win.open(1, w5, win.commit(win.base, "W5 edits s", map[string]string{"s.txt": "w5\n"}), "main")
+	pr6 := win.open(2, w6, win.commit(win.base, "W6 edits s", map[string]string{"s.txt": "w6\n"}), "main")
 	release := board.holdWindowLease()
 	win.on()
 	branch := board.beside(p.branchStamped())
@@ -682,8 +551,8 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	x := a.file("X: first priority, place 40", 1, nil)
 	y := a.file("Y: third priority, place 30", 3, nil)
 	board.order(y, x)
-	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main", nil)
-	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main", nil)
+	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main")
+	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main")
 	branchBinary := p.branchStamped()
 	win.on("DELIVERY_RANK_WINDOW_HOLD=" + hold)
 	var prepared []rankPrepared

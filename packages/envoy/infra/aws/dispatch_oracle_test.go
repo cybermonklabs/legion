@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -299,23 +297,6 @@ func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.
 		children[r.Name] = r
 	}
 	return children
-}
-
-func explicitDependencies(r pulumitest.Registration) []string {
-	carried := map[string]bool{}
-	for _, deps := range r.RPC.GetPropertyDependencies() {
-		for _, urn := range deps.GetUrns() {
-			carried[urn] = true
-		}
-	}
-	names := []string{}
-	for _, urn := range r.RPC.GetDependencies() {
-		if !carried[urn] {
-			names = append(names, urn[strings.LastIndex(urn, "::")+2:])
-		}
-	}
-	sort.Strings(names)
-	return slices.Compact(names)
 }
 
 // If this test fails because it is brittle, delete it.
