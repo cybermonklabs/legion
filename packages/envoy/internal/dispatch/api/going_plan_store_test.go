@@ -1031,6 +1031,19 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{
 				e4Rename(t, first, "First reviewed title"), e4Rename(t, second, "Second reviewed title", 0),
 			}}
+			if expire {
+				// Let the stored lease expire before the held SQL statement reaches its own deadline.
+				window := store.RoleStatementTimeout / 2
+				tag, err := db.Pool.Exec(ctx, `update going_runs
+					set lease_ends_at=least(lease_ends_at, clock_timestamp()+$3::bigint*interval '1 millisecond')
+					where id=$1 and lease_token=$2 and state='working'`, id, req.LeaseToken, window.Milliseconds())
+				if err != nil {
+					t.Fatalf("set the fixture lease deadline: %v", err)
+				}
+				if tag.RowsAffected() != 1 {
+					t.Fatalf("set the fixture lease deadline: updated %d leases, want one", tag.RowsAffected())
+				}
+			}
 			result := e4CallPlanAsynchronously(ctx, client, req)
 			testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
 				select {
