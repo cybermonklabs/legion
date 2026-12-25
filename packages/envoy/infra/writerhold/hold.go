@@ -126,7 +126,8 @@ func MissingAccepted(w holdrecord.Workflow) []string {
 // (its done record) for workflow, with the step-1 map: for hub-restore, each claim's disk id and
 // volume, read before the row turns held, so every later comparison with a target's step-1 disk
 // reads this record and never a fresh read. A claim it cannot read is UNKNOWN, with the row still
-// released. A second hold is refused: a prepare is accepted only from released.
+// released. A second hold is refused: a prepare is accepted only from released. The id comes back
+// with the error of a move whose answer was lost too, since the broker can have made that move.
 func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason string) (string, error) {
 	row, err := releasedRow(ctx, records)
 	if err != nil {
@@ -140,7 +141,7 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 	}
 	id := newHoldID()
 	if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
-		return "", err
+		return id, err
 	}
 	if err := records.StartJournal(ctx, id, w, step1); err != nil {
 		return id, fmt.Errorf("hold %s is prepared, and its journal was not written (hold abort --hold %s releases it): %w", id, id, err)

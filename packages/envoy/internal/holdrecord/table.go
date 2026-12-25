@@ -96,6 +96,7 @@ func tableFor(r rules) table {
 		WorkflowStreamsUpdate:     {{name: "streams update", final: true}},
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
+		WorkflowMeasure:           {{name: CommandMeasure, final: true, skipsSet: true}},
 	}
 	if r.WayOut {
 		for w := range rows {
@@ -133,7 +134,7 @@ func (t table) Commands(w Workflow) []string {
 
 func (t table) Admits(w Workflow, c string) bool {
 	if c == CommandSet {
-		return t.Rules.SetCommand
+		return t.Rules.SetCommand && w != WorkflowMeasure
 	}
 	_, ok := t.row(w, c)
 	return ok
@@ -201,6 +202,9 @@ func (t table) Decide(d Done, req modelRequest) error {
 	}
 	if t.Rules.SetCommand {
 		if c == CommandSet {
+			if w == WorkflowMeasure {
+				return wrap(ErrNotAdmitted, "a measure hold stays in prepare, where no writer is refused")
+			}
 			if hasDone(d.Ops, CommandSet) {
 				return wrap(ErrAlreadyDone, CommandSet)
 			}
@@ -264,7 +268,7 @@ func (t table) Decide(d Done, req modelRequest) error {
 
 func inPrepare(d Done) bool {
 	for _, o := range d.Ops {
-		if o.State == StateDone || (o.Command != CommandSet && o.Command != CommandAbort) {
+		if o.Command != CommandMeasure && (o.State == StateDone || (o.Command != CommandSet && o.Command != CommandAbort)) {
 			return false
 		}
 	}

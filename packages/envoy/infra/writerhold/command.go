@@ -35,9 +35,10 @@ const (
 	actionProve       = "prove"
 	actionKeygen      = "keygen"
 	actionBrokerCheck = "broker-check"
+	actionMeasure     = "measure"
 )
 
-const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
+const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|measure|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
   prepare  --workflow W --reason R   (and the writer's options below)
@@ -47,6 +48,9 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   release  --hold ID --reason R --nats URL...
   restore  [--bootstrap | --hold ID] --reason R
   prove    --hold ID --restored T=D...
+  measure  --reason R --nats URL...   the largest message ENVOY_NOTIFICATIONS holds, in bytes as
+           its max_msg_size counts one: it prepares a hold of its own, which refuses no writer,
+           reads the stream's headers in it, and aborts it, after a failure or a signal too
   keygen   --signing-key-secret projects/P/secrets/` + SigningKeySecret + `
   broker-check  (the serving broker below): its read alone, which writes nothing and sends the
                 secrets broker no request
@@ -58,7 +62,8 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
-  prepare's stdout is the hold id alone.
+  prepare's stdout is the hold id alone, and measure's is one line of key=value pairs, printed only
+  for a read of every message. On an empty stream every value but stream and messages is none.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
   --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
   running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
@@ -94,7 +99,7 @@ type KeyStore interface {
 // hub-restore's abort runs (the census's own, CensusReaders), and the other readers are the
 // census's alone.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) int {
-	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionKeygen, actionBrokerCheck}
+	actions := []string{actionStatus, actionPrepare, actionSet, actionAbort, actionRelease, actionRestore, actionProve, actionMeasure, actionKeygen, actionBrokerCheck}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
@@ -203,6 +208,16 @@ func (o options) usageProblem() string {
 		}
 		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
 		add(need("probe-token-file", o.ProbeTokenFile))
+	case actionMeasure:
+		if o.holdID != "" {
+			add("--hold is not taken: measure prepares a hold of its own and ends it")
+		}
+		if o.workflow != "" {
+			add("--workflow is not taken: measure's hold is of its own workflow")
+		}
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
 	}
 	slices.Sort(problems)
 	problems = slices.Compact(problems)
@@ -225,7 +240,8 @@ func reasonFor(o options) string {
 	return o.reason
 }
 
-// workflows are the hold's workflows, as holdrecord's table names them.
+// workflows are the workflows --workflow takes: every one of holdrecord's table but the measure
+// hold's, which `hold measure` alone prepares.
 func workflows() []string {
 	return []string{
 		string(holdrecord.WorkflowCutover), string(holdrecord.WorkflowRollback), string(holdrecord.WorkflowSelectionRecovery),
@@ -278,6 +294,8 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 		return set(ctx, records, op, o, d.servingBroker, stdout)
 	case actionProve:
 		return prove(ctx, records, op, o, stdout)
+	case actionMeasure:
+		return measure(ctx, records, op, o, stdout, stderr)
 	}
 	return fmt.Errorf("no action %q", o.action)
 }
