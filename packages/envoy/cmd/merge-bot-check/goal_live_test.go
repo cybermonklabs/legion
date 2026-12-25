@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
@@ -99,11 +102,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		evidenceFails, rerun, recordsFail bool
 		saturated                         bool
 		lowOn, lowLeft                    string
-		lowReset                          time.Time
 		searchLeft                        int
-		searchReset                       time.Time
 		takeSearch                        bool
 		tokenLife                         int64
+		staging                           func(map[string]any)
 	}
 	type liveReading struct {
 		goalReplay
@@ -117,9 +119,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		t.Helper()
 		var pullsCalls, stackReads, heldReads, expired atomic.Int64
 		var lowServed atomic.Bool
+		reset := time.Now().Truncate(time.Second).Add(time.Minute)
+		var elapsed atomic.Int64
+		now := func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+		realSleep := goalSleep
+		t.Cleanup(func() { goalSleep = realSleep })
+		goalSleep = func(ctx context.Context, wait time.Duration) error {
+			elapsed.Add(int64(wait))
+			return ctx.Err()
+		}
 		var search goalSearchBudget
 		if fault.searchLeft != 0 {
-			search.set(fault.searchLeft, fault.searchReset, fault.takeSearch)
+			search.set(fault.searchLeft, reset, fault.takeSearch)
 		} else {
 			search.fresh()
 		}
@@ -145,11 +156,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			switch {
 			case path == "/search/issues":
-				if !search.serve(w) {
+				if !search.serve(w, now()) {
 					return
 				}
 			case !strings.HasPrefix(path, "/api/v2/"):
-				if lowServed.Load() && time.Now().Before(fault.lowReset) {
+				if lowServed.Load() && now().Before(reset) {
 					heldReads.Add(1)
 				}
 				w.Header().Set("X-RateLimit-Resource", "core")
@@ -158,7 +169,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 				if fault.lowOn == path && !lowServed.Load() {
 					w.Header().Set("X-RateLimit-Remaining", fault.lowLeft)
-					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(fault.lowReset.Unix(), 10))
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 					lowServed.Store(true)
 				}
 			}
@@ -260,7 +271,22 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						stagings = append(stagings, s)
 					}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+				served := []any{}
+				for _, s := range stagings {
+					var m map[string]any
+					b, err := json.Marshal(s)
+					if err == nil {
+						err = json.Unmarshal(b, &m)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					if fault.staging != nil {
+						fault.staging(m)
+					}
+					served = append(served, m)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": served})
 			case path == "/api/v2/merge-bot/journal":
 				day := r.URL.Query().Get("day")
 				rows := []goalJournalRow{}
@@ -285,7 +311,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
 					return
 				}
-				_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
+				_, _ = fmt.Fprint(w, `{"total_count":1,"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 			case path == "/repos/acme/widgets/actions/runs/700":
 				_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
 			case path == "/repos/acme/widgets/actions/runs/201":
@@ -301,9 +327,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
 			case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
-				_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
 			case path == "/repos/acme/widgets/actions/runs/201/artifacts":
-				_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
+				_, _ = fmt.Fprint(w, `{"total_count":1,"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
 			case path == "/repos/acme/widgets/actions/artifacts/701/zip":
 				zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
 			case path == "/repos/acme/widgets/actions/artifacts/702/zip":
@@ -521,7 +547,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"/repos/acme/widgets/actions/artifacts/702/zip", "4999"},
 	} {
 		t.Run("core budget "+tc.path, func(t *testing.T) {
-			g := live(t, liveFault{lowOn: tc.path, lowLeft: tc.left, lowReset: time.Now().Truncate(time.Second).Add(2 * time.Second)}, "--job-minutes-file", minutes)
+			g := live(t, liveFault{lowOn: tc.path, lowLeft: tc.left}, "--job-minutes-file", minutes)
 			if !g.lowServed || g.heldReads != 0 || g.code != 0 || strings.Contains(g.report(), "stopped") || !strings.Contains(g.stdout, windowMinutes) {
 				t.Errorf("%s left after %s: served %t, %d core reads before the reset, exit=%d (want 0); output %s", tc.left, tc.path, g.lowServed, g.heldReads, g.code, g.report())
 			}
@@ -537,7 +563,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		{"another session takes the calls left", 30, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := live(t, liveFault{searchLeft: tc.left, searchReset: time.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
+			g := live(t, liveFault{searchLeft: tc.left, takeSearch: tc.take})
 			if g.code != 0 || g.searchRefusals != tc.wantRefused {
 				t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
 			}
@@ -552,6 +578,91 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			goalTokenValue.Match(recorded) || goalTokenValue.MatchString(g.report()) || !strings.Contains(g.stdout, windowMinutes) {
 			t.Errorf("token command: exit=%d (want 0), record read %v, %d tokens for %d expiries (want one more), record holds a token %t; output %s",
 				g.code, err, tokenRuns(), g.expired, goalTokenValue.Match(recorded), g.report())
+		}
+	})
+	accepted, restarted := goalBuildFileBytes(goalFailedTargets(goalNewTestKey)), goalBuildFileBytes(goalFailedTargets(goalOtherTestKey))
+	const objects = "gs://acme-builds/out/legion/"
+	acceptedURL := fmt.Sprintf("%s%s/%s#%d", objects, goalAcceptedJob, mergebot.FailedTargetsName, goalAcceptedFileGen)
+	restartedURL := fmt.Sprintf("%s%s/%s#%d", objects, goalRestartedJob, mergebot.FailedTargetsName, goalRestartedFileGen)
+	plan := goalPlanBytes(fixture.Stagings[0].SHA, 1)
+	planURL := fmt.Sprintf("%s%s/plan.json#%d", objects, goalStagingPlan, goalStagingPlanGen)
+	wantReads := []string{"storage cat " + planURL, "storage cat " + acceptedURL}
+	buildStaging := func(m map[string]any) {
+		m["tester"] = "build"
+		m["pushes"] = []any{map[string]any{"n": 1, "intended_at": fixture.Stagings[0].StartedAt.Add(10 * time.Second), "run": 0, "build": map[string]any{
+			"jobs": []any{
+				map[string]any{"name": goalStagingPlan + "-h2v7d", "run": goalStagingPlan, "role": "plan", "part": 0, "end": "complete", "group_exit": "", "objects": []any{
+					goalBuildObjectRef("plan.json", goalStagingPlanGen, plan),
+				}},
+				map[string]any{"name": goalAcceptedJob + "-q7x2k", "run": goalAcceptedJob, "role": "part", "part": 1, "end": "complete", "group_exit": "3", "objects": []any{
+					goalBuildObjectRef(mergebot.FailedTargetsName, goalAcceptedFileGen, accepted),
+				}},
+				map[string]any{"name": goalRestartedJob + "-j4w9p", "run": goalRestartedJob, "role": "part", "part": 1, "end": "running", "group_exit": "", "objects": []any{}},
+			},
+			"result": map[string]any{"outcome": "failed", "reason": "", "recorded_at": fixture.Stagings[0].StartedAt.Add(40 * time.Minute)},
+		}}}
+	}
+	t.Run("build-service full run reads the accepted job's object", func(t *testing.T) {
+		gcloudLog := goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted, restartedURL: restarted})
+		record := filepath.Join(t.TempDir(), "goal-build.json")
+		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes, "--build-objects", objects, "--record", record)
+		if g.code != 0 || !strings.Contains(g.stdout, "staging "+fixture.Stagings[0].ID+" is judged on the accepted result of its full run, push 1") {
+			t.Fatalf("exit %d: %s; want a pass judged on push 1's accepted result", g.code, g.report())
+		}
+		if calls := gcloudLog(); !slices.Equal(calls, wantReads) {
+			t.Fatalf("gcloud calls %q; want %q", calls, wantReads)
+		}
+		var collected struct {
+			Landed []struct {
+				BuildObjects []struct {
+					Run        string `json:"run"`
+					Name       string `json:"name"`
+					Generation int64  `json:"generation"`
+					Data       []byte `json:"data"`
+				} `json:"build_objects"`
+			} `json:"landed"`
+		}
+		b, err := os.ReadFile(record)
+		if err == nil {
+			err = json.Unmarshal(b, &collected)
+		}
+		if err != nil || len(collected.Landed) != 1 || len(collected.Landed[0].BuildObjects) != 2 {
+			t.Fatalf("record %s (%v); want one landing with a plan and a failed-target object read", b, err)
+		}
+		reads := collected.Landed[0].BuildObjects
+		if got := reads[0]; got.Run != goalStagingPlan || got.Name != "plan.json" || got.Generation != goalStagingPlanGen || !bytes.Equal(got.Data, plan) {
+			t.Fatalf("recorded plan %s %s #%d with %d bytes; want the pinned plan's bytes", got.Run, got.Name, got.Generation, len(got.Data))
+		}
+		if got := reads[1]; got.Run != goalAcceptedJob || got.Name != mergebot.FailedTargetsName || got.Generation != goalAcceptedFileGen || !bytes.Equal(got.Data, accepted) {
+			t.Fatalf("recorded object %s %s #%d with %d bytes; want the accepted file's bytes", got.Run, got.Name, got.Generation, len(got.Data))
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
+			t.Fatalf("its replay: exit %d: %s%s", code, &stdout, &stderr)
+		}
+	})
+	t.Run("build-service accepted object gone", func(t *testing.T) {
+		goalFakeGcloud(t, map[string][]byte{planURL: plan, restartedURL: restarted})
+		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes, "--build-objects", objects)
+		want := fmt.Sprintf("the failed-target file of accepted job %s at generation %d cannot be read: gcloud storage cat exited 1: ERROR: (gcloud.storage.cat) The following URLs matched no objects or files", goalAcceptedJob, goalAcceptedFileGen)
+		if g.code != 3 || !strings.Contains(g.stderr, want) || strings.Contains(g.stdout, "PASS") || strings.Contains(g.stderr, "FAIL") {
+			t.Fatalf("exit %d: %s; want UNKNOWN naming %q", g.code, g.report(), want)
+		}
+	})
+	t.Run("build-service objects not named", func(t *testing.T) {
+		t.Setenv("BUILD_OBJECTS", "")
+		goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted})
+		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes)
+		if g.code != 3 || !strings.Contains(g.stderr, "neither --build-objects nor BUILD_OBJECTS names the object prefix") || strings.Contains(g.stdout, "PASS") {
+			t.Fatalf("exit %d: %s; want UNKNOWN naming --build-objects and BUILD_OBJECTS", g.code, g.report())
+		}
+	})
+	t.Run("build-service objects from BUILD_OBJECTS", func(t *testing.T) {
+		t.Setenv("BUILD_OBJECTS", objects)
+		gcloudLog := goalFakeGcloud(t, map[string][]byte{planURL: plan, acceptedURL: accepted, restartedURL: restarted})
+		g := live(t, liveFault{staging: buildStaging}, "--job-minutes-file", minutes)
+		if g.code != 0 || !slices.Equal(gcloudLog(), wantReads) {
+			t.Fatalf("exit %d, gcloud calls %q: %s; want a pass after reads %q", g.code, gcloudLog(), g.report(), wantReads)
 		}
 	})
 }

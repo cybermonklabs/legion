@@ -1,0 +1,185 @@
+{
+  "n": 1,
+  "ref": "automation/merge-bot-build/019b0234-1234-7000-8000-000000000001/1",
+  "reason": "first",
+  "intended_at": "2026-12-09T06:05:10Z",
+  "sent_at": "2026-12-09T06:05:11Z",
+  "run": 0,
+  "run_url": "",
+  "retry": [],
+  "base_runs": [],
+  "build": {
+    "jobs": [
+      {
+        "name": "mbb-019b0234-1-k3x9qa-plan-h2v7d",
+        "run": "mbb-019b0234-1-k3x9qa-plan",
+        "role": "plan",
+        "part": 0,
+        "arch": "amd64",
+        "token": "b57ba9c181497b52fad451cdcb9c707e",
+        "manager_uid": "9c189373-8228-97b7-ea1c-7fec54eb1847",
+        "worker": "worker-a",
+        "worker_uid": "0475e44e-975a-9e3f-ea3d-e04bab30af67",
+        "end": "complete",
+        "lost_reason": "",
+        "pods": [
+          {
+            "name": "mbb-019b0234-1-k3x9qa-plan-h2v7d-x7k2p",
+            "uid": "83c7dda8-aa12-be69-f252-a5281945545f",
+            "owner_uid": "0475e44e-975a-9e3f-ea3d-e04bab30af67",
+            "phase": "Succeeded",
+            "ended": [
+              {
+                "name": "test",
+                "exit_code": 0,
+                "message": ""
+              }
+            ],
+            "ended_at": "2026-12-09T06:12:40Z"
+          }
+        ],
+        "manifest_digest": "340ad2a7b9c8a26e8e149ae27403c39739e494f41aa9aa6b5f6d794627d7f930",
+        "group_exit": "",
+        "objects": [
+          {
+            "name": "plan.json",
+            "generation": 1765263540000001,
+            "size": 48211,
+            "sha256": "0894336e6baf8e302aa884cb5da906b4d3fc336829bbd79870d262a45050f5fa"
+          },
+          {
+            "name": "run-manifest.json",
+            "generation": 1765263540000002,
+            "size": 911,
+            "sha256": "340ad2a7b9c8a26e8e149ae27403c39739e494f41aa9aa6b5f6d794627d7f930"
+          }
+        ]
+      },
+      {
+        "name": "mbb-019b0234-1-k3x9qa-p1-r5n8s",
+        "run": "mbb-019b0234-1-k3x9qa-p1",
+        "role": "part",
+        "part": 1,
+        "arch": "amd64",
+        "token": "b0bf896484886ad3b62b5be85bb00c5c",
+        "manager_uid": "c12d5535-d78a-6343-fd29-d71a5c829e9f",
+        "worker": "worker-a",
+        "worker_uid": "1bba467e-0805-f57f-5fe7-3b3ed9b7f0a5",
+        "end": "complete",
+        "lost_reason": "",
+        "pods": [
+          {
+            "name": "mbb-019b0234-1-k3x9qa-p1-r5n8s-m4q8z",
+            "uid": "79e5bd9d-7f9a-b4f3-631d-96e7559a9137",
+            "owner_uid": "1bba467e-0805-f57f-5fe7-3b3ed9b7f0a5",
+            "phase": "Succeeded",
+            "ended": [
+              {
+                "name": "test",
+                "exit_code": 0,
+                "message": ""
+              }
+            ],
+            "ended_at": "2026-12-09T06:41:05Z"
+          }
+        ],
+        "manifest_digest": "af875fd22c5fca2d5a2207799db076a247edf6f1080d9014e522ac5aae30ccb5",
+        "group_exit": "0",
+        "objects": [
+          {
+            "name": "part.json",
+            "generation": 1765263600000001,
+            "size": 2210,
+            "sha256": "bd4cac8d27204f37b3d596133d0e1125b11584015a692b909a414b40b8749b88"
+          },
+          {
+            "name": "bep.json",
+            "generation": 1765263600000002,
+            "size": 3912004,
+            "sha256": "0ae0dad603649acd9be9fedc9bbc3e3e1a37c3371ea645b4064f2f975659f9c2"
+          },
+          {
+            "name": "group.exit",
+            "generation": 1765263600000003,
+            "size": 2,
+            "sha256": "e2a7f97a0c6dd3f3410e32cf73593fb0a2c50fbb9d913bfc304fd60d77252ecb"
+          },
+          {
+            "name": "run-manifest.json",
+            "generation": 1765263600000005,
+            "size": 1102,
+            "sha256": "af875fd22c5fca2d5a2207799db076a247edf6f1080d9014e522ac5aae30ccb5"
+          }
+        ]
+      },
+      {
+        "name": "mbb-019b0234-1-k3x9qa-p2-c9w3t",
+        "run": "mbb-019b0234-1-k3x9qa-p2",
+        "role": "part",
+        "part": 2,
+        "arch": "amd64",
+        "token": "bf5c4ed324695473616e819052adcd9e",
+        "manager_uid": "d2a2b2d8-d4d9-b931-2715-b556478bf884",
+        "worker": "worker-a",
+        "worker_uid": "7f929b2d-b341-a3c3-5459-cd6de9372411",
+        "end": "complete",
+        "lost_reason": "",
+        "pods": [
+          {
+            "name": "mbb-019b0234-1-k3x9qa-p2-c9w3t-k6j1b",
+            "uid": "c6378634-4b19-5c17-9d9e-22e8b91573f2",
+            "owner_uid": "7f929b2d-b341-a3c3-5459-cd6de9372411",
+            "phase": "Succeeded",
+            "ended": [
+              {
+                "name": "test",
+                "exit_code": 0,
+                "message": ""
+              }
+            ],
+            "ended_at": "2026-12-09T06:47:52Z"
+          }
+        ],
+        "manifest_digest": "843215adf94cf86ac3042dfa43b9aabd8391a0c7d4a3a1bbe1fd56deee415154",
+        "group_exit": "3",
+        "objects": [
+          {
+            "name": "part.json",
+            "generation": 1765263600000006,
+            "size": 2198,
+            "sha256": "c6602be3b6d427972ef6205799471483d7005a1e1929609adf4a3b1878b3f411"
+          },
+          {
+            "name": "bep.json",
+            "generation": 1765263600000007,
+            "size": 4120556,
+            "sha256": "226109feacd2ed33f69f296d3286eecfba6346ab24355899d0fc4ccab4385acf"
+          },
+          {
+            "name": "group.exit",
+            "generation": 1765263600000008,
+            "size": 2,
+            "sha256": "65570956a0e787c7afb8f23df266b3601fb2512be327ea6f40a2e0333bbb0239"
+          },
+          {
+            "name": "failed-targets.json",
+            "generation": 1765263600000201,
+            "size": 275,
+            "sha256": "4949a1ac051047303b905f632d0350d823b98f67f2a38d3c6f1519a0e1626ee8"
+          },
+          {
+            "name": "run-manifest.json",
+            "generation": 1765263600000210,
+            "size": 1260,
+            "sha256": "843215adf94cf86ac3042dfa43b9aabd8391a0c7d4a3a1bbe1fd56deee415154"
+          }
+        ]
+      }
+    ],
+    "result": {
+      "outcome": "failed",
+      "reason": "",
+      "recorded_at": "2026-12-09T06:49:30Z"
+    }
+  }
+}

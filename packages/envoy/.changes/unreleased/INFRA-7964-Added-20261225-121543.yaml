@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `merge-bot-check goal` judges a staging of the build-service tester on the accepted result of
+  its full run, as BuildTester serves it on the staging's last push: the part Jobs that ended
+  `complete`, each with its run key (`run`), its Bazel exit (the first field of `group_exit`) and
+  its objects. A push with no push number or a repeated one, a part Job with no run key or no
+  numeric exit, or a run with no such Job gives UNKNOWN. Where `main`'s tree after the group's
+  merges is not the tested tree, also after a partial landing, it judges the accepted full run of
+  `main` at the landed commit instead: of the staging's `main_runs` launches at that commit, the
+  one whose outcome is `passed` or `failed`; none, or more than one, an entry without `commit`,
+  `intended_at` or `build`, or a list not oldest first gives UNKNOWN.
+  For a failed part it reads `failed-targets.json` under that Job's run key at the accepted
+  generation with `gcloud storage cat` under the new `--build-objects` prefix (else
+  `BUILD_OBJECTS`), checks its SHA-256, and fails a failed test that `main`'s record lacks. A
+  re-run's result never stands in: a gone, unread or altered file, a failed part with no file, a
+  file with no generation, or a run with no accepted result gives UNKNOWN.
+  The rule that fewer than 20% of group runs are cancelled also counts each build-service push in
+  the window as one group run, cancelled when it ended with no result, beside the GitHub tester's
+  `ci.yaml` runs, so a week after the cutover no longer reads "window enumerated no group runs".
+time: 2026-12-25T12:15:43Z
+custom:
+  Issue: INFRA-7964

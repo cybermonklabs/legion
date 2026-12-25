@@ -42,26 +42,14 @@ type job struct {
 }
 
 type ruleset struct {
-	ID           int64         `json:"id"`
-	Enforcement  string        `json:"enforcement,omitempty"`
-	BypassActors []bypassActor `json:"bypass_actors"`
-	Rules        []struct {
-		Type       string `json:"type"`
-		Parameters struct {
-			RequiredChecks               []requiredCheck `json:"required_status_checks"`
-			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
-			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
-			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
-			RequireCodeOwnerReview       *bool           `json:"require_code_owner_review,omitempty"`
-			MaxBuild                     *int            `json:"max_entries_to_build"`
-			MaxMerge                     *int            `json:"max_entries_to_merge"`
-			GroupingStrategy             *string         `json:"grouping_strategy"`
-			MergeMethod                  *string         `json:"merge_method"`
-			MinMerge                     *int            `json:"min_entries_to_merge"`
-			MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
-		} `json:"parameters"`
-	} `json:"rules"`
+	ID           int64           `json:"id"`
+	Name         string          `json:"name,omitempty"`
+	Target       string          `json:"target,omitempty"`
+	Enforcement  string          `json:"enforcement,omitempty"`
+	Conditions   json.RawMessage `json:"conditions,omitempty"`
+	UpdatedAt    *time.Time      `json:"updated_at,omitempty"`
+	BypassActors []bypassActor   `json:"bypass_actors"`
+	Rules        []rulesetEntry  `json:"rules"`
 }
 
 type bypassActor struct {
@@ -76,25 +64,32 @@ type requiredCheck struct {
 }
 
 type branchRule struct {
-	Type       string `json:"type"`
-	RulesetID  int64  `json:"ruleset_id"`
-	Parameters struct {
-		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
-		StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
-		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+	Type       string           `json:"type"`
+	RulesetID  int64            `json:"ruleset_id"`
+	Parameters branchParameters `json:"parameters"`
+}
 
-		RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
-		RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
-		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
-	} `json:"parameters"`
+type branchParameterFields struct {
+	RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
+	StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
+	AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+
+	RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
+	RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
+	RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 }
 
 type requiredSetRecord struct {
-	Repo           string            `json:"repo"`
-	Ruleset        ruleset           `json:"ruleset"`
-	MainRules      *[]branchRule     `json:"main_rules"`
-	MainProtection *branchProtection `json:"main_protection"`
-	CIWorkflow     workflowFile      `json:"ci_workflow"`
+	Repo            string            `json:"repo"`
+	Profile         string            `json:"profile"`
+	DispatchAppID   *int64            `json:"dispatch_app_id,omitempty"`
+	Ruleset         ruleset           `json:"ruleset"`
+	Before          json.RawMessage   `json:"before"`
+	BeforeTaken     *time.Time        `json:"before_taken,omitempty"`
+	RollbackStarted *time.Time        `json:"rollback_started,omitempty"`
+	MainRules       *[]branchRule     `json:"main_rules"`
+	MainProtection  *branchProtection `json:"main_protection"`
+	CIWorkflow      workflowFile      `json:"ci_workflow"`
 }
 
 type branchProtection struct {
@@ -124,6 +119,7 @@ type stagingRecord struct {
 	LatestAttempt int                     `json:"latest_attempt"`
 	Jobs          []job                   `json:"jobs"`
 	Caches        map[string]stagingCache `json:"caches"`
+	Window        *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {
@@ -176,14 +172,22 @@ type stagingRead struct {
 	Tree      string            `json:"tree"`
 	StartedAt time.Time         `json:"started_at"`
 	EndedAt   *time.Time        `json:"ended_at"`
+	Verdict   string            `json:"verdict,omitempty"`
+	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
+	MainRuns  []goalMainRun     `json:"main_runs,omitempty"`
 }
 
 type stagingPushRead struct {
-	N        int                `json:"n"`
-	Run      int64              `json:"run"`
-	BaseRuns []mergebot.BaseRun `json:"base_runs,omitempty"`
+	N          int                `json:"n"`
+	Ref        string             `json:"ref,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	IntendedAt time.Time          `json:"intended_at,omitzero"`
+	SentAt     *time.Time         `json:"sent_at,omitempty"`
+	Run        int64              `json:"run"`
+	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
+	Build      *json.RawMessage   `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -226,16 +230,17 @@ type mainBazelContext struct {
 }
 
 type landedRecord struct {
-	Commit       string              `json:"commit"`
-	Tree         string              `json:"tree"`
-	MergedAt     time.Time           `json:"merged_at"`
-	Staging      string              `json:"staging"`
-	Evidence     runEvidence         `json:"evidence"`
-	BaseEvidence []archivedBaseFile  `json:"base_evidence,omitempty"`
-	EvidenceTree string              `json:"evidence_tree"`
-	Publications []recordPublication `json:"publications"`
-	ReadError    string              `json:"read_error,omitempty"`
-	Descendants  []runEvidence       `json:"descendants,omitempty"`
+	Commit       string                `json:"commit"`
+	Tree         string                `json:"tree"`
+	MergedAt     time.Time             `json:"merged_at"`
+	Staging      string                `json:"staging"`
+	Evidence     runEvidence           `json:"evidence"`
+	BaseEvidence []archivedBaseFile    `json:"base_evidence,omitempty"`
+	EvidenceTree string                `json:"evidence_tree"`
+	Publications []recordPublication   `json:"publications"`
+	ReadError    string                `json:"read_error,omitempty"`
+	Descendants  []runEvidence         `json:"descendants,omitempty"`
+	BuildObjects []goalBuildObjectRead `json:"build_objects,omitempty"`
 }
 
 type recordPublication struct {
