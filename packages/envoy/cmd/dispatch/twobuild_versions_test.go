@@ -1684,7 +1684,7 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 			subject := fmt.Sprintf("the %s reads %s version %d, written by the %s through %s,", reader.name, document.name, version.number, version.writer, version.how)
 			path := "/api/v1/artifacts/" + document.id + "/versions/" + n
 			answer := reader.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-			if markdown, isDocument := versionMarkdownIn(versionAnswer{status: answer.status, header: answer.header, body: answer.body}); !isDocument || markdown != version.text {
+			if markdown, isDocument := versionMarkdownIn(versionAnswer(answer)); !isDocument || markdown != version.text {
 				problems = append(problems, fmt.Sprintf("%s through GET %s as %d %s; want its JSON, with the markdown written", subject, path, answer.status, abbreviatedBody(answer.body)))
 			}
 			download := reader.process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
