@@ -121,7 +121,7 @@ afterEach(async () => {
     }
   })
   if (failure !== undefined) throw failure.error
-}, 60_000)
+})
 
 type Route =
   | { readonly kind: "list"; readonly items: readonly SessionAnswer[] }
@@ -221,28 +221,26 @@ async function scratch(): Promise<{
 
 async function refresherFinished(state: string, since: number): Promise<void> {
   const directory = join(state, "sessions", SESSION)
-  for (;;) {
+  await until(`a refresher's outcome from ${since} on, its lock gone`, async () => {
     rowGoesOn()
     const outcome = await readFile(join(directory, "answers-refresh.json"), "utf8").then(
       (text): { finished_at: number } => JSON.parse(text),
       () => undefined,
     )
-    if (
+    return (
       outcome !== undefined &&
       outcome.finished_at >= since &&
       !existsSync(join(directory, "answers-refresh.lock"))
-    ) {
-      return
-    }
-    await Bun.sleep(50)
-  }
+    )
+  })
 }
 
 async function fileWritten(file: string): Promise<void> {
-  while (!existsSync(file)) {
+  await until(`the mark ${file}`, () => {
+    if (existsSync(file)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 async function textOf(file: string): Promise<string | undefined> {
@@ -292,10 +290,11 @@ function ended(known: StartedProcess): boolean {
 }
 
 async function processEnded(known: StartedProcess): Promise<void> {
-  while (!ended(known)) {
+  await until(`process ${known.pid} to end`, () => {
+    if (ended(known)) return true
     rowGoesOn()
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 const startsRead = new Map<string, string | null>()
@@ -324,17 +323,19 @@ async function refreshersEnded(owner: Row = currentRow()): Promise<void> {
 
 async function refresherHoldsLock(state: string): Promise<void> {
   const lock = join(state, "sessions", SESSION, "answers-refresh.lock")
-  for (;;) {
+  await until("one named refresher to hold the session's lock, the others ended", async () => {
     rowGoesOn()
     const named = await namedRefreshers()
     const pid = Number((await textOf(lock)) ?? "")
     const holder = named.find((refresher) => refresher.pid === pid && !ended(refresher))
-    if (holder !== undefined && named.every((other) => other === holder || ended(other))) return
+    if (holder !== undefined && named.every((other) => other === holder || ended(other))) {
+      return true
+    }
     if (named.every(ended)) {
       throw new Error("every refresher the hooks started ended, and none took the lock")
     }
-    await Bun.sleep(20)
-  }
+    return false
+  })
 }
 
 function leftBehind(file: string, home: string): string {

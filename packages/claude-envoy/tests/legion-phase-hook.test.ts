@@ -15,7 +15,7 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -1314,7 +1314,10 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
     jest.useFakeTimers()
     const stoppedAt = Date.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
-    await reportStarted.promise
+    await settledInRealTime(
+      "the stop-settled activity report reaching the fake daemon",
+      reportStarted.promise,
+    )
     const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
     const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
     expect(wake).toBe(stoppedAt + pace)

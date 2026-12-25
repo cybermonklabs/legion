@@ -2,8 +2,10 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   createInboxNotifier,
   paneCardText,
@@ -144,14 +146,14 @@ test("a stop goes on a connection of its own and resolves with the bridge's outc
     return undefined
   })
   const pending = createInboxNotifier(socketPath).notification(notification("waiting", "evt-held"))
-  const deliverySocket = await delivery.promise
+  const deliverySocket = await settled("the held delivery's socket at the bridge", delivery.promise)
   const result = stopTurn(socketPath, "bridge-turn")
-  const stopSocket = await stopped.promise
+  const stopSocket = await settled("the Stop on its own connection at the bridge", stopped.promise)
   const closed = once(stopSocket, "close")
   expect(stopSocket).not.toBe(deliverySocket)
   expect(lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
   expect(await result).toEqual({ outcome: "stopped", withdrawn: ["dispatch-person"] })
-  await closed
+  await settled("the close of the Stop's connection after its result", closed)
   send(deliverySocket, { id: "evt-held", ok: true })
   expect(await pending).toBe("taken")
 })
@@ -180,7 +182,7 @@ test("the turns watch reports each turn the bridge names", async () => {
     updates.push(update)
   })
   try {
-    const socket = await connected.promise
+    const socket = await settled("the turns watch's request at the bridge", connected.promise)
     const id = lines[0]?.id
     expect(lines).toEqual([{ id: expect.any(String), kind: "turns" }])
     send(socket, { id, running: true, turn: "first" })
@@ -195,7 +197,7 @@ test("the turns watch reports each turn the bridge names", async () => {
     ])
     const closed = once(socket, "close")
     unwatch()
-    await closed
+    await settled("unwatch() destroying the watch's socket", closed)
   } finally {
     unwatch()
   }
@@ -248,7 +250,10 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   const updates: unknown[] = []
   const unwatch = watchTurns(socketPath, (update) => updates.push(update))
   try {
-    const socket = await connected.promise
+    const socket = await settledInRealTime(
+      "the silent watch's request at the bridge",
+      connected.promise,
+    )
     let closed = false
     const ended = once(socket, "close").then(() => {
       closed = true
@@ -256,7 +261,7 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
     jest.advanceTimersByTime(3_499)
     expect(closed).toBe(false)
     jest.advanceTimersByTime(1)
-    await ended
+    await settledInRealTime("the silent watch's close at its first-answer deadline", ended)
     unwatch()
     jest.advanceTimersByTime(1_000)
     expect(lines).toHaveLength(1)

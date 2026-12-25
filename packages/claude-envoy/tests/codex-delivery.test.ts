@@ -11,7 +11,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { settled as settledBeforeDeadline } from "@legion/test-fixtures/wait"
+import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
@@ -48,11 +48,7 @@ function waitingLines(directory: string): number {
 }
 
 async function untilWaiting(directory: string): Promise<void> {
-  const deadline = performance.now() + 10_000
-  while (waitingLines(directory) === 0) {
-    if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
-    await Bun.sleep(5)
-  }
+  await until(`a line waiting in ${directory}`, () => waitingLines(directory) > 0)
 }
 
 describe("the Codex inbox", () => {
@@ -509,9 +505,6 @@ describe("createCodexDelivery", () => {
     expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
     delivery.stop()
     await expect(written).rejects.toThrow("stopped before the message was taken")
-    for (let i = 0; i < 50 && readdirSync(join(directory, "waiting")).length > 0; i++) {
-      await Bun.sleep(10)
-    }
     expect(readdirSync(join(directory, "waiting"))).toEqual([])
     expect(await takeInbox(directory, "hook")).toEqual([])
   })
@@ -523,7 +516,7 @@ describe("createCodexDelivery", () => {
     const ran = duringPut(true, () => delivery.turnEnded())
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await settledBeforeDeadline("the inbox write placing its line and running its step", ran)
     await settled()
     expect(outcomes[0]).toBe("first resolved")
     await frames
@@ -542,7 +535,7 @@ describe("createCodexDelivery", () => {
     })
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await settledBeforeDeadline("the inbox write placing its line and running its step", ran)
     await settled()
     expect(outcomes[0]).toBe("first refused: Error: codex queue exited 1")
     await frames
@@ -564,7 +557,7 @@ describe("createCodexDelivery", () => {
       })
       const outcomes: string[] = []
       const frames = twoFrames(delivery, outcomes)
-      await ran
+      await settledBeforeDeadline("the inbox write placing its line and running its step", ran)
       await stopping
       await settled()
       expect(outcomes).toEqual([
@@ -615,7 +608,7 @@ describe("createCodexDelivery", () => {
     })
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await settledBeforeDeadline("the inbox write placing its line and running its step", ran)
     await stopping
     await settled()
     expect(sweptAfterStop).toEqual([])
@@ -657,7 +650,7 @@ describe("createCodexDelivery", () => {
     const ran = duringPut(true, () => delivery.sessionEnded())
     const outcomes: string[] = []
     const frames = twoFrames(delivery, outcomes)
-    await ran
+    await settledBeforeDeadline("the inbox write placing its line and running its step", ran)
     await settled()
     expect(swept).toEqual([])
     expect(outcomes).toEqual([])

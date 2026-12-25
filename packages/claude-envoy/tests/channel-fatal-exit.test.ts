@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -6,18 +6,16 @@ import { join, resolve } from "node:path"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
-import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
 const NATS_PROTOCOL = require.resolve("nats/lib/nats-base-client/protocol.js")
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
 const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
-
-setDefaultTimeout(ROW_GUARD_MS)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
@@ -267,12 +265,13 @@ async function startedTo(started: Started, ready: () => boolean, what: string): 
   void started.server.exited.then((code) => {
     exited = code
   })
-  while (!ready()) {
+  await until(`the server to start (${what})`, () => {
+    if (ready()) return true
     if (exited !== undefined) {
       throw new Error(`the server exited ${exited} before ${what}: ${started.stderr()}`)
     }
-    await Bun.sleep(50)
-  }
+    return false
+  })
 }
 
 test("a start the hub refuses closes the mod socket and exits non-zero, naming the setting", async () => {
@@ -338,10 +337,6 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 })
 
 // If this test fails because it is brittle, delete it.
-test(
-  "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
-  async () => {
-    await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
-  },
-  DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
-)
+test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+  await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
+})

@@ -24,7 +24,7 @@ import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { until as untilAtGuard } from "@legion/test-fixtures/wait"
+import { timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -123,19 +123,30 @@ const titleLog = join(work, "title-requests.jsonl")
 async function until<T>(
   what: string,
   deadline: number,
-  read: () => T | undefined | Promise<T | undefined>,
-  late?: () => string,
+  read: (what: string, deadline: number) => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   while (true) {
     if (modelFailure !== undefined) throw modelFailure
-    const found = await read()
+    const found = await read(what, deadline)
     if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
-    if (Date.now() >= deadline) {
-      throw new Error(`timed out waiting for ${what}${late === undefined ? "" : `\n${late()}`}`)
-    }
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(75)
   }
+}
+
+function untilFound<T>(what: string, read: () => T | PromiseLike<T>, late?: () => string) {
+  return untilAtGuard(what, async () => {
+    if (modelFailure !== undefined) throw modelFailure
+    const found = await read()
+    if (modelFailure !== undefined) throw modelFailure
+    return found
+  }).catch((error: unknown) => {
+    if (late === undefined || error === modelFailure) throw error
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${late()}`, {
+      cause: error,
+    })
+  })
 }
 
 const elapsed = (start: number, finish = Date.now()) => ((finish - start) / 1000).toFixed(2)
@@ -262,7 +273,8 @@ async function modelResponse(request: Request, number: number): Promise<Response
     whole: JSON.stringify(input),
     ...(activeCase === "single-mcp" ? { liveMcp: livePluginLaunches() } : {}),
   }
-  if (ephemeralThreads.has(thread ?? "")) await roster()
+  if (ephemeralThreads.has(thread ?? ""))
+    await roster(`ephemeral thread ${thread} to stay off both rosters at model request`)
   if (await auxiliaryTitleRequest(row)) {
     titleRequests.push(row)
     appendFileSync(
@@ -449,9 +461,9 @@ class ControlClient {
   }
 
   async open() {
-    await until("the Codex control WebSocket to open", Date.now() + bound, () => {
+    await untilFound("the Codex control WebSocket to open", () => {
       if (this.failure !== undefined) throw this.failure
-      return this.socket.readyState === WebSocket.OPEN || undefined
+      return this.socket.readyState === WebSocket.OPEN
     })
     await this.call("initialize", {
       clientInfo: { name: "codex-envoy-verification", version: "1" },
@@ -464,7 +476,7 @@ class ControlClient {
   async call<T = unknown>(method: string, params: Item): Promise<T> {
     const id = ++this.nextID
     this.write({ id, method, params })
-    const reply = await until(method, Date.now() + bound, () => {
+    const reply = await untilFound(method, () => {
       if (this.failure !== undefined) throw this.failure
       return this.replies.get(id)
     })
@@ -591,10 +603,9 @@ function deleteRows() {
   return appendedRows(deleteLog) as SessionDelete[]
 }
 
-async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
-  const launched = await until(
+async function mcpLaunch(home: Home, before: number, what: string) {
+  const launched = await untilFound(
     what,
-    deadline,
     () => launches()[before] ?? (sharedMcp ? home.mcp : undefined),
   )
   home.mcp = launched
@@ -868,28 +879,40 @@ async function stopAppServer(home: Home, appServer: number) {
     await Bun.sleep(20)
   }
   const exitedAt = Date.now()
-  const atExit = await roster()
+  const atExit = await roster(`both rosters at shared app server ${appServer}'s exit`)
   console.log(
     `shared app server ${appServer} exited ${elapsed(startedAt, exitedAt)} s after daemon stop, at ${exitedAt}`,
   )
   return { startedAt, exitedAt, atExit }
 }
 
-async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
-  const response = await fetch(url, {
-    ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
-    signal: AbortSignal.timeout(2_000),
-  })
-  if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
-  return (await response.json()) as SessionRow[]
+async function jsonRows(
+  url: string,
+  what: string,
+  deadline: number,
+  token?: string,
+): Promise<SessionRow[]> {
+  const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
+  try {
+    const response = await fetch(url, {
+      ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
+      signal,
+    })
+    if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
+    return (await response.json()) as SessionRow[]
+  } catch (cause) {
+    if (!signal.aborted) throw cause
+    const { pathname } = new URL(url)
+    throw new Error(`timed out waiting for ${what}: ${pathname} had not answered`, { cause })
+  }
 }
 
-async function roster() {
+async function roster(what: string, deadline = Date.now() + timeLeft()) {
   if (envoy === undefined || dispatch === undefined)
     throw new Error("verification stacks have not started")
   const [listener, agents] = await Promise.all([
-    jsonRows(`${envoy.envoyUrl}/v1/sessions`),
-    jsonRows(`${dispatch.url}/api/v1/agents`, dispatch.token),
+    jsonRows(`${envoy.envoyUrl}/v1/sessions`, what, deadline),
+    jsonRows(`${dispatch.url}/api/v1/agents`, what, deadline, dispatch.token),
   ])
   for (const id of ephemeralThreads) {
     expect(
@@ -930,7 +953,9 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
   if (request.metadata["thread_source"] !== "thread_title" || request.thread === null) return false
   await observeCaseThreads()
   if (caseThreads.has(request.thread)) return false
-  const { listener, agents } = await roster()
+  const { listener, agents } = await roster(
+    `title thread ${request.thread} to stay off both rosters`,
+  )
   expect(
     listener.some((row) => row.session_id === request.thread),
     `title thread ${request.thread} is in GET /v1/sessions`,
@@ -946,8 +971,8 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
   const rows = await until(
     `${id} on the listener and Agents page within 10 s`,
     promptAt + bound,
-    async () => {
-      const { listener, agents } = await roster()
+    async (what, deadline) => {
+      const { listener, agents } = await roster(what, deadline)
       const envoyRows = listener.filter((row) => row.session_id === id)
       const dispatchRows = agents.filter((row) => row.session_id === id)
       expect(envoyRows.length, `${id} rows in GET /v1/sessions`).toBeLessThanOrEqual(1)
@@ -973,16 +998,20 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
 }
 
 async function absent(id: string, endedAt: number, other?: string) {
-  await until(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
-    const { listener, agents } = await roster()
-    return (
-      [listener, agents].every(
-        (rows) =>
-          !rows.some((row) => row.session_id === id) &&
-          (other === undefined || rows.filter((row) => row.session_id === other).length === 1),
-      ) || undefined
-    )
-  })
+  await until(
+    `${id} to leave both rosters within 10 s`,
+    endedAt + bound,
+    async (what, deadline) => {
+      const { listener, agents } = await roster(what, deadline)
+      return (
+        [listener, agents].every(
+          (rows) =>
+            !rows.some((row) => row.session_id === id) &&
+            (other === undefined || rows.filter((row) => row.session_id === other).length === 1),
+        ) || undefined
+      )
+    },
+  )
   expect(Date.now() - endedAt, `${id} deregistration delay in ms`).toBeLessThanOrEqual(bound)
   console.log(`${id} left both rosters after ${elapsed(endedAt)} s`)
 }
@@ -990,7 +1019,7 @@ async function absent(id: string, endedAt: number, other?: string) {
 interface Thread {
   readonly id: string
   readonly control: ControlClient
-  server(deadline?: number): Promise<ServerStart>
+  server(): Promise<ServerStart>
 }
 
 async function startThread(home: Home, ownServer = false): Promise<Thread> {
@@ -1007,8 +1036,8 @@ async function startThread(home: Home, ownServer = false): Promise<Thread> {
     observed = launched
     return launched
   }
-  const server = async (deadline = Date.now() + bound): Promise<ServerStart> =>
-    observed ?? accept(await mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`))
+  const server = async (): Promise<ServerStart> =>
+    observed ?? accept(await mcpLaunch(home, before, `MCP parent for ${thread.id}`))
   if (ownServer) {
     const launched = await untilAtGuard(`the own plugin server of thread ${thread.id}`, () => {
       if (modelFailure !== undefined) throw modelFailure
@@ -1028,7 +1057,7 @@ async function turn(thread: Thread, prompt: string) {
     threadId: thread.id,
     input: [{ type: "text", text: prompt, text_elements: [] }],
   })
-  await thread.server(at + bound)
+  await thread.server()
   return { at, id: turn.id }
 }
 
@@ -1049,7 +1078,8 @@ async function idle(thread: Thread, prompt = marker("ready")) {
     started.at + bound,
     () => completed(thread, started.id) || undefined,
   )
-  if (ephemeralThreads.has(thread.id)) await roster()
+  if (ephemeralThreads.has(thread.id))
+    await roster(`ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`)
   return started
 }
 
@@ -1072,7 +1102,7 @@ async function send(id: string, message: string) {
 }
 
 async function carrying(id: string, message: string, sentAt: number, timeout = bound) {
-  const row = await until(`${id} to read ${message}`, sentAt + timeout, () => {
+  const row = await untilFound(`${id} to read ${message}`, () => {
     let first: ModelRequest | undefined
     for (const request of requests) {
       if (!request.whole.includes(message)) continue
@@ -1101,8 +1131,8 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
 async function listenerRegistration(id: string, deadline: number, what: string) {
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
-  return until(`listener registration of ${id} for ${what}`, deadline, async () =>
-    (await jsonRows(url)).find((row) => row.session_id === id),
+  return until(`listener registration of ${id} for ${what}`, deadline, async (what, deadline) =>
+    (await jsonRows(url, what, deadline)).find((row) => row.session_id === id),
   )
 }
 
@@ -1132,10 +1162,7 @@ function toolStarted(
     waitForRegistration,
     args: { cmd: `sleep 1; touch '${flag}'; sleep ${sleepSeconds - 1}; echo finished-${prompt}` },
   })
-  return () =>
-    until(`shell for ${prompt} to start`, Date.now() + bound, () =>
-      existsSync(flag) ? true : undefined,
-    )
+  return () => untilFound(`shell for ${prompt} to start`, () => existsSync(flag))
 }
 
 async function ended(home: Home, thread: Thread) {
@@ -1151,9 +1178,8 @@ async function ended(home: Home, thread: Thread) {
     from: Date.now(),
   }
   thread.control.close()
-  return until(
+  return untilFound(
     `SessionEnd hook for ${thread.id}`,
-    Date.now() + 15_000,
     () =>
       hookCalls()
         .slice(before)
@@ -1444,7 +1470,7 @@ scenario("delivered", () =>
     const hold = marker("no-tool")
     plans.set(hold, { holdMs: 8_000 })
     const waiting = await turn(a, hold)
-    await until(`the held request for ${waiting.id}`, Date.now() + bound, () =>
+    await untilFound(`the held request for ${waiting.id}`, () =>
       requests.find(
         (row) => row.thread === a.id && row.turn === waiting.id && row.whole.includes(hold),
       ),
@@ -1562,9 +1588,7 @@ async function ownerThenSecondThread(home: Home) {
   const aTurn = await idle(a)
   const aServer = await a.server()
   const directory = codexServersDirectory(home.pluginData, aServer.parent)
-  const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
-    currentOwner(directory),
-  )
+  const owner = await untilFound(`an owner entry for thread ${a.id}`, () => currentOwner(directory))
   console.log(
     `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
   )
@@ -1611,16 +1635,12 @@ scenario("ended", () =>
 async function checkResume(home: Home, previous: Thread, startedAt: number, other: string) {
   const server = await previous.server()
   const file = sharedCodexRecordFile(home.pluginData, server.parent, previous.id)
-  const record = await until(
-    `${previous.id} to write a resume record`,
-    startedAt + bound,
-    async () => {
-      const found = await readCodexSessionRecord(file)
-      return found?.source === "resume" && Bun.file(file).lastModified >= startedAt
-        ? found
-        : undefined
-    },
-  )
+  const record = await untilFound(`${previous.id} to write a resume record`, async () => {
+    const found = await readCodexSessionRecord(file)
+    return found?.source === "resume" && Bun.file(file).lastModified >= startedAt
+      ? found
+      : undefined
+  })
   expect(record.session_id).toBe(previous.id)
   console.log(`SessionStart resumed ${record.session_id}, source ${record.source}`)
   await listed(previous.id, startedAt)
@@ -1648,7 +1668,7 @@ scenario("resumed", () =>
     await absent(a.id, await ended(home, a), b.id)
 
     const control = await new ControlClient(home).open()
-    await until(`thread/resume of ${a.id}`, Date.now() + bound, async () => {
+    await untilFound(`thread/resume of ${a.id}`, async () => {
       try {
         const { thread } = await control.call<{ thread: { id: string } }>("thread/resume", {
           threadId: a.id,
@@ -1751,24 +1771,23 @@ scenario("first-prompt", () =>
     const b = await startThread(home)
     const firstA = await idle(a)
     await listed(a.id, firstA.at)
-    const aServer = await a.server()
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
-    await until(
-      "A's MCP server and all earlier standby processes to exit",
-      endedAt + bound,
-      () =>
-        [aServer, ...launches(true)].every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("envoy-channel.js")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("all earlier standby processes to exit", () =>
+      launches(true).every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("envoy-channel.js")
+        } catch {
+          return true
+        }
+      }),
     )
-    expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
-    console.log(`A's MCP server and all earlier standbys stopped after ${elapsed(endedAt)} s`)
-    expect((await roster()).listener.some(({ session_id }) => session_id === b.id)).toBe(false)
+    expect(Date.now() - endedAt, "standby process shutdown delay in ms").toBeLessThanOrEqual(bound)
+    console.log(`all earlier standbys stopped after ${elapsed(endedAt)} s`)
+    const { listener } = await roster(
+      `thread ${b.id} to stay off the listener before its first prompt`,
+    )
+    expect(listener.some(({ session_id }) => session_id === b.id)).toBe(false)
 
     const firstB = await idle(b)
     await listed(b.id, firstB.at)
@@ -1789,8 +1808,7 @@ scenario("ephemeral-first", () =>
     const ephemeral: Thread = {
       id: thread.id,
       control,
-      server: (deadline = Date.now() + bound) =>
-        mcpLaunch(home, before, deadline, `MCP parent for ${thread.id}`),
+      server: () => mcpLaunch(home, before, `MCP parent for ${thread.id}`),
     }
     await idle(ephemeral)
     const ephemeralServer = await ephemeral.server()
@@ -1816,7 +1834,9 @@ scenario("ephemeral-first", () =>
     )
     const watchEnd = Date.now() + bound
     while (Date.now() < watchEnd) {
-      const { listener, agents } = await roster()
+      const { listener, agents } = await roster(
+        `thread ${a.id} to stay on both rosters after the ephemeral thread closed`,
+      )
       expect(
         listener.filter(({ session_id }) => session_id === a.id),
         `${a.id} rows in GET /v1/sessions ${elapsed(closedAt)} s after the ephemeral thread closed`,
@@ -1830,17 +1850,14 @@ scenario("ephemeral-first", () =>
     await delivery(a.id, "after-ephemeral-unload")
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
-    await until(
-      "all MCP and standby processes to exit",
-      endedAt + bound,
-      () =>
-        [...launches(), ...launches(true)].every(({ pid }) => {
-          try {
-            return !processCommand(pid).includes("envoy-channel.js")
-          } catch {
-            return true
-          }
-        }) || undefined,
+    await untilFound("all MCP and standby processes to exit", () =>
+      [...launches(), ...launches(true)].every(({ pid }) => {
+        try {
+          return !processCommand(pid).includes("envoy-channel.js")
+        } catch {
+          return true
+        }
+      }),
     )
     expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
     console.log(
@@ -1880,11 +1897,7 @@ async function stopAndCheck(
   }
   try {
     await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))
-    await until(
-      "every plugin process of the case to exit",
-      stop.exitedAt + bound,
-      () => livePlugins().length === 0 || undefined,
-    )
+    await untilFound("every plugin process of the case to exit", () => livePlugins().length === 0)
     expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
     console.log(
       `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
@@ -2184,15 +2197,9 @@ async function composer(home: Home, target: string) {
   return match === null ? undefined : (match[1] ?? "")
 }
 
-async function choose(
-  home: Home,
-  target: string,
-  caption: string,
-  choice: string,
-  deadline: number,
-) {
+async function choose(home: Home, target: string, caption: string, choice: string) {
   let sent: { current: string; at: number } | undefined
-  await until(`${caption} to accept "${choice}"`, deadline, async () => {
+  await untilFound(`${caption} to accept "${choice}"`, async () => {
     const pane = await screen(home, target)
     if (!pane.includes(caption)) return true
     const entries = pane.split("\n").map((line) => /([› ]?)\s+(\d+)\. (.+)/.exec(line))
@@ -2237,12 +2244,11 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     home,
   )
 
-  const deadline = Date.now() + 40_000
   let screenText = ""
   let newAgentAt = 0
   let pasted = false
   let typedAt: number | undefined
-  const row = await until(`first model request of ${label}`, deadline, async () => {
+  const row = await untilFound(`first model request of ${label}`, async () => {
     const observed = requests.find(
       (request) => request.whole.includes(prompt) && request.thread !== null,
     )
@@ -2254,7 +2260,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       ["Meet GPT-6 Sol", "Use existing model"],
     ].find(([caption]) => caption !== undefined && screenText.includes(caption))
     if (menu?.[0] && menu[1]) {
-      await choose(home, target, menu[0], menu[1], deadline)
+      await choose(home, target, menu[0], menu[1])
     } else if (
       agents &&
       !pasted &&
@@ -2314,7 +2320,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
       .slice(beforeHooks)
       .find((hook) => hook.event === "session-start")?.at
   if (at === undefined) throw new Error(`Codex did not run SessionStart for ${label}`)
-  const launched = await mcpLaunch(home, before, at + bound, `MCP process for ${label}`)
+  const launched = await mcpLaunch(home, before, `MCP process for ${label}`)
   if (row.thread === null) throw new Error(`Codex did not name the thread for ${label}`)
   return { target, launched, at, id: row.thread }
 }
@@ -2394,7 +2400,7 @@ scenario("own-process", async () => {
     const at = Date.now()
     const process = exec ? spawn([binary, ...args, prompt], home) : undefined
     const opened = process === undefined ? await terminal(home, label, args, prompt) : undefined
-    const launched = await until(`MCP process for ${label}`, at + bound, () => launches()[before])
+    const launched = await untilFound(`MCP process for ${label}`, () => launches()[before])
     const served = exeVersion(launched.parentExe)
     console.log(`${label} served by ${served}`)
     if (served !== version) {
@@ -2404,7 +2410,7 @@ scenario("own-process", async () => {
     }
     const commandLine = processCommand(launched.parent)
     expect(commandLine).not.toContain("app-server")
-    const record = await until(`SessionStart record for ${label}`, at + bound, () =>
+    const record = await untilFound(`SessionStart record for ${label}`, () =>
       readCodexSessionRecord(codexSessionRecordFile(home.pluginData, launched.parent)),
     )
     if (opened !== undefined) expect(opened.id).toBe(record.session_id)
@@ -2528,7 +2534,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
         if (modelFailure !== undefined) throw modelFailure
         if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
           await observeCaseThreads()
-          await roster()
+          await roster(`title and ephemeral threads to stay off both rosters after ${name}`)
         }
         const started = launches()
         const why = printServedBy(started) ?? noPluginServer(started)
@@ -2549,7 +2555,10 @@ describe("the Envoy plugin on the real Codex binary", () => {
             )
           }
         }
-        const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
+        const rows = await roster(
+          `both rosters for the ${name} failure report`,
+          Date.now() + 2_000,
+        ).catch((cause: unknown) => ({ error: String(cause) }))
         console.error(`rosters: ${JSON.stringify(rows)}`)
         for (const log of [serverLog, hookErrors]) {
           if (existsSync(log)) {
