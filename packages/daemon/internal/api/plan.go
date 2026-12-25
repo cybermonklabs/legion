@@ -174,11 +174,10 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
+	if s.notOwned(w, r, recorded, owned, err) {
 		return 0, false
 	}
-	if recorded != nil && owned {
+	if recorded != nil {
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -194,9 +193,6 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 			return 0, true
 		}
 		return recorded.Generation, true
-	}
-	if recorded != nil {
-		return 0, s.releaseWouldTake(w, r, grant, issue)
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
@@ -218,36 +214,6 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, shown.Status))
 	return 0, false
-}
-
-func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) bool {
-	outside := func() bool {
-		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-		return false
-	}
-	if s.dispatch == nil {
-		return outside()
-	}
-	held := &heldAnswer{header: w.Header()}
-	read := s.cachedIssueReader(registerPlanRoute)
-	shown, found := read(held, r, issue)
-	if found {
-		if _, found = s.treeChain(held, r, issue, shown, grant.Tree, read); found {
-			if shown.Status == record.DoneStatus {
-				s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
-					"%s is done in Dispatch, and release_children releases no child Dispatch shows done, so no release would run a plan given for it now",
-					issue))
-				return false
-			}
-			return true
-		}
-	}
-	if held.status == http.StatusNotFound || held.status == http.StatusForbidden {
-		return outside()
-	}
-	w.WriteHeader(held.status)
-	_, _ = w.Write(held.body.Bytes())
-	return false
 }
 
 type TaskStopRequest struct {
