@@ -1,0 +1,44 @@
+name: Released image smoke proof
+on:
+  push:
+    branches: [scratch/infra-6469-release-smoke]
+permissions:
+  contents: read
+cache-mode: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PROBE_COMMIT: db7133b6967c8c623028ac18b9cbe9eccab550cd
+      IMAGE_COMMIT: 5d31354332e46caf706d01c6787d93132781d175
+      IMAGE_INDEX: ghcr.io/cybermonklabs/legion/envoy@sha256:709c3ffac2eb1a26102e4d9d34202eb4cf6ef4266847b951e8e14839c0d07b2c
+      ENVOY_SMOKE_IMAGE: ghcr.io/cybermonklabs/legion/envoy@sha256:efc01e35496c78d07f298a076185b5225945e315619b88ab412fa73990819c6f
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PROBE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Generate Go contracts
+        run: bun run gen:go
+        working-directory: packages/contracts
+      - name: Check the released image through the release smoke command
+        working-directory: packages/envoy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PROBE_COMMIT"
+          docker buildx imagetools inspect --raw "$IMAGE_INDEX" | jq -e --arg sha "$IMAGE_COMMIT" --arg ref "$ENVOY_SMOKE_IMAGE" '
+            .annotations["org.opencontainers.image.revision"] == $sha and
+            any(.manifests[]; .platform.os == "linux" and .platform.architecture == "amd64" and .digest == ($ref | split("@")[1]))'
+          docker pull "$ENVOY_SMOKE_IMAGE"
+          printf 'Smoke source %s, released image %s built from %s\n' "$PROBE_COMMIT" "$ENVOY_SMOKE_IMAGE" "$IMAGE_COMMIT"
+          env -u TEST_SRCDIR GITHUB_SHA="$IMAGE_COMMIT" go test -tags smoke -v -timeout 5m -count=1 ./internal/smoke/
