@@ -527,13 +527,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				value.ID, value.Generation, value.Number, value.Head)
 		}
 	case BaseSettlement:
-		if !claim.IsProjectKey(issue) || len(value.Issues) == 0 {
-			return fmt.Errorf("a base settlement names a project and affected issues")
-		}
-		for _, key := range value.Issues {
-			if !claim.IsIssueKey(key) || !claim.KeyOfProject(issue, key) {
-				return fmt.Errorf("base settlement for %s names an issue outside that project: %q", issue, key)
-			}
+		if !claim.IsIssueKey(issue) {
+			return fmt.Errorf("a base settlement names an issue, got %q", issue)
 		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {

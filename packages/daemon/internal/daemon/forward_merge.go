@@ -60,19 +60,10 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-func (r *outbox) baseSettlement(ctx context.Context, work record.BaseSettlement) error {
-	for _, issue := range work.Issues {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		unlock := r.issueLocks.Lock(issue)
-		err := store.TransactScoped(ctx, r.pool, "settle an issue after a base push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.engine.SettleIssue(ctx, tx, issue)
-		})
-		unlock()
-		if err != nil {
-			return fmt.Errorf("settle %s after a base push: %w", issue, err)
-		}
-	}
-	return nil
+func (r *outbox) baseSettlement(ctx context.Context, issue string) error {
+	unlock := r.issueLocks.Lock(issue)
+	defer unlock()
+	return store.TransactScoped(ctx, r.pool, "settle "+issue+" after a base push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.engine.SettleIssue(ctx, tx, issue)
+	})
 }

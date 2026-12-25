@@ -231,7 +231,12 @@ const (
 
 func seedBasePushForwardRead(t *testing.T, pool *store.Pool, records record.Store) {
 	t.Helper()
-	const key, repo, number, task = basePushIssue, basePushRepo, basePushPR, basePushTask
+	seedBasePushForwardReadOf(t, pool, records, basePushIssue, basePushPR)
+}
+
+func seedBasePushForwardReadOf(t *testing.T, pool *store.Pool, records record.Store, key string, number int) {
+	t.Helper()
+	const repo, task = basePushRepo, basePushTask
 	const joinedHead, pullHead = basePushJoinedHead, basePushPullHead
 	ctx := t.Context()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -345,6 +350,61 @@ func drainBasePushOutbox(t *testing.T, w *workflowRuntime) {
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run due outbox row %d (%s): %v", row.ID, row.Kind, err)
 		}
+	}
+}
+
+func TestABasePushSettlesLaterIssuesWhenAnEarlierIssueCannotSettle(t *testing.T) {
+	t.Parallel()
+	const laterIssue, laterPull = "CAPTURE-2", 87
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedBasePushForwardRead(t, pool, records)
+	seedBasePushForwardReadOf(t, pool, records, laterIssue, laterPull)
+	w := readRuntime(pool, "", quietLogger())
+	checkBasePushForwardReadControl(t, w, records)
+
+	if _, err := pool.Exec(ctx, `create function fail_first_base_settlement() returns trigger language plpgsql as $$
+		begin
+			if new.kind = 'forward_merge_read' and new.issue = 'CAPTURE-1' then
+				raise exception 'fixture blocked the first forward read';
+			end if;
+			return new;
+		end;
+		$$;
+		create trigger fail_first_base_settlement before insert on outbox
+		for each row execute function fail_first_base_settlement()`); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := intake.ApplyFact(ctx, pool, "github", basePushEventID, basePushForwardReadFact(), w.handlers...); err != nil || result.Refusal != nil || result.Unspent {
+		t.Fatalf("apply the base push: result %+v, error %v", result, err)
+	}
+	var fenced int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_requests where repo = $1 and number in ($2, $3) and base_moved = $4`,
+		basePushRepo, basePushPR, laterPull, basePushNewBase).Scan(&fenced); err != nil || fenced != 2 {
+		t.Fatalf("the push fenced %d rows, error %v, want 2", fenced, err)
+	}
+	drainBasePushOutbox(t, w)
+
+	var retries int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'base_settlement' and attempts > 0
+		and last_error like '%fixture blocked the first forward read%'`).Scan(&retries); err != nil || retries != 1 {
+		t.Fatalf("the injected failure left %d settlement retries, error %v, want 1", retries, err)
+	}
+	const forwardKind = record.OutboxKindForwardMergeRead
+	if got := outboxRowsOfKind(t, pool, basePushIssue, forwardKind); got != 0 {
+		t.Fatalf("the failed issue queued %d forward reads, want none", got)
+	}
+	if got := outboxRowsOfKind(t, pool, laterIssue, forwardKind); got != 1 {
+		t.Fatalf("the later issue queued %d forward reads after the first failed, want 1", got)
+	}
+	var payload []byte
+	if err := pool.QueryRow(ctx, basePushReadSQL, laterIssue, string(forwardKind)).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var read record.ForwardMergeRead
+	if err := json.Unmarshal(payload, &read); err != nil || read.Number != laterPull || read.Head != basePushPullHead {
+		t.Fatalf("the later issue queued %+v, error %v, want pull request #%d at %s", read, err, laterPull, basePushPullHead)
 	}
 }
 

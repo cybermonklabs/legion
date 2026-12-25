@@ -270,9 +270,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	CoreObligationAlertNotice:      ClassAlert,
 }
 
-type BaseSettlement struct {
-	Issues []string `json:"issues"`
-}
+type BaseSettlement struct{}
 
 func (BaseSettlement) OutboxKind() OutboxKind { return OutboxKindBaseSettlement }
 

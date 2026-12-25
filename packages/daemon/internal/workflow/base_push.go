@@ -70,14 +70,8 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush, 
 		}
 	}
 	if len(changedIssues) > 0 {
-		waiting, err := e.store.IssuesWithPassedOrWaitingTasks(ctx, tx, e.cfg.Project, changedIssues)
-		if err != nil {
+		if _, err := e.store.EnqueueBaseSettlements(ctx, tx, e.cfg.Project, changedIssues, appliedAt); err != nil {
 			return intake.Result{}, err
-		}
-		if len(waiting) > 0 {
-			if err := e.enqueueAt(ctx, tx, e.cfg.Project, record.BaseSettlement{Issues: waiting}, appliedAt); err != nil {
-				return intake.Result{}, err
-			}
 		}
 	}
 	if len(owed) > 0 {

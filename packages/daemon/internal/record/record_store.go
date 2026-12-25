@@ -486,7 +486,6 @@ type Store interface {
 
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
-	IssuesWithPassedOrWaitingTasks(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error)
 
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
 
@@ -628,6 +627,7 @@ type Store interface {
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	EnqueueBaseSettlements(ctx context.Context, tx pgx.Tx, project string, keys []string, nextAt time.Time) ([]string, error)
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 
