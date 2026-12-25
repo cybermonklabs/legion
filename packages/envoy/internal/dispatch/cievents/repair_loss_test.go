@@ -765,7 +765,9 @@ func (l *ledgerStreams) CIConsumerInfoOn(context.Context, string, string) (bus.C
 // retained receipt accepted (fails); an unproved floor accepted (fails); a replaced stream accepted
 // (fails); a position of another durable incarnation accepted (fails); the first read's tail proved
 // alone (a receipt stored between the reads is accepted unacknowledged and unapplied; fails); an
-// empty stream read as proof (fails); a parked receipt read as applied (fails).
+// empty stream read as proof, whichever of the two reads finds it empty (fails); a parked receipt
+// read as applied (fails); a receipt parked before the activation's full backfill refused (its
+// control fails).
 func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -811,6 +813,8 @@ func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 		{"a stream that retains no receipt", "retains no receipt",
 			ledgerStreams{stream: bus.NotificationStreamState{Epoch: epoch, FirstSeq: 11, LastSeq: 10}, consumer: declared}},
 		{"a stream never written", "retains no receipt", ledgerStreams{stream: bus.NotificationStreamState{Epoch: epoch}, consumer: declared}},
+		{"a stream emptied between the two reads", "retains no receipt",
+			ledgerStreams{stream: stream, after: &bus.NotificationStreamState{Epoch: epoch, FirstSeq: 10, LastSeq: 9}, consumer: declared}},
 	} {
 		if got := refusal(&row.streams); !strings.Contains(got, row.want) {
 			t.Errorf("%s is refused with %q, want a refusal naming %q", row.name, got, row.want)
@@ -858,12 +862,28 @@ func TestTheReceiptLedgerRefusesUntilItCanProveCoverage(t *testing.T) {
 	if got := refusal(&ledgerStreams{stream: stream, after: &appended, consumer: acknowledged}); !strings.Contains(got, "parked") {
 		t.Errorf("a receipt the intake parked and never applied is refused with %q, want a refusal naming it", got)
 	}
+	if _, err := pool.Exec(ctx, `insert into ci_lane_controls
+			(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
+		values (1, 'activate', 'ledger-backfill', 'test', now(), $1, 0, 'lane-control:1:ledger-backfill', '{}', now())`, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusal(&ledgerStreams{stream: stream, after: &appended, consumer: acknowledged}); got != "" {
+		t.Fatalf("control: a receipt parked before the activation's full backfill, which read every open head after it, refuses the ledger: %s", got)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_parked (stream_epoch, stream_seq, kind, subject, delivery, reason, payload, published_at)
+		values ($1, 12, 'status', $2, 'parked-since', 'poison', '{}', now())`,
+		epoch, cievidence.ReceiptsSubjectPrefix+"octo-org.octo-repo.status.success"); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusal(&ledgerStreams{stream: stream, after: &appended, consumer: acknowledged}); !strings.Contains(got, "parked") {
+		t.Errorf("a receipt parked since the full backfill is refused with %q, want a refusal naming it", got)
+	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_parked (stream_epoch, stream_seq, kind, subject, delivery, reason, payload, published_at)
 		values ($1, 11, 'check_run', $2, 'parked-copy', 'undecodable', '{}', now())`,
 		epoch, cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `delete from ci_event_parked where stream_seq = 10`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from ci_event_parked where stream_seq in (10, 12)`); err != nil {
 		t.Fatal(err)
 	}
 	if got := refusal(&ledgerStreams{stream: stream, after: &appended, consumer: acknowledged}); got != "" {

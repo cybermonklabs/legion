@@ -1210,6 +1210,14 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
 			gap, ok, statusesOf(head, "ci/x"), unread())
 	}
+	var settled string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '/' || context, ' ' order by delivery_guid), '')
+		from ci_receipt_settlements where head_sha = $1`, sha).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled != "taken-again/ci/x" {
+		t.Errorf("the read recorded the settlements %q, want the answered delivery's object alone", settled)
+	}
 	receipt("other", "ci/x", replaced, 4)
 	receipt("later", "ci/x", replaced, 2)
 	if got := unread(); got != "later@5 other@5 present@5" {
