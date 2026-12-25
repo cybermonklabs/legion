@@ -87,7 +87,7 @@ type lateCancel struct {
 	planted  atomic.Bool
 }
 
-const lateCancelFetch = "declare late_cancel cursor for select lpad('', size, 'x') from (select 33554432 as size offset 0) fence; " +
+const lateCancelFetch = "declare late_cancel cursor for select repeat('x', size) from (select 33554432 as size offset 0) fence; " +
 	"fetch 1 from late_cancel"
 
 func (*lateCancel) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -110,6 +110,7 @@ func (l *lateCancel) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx
 		t.Errorf("the read ran under statement_timeout %q ms, want a bound: %v", setting[0].Rows[0][0], err)
 		return
 	}
+	began := time.Now()
 	fetch := backend.Exec(ctx, lateCancelFetch)
 	testwait.Until(t, "the planted fetch's backend to wait to write its row", func() (string, bool) {
 		var event string
@@ -119,6 +120,7 @@ func (l *lateCancel) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx
 		}
 		return event, event == "ClientWrite"
 	})
+	t.Logf("the 32 MiB cursor row reached ClientWrite in %s with its original %d ms statement timeout", time.Since(began), bound)
 	waitPastOnTheDatabasesClock(t, l.database, time.Duration(bound)*time.Millisecond)
 	if err := fetch.Close(); err != nil {
 		t.Errorf("the planted fetch failed, so no cancel is pending: %v", err)
