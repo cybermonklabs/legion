@@ -265,6 +265,10 @@ type Function struct {
 	// the capability census's carry rule reads of a function on a judge's walk (kept.go).
 	Rewrites []Rewrite
 	Derives  []Selector
+	// Works is each place of the function's own body that does work another request can share
+	// (WorkOf, through no func value): a function that does any is kept, so the capability
+	// census's walk beneath each method that renders or unwraps a value meets it.
+	Works []Work
 }
 
 // CensusSite is one place of a function's own body the capability census reads.

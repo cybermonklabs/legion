@@ -33,6 +33,7 @@ go_library(
         "summarise_stores.go",
         "summarise_types.go",
         "texts.go",
+        "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
