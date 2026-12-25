@@ -39,10 +39,12 @@ import (
 // tokens a minter made ahead of the request, which cannot be cut once they are minted, and the
 // release serves such a profile only a token whose own list is the profile's repositories. So a
 // target of it names its account alone, or exactly the repositories the profile names of that
-// account, which asks for no cut: a client that always names a repository, such as agent-secrets
-// github-session, can then use a profile of one repository. A target naming fewer of them, or any
-// repository of a profile that names none, is refused (ErrTargetRepositoriesRefused), and a target
-// naming a repository outside the profile is refused as any target outside a profile is.
+// account, once each, which asks for no cut: a client that always names a repository, such as
+// agent-secrets github-session, can then use a profile of one repository. The two lists are
+// compared as multisets, each sorted and never compacted, so a target that names one of them
+// twice, in one case or in two, is refused with a target naming fewer of them and with any
+// repository of a profile that names none (ErrTargetRepositoriesRefused); a target naming a
+// repository outside the profile is refused as any target outside a profile is.
 func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
@@ -96,19 +98,21 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		}
 		named = append(named, entry)
 	}
-	slices.Sort(named)
-	named = slices.Compact(named)
 	if minted {
 		if block.Repositories == nil {
 			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
 		}
-		if !slices.Equal(named, slices.Compact(slices.Sorted(slices.Values(reached)))) {
-			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s, or every repository the profile names of it, %s",
+		// Each list is compared as a multiset, sorted and never compacted: a target that names a
+		// repository twice, in one case or two, names something other than the profile's own
+		// repositories, and the stored token is served only to a target that is them exactly.
+		if !slices.Equal(slices.Sorted(slices.Values(named)), slices.Sorted(slices.Values(reached))) {
+			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s, or every repository the profile names of it once each, %s",
 				ErrTargetRepositoriesRefused, name, target.Account, strings.Join(reached, ", "))
 		}
 		return scope, nil
 	}
-	scope.Repositories = named
+	slices.Sort(named)
+	scope.Repositories = slices.Compact(named)
 	return scope, nil
 }
 
