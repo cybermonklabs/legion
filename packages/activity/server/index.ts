@@ -13,6 +13,7 @@ import {
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
+import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
@@ -258,7 +259,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     model.hasCertifiedGeneration() &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
-  let waitMs = sameWindow ? Math.max(0, saved.publishedAt + refreshMs - Date.now()) : 0;
+  let nextRefreshAt = sameWindow ? saved.publishedAt + refreshMs : Date.now();
   // The service shows the first build's stage, or its failure and the next try, until a
   // generation serves. A report that cannot be sent is dropped: a closed channel stops the writer.
   const report = (message: WriterMessage) => {
@@ -268,9 +269,19 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
   };
   try {
     while (!lifetime.signal.aborted) {
+      const historyEndsAt = nextRefreshAt - surfaceHistoryReserveMs;
+      if (Date.now() < historyEndsAt) {
+        try {
+          await model.fillHistory(historyEndsAt, lifetime.signal);
+        } catch (cause) {
+          if (!lifetime.signal.aborted) console.error("Activity history fill failed", cause);
+        }
+      }
+      const waitMs = nextRefreshAt - Date.now();
       if (waitMs > 0) {
         await delay(waitMs, undefined, { signal: lifetime.signal });
       }
+      lifetime.signal.throwIfAborted();
       const to = fixedEnd ?? Date.now();
       try {
         const generation = await model.refresh(
@@ -293,7 +304,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
           report({ kind: "refresh-failed", reason, nextAt: Date.now() + refreshMs });
         }
       }
-      waitMs = refreshMs;
+      nextRefreshAt = Date.now() + refreshMs;
     }
   } catch (cause) {
     if (!lifetime.signal.aborted) throw cause;

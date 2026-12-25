@@ -345,8 +345,8 @@ export function iso(ms: number): string {
 
 /**
  * Says on a surface page's receipt how its own data stands (see surface-steps.ts): from when it
- * is and why, when it was not prepared in the receipt's generation; and from which UTC day it is
- * complete, when a first fill is still loading earlier days inside the window.
+ * is and why, when it was not prepared in the receipt's generation; and from which UTC time it
+ * is complete, when a first fill is still loading earlier data inside the window.
  */
 export function markSurfaceAge(
   receipt: Receipt,
@@ -362,6 +362,9 @@ export function markSurfaceAge(
     reason: behind ? (preparation.reason ?? "the last refresh did not prepare it") : null,
     completeFrom:
       loading && preparation.completeFrom !== null ? iso(preparation.completeFrom) : null,
+    ...(!behind && loading && preparation.historyError
+      ? { historyError: preparation.historyError }
+      : {}),
   };
   return receipt;
 }

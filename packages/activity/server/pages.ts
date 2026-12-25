@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type Page, pageSize } from "../shared/contract";
 import { HttpError, type RouteContext } from "./http";
-import type { ReadModel } from "./model";
+import { type ReadModel, surfacePreparation } from "./model";
 import { type SelectionRead, staleGeneration, withSelection } from "./selection";
 
 export const identifier = z.string().min(1);
@@ -31,12 +31,13 @@ export function param(
   return parsed.data;
 }
 
-function parseCursor<T>(url: URL, position: z.ZodType<T>) {
+function parseCursor<T>(url: URL, position: z.ZodType<T>, hasCheckpoint: boolean) {
   const opaque = param(url, "cursor", identifier);
   if (opaque === undefined) return undefined;
   try {
     if (/^[A-Za-z0-9_-]+$/.test(opaque)) {
-      const shape = z.tuple([identifier, identifier, position]);
+      const fields = [identifier, identifier, position] as const;
+      const shape = hasCheckpoint ? z.tuple([...fields, identifier.nullable()]) : z.tuple(fields);
       const parsed = shape.safeParse(JSON.parse(Buffer.from(opaque, "base64url").toString("utf8")));
       if (parsed.success) return parsed.data;
     }
@@ -49,6 +50,7 @@ function parseCursor<T>(url: URL, position: z.ZodType<T>) {
 type PageRead<T> = {
   read: SelectionRead;
   after: T | null;
+  checkpoint: string | null;
   page<Row, Output>(rows: Row[], key: (row: Row) => T, map: (row: Row) => Output): Page<Output>;
 };
 
@@ -58,16 +60,23 @@ export function withPage<T, Output>(
   position: z.ZodType<T>,
   identifiers: readonly string[],
   query: (page: PageRead<T>) => Output,
-  expectedGeneration?: string
+  expectedGeneration?: string,
+  surface?: { name: string; checkpoint?: string | null }
 ) {
-  const cursor = parseCursor(url, position);
+  const cursor = parseCursor(url, position, surface !== undefined);
   return withSelection(
     model,
     selection,
     (read) => {
       const { generation, scope } = read.receipt;
       // Two different selectors can clip to the same available window.
-      const pageSelection = JSON.stringify([url.pathname, scope, selection.window, identifiers]);
+      const pageSelection = JSON.stringify([
+        url.pathname,
+        scope,
+        selection.window,
+        identifiers,
+        ...(surface ? [surface.name] : []),
+      ]);
       if (cursor) {
         if (cursor[0] !== generation) throw staleGeneration();
         if (cursor[1] !== pageSelection) {
@@ -78,14 +87,27 @@ export function withPage<T, Output>(
           );
         }
       }
+      const preparation = surface && surfacePreparation(model.db, surface.name);
+      const checkpoint =
+        preparation?.generation === generation
+          ? String(preparation.completeFrom ?? "complete")
+          : null;
+      if (
+        surface &&
+        ((cursor && cursor[3] !== checkpoint) ||
+          (surface.checkpoint !== undefined && surface.checkpoint !== checkpoint))
+      )
+        throw staleGeneration();
       return query({
         read,
         after: cursor?.[2] ?? null,
+        checkpoint,
         page(rows, key, map) {
           const end = rows[pageSize - 1];
           let next: string | null = null;
           if (rows.length > pageSize && end !== undefined) {
-            next = Buffer.from(JSON.stringify([generation, pageSelection, key(end)])).toString(
+            const fields = [generation, pageSelection, key(end)];
+            next = Buffer.from(JSON.stringify(surface ? [...fields, checkpoint] : fields)).toString(
               "base64url"
             );
           }

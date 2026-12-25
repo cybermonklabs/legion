@@ -4,7 +4,13 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
-import { openModel, openReadModel, readFailureCause, stageMarksMissingDetail } from "./model";
+import {
+  openModel,
+  openReadModel,
+  readFailureCause,
+  stageMarksMissingDetail,
+  surfacePreparation,
+} from "./model";
 import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
 import {
@@ -15,6 +21,7 @@ import {
   withSelection,
 } from "./selection";
 import { StoreResponseError } from "./sources/store";
+import { registerSurfaces } from "./surface-registry";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
@@ -418,6 +425,135 @@ test("an explicit current generation does not make an older cursor valid", async
     );
   } finally {
     close();
+  }
+});
+
+test("a kept surface history checkpoint invalidates a cursor in the same generation", async () => {
+  const path = join(await temp(), "activity.sqlite");
+  const writer = registerSurfaces(
+    [
+      {
+        migrations: [
+          {
+            id: "page-probe.001",
+            sql: "CREATE TABLE page_parts (at INTEGER PRIMARY KEY) STRICT",
+          },
+        ],
+        routes: () => [],
+        refresh: () => [
+          {
+            surface: "page-probe",
+            async prepare() {
+              return {
+                completeFrom: 99,
+                write(db) {
+                  for (let i = 0; i < pageSize; i++) {
+                    db.run("INSERT INTO page_parts VALUES (?)", [100 + i]);
+                  }
+                  db.run("INSERT INTO page_parts VALUES (300)");
+                  return undefined;
+                },
+              };
+            },
+            async prepareHistory(_cut, _signal, { last }) {
+              if (last?.completeFrom !== 99) return null;
+              return {
+                completeFrom: 97,
+                write(db) {
+                  db.run("INSERT INTO page_parts VALUES (98)");
+                  return undefined;
+                },
+              };
+            },
+          },
+        ],
+      },
+    ],
+    () => {
+      throw new Error("The page fixture has no store reads.");
+    }
+  ).openWriter(path);
+  const reader = openReadModel(path, { preload: false });
+  try {
+    const signal = new AbortController().signal;
+    const generation = await writer.refresh(
+      {
+        async *issues() {},
+        async *memberships() {},
+        async *activity() {},
+        async *intervals() {},
+        async *markers() {},
+        async coverage() {
+          return [];
+        },
+        async transcript() {
+          return [];
+        },
+      },
+      { from: 0, to: 1_000, observedAt: 2_000 },
+      signal
+    );
+    const rolling: Selection = { scope: selection.scope, window: { hours: 24 } };
+    const pageUrl = new URL("http://localhost/api/page-probe");
+    let queries = 0;
+    const readPage = (request: URL, checkpoint?: string, selected = rolling) =>
+      withPage(
+        reader,
+        { url: request, selection: selected },
+        z.number().int(),
+        [],
+        ({ after, checkpoint, page }) => {
+          queries++;
+          const rows = reader.db
+            .query<{ at: number }, [number, number]>(
+              "SELECT at FROM page_parts WHERE at > ? ORDER BY at LIMIT ?"
+            )
+            .all(after ?? -1, pageSize + 1);
+          return {
+            ...page(
+              rows,
+              (row) => row.at,
+              (row) => row.at
+            ),
+            checkpoint,
+          };
+        },
+        generation.id,
+        { name: "page-probe", checkpoint }
+      );
+
+    const first = readPage(pageUrl);
+    expect(first.rows).toHaveLength(pageSize);
+    expect(first.rows[0]).toBe(100);
+    if (first.next === null) throw new Error("Expected a cursor before filling history.");
+    const nextUrl = new URL(pageUrl);
+    nextUrl.searchParams.set("cursor", first.next);
+    expect(readPage(nextUrl).rows).toEqual([300]);
+
+    await writer.fillHistory(Date.now() + 1_000, signal);
+    expect(reader.current()?.id).toBe(generation.id);
+    expect(surfacePreparation(reader.db, "page-probe")?.completeFrom).toBe(97);
+    const beforeRejected = queries;
+    const stale = expect.objectContaining({ status: 409, code: "stale_generation" });
+    expect(() => readPage(nextUrl)).toThrow(stale);
+    expect(() => readPage(nextUrl, "97")).toThrow(stale);
+    expect(() => readPage(nextUrl, undefined, { ...rolling, window: { hours: 168 } })).toThrow(
+      expect.objectContaining({ status: 400, code: "invalid_cursor" })
+    );
+    expect(queries).toBe(beforeRejected);
+
+    const fresh = readPage(pageUrl, "97");
+    expect(first.checkpoint).toBe("99");
+    expect(fresh.checkpoint).toBe("97");
+    expect(fresh.rows).toHaveLength(pageSize);
+    expect(fresh.rows[0]).toBe(98);
+    if (fresh.next === null) throw new Error("Expected a cursor after filling history.");
+    nextUrl.searchParams.set("cursor", fresh.next);
+    expect(() => readPage(nextUrl, "99")).toThrow(stale);
+    expect(readPage(nextUrl).rows).toEqual([100 + pageSize - 1, 300]);
+  } finally {
+    reader.close();
+    writer.close();
   }
 });
 
