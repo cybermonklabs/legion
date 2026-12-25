@@ -29,4 +29,13 @@ func TestEachArchitectOpensItsOwnIssuesAskForAPersonsDecision(t *testing.T) {
 			t.Errorf("architect-child.md still sends a person's decision up the tree: %q", upward)
 		}
 	}
+	root := rolePart(t, "architect-root.md")
+	if !strings.Contains(root, "a child's architect opens a Dispatch ask on its own issue") {
+		t.Error("architect-root.md does not say that a child's architect opens its own ask for a person's decision")
+	}
+	for _, upward := range []string{"You alone ask the person for this tree", "sends you the questions that only the person can answer"} {
+		if strings.Contains(root, upward) {
+			t.Errorf("architect-root.md still takes a child's person questions: %q", upward)
+		}
+	}
 }

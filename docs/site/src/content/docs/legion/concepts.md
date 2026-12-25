@@ -142,8 +142,9 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
+gate: the architect above it reviews each version of the child's spec, and a change to what the
+child delivers goes up into the root's spec, which you approve on the root. For any other decision
+only you can make, the child's architect asks you itself, in a Dispatch ask on the child. Until the
 child's first phase starts, the architect above it keeps the child.
 
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.

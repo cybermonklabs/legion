@@ -2,7 +2,7 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer. It also sends the work that the person must see. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree. The `design-approved` wake that follows tells you that you now own the work.
+This part follows the architect's part, for the architect of a root issue. You alone ask the person about the tree's spec. Each child's architect sends you each change to what its work delivers, and the work that the person must see. For any other decision that only the person can make, a child's architect opens a Dispatch ask on its own issue. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree. The `design-approved` wake that follows tells you that you now own the work.
 
 - **Answers from the spec first.** Answer from your agreed spec what it settles. Ask the person the rest.
 - **Each decision where its roles read it.** A decision that changes what the work delivers goes in the spec. A decision on how to build agreed work goes in the responsible issue's plan.
