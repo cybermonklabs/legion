@@ -11,8 +11,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // In the state and the issue record, `waitingLine.rootRank` is no longer sent at this entry.
 // Older callers still receive it where the daemon knows the root's board place. New starts
 // follow Dispatch's order rather than their tree root's rank. `waitingLine.priority` is absent
-// under board rank alone. A waiting line reason names a priority band only when the current
-// decision uses priority first.
+// under board rank alone, and retired at 20261225061029, from where no contract records it.
+// A waiting line reason names a priority band only when the current decision uses priority first.
 // `admission.slots.belowFirstWaiting`, which the slots-reading entry added, is absent while the
 // count waits for Dispatch's decision, that is while no current decision orders the line; where
 // one does, it carries `count`, and `first` where an issue waits for a slot. The controller's
