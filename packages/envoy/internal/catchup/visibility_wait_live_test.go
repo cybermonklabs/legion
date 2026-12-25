@@ -337,6 +337,10 @@ func TestAWaitEndsAtItsEnds(t *testing.T) {
 		v.waits(v.n)
 		v.step(30 * time.Second)
 		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
+		testwait.Until(t, "the replica's follower of the pass subject to end the wait the copy decides", func() (int64, bool) {
+			got, present := waitGauge(t, v.replicas[0], "merged", "no_line")
+			return got, !present
+		})
 		v.step(2960 * time.Second)
 		v.pass(false, listenerwire.CatchupPassProject{Project: waitW, Outcome: listenerwire.CatchupPassFailed})
 		v.step(10 * time.Second)
