@@ -12,10 +12,11 @@ The preview runs a built artifact of one pushed commit as a systemd user service
 
 The read model is in memory because a read of pages that are not in memory took 8-20 s against the 4 s request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty: the writer builds the read model again while `/healthz` reports `warming`. The launcher refuses a memory directory that is a link or that another account owns, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account: logind removes an account's `/dev/shm` files when its last session ends without lingering.
 
-Measured on the preview host at commit `<commit>` with production data (`ACTIVITY_REFRESH_HOURS=<n>`):
+Measured on the preview host on 2026-12-25 with production data, the Timeline and Ask head, and the default 192-hour window:
 
-- memory directory at rest: `<size>`; peak during a publish: `<size>` (read model, WAL and temporary files).
-- read model build after a reboot (empty memory directory to `/healthz` ready): `<duration>`.
+- memory directory at rest: 2.75 GB (the read model; its write-ahead log is empty after a publish).
+- slice memory: 9.55 GB peak during the first build (the service, the writer, three read workers and the memory directory, with the write-ahead log at 2.6 GB before the commit); 5.6 GB at rest. The slice sets no memory limit, only no swap, so size the host for at least 10 GB free for it.
+- read model build after a reboot (empty memory directory to the first published generation): 14 min 52 s at a host load of about 1,000; the publish transaction took 61 s. Until then `/healthz` says `warming` with the build's stage, and the page says the same in plain words.
 
 ## Private settings
 
