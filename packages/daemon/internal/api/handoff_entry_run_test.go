@@ -38,24 +38,6 @@ func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T
 	}
 }
 
-func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
-	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)
-	c := h.stored(reviewer.token)
-	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	var snapshot supervise.Claim
-	position, err := s.handoffPosition(h.ctx, reviewer.issue, c.Role, c.Token, nil, &snapshot, false)
-	if err != nil || position.task != "e" || position.runStep() != 1 {
-		t.Fatalf("the review submission's position is task %q, step %d (%v); want task e's step 1, the run its claim serves",
-			position.task, position.runStep(), err)
-	}
-	target, refusal, err := s.reviewTarget(h.ctx, position, claim.RoleReviewer, nil)
-	if err != nil || refusal != nil || target.Number != 51 {
-		t.Fatalf("the review is posted to %s#%d on %s (%+v, %v); want task e's own pull request #51", target.Repo, target.Number,
-			target.Branch, refusal, err)
-	}
-}
-
 func twoTasksOfOneClaim(t *testing.T, role claim.Role, reentered bool) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

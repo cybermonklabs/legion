@@ -1,0 +1,15 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/reviews/assign",
+      "change": "remove"
+    },
+    {
+      "route": "POST /legion/v1/reviews/submit",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

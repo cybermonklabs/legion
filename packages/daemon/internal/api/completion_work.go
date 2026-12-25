@@ -87,12 +87,12 @@ func retryingCompletion(status int, code, message string) *completionProblem {
 
 func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.refusal.Message }
 
-func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, proof *intake.AttestationRead, receivedAt time.Time) intake.HandoffComplete {
+func phaseReportFact(position completionPosition, grant credential.Grant, req HandoffCompleteRequest, role claim.Role, serving uint64, entry int64, notCurrent string, returnTo int, receivedAt time.Time) intake.HandoffComplete {
 	issue := position.issue
 	return intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Report: req.Report,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, Received: receivedAt}
 }
 
 func (p *completionWork) apply(ctx context.Context, source, key string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {

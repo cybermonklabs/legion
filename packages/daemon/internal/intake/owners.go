@@ -27,7 +27,7 @@ func Vocabulary() []Fact {
 		PodBackstopDue{}, ProjectResumed{}, ProjectUpdated{},
 		PullRequestMerged{}, RankDecisionRead{}, RankExpired{}, ReparentRead{},
 		RestartPhase{}, RetroBoundEnded{}, RetroReport{}, SessionLost{}, SessionStoreFault{}, SignOff{},
-		SignalDeadline{}, TaskConfirmed{}, TaskJoined{}, TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
+		SignalDeadline{}, TaskConfirmed{}, TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
 		WaitNews{},
 	}
 }
@@ -45,7 +45,6 @@ var owned = []engine.Owned{
 	engine.Own[PodBackstopDue](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[RetroReport](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[SignOff](OwnerWorkflow, engine.RetryUnspent),
-	engine.Own[TaskJoined](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[TaskStopped](OwnerWorkflow, engine.RetryUnspent),
 
 	engine.Own[ChildAdoption](OwnerAdmission, engine.Final),

@@ -3,14 +3,12 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -97,15 +95,6 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !stored.ReadStands(task, evidence) {
-		return false, nil
-	}
-	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return err == nil && (pr == nil || pr.HeadSHA == task.JoinedHead), err
-}
-
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	for {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -125,15 +114,9 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		for _, task := range stored.Tasks {
-			if task.State == record.TaskPassed {
-				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
-					return err
-				}
-			}
 			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
 				!taskAttested(stored, task.Task, evidence, onMain) ||
-				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) ||
-				!containsAttestationHeads(stored, task, evidence) {
+				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) {
 				continue
 			}
 			done, err := e.inputsDone(ctx, tx, issue, stored, task)
@@ -141,13 +124,6 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 				return err
 			}
 			if !done {
-				continue
-			}
-			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, evidence)
-			if err != nil {
-				return err
-			}
-			if !current {
 				continue
 			}
 			s, _ := scopeOn(issue, stored, task.Task)
@@ -412,11 +388,6 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if err != nil {
 		return false, err
 	}
-	if !merged {
-		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
-			return false, err
-		}
-	}
 	if done, err := e.inputsDone(ctx, tx, s.issue, stored, task); err != nil || !done {
 		return false, err
 	}
@@ -427,11 +398,8 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if err != nil {
 		return false, err
 	}
-	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence, onMain) ||
-		!attesterCovered(stored, task.Task, task.Task, evidence, onMain) || !containsAttestationHeads(stored, task, evidence) {
-		return false, nil
-	}
-	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
+	return joinedCurrent(stored, task) && taskAttested(stored, task.Task, evidence, onMain) &&
+		attesterCovered(stored, task.Task, task.Task, evidence, onMain), nil
 }
 
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
@@ -461,84 +429,6 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	return true, nil
-}
-
-func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
-	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
-		if task.JoinedHead != head && task.JoinedInputs[key] != head {
-			return false
-		}
-	}
-	return true
-}
-
-func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if stored.ReadStands(task, evidence) {
-		return nil
-	}
-	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
-		return err
-	}
-	run, own, err := e.ownRun(ctx, tx, issue, task)
-	if err != nil || !own {
-		return err
-	}
-	read := record.TaskAttestationRead{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
-		AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
-	queued, err := e.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
-	if err != nil || queued {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, read)
-}
-
-func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) (record.Run, bool, error) {
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	return run, err == nil && found && run.Ref.Task() == task.ID, err
-}
-
-func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, fact intake.TaskJoined) (intake.Result, error) {
-	if !stored.TaskAttestations || task.JoinAttempt != fact.Attempt || task.BranchOf(issue.Key) != fact.Branch ||
-		!slices.Equal(task.Needs, fact.Needs) || fact.Head == "" ||
-		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
-		return intake.Result{}, nil
-	}
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !found || !task.ReadsRun(run, fact.AttestationPosition, fact.AttestationEntry) {
-		return intake.Result{}, nil
-	}
-	if fact.Head != task.JoinedHead {
-		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "The branch head has no last-step pass. Nothing was recorded.").Refusal, Unspent: true}, nil
-	}
-	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	expected, ready := stored.ReadInputs(task.Task, evidence)
-	if !ready {
-		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "an input is running").Refusal, Unspent: true}, nil
-	}
-	if !maps.Equal(expected, fact.SourceHeads) {
-		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the inputs changed during the ancestry read").Refusal, Unspent: true}, nil
-	}
-	for id, head := range fact.Inputs {
-		if id == record.HeadReadKey(task.Task) && head == task.JoinedHead {
-			continue
-		}
-		if expected[id] != head {
-			return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the read contains another source head").Refusal, Unspent: true}, nil
-		}
-	}
-	s, _ := scopeOn(issue, stored, task.Task)
-	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
-	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
-		return intake.Result{}, err
-	}
-	_, err = e.putScope(ctx, tx, &s)
-	return intake.Result{}, err
 }
 
 func attestationReport(issue record.Issue, row record.PhaseRow) string {

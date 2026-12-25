@@ -224,7 +224,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if len(lateFailed) != 0 {
 		st.recordDefectsOnMain(t, row, lateFailed)
 	} else if current && s.Attests {
-		st.keepAttestations(ti, r, kept)
+		st.keepAttestations(kept)
 	}
 	if !current || endedHere && len(lateFailed) != 0 {
 		if r.Role == Merger && owesMerger(s, t, entry, rowAt(s.Rows, t.ID, place, Merger)) {

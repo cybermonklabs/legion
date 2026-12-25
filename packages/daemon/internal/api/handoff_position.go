@@ -338,3 +338,10 @@ func onePlannedMerge(stored *record.StoredPlan) string {
 	}
 	return ""
 }
+
+func worksLinks(position completionPosition) bool {
+	if position.plan == nil {
+		return true
+	}
+	return position.task != "" && position.task == onePlannedMerge(position.plan)
+}

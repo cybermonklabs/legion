@@ -154,11 +154,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
-	if m.reviews {
-		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
-			return err
-		}
-	}
 	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
@@ -180,24 +175,4 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
-}
-
-func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
-	if r.supervisor == nil {
-		return nil
-	}
-	machine, ok := r.supervisor.Machine(m.token)
-	if !ok {
-		return nil
-	}
-	holds, err := machine.ReviewHeadHolds(ctx)
-	switch {
-	case errors.Is(err, supervise.ErrMachineBusy):
-		return wait.Errorf("%s waits for its %s's machine, which is deciding something else", m.what, m.role)
-	case err != nil:
-		return fmt.Errorf("read which head %s's %s works at: %w", m.what, m.role, err)
-	case !holds:
-		return wait.Errorf("%s waits for its %s to be started again at the head its record holds, the one head that process can read", m.what, m.role)
-	}
-	return nil
 }

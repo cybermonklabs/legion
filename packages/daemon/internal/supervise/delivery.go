@@ -496,12 +496,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
 		return nil
 	}
-	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
-		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTaskHeadUnread, "delivery", p.ID)
-		return nil
-	} else if !holds {
-		return nil
-	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
 	}
@@ -621,10 +615,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 }
 
 var (
-	reviewTaskHeadUnread = storeFailureLines{
-		failed:  "supervise: the record did not answer which head the reviewer's task is for; the task waits",
-		stopped: "supervise: the daemon's stop cut short the read of the head the reviewer's task is for; the task waits",
-	}
 	sendHoldUnanswered = storeFailureLines{
 		failed:  "supervise: the store did not answer whether this claim holds its session; the task waits",
 		stopped: "supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",

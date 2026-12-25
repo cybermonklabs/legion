@@ -165,13 +165,6 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
-type ReviewHeadMoved struct {
-	Claim      claim.Token
-	Generation uint64
-	Head       string
-	Turn       bool
-}
-
 type TurnPastBound struct {
 	Claim     claim.Token
 	Bound     time.Duration
@@ -442,7 +435,6 @@ func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
 func (ReportSettled) isEvent()         {}
 func (StallBackstop) isEvent()         {}
-func (ReviewHeadMoved) isEvent()       {}
 func (TurnPastBound) isEvent()         {}
 func (PodUpdateOpen) isEvent()         {}
 func (PodUpdateEnded) isEvent()        {}
@@ -526,7 +518,6 @@ const (
 	onRecordedDeath eventKind = "recorded_death"
 	onReportSettled eventKind = "report_settled"
 	onStallBackstop eventKind = "stall_backstop"
-	onReviewHead    eventKind = "review_head_moved"
 	onTurnPastBound eventKind = "turn_past_bound"
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
@@ -579,8 +570,6 @@ func kindOf(ev Event) eventKind {
 		return onReportSettled
 	case StallBackstop:
 		return onStallBackstop
-	case ReviewHeadMoved:
-		return onReviewHead
 	case TurnPastBound:
 		return onTurnPastBound
 	case PodUpdateOpen:
@@ -882,12 +871,6 @@ func fillTable(t *builder) {
 	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onStallBackstop, noProcess, gone...)
-
-	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
-	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
-	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
-	t.ignore(onReviewHead, noProcess, gone...)
 
 	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateWorking)
@@ -1649,12 +1632,10 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 			}
 		}
 	}
-	m.reviewTurnEnded(ctx)
 	return m.sendPending(ctx)
 }
 
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
-	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil

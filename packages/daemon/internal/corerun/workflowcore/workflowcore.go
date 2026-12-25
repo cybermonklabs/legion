@@ -56,7 +56,6 @@ type Engine interface {
 	CommentReviews() bool
 	RepositoryRenames() ghrepo.Renames
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
-	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	FactOpen(ctx context.Context) bool
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason, cause string) error

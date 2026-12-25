@@ -17,46 +17,12 @@ type line struct {
 	phases  []phase.Phase
 }
 
-func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task string, position int, row record.PhaseRow, role claim.Role, verdict string, failed []string) (map[string]string, bool) {
-	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
-	var reporting workflow.Task
-	for _, l := range linesOf(stored) {
-		t := l.inputTask(issue)
-		t.Wait = string(l.task.StepWait)
-		t.Line = make([]workflow.LineStep, len(l.phases))
-		for i, at := range l.phases {
-			t.Line[i].Phase = workflow.Phase(at)
-		}
-		for i, step := range l.steps {
-			t.Line[i].Implements, t.Line[i].Attests = step.Type == plan.TypeImplementation, record.AttestingStep(step)
-		}
-		state.Tasks = append(state.Tasks, t)
-		if t.ID == task {
-			reporting = t
-		}
-	}
-	if reporting.ID == "" {
-		return nil, false
-	}
-	var reportRow workflow.Row
-	if row.Decision != nil {
-		reportRow.Decision.State = row.Decision.State
-	}
-	inputs, ready := workflow.SharedReturnReadInputs(state, reporting, int64(position), reportRow, workflow.Report{
-		Role: string(role), Verdict: verdict, FailedTasks: failed,
-	})
-	if !ready {
-		return nil, false
-	}
-	return headsOf(inputs), true
-}
-
 func (l line) inputTask(issue record.Issue) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
 		t.Needs = slices.Clone(l.task.Needs)
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
+		t.JoinedInputs = inputsOf(l.task.JoinedInputs)
 	}
 	return t
 }

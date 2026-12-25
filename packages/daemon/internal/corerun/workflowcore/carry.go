@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,12 +88,6 @@ var carriers = map[workflow.EffectKind]carrier{
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
-	}},
-	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.readInputs(ctx, tx, subject, f.Inputs)
-	}},
-	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.readForward(ctx, tx, subject, f.Forward)
 	}},
 	workflow.EffectStartCarriedTask: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
@@ -233,11 +226,6 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0 || o.Failed.Moved != "":
-		s.reason = failedReason(o.Failed, reported.place.Position, "")
-	case ownHeadReturn(o):
-		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
-			"generation stands to read it, so the task returns to its last implementation step", o.Failed.Task, reported.place.Position, o.Failed.Head)
 	case o.Failed.Input != "":
 		s.reason = failedReason(o.Failed, reported.place.Position, c.flow.AttestationReport(on.issue, s.handoff))
 	default:
@@ -246,22 +234,11 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	return s, nil
 }
 
-func ownHeadReturn(o workflow.Owe) bool {
-	return o.Failed.Input != "" && o.Failed.Input == o.Failed.Task && o.Failed.Task == o.Task && o.Failed.Place > 0 &&
-		o.Report == (workflow.Handoff{})
-}
-
 func holdEnd(o workflow.Owe) bool {
 	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
 }
 
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
-	if ownHeadReturn(o) {
-		if o.Failed.Place > int64(len(on.line.phases)) {
-			return record.PhaseRow{}, "", fmt.Errorf("start the return of task %s of %s: its line has no place %d", o.Task, on.issue.Key, o.Failed.Place)
-		}
-		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
-	}
 	if holdEnd(o) {
 		if o.Place < 1 || o.Place > int64(len(on.line.phases)) {
 			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again after its hold ended: its line has no place %d", o.Task, on.issue.Key, o.Place)
@@ -279,27 +256,7 @@ func unreported(o workflow.Owe) bool {
 }
 
 func failedReason(f workflow.FailedInput, position int, report string) string {
-	switch {
-	case f.Unread:
-		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
-			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
-			f.Task, f.Head)
-	case f.Moved != "":
-		return fmt.Sprintf("task %s passed its steps at head %s, and its pull request moved to head %s by a commit that is not a "+
-			"merge of main, so that pass is stale and its steps run again. Check the change from %s to %s and hand off again.",
-			f.Task, f.Head, f.Moved, f.Head, f.Moved)
-	case len(f.Lacking) > 0:
-		lacking := make([]string, 0, len(f.Lacking))
-		for _, in := range f.Lacking {
-			lacking = append(lacking, in.Key+"="+in.Head)
-		}
-		slices.Sort(lacking)
-		return fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
-			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
-			f.Task, f.Head, strings.Join(lacking, ", "))
-	default:
-		return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
-	}
+	return fmt.Sprintf("task %s step %d failed input %s at %s: %s", f.Task, position, f.Input, f.Head, report)
 }
 
 type start struct {
@@ -756,36 +713,6 @@ func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Iss
 func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
 	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
 		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
-}
-
-func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadInputs) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	read := record.TaskAttestationRead{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt),
-		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
-	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
-	if err != nil || queued {
-		return err
-	}
-	return c.flow.Enqueue(ctx, tx, subject, read)
-}
-
-func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadForward) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	row, ok := stored.TaskOf(r.Task)
-	if stored == nil || !ok {
-		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
-	}
-	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
 }
 
 type startsKey struct{}

@@ -161,12 +161,9 @@ type Task struct {
 
 	AgentHeldByChildren bool
 
-	PassedHeadOnMain  bool
-	ReadCompared      []Input
-	ReadComparedKnown bool
-	PullRepo          string
-	PullNumber        int64
-	Forward           Forward
+	PassedHeadOnMain bool
+	PullRepo         string
+	PullNumber       int64
 }
 
 type LineStep struct {
@@ -373,7 +370,6 @@ type Report struct {
 	Rating      int64
 	Reason      string
 	OwnClaim    bool
-	Read        AttestationRead
 	Place       int64
 }
 
@@ -489,11 +485,9 @@ type Effect struct {
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview
-	Inputs    ReadInputs
 	AgentWait AgentWaitIdentity
 
 	Message Message
-	Forward ReadForward
 	Defect  Defect
 
 	MergeEarly    bool   `json:",omitempty"`

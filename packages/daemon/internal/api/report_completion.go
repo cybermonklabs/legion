@@ -85,19 +85,12 @@ func (p *completionWork) applyReport(ctx context.Context, launch record.ReportLa
 	}
 	req := requestOfReport(receipt)
 	entry := position.run.Entry.Entry
-	proof, problem := p.readAttestation(ctx, position, req, role, entry)
-	if problem != nil {
-		if problem.tryAgain {
-			return reportDecision{}, problem
-		}
-		return reportDecision{disposition: reportReturned, refusal: &problem.refusal}, nil
-	}
 	var returnTo int
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
 	grant := credential.Grant{Issue: launch.Issue, Claim: worker, Role: role}
-	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, proof, p.now().UTC())
+	fact := phaseReportFact(position, grant, req, role, position.issue.Generation, entry, "", returnTo, p.now().UTC())
 	fact.HandoffRecord, fact.HandoffVersion, fact.Session = receipt.HandoffID, receipt.HandoffVersion, launch.Session
 	outcome, err := p.applyCompletion(ctx, key, fact)
 	if err != nil {

@@ -205,7 +205,6 @@ type server struct {
 	completions               workflowcore.CompletionRunner
 	reportCompletion          completionWork
 	issueLocks                *issuelock.Locks
-	reviewSubmissions         issuelock.Locks
 	pause                     PauseService
 	p0BoundConfigured         *int
 	podReleases               PodReleaseConfirmer
@@ -386,7 +385,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
-		{"POST /legion/v1/reviews/submit", s.submitReview},
+		{"POST /legion/v1/reviews/submit", s.removedReviewSubmitRoute},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
@@ -409,7 +408,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
 		{"POST /legion/v1/children/rerun", s.rerunChild},
-		{"POST /legion/v1/reviews/assign", s.reviewAssign},
+		{"POST /legion/v1/reviews/assign", s.removedReviewAssignRoute},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},
 		{"POST /legion/v1/project/pause", s.projectPause},
@@ -447,6 +446,16 @@ func (s *server) routes() []route {
 
 func (s *server) noRoute(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, r, http.StatusNotFound, "no route")
+}
+
+func (s *server) removedReviewSubmitRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/reviews/submit, submit_review) is removed: the daemon posts no review. "+
+		"Post your review on the pull request yourself, and give your verdict in your report.")
+}
+
+func (s *server) removedReviewAssignRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/reviews/assign, assign_review) is removed: a reviewer reviews the revision its task names. "+
+		"To have another pull request reviewed, add a review task for it to the plan.")
 }
 
 func trackTransactions(handler http.Handler) http.Handler {

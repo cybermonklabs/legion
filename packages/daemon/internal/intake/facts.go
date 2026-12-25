@@ -678,9 +678,8 @@ type HandoffComplete struct {
 
 	ReturnTo int
 
-	Entry           int64
-	FailedTasks     []string
-	AttestationRead *AttestationRead
+	Entry       int64
+	FailedTasks []string
 
 	Serving    uint64
 	ClaimHolds string
@@ -811,34 +810,6 @@ type TaskStopped struct {
 }
 
 func (f TaskStopped) namedIssue() (string, bool) { return f.Issue, true }
-
-type TaskJoined struct {
-	Issue               string
-	Generation          uint64
-	Task                string
-	Branch              string
-	Needs               []string
-	Conflicts           []string
-	Unmerged            bool
-	Attempt             int
-	Head                string
-	Inputs              map[string]string
-	SourceHeads         map[string]string
-	ReadAttestations    bool
-	AttestationPosition int
-	AttestationEntry    int64
-}
-
-func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
-
-type AttestationRead struct {
-	Task     string
-	Position int
-	Entry    int64
-	Attempt  int
-	Head     string
-	Inputs   map[string]string
-}
 
 type ArchitectRequest interface {
 	Fact

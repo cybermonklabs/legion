@@ -108,8 +108,6 @@ type outbox struct {
 	provisions           provisionLocks
 	githubAPI            string
 	repositories         *repositories
-	limitsMu             sync.Mutex
-	limits               map[githubrest.Budget]rateLimit
 	release              *projectRelease
 	releaseStopped       *releaseStoppedClaims
 	hold                 func(record.OutboxRow) bool
@@ -344,7 +342,6 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			r.dropDesignGateReminder(ctx, row, leftAdmitted.generation)
 			return
 		}
-		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
 		permanent := permanentRefusal(row, err)
 		if errors.Is(err, wait.ErrWaiting) {
@@ -417,28 +414,6 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	r.log.Error("outbox row ends: its issue is out of the workflow and its read kept failing past its bound",
 		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts+1, "queued_at", row.CreatedAt, "bound", bound, "error", kept)
 	return true
-}
-
-func (r *outbox) deferral(kind record.OutboxKind, now time.Time) (rateLimit, bool) {
-	r.limitsMu.Lock()
-	defer r.limitsMu.Unlock()
-	return standingLimit(r.limits, kind, now)
-}
-
-func (r *outbox) noteLimit(row record.OutboxRow, err error) {
-	after, budget := githubrest.RetryAfter(err)
-	if after <= 0 {
-		return
-	}
-	until := r.now().UTC().Add(after)
-	r.limitsMu.Lock()
-	defer r.limitsMu.Unlock()
-	if r.limits == nil {
-		r.limits = map[githubrest.Budget]rateLimit{}
-	}
-	if held, ok := r.limits[budget]; !ok || until.After(held.until) {
-		r.limits[budget] = rateLimit{row: row.ID, err: err, until: until}
-	}
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
@@ -786,26 +761,6 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 	return nil
 }
 
-type rateLimit struct {
-	row   int64
-	err   error
-	until time.Time
-}
-
-var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindTaskAttestationRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-}
-
-func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKind, now time.Time) (rateLimit, bool) {
-	var latest rateLimit
-	for _, budget := range githubBudgets[kind] {
-		if limit, ok := limits[budget]; ok && limit.until.After(now) && limit.until.After(latest.until) {
-			latest = limit
-		}
-	}
-	return latest, !latest.until.IsZero()
-}
-
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
 		return true
@@ -966,8 +921,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
-	case record.TaskAttestationRead:
-		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
