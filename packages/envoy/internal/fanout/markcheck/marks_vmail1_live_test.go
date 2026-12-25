@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // beta is the topic the session in no project follows: mail of no project, which a context of no
@@ -105,14 +107,15 @@ func TestMarksVMail1(t *testing.T) {
 		}
 		m.mail(t, r, "waiting 1")
 	}
-	// The second waiting copies and the marks go out right after a commit passes the first copies,
-	// so the answer is made while each context keeps both copies below P unpruned (a commit keeps only
-	// each context's last copy at or below it): the answer must name the second.
+	// A commit keeps only each context's last copy at or below it, so partition 0's commits are held
+	// from a checkpoint past the first waiting copies until every owner's freeze: each answer is made
+	// while both copies below P stand, and must name the second.
 	firsts := max(inProject.sources[0], noProject.sources[0])
 	testwait.Until(t, "partition 0's checkpoint to pass the first waiting copies' sources, at "+strconv.FormatUint(firsts, 10), func() (uint64, bool) {
 		at := r.Checkpoint(t, 0)
 		return at, at >= firsts
 	})
+	commits := f.Proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(0), "")
 	for _, m := range sessions {
 		seq, err := m.send(testnats.Context(t), []byte(`{"test":"waiting 2"}`))
 		if err != nil {
@@ -167,6 +170,7 @@ func TestMarksVMail1(t *testing.T) {
 		}
 		requireAppliedPositions(t, r, nativeaccounts.RigOwner, m)
 	}
+	commits.Drop()
 
 	var firstUnhandled time.Time
 	for _, m := range sessions {
