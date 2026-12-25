@@ -55,11 +55,15 @@ A session that the last generation had as a member in the window, and that a mem
 When the store shows no row for it, the refresh keeps all its last data (memberships, claims, experiment memberships, activity, markers, spans and work), reads none of it again, and the coverage says for each host how many sessions were loading and of when their data is.
 In the third refresh in a row without a row, or an hour after the first, the session leaves, and the writer's log names it; a session the store shows that is no member any more leaves at once.
 The next refresh reads a held session as usual once its batch is in `loads`, because that batch's load time falls in the next change window.
+A refresh reads each new member's whole window, so a refresh that reads only what changed adds at most `newMemberRefreshLimit` (3,000) sessions that were no members of the last generation, those with the newest work first.
+The others are no members of that generation: nothing of them is read or kept, the coverage says how many are being added, and the next refreshes add them.
+A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has none yet.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
+So does a write whose own cost no longer fits the budget, such as the Timeline's after a jump in members: the refresh keeps the newest part that fits and leaves the rest to the history step.
 Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
@@ -98,8 +102,14 @@ Every read of the spans for a page goes through them, so a page cannot count fro
 Each Timeline row counts a session once, for the period when it belongs to that row.
 This rule applies to session and coverage counts, density, state totals, roles, session rows, Timeline totals, and the sessions of the host receipt.
 At publish, Timeline stores each issue, experiment, project and all projects with its sessions' merged periods and its state totals per UTC hour, with work clipped to each session's measured frontier.
+Its step reads every membership and work row inside the publish, before it writes any of them, because its own cost is the cost of a whole window: reading first keeps the rows it reads out of the pages its writes dirty.
+The step writes the newest part that its last write's measured cost fits in half of what is left of the budget, and leaves the rest to the history step, which reaches back one UTC day in each turn of the writer's wait.
+A part's bounds are whole hours, so no partial hour crosses from one part to the next, and a tie that goes on past a part's end joins the row that the newer part already holds.
+`timeline_work_generation` keeps the generation of the prepared rows and the time from which they cover the window, so a read uses them only for a window that starts at or after it, and the page says "Data from <time>; earlier days are loading" until the fill is complete.
+A page of issues or experiments carries that time in its cursor, because the order of its rows changes when a part lands.
+A refresh that did not keep the Timeline writes the newest UTC day in the next one, and the history step fills the rest.
 A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
-A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote.
+A root set, a role and a session row apply the same rule at read time, and so does a read of a generation whose prepared rows another writer wrote, or whose fill does not reach the window's start.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
 A rolled-back writer publishes without new spans.
@@ -165,6 +175,7 @@ A missing interval read does not mean zero work.
 The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
 Issues and experiments are ordered by their active effort in the window.
 At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
+It stores each of those windows with the part that first covers it, so a window that a fill has not reached yet ranks its rows from the work sums until it does.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.

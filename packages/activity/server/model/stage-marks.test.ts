@@ -91,6 +91,32 @@ test("a project whose stage marks read fails publishes without them, says since 
   }
 });
 
+// Fails if the writer logs the cause before it records the failure: an error whose own fields
+// throw would then take the record with it, and the page would show the getter's words.
+test("a failure whose cause cannot be read is still recorded", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await model.refresh(source(new Set()), firstCut, signal());
+    const unreadable = new Error("unreadable");
+    Object.defineProperty(unreadable, "code", {
+      get() {
+        throw new Error("this error does not answer for itself");
+      },
+    });
+    const failing = source(new Set());
+    failing.markers = async function* () {
+      yield* [];
+      throw unreadable;
+    } as never;
+    await expect(model.refresh(failing, secondCut, signal())).rejects.toThrow();
+    expect(model.failure()).toBe("The activity data refresh failed.");
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
 test("any other source that fails keeps the last whole generation, and its cause is logged once", async () => {
   const model = openModel(":memory:");
   const said: string[] = [];

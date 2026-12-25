@@ -31,13 +31,13 @@ const failingTimeline: RefreshStep = {
   surface: "timeline",
   async prepare() {
     return (db) => {
-      db.run("DELETE FROM issue_ranks");
+      db.run("DELETE FROM timeline_ties");
       throw new Error("the Timeline write fails");
     };
   },
 };
 
-test("a Timeline write that was not kept does not hide issues added since: they rank last until the next kept write", async () => {
+test("a Timeline write that was not kept does not hide issues added since: they are listed with no effort", async () => {
   const model = openModel(":memory:", timeline.migrations);
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   try {

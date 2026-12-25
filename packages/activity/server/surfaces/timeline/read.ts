@@ -7,7 +7,7 @@ import {
   workTimeParts,
 } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import type { ReadModel } from "../../model";
+import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
@@ -24,11 +24,13 @@ import {
   experimentScopeSql,
   idleHostMs,
   iso,
+  markSurfaceAge,
   readHostCoverage,
   readProjectWorkFall,
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
+import { timelineSurface } from "./storage";
 import {
   effortByKey,
   preparedTargets,
@@ -148,6 +150,9 @@ export class TimelineRead {
     const { from, to } = selection;
     this.selection = selection;
     this.receipt = { ...selection.receipt, workRule };
+    // Says on every Timeline page when its own rows are older than the generation, or when a
+    // fill in parts does not reach the start of the window yet.
+    markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
     // Every count reads session spans, also with prepared rows (the incomplete-work check reads
     // each session's end), so the read refuses stale spans before it reads anything else.
@@ -191,9 +196,10 @@ export class TimelineRead {
     }
   }
 
-  /** Whether the prepared target periods and sums describe this generation. */
+  /** Whether the prepared target periods and sums describe this generation and cover the window:
+   * while a fill in parts is not complete, an earlier window is read from the core tables. */
   private get prepared(): boolean {
-    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation);
+    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation, this.selection.from);
     return this.preparedRows;
   }
 

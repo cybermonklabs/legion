@@ -75,7 +75,8 @@ export interface RefreshStep {
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
  * phase. On an 8-day read model the steps measured 13.5 s (Change effect), 14.4 s (issue time)
- * and 27.4 s (the Timeline's write); a first fill larger than this goes in parts (`PartialWrite`).
+ * and 27.4 s (the Timeline's write), and on one with 173,288 members 20 to 23 s (the Timeline's).
+ * A write larger than this goes in parts (`PartialWrite`), newest first.
  */
 export const surfaceStepBudgetMs = 60_000;
 
