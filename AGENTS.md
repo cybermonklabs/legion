@@ -33,7 +33,7 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `packages/pi-envoy/` (guide): the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
-- `plugins/pi-dispatch/`: the Oh My Pi plugin for Dispatch, with the `dispatch` command and the Dispatch skills, which a session installs beside pi-envoy.
+- `plugins/pi-dispatch/`: the Oh My Pi plugin for Dispatch, with the `dispatch` command and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
 
 - `packages/pi-legion/` (guide): the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the Legion tool and the agents Legion's workers run.
 

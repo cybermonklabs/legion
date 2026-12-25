@@ -1591,7 +1591,6 @@ YAML
   check "fold-check: a checkout whose every fragment renders exits 0, saying nothing" "$(is "$rc|$out" "0|")"
   check_run packages/shipped packages/quiet
   check "fold-check: a package with a .changie.yaml and no fragment, beside one whose fragments render, exits 0 saying nothing" "$(is "$rc|$out" "0|")"
-  # A plugin package sits under plugins/, one level down as a package under packages/ does.
   mkdir -p "$sc/plugins/shipped"
   cp -R "$sc/packages/shipped/." "$sc/plugins/shipped/"
   git -C "$sc" add -A
@@ -1692,8 +1691,6 @@ check "fold-orphans: a file under .changes/ outside unreleased/ is refused too" 
   "$(is "$rc|$out|$(contains "$err" "^::error::release-push\.sh fold-orphans: packages/daemon/\.changes/header\.tpl\.md at HEAD: ")" "1||true")"
 git -C "$ot" rm -rq packages/daemon/.changes
 GIT_COMMITTER_DATE=2026-07-04T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon .changes file"
-# A plugin package sits under plugins/: its fragments are refused when it is not given, and read
-# as its own when it is.
 mkdir -p "$ot/plugins/pi-thing/$u"
 printf 'kind: Added\nbody: a plugin entry\n' > "$ot/plugins/pi-thing/$u/pr-3-pi-thing.yaml"
 git -C "$ot" add -A

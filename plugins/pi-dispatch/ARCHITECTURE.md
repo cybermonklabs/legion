@@ -1,12 +1,13 @@
 # Pi Dispatch architecture
 
 `@sjawhar/pi-dispatch` is Dispatch for Oh My Pi: the `dispatch` command on `PATH` and the Dispatch skills.
-A session loads it beside `@sjawhar/pi-envoy`, which still ships its own `dispatch` and the same skills.
+It is not on npm, no installer installs it, and no pod loads the copy the worker image carries at `/opt/legion/pi-dispatch`.
+`@sjawhar/pi-envoy` ships its own `dispatch` and the same skills.
 `README.md` says what it ships and has the commands.
 
 ## Parts
 
-- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts`, the command's source until it moves to `packages/dispatch-client`.
+- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts`.
   The plugin bundles no Envoy client of its own: the bundle holds only what the command imports.
 
 - The extension: its one job is to put the plugin's `bin/` first on the session's `PATH`.
@@ -20,6 +21,8 @@ A session loads it beside `@sjawhar/pi-envoy`, which still ships its own `dispat
   The host reads the environment for the session's shell after it binds the plugins.
 
 - A `PATH` entry whose real path is the plugin's `bin/` appears once, first.
+
+- The plugin's `dispatch` takes the session's identity (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`, `ENVOY_CONFIG_FILE`) from the environment pi-envoy's extension sets, so the plugin needs pi-envoy in the same session.
 
 ## Build and deploy
 

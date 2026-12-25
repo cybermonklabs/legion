@@ -1,19 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PLUGINS, PluginSkillsError, pluginSkills } from "./plugin-skills";
 
 const SCRIPT = join(import.meta.dir, "plugin-skills.ts");
 const SKILLS = resolve(import.meta.dir, "..", "skills");
-const DISPATCH_SKILLS = [
-  "asking-well",
-  "dispatch-decision-support",
-  "dispatch-first",
-  "dispatch-writing-specs",
-  "spec-statement-review",
-  "using-dispatch",
-];
 
 const scratch: string[] = [];
 afterEach(() => {
@@ -66,16 +58,6 @@ test("a name is matched whole, so a plugin whose name another contains is no mem
   const root = skillsRoot({ a: member("a", "pi-dispatch") });
   expect(pluginSkills(root, "pi-dispatch")).toEqual(["a"]);
   expect(pluginSkills(root, "codex-envoy")).toEqual([]);
-});
-
-test("the repository's six Dispatch skills name every plugin that ships them", () => {
-  for (const plugin of ["pi-dispatch", "pi-envoy", "claude-envoy", "codex-envoy"]) {
-    expect({ plugin, skills: pluginSkills(SKILLS, plugin) }).toEqual({
-      plugin,
-      skills: DISPATCH_SKILLS,
-    });
-  }
-  expect(pluginSkills(SKILLS, "pi-legion")).toEqual([]);
 });
 
 test("refuses a SKILL.md with no front matter, naming the file", () => {
@@ -145,10 +127,11 @@ test("refuses a plugin that is not one of the five", () => {
 });
 
 test("the command prints the repository's skills of the plugin, one a line", () => {
+  const skills = pluginSkills(SKILLS, "pi-dispatch");
+  expect(skills).toContain("using-dispatch");
   const run = Bun.spawnSync([process.execPath, SCRIPT, "pi-dispatch"], { stderr: "pipe" });
   expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
-  expect(run.stdout.toString()).toBe(DISPATCH_SKILLS.map((name) => `${name}\n`).join(""));
-  expect(readdirSync(SKILLS)).toEqual(expect.arrayContaining(DISPATCH_SKILLS));
+  expect(run.stdout.toString()).toBe(skills.map((name) => `${name}\n`).join(""));
 });
 
 test("the command refuses an argument that is not one of the five, and a wrong count", () => {

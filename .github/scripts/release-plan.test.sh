@@ -93,8 +93,6 @@ grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
 grep -qx -- '- Preserve the fragment from the next push too' "$work/notes.md"
 echo 'PASS: only public releases bound the version and notes'
 
-# A package under plugins/ with no release yet: no tag bounds it and npm answers E404 for its
-# name, so its fragments and its commits alone give its first version.
 mkdir -p plugins/gadget/.changes/unreleased
 cp widget/.changie.yaml plugins/gadget/.changie.yaml
 git add plugins
@@ -122,8 +120,6 @@ grep -qx 'previous=0.0.0' <<< "$result"
 grep -qx 'tag=gadget-v0.1.0' <<< "$result"
 grep -qx 'notes=true' <<< "$result"
 grep -qx -- '- The gadget plugin ships' "$work/notes.md"
-# A first version published by hand, with no GitHub release, leaves the notes unbounded and the
-# plan above it.
 result=$(gadget_plan 0.1.0)
 grep -qx 'version=0.1.1' <<< "$result"
 grep -qx 'previous=0.0.0' <<< "$result"

@@ -161,9 +161,6 @@ jobs:
         with:
           artifact: pi-dispatch-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      # Until the package's first version is on npm, published by hand for the reason
-      # release-npm-package-exists.sh gives, this step leaves no tag and no GitHub release, so the
-      # next run plans from the same base.
       - name: Publish Pi Dispatch
         id: pi_dispatch
         if: >-

@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/prom
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pluginSkills } from "../../../scripts/plugin-skills"
+import { shippedSkills } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -237,4 +238,23 @@ test("a link to a skill whose front matter names claude-envoy is refused, leavin
   expect(packed.exitCode).not.toBe(0)
   expect(packed.stderr).toContain(`skills/${name} is a link, and the front matter of`)
   expect(await links(copy)).toEqual({ ...tracked(), [name]: `../../../skills/${name}` })
+})
+
+test("the build refuses a link to a skill whose front matter names its plugin, naming the skill", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  for (const plugin of ["claude-envoy", "codex-envoy"] as const) {
+    const linked = join(scratch, `build-links-${plugin}`, "skills")
+    await mkdir(linked, { recursive: true })
+    for (const skill of skillNames) await symlink(join(repoSkills, skill), join(linked, skill))
+    const fronted = pluginSkills(repoSkills, plugin)
+    expect(fronted).toContain("dispatch-first")
+    expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(
+      [...skillNames, ...fronted].sort(),
+    )
+    const name = fronted[0] as string
+    await symlink(join(repoSkills, name), join(linked, name))
+    expect(() => shippedSkills(plugin, linked, repoSkills)).toThrow(
+      `skills/${name} is a link, and the front matter of ${join(repoSkills, name, "SKILL.md")} names ${plugin} too`,
+    )
+  }
 })

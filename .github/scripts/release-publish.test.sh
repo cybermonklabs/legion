@@ -136,8 +136,6 @@ for state in missing published offline; do
     ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
   fi
 done
-# Whether a package exists on npm: E404 alone answers false, and every other failure, one with no
-# JSON answer included, answers nothing and fails.
 for state in missing published offline crashed; do
   : > "$work/calls"
   set +e
@@ -270,7 +268,6 @@ def combined_publication():
         else:
             assert f"steps.{package}.outcome == 'success'" in by_id["claude_release"]["if"]
     assert "steps.claude_release.outcome == 'success'" in by_id["worker_pair"]["if"]
-    # The worker and Legion release whatever Pi Dispatch's publish does.
     pi_dispatch = by_id["pi_dispatch"]["if"]
     assert "!cancelled()" in pi_dispatch and ".worker_image." not in pi_dispatch and ".legion_build." not in pi_dispatch, pi_dispatch
     for step in ("worker_pair", "legion_pair"):
@@ -303,8 +300,6 @@ def combined_publication():
 
 
 def pi_dispatch_first_version():
-    """Publish Pi Dispatch publishes and creates the release only once npm knows the package: on
-    E404 it says so and exits 0 having written nothing, and on any other npm failure it fails."""
     [step] = [s for s in publish_steps("worker-image.yaml") if s.get("name") == "Publish Pi Dispatch"]
     workspace = work / "pi-dispatch-workspace"
     scripts = workspace / ".github/scripts"

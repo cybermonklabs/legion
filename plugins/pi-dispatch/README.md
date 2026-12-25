@@ -2,7 +2,9 @@
 
 `@sjawhar/pi-dispatch` is the Oh My Pi plugin for Dispatch.
 It ships the `dispatch` command and the Dispatch skills.
-A session loads it beside `@sjawhar/pi-envoy`, which still ships its own copy of both.
+It is not on npm, and no installer installs it.
+The worker image carries it at `/opt/legion/pi-dispatch`, and no pod loads it.
+`@sjawhar/pi-envoy` ships its own `dispatch` command and the same skills.
 
 ## What it ships
 
@@ -16,15 +18,43 @@ A session loads it beside `@sjawhar/pi-envoy`, which still ships its own copy of
   The manifest also names `bin/` in `omp.bin`, for an Oh My Pi that reads the field.
 
 - The skills at `dist/skills`: each skill of the repository's `skills/` whose front matter lists `pi-dispatch` in `metadata.plugins` (`skills/AGENTS.md`).
-  They are `asking-well`, `dispatch-decision-support`, `dispatch-first`, `dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`.
+  `bun scripts/plugin-skills.ts pi-dispatch`, run from the repository root, prints them.
 
 ## Published package
 
-Released installs come from npm:
+`release.yaml` publishes it from a push to `main` that changes it, and gives each version a `pi-dispatch-v<version>` tag and GitHub release, but it cannot publish the first version: npm adds a trusted publisher only to a package that exists, and the workflow publishes through one (`.github/scripts/release-npm-package-exists.sh`).
+Until npm holds the package, each release run's "Publish Pi Dispatch" step publishes nothing, and its notice names the version the run planned.
+
+To publish the first version:
+
+1. Download the `pi-dispatch-tarball` and `pi-dispatch-notes` artifacts of the latest release run, whose notice names the version:
+   `gh run download <run id> --repo cybermonklabs/legion --name pi-dispatch-tarball --name pi-dispatch-notes`.
+
+2. Publish that tarball as it is: `npm publish --access public <tarball>`.
+
+3. Create the tag on that run's commit and the public GitHub release, with the tarball attached:
+
+   ```sh
+   GITHUB_SHA=<that run's full commit SHA> GITHUB_REPOSITORY=cybermonklabs/legion GH_TOKEN=… \
+     .github/scripts/release-create.sh pi-dispatch-v<version> <release-notes.md> <tarball>
+   ```
+
+   Run it on Linux x64, from a clone whose `origin` is this repository: it refuses a tag that names another commit, and scans the notes and the tarball with `.github/private-names.toml` before it writes.
+   A release run counts the changes since the newest public `pi-dispatch-v*` release in its commit's history, and plans past npm's latest version (`.github/scripts/release-plan.sh`).
+   Without this release, the next run counts the first version's changes again and publishes the same contents as the next patch, with the first version's notes.
+   Do steps 2 and 3 before the next push to `main`.
+
+4. On npmjs.com, add the package's trusted publisher: GitHub Actions, repository `cybermonklabs/legion`, workflow `release.yaml`, which calls `worker-image.yaml`, where the step publishes.
+   The step holds no npm token, so a run that plans a version before the trusted publisher exists fails it.
+   npm drops a trusted publisher that has published nothing 48 hours after it was added: if no run has published by then, add it again before the next run that plans a version.
+
+Install a released version with the `@sjawhar/pi-envoy` release built from the same commit, or one that ships no Dispatch skills:
 
 ```sh
 omp plugin install @sjawhar/pi-dispatch
 ```
+
+Beside an older pi-envoy, whose Dispatch skills differ by their front matter, Oh My Pi loads each Dispatch skill twice, once under a name its plugin namespaces (`<plugin>/<name>`).
 
 To pack the tarball from this checkout, as the release packs it, run from the repository root:
 

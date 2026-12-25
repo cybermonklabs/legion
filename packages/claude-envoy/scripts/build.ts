@@ -420,14 +420,23 @@ const PLUGIN_SOURCES = [
 
 /**
  * The skills a build of plugin ships, sorted by name, each with the directory it copies: each
- * link in skills/, and each skill of the repository whose front matter names plugin.
+ * link in linked, the package's skills/, and each skill of repoSkills, the repository's skills/,
+ * whose front matter names plugin. It throws, naming the skill, for a link to a skill whose front
+ * matter names plugin, as scripts/pack-skills.sh refuses it.
  */
-export function shippedSkills(plugin: "claude-envoy" | "codex-envoy"): [string, string][] {
-  const linked = join(packageRoot, "skills")
-  const repoSkills = join(repoRoot, "skills")
+export function shippedSkills(
+  plugin: "claude-envoy" | "codex-envoy",
+  linked = join(packageRoot, "skills"),
+  repoSkills = join(repoRoot, "skills"),
+): [string, string][] {
   const sources = new Map(readdirSync(linked).map((name) => [name, join(linked, name)]))
   for (const name of pluginSkills(repoSkills, plugin)) {
-    if (!sources.has(name)) sources.set(name, join(repoSkills, name))
+    if (sources.has(name)) {
+      throw new Error(
+        `skills/${name} is a link, and the front matter of ${join(repoSkills, name, "SKILL.md")} names ${plugin} too: delete the link, since the front matter ships it`,
+      )
+    }
+    sources.set(name, join(repoSkills, name))
   }
   return [...sources.keys()].sort().map((name) => [name, sources.get(name) as string])
 }
