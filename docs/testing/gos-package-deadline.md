@@ -96,7 +96,7 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
-To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test` and `store_drop_index_wait_test`, which run separately.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test`, `store_drop_index_wait_test`, `store_bm25_ranker_test` and `store_builtin_ranker_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target runs under the race detector and starts its own PostgreSQL server.
@@ -117,7 +117,7 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_test store_drop_index_wait_test; do
+  for target in "$@" store_down_files_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done

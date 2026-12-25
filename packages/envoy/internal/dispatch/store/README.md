@@ -106,7 +106,10 @@ Correcting the connection does not move or remove objects left by an earlier par
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
-Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
+The store creates the extension `pg_textsearch`, not a migration: before it plans a run, and under the migration lock, it creates the extension where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
+The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
 ## Migration guardrails
@@ -540,6 +543,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -700,8 +704,10 @@ Single-word scores stay right, and so do the scores a search computes from text.
 An update that changes only columns no index holds (`project_key`, `issue_key`, `author`, `node_kind`, `node_id`) makes such a chain: harmless to an index that exists, it harms only the next build.
 A spill or a merge on its own never brings the defect back, and a `REINDEX` reads the same heap and does.
 
-So after `store.BuildSearchIndexes` builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
+Version 1.7.0 fixes the defect.
+So after `store.BuildSearchIndexes`, with a pg_textsearch below 1.7.0, builds a bm25 index over a `search_items` that held a row when its first bm25 build of the call began, it logs `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` at ERROR, with the index, the defect's title and this section; a build that runs on past the process's stop logs it as the process leaves the build to its backend.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
+On a server that offers no `pg_repack`, rewrite the table with `VACUUM FULL` ([below](#a-server-without-pg_repack)).
 
 Before it:
 
@@ -731,6 +737,19 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+### A server without pg_repack
+
+`VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
+It holds `ACCESS EXCLUSIVE` on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+
+```
+PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
+psql "$DATABASE_URL" -c 'vacuum full public.search_items'
+```
+
+Dispatch's own login may run it, since it owns the table.
 
 ## Meaning vectors
 

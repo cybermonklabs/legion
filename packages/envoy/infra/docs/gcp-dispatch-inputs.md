@@ -394,8 +394,7 @@ instance running it ([Upgrade the database major version
 in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
 Dispatch needs `POSTGRES_17` or later:
 Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
-so an instance on it cannot take the flag the component declares,
-and without that flag Dispatch's migrations cannot create `pg_textsearch`
+so an instance on it cannot take the flag the component declares
 ([A cluster and a database instance the component does not make](gcp-dispatch.md#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.

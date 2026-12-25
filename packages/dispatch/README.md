@@ -415,9 +415,8 @@ server settings are incompatible ([Local Postgres](../../docs/site/src/content/d
 The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
-Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
-A migration creates each of the three extensions.
-A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
+Keyword search ranks with BM25 where the server loads `pg_textsearch` in `shared_preload_libraries`, and with PostgreSQL's built-in text search where it does not; the boot creates that extension itself and logs which ranking it took ([Search](../../docs/site/src/content/docs/dispatch/server/search.md#ranking-without-pg_textsearch)).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or major and prints the commands that dump its databases and restore them into a new container on the pinned image, quoted so they paste as they read.
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
