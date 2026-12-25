@@ -97,10 +97,16 @@ export function fixtureSources(from: number, to: number): Sources {
     async *intervals() {
       for (let n = 0; n < sessionCount; n++) {
         const from = activityAt(n);
-        yield { ...session(n), from, to: from + intervalMs, ...work };
+        const to = from + intervalMs;
+        yield { ...session(n), classified: { from, to }, intervals: [{ from, to, ...work }] };
       }
       for (let n = 0; n < outsiderCount; n++) {
-        yield { ...outsider(n), from: outsiderAt, to: outsiderAt + intervalMs, ...work };
+        const to = outsiderAt + intervalMs;
+        yield {
+          ...outsider(n),
+          classified: { from: outsiderAt, to },
+          intervals: [{ from: outsiderAt, to, ...work }],
+        };
       }
     },
     async *markers() {},
