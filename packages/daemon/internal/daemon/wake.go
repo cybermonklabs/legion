@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -131,6 +132,12 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 		if waiting[backstop.Issue] && !workflow.PastBound(backstop.ArmedAt, workflow.WaitSilenceBound, now) {
 			continue
 		}
+		if handled, err := w.fireTaskBackstop(ctx, backstop); handled || err != nil {
+			if err != nil {
+				w.log.Warn("wake: could not hand a released task's backstop to Dispatch", "issue", backstop.Issue, "claim", backstop.Claim, "error", err)
+			}
+			continue
+		}
 		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Claim: backstop.Claim, Role: backstop.Role}
 		id := fmt.Sprintf("pod-backstop:%d", backstop.ID)
 		if _, err := intake.ApplyFact(ctx, w.pool, "wake", id, fact, w.handlers...); err != nil {
@@ -190,6 +197,69 @@ func (w *workflowRuntime) podResume(c supervise.Claim, state supervise.ClaimStat
 			w.endPodHoldAtReady(ctx, c)
 		}
 	}()
+}
+
+func (w *workflowRuntime) fireTaskBackstop(ctx context.Context, backstop store.PodWakeBackstop) (bool, error) {
+	switch backstop.Role {
+	case claim.RoleArchitect, claim.RoleMerger, claim.RoleRetro:
+		return false, nil
+	}
+	launches, err := w.idleStore.TaskClaimLaunches(ctx, backstop.Claim)
+	if err != nil {
+		return false, err
+	}
+	launches = slices.DeleteFunc(launches, func(launch store.SavedTaskLaunch) bool { return launch.Issue != backstop.Issue })
+	if len(launches) == 0 {
+		return false, nil
+	}
+	held, found, err := w.idleStore.ReadClaim(ctx, backstop.Claim)
+	if err != nil || !found {
+		return true, err
+	}
+	if held.ServingCheck().Look != 0 || held.ServingRetro() != 0 {
+		return false, nil
+	}
+	if held.Project != backstop.Project || held.Issue != backstop.Issue || held.Role != backstop.Role ||
+		!held.Released() || held.Session == "" || held.LastReady.After(backstop.ArmedAt) {
+		return true, nil
+	}
+	// A backstop for an older task process cannot authorize the claim that replaced it.
+	var matched *store.SavedTaskLaunch
+	for i := range launches {
+		launch := &launches[i]
+		if launch.ProcessGeneration != held.Generation || launch.Session != held.Session {
+			continue
+		}
+		if matched != nil {
+			return true, fmt.Errorf("released claim %s has more than one bound task", held.Token)
+		}
+		matched = launch
+	}
+	if matched == nil {
+		return true, nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok || w.taskIssues == nil {
+		return true, fmt.Errorf("no current task authority for the released claim %s", held.Token)
+	}
+	eligible, err := client.TaskLaunchEligible(ctx, matched.TaskLaunch, held.Session, matched.TaskLaunchProof)
+	if taskCustodyRefusal(err) {
+		return true, nil
+	}
+	if err != nil || !eligible {
+		return true, err
+	}
+	if err := w.readAffectedTaskIssue(ctx, matched.Issue); err != nil {
+		return true, err
+	}
+	pods, err := w.idleStore.PodRecordsOf(backstop.Project)
+	if err != nil {
+		return true, err
+	}
+	return true, store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := pods.FirePodBackstop(ctx, tx, backstop.ID)
+		return err
+	})
 }
 
 func (w *workflowRuntime) endPodHoldAtReady(ctx context.Context, c supervise.Claim) {

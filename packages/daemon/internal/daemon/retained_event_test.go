@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -137,7 +138,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	}
 	requireEventsUnchanged(t, board.base, key, "the session's park was refused", events)
 
-	dispatchClient := dispatch.New(board.base, "", dispatch.BearerTransport(board.token, nil))
+	dispatchClient := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
 	source, found, err := dispatchClient.IssueEvent(t.Context(), key, edit.ID)
 	if err != nil || !found {
 		t.Fatalf("read the committed title edit %d of %s: found=%t, %v", edit.ID, key, found, err)
