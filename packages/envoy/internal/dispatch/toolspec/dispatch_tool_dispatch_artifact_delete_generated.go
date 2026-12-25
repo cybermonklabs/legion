@@ -13,7 +13,7 @@ var tool_dispatch_artifact_delete = dispatchToolEntry{
 		Arguments: []ToolField{
 			{Name: "issue", Kind: ToolFieldString, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
 			{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
-			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact id, slug, or filename; a document already marked deleted is found by each too."},
+			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document's artifact ID, slug or filename, even if it is marked deleted. A full ID must match the document's ID, not its slug or filename."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"design.md\"}"),
 	},

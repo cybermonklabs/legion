@@ -390,6 +390,48 @@ test("rename by marked ID refuses instead of mutating a live title alias", async
   expect(requests.some((request) => request.startsWith("PATCH "))).toBe(false);
 });
 
+test.each([
+  ["--issue", "DSP-1", "DSP-1"],
+  ["--project", "DSP", null],
+] as const)("a missing full ID cannot delete another document (%s)", async (flag, owner, issue) => {
+  markedDeleteEnabled = true;
+  const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+  documents.push({
+    id: "alias-7",
+    slug: id,
+    name: id,
+    kind: "doc",
+    primary: false,
+    issue,
+  });
+
+  const removed = await run(["artifact-delete", flag, owner, "--artifact", id]);
+
+  expect(removed.code, removed.stdout).toBe(1);
+  expect(requests.some((request) => request.startsWith("DELETE "))).toBe(false);
+  expect(stored("alias-7").deleted).toBeUndefined();
+});
+
+test("a bare missing full ID cannot read a matching slug, but a canonical reference can", async () => {
+  const id = "ca24f538-8c7e-4185-9936-a92b52c92959";
+  documents.push({
+    id: "alias-7",
+    slug: id,
+    name: id,
+    kind: "doc",
+    primary: false,
+    issue: "DSP-1",
+    markdown: "# This is a different document.",
+  });
+
+  const byId = await run(["doc-read", "--issue", "DSP-1", "--artifact", id]);
+  expect(byId.code, byId.stdout).toBe(1);
+
+  const bySlug = await run(["doc-read", "--ref", `dispatch://DSP-1/artifact/${id}`]);
+  expect(bySlug.code, bySlug.stdout).toBe(0);
+  expect(bySlug.stdout).toContain("# This is a different document.");
+});
+
 describe("dispatch artifact-delete", () => {
   test("removes an untouched document for good and promises no restore", async () => {
     const { code, stdout } = await run([

@@ -148,6 +148,8 @@ Try the action again only if it is still needed.
 A repeat request on a marked delete or a restore makes no second change if no other delete or restore intervened.
 
 An agent with write access to the project can use `dispatch artifact-delete` and `dispatch artifact-restore` where the flag allows them.
+A full document ID matches only that ID, not a title or slug.
+If a title or slug looks like an ID, use the document's own ID.
 A project writer without the `person` scope gets `403 OAUTH_SCOPE_REQUIRED` on permanent removal.
 See the [command reference](/legion/dispatch/reference/tools/#dispatch-artifact-delete).
 

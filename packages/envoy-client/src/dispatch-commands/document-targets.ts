@@ -28,6 +28,11 @@ function artifactByReference(
   if (canonical && bySlug !== undefined) return bySlug;
   const byId = artifacts.find((candidate) => candidate.id === artifactReference);
   if (byId !== undefined) return byId;
+  if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
+    throw new DocumentNotFoundError(
+      `document with ID "${artifactReference}" not found on this ${owner.kind}`
+    );
+  }
   if (bySlug !== undefined) return bySlug;
   const byName = artifacts.filter((candidate) => candidate.name === artifactReference);
   if (byName.length > 1) {
@@ -48,22 +53,13 @@ async function liveOrDeletedByReference(
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
   withDeleted: () => Promise<readonly Artifact[]>
 ): Promise<Artifact> {
-  let listed: readonly Artifact[] | undefined;
-  if (!canonical && normalizeUUID(reference) === reference) {
-    const live = artifacts.find(({ id }) => id === reference);
-    if (live !== undefined) return live;
-    listed = await withDeleted();
-    const exact = listed.find(({ id }) => id === reference);
-    if (exact !== undefined) {
-      return deleted || exact.deleted_at === undefined ? exact : client.getArtifact(exact.id, read);
-    }
-  }
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {
     if (!(error instanceof DocumentNotFoundError)) throw error;
+    let listed: readonly Artifact[];
     try {
-      listed ??= await withDeleted();
+      listed = await withDeleted();
     } catch (failed) {
       throw deleted ? failed : error;
     }
@@ -177,7 +173,13 @@ async function issueDocumentToRead(
   try {
     return listedDocument(artifactByReference(listed, reference, owner, canonical));
   } catch (error) {
-    if (canonical || !(error instanceof DocumentNotFoundError)) throw error;
+    if (
+      canonical ||
+      normalizeUUID(reference) === reference ||
+      !(error instanceof DocumentNotFoundError)
+    ) {
+      throw error;
+    }
     const slugged = await bySlug();
     if (slugged === undefined) throw error;
     return slugged;
@@ -230,16 +232,11 @@ export async function resolveArtifact(
       if (!dispatchAnswered(error, 410)) throw error;
       if (deleted) return undefined;
       if (!canonical && normalizeUUID(artifactReference) === artifactReference) {
-        const exact = (await listWithDeleted(client, owner, read)).find(
-          ({ id }) => id === artifactReference
-        );
-        if (exact?.deleted_at !== undefined) {
-          return readOneDocument(
-            (documentRead) => client.getArtifact(exact.id, documentRead),
-            read
-          );
-        }
-        if (exact !== undefined) return listedDocument(exact);
+        const listed = await listWithDeleted(client, owner, read);
+        const exact = artifactByReference(listed, artifactReference, owner, false);
+        return exact.deleted_at === undefined
+          ? listedDocument(exact)
+          : readOneDocument((documentRead) => client.getArtifact(exact.id, documentRead), read);
       }
       throw error;
     });

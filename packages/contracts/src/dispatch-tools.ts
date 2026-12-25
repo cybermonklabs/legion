@@ -2945,7 +2945,8 @@ export const dispatchToolSpecs = [
       artifact: z
         .string()
         .describe(
-          "The document's artifact id, slug, or filename; a document already marked deleted is found by each too."
+          "The document's artifact ID, slug or filename, even if it is marked deleted. " +
+            "A full ID must match the document's ID, not its slug or filename."
         ),
     }),
     validation: documentOwnerValidation(true),
@@ -2966,7 +2967,12 @@ export const dispatchToolSpecs = [
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
-      artifact: z.string().describe("The document's artifact id, slug, or filename."),
+      artifact: z
+        .string()
+        .describe(
+          "The document's artifact ID, slug or filename. " +
+            "A full ID must match the document's ID, not its slug or filename."
+        ),
     }),
     validation: documentOwnerValidation(true),
     strict: true,

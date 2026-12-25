@@ -9101,9 +9101,7 @@ describe("executeDispatchTool", () => {
           details: { project: "DSP", document: "DSP/old-runbook-md" },
         });
       } else {
-        await expect(run).rejects.toThrow(
-          `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
-        );
+        await expect(run).rejects.toThrow(`document with ID "${id}" not found on this project`);
         expect(requests).toEqual([
           `/api/v1/projects/DSP/artifacts/${id}`,
           "/api/v1/projects/DSP/artifacts?unlinked=true",
