@@ -1,0 +1,57 @@
+kind: Changed
+body: |-
+  Dispatch's CI repair now reads each GitHub App installation's missed objects under an allowance
+  that follows the installation's rate headers, in place of 100 requests a pass for every
+  installation together. Each pass gives each installation its REST core limit less the most
+  Dispatch has seen it use this window, less 30% of the limit, less what the other callers will
+  spend before the reset at the pace they spent the window so far, spread over the passes left until
+  the reset at one every 5 minutes; at most 1,000 requests a pass, token mints, redirects and
+  installation lookups included, and at least 100 where the window leaves that much over the 30%
+  kept: where it leaves less, the allowance is what it leaves, and 0 at or below the 30%. An
+  installation whose window Dispatch has not seen gets 100. Each request checks the budget again in
+  its turn, just before it goes out: the GitHub client's recorded rate-limit holds, and then the
+  window of the budget the request draws on, REST core or, for a commit status's query, GraphQL, of
+  the installation whose token signs it, as the newest answer of any caller in the process names it,
+  less the repair's own requests of that window whose cost the window has not shown; the rise one
+  answer reports pays for one request, and a request GitHub may have charged with no such rise to
+  show it counts until GitHub answers for a window after the reset; once that leaves the 30% kept or
+  less, the pass sends nothing more for the installation. A read GitHub refuses with a rate limit,
+  403 or 429, REST or GraphQL, and its body read or not, now reaches the repair as that limit, stops
+  the installation's reads for the pass and releases its claim, so its receipt stays owed; a status
+  query GitHub answered with the requested status, though it spent the last of the budget, is read.
+  The scan mints a repository's token, when it must, before its first read, and each planned read
+  reserves 11 requests, more than the GitHub client's redirect limit lets one read send, so a later
+  read or lookup cannot spend them and a read always finishes; the read gives back what it leaves,
+  and when fewer than 11 are left the last requests go to one read at a time, as before. One
+  installation's budget never pays for another's reads. A repository the App is not installed on, or
+  whose installation lookup fails, costs one lookup a pass and no reads, and its receipts wait for
+  the range's next round; a lookup or mint the deadline, the budget, the kept share or a rate limit
+  refuses holds the cursor at its receipt instead, and the pass applies the installation's allowance
+  before it mints that repository's token and ends the account's scan for the pass, the reads it
+  already planned going out, where a later repository names another installation. A pass scans,
+  looks up and reads each installation on its own, every installation at once, with 6 read workers
+  each that start each read as soon as it is planned; that installation's first 6 requests go at
+  once and each later one, a redirect's follow-up included, at least 100 ms after the one before
+  passed its check of the holds, and no request is admitted after the pass's deadline: before, it
+  read one object at a time. It scans at
+  most 4 receipt rows a pass for each request of an installation's allowance, in place of 128 rows a
+  pass, and a range's cursor stops at the first receipt whose read the pass did not start or whose
+  read its budget, deadline, the kept share or a rate limit refused; a receipt whose read failed any
+  other way waits for the range's next round, as before; a range whose cursor the pass could not
+  move keeps its turn without taking one of the 8 ranges a pass scans. A read whose object request
+  never went out, including a redirect's follow-up that was refused, now releases its claim under
+  the object's lock, which the receipt intake also takes before it copies a claim into a new
+  receipt, so the receipt stays owed. A GraphQL request now counts as sent, and spends its budget,
+  only once the transport admits it, and no request whose context has ended is counted as sent.
+  After each pass it logs `dispatch ci loss recovery: owed` for each installation still owed
+  objects, with the distinct objects owed and the seconds they take at its allowance and the
+  measured spacing of passes, and the new gauges `envoy_dispatch_ci_repair_owed_objects{account,
+  installation}` and `envoy_dispatch_ci_repair_drain_seconds_estimate{account, installation}` show
+  them on the process that ran the pass. In a model of a 12 h + 1 h outage at the 18 December peak,
+  about 110,000 missed objects, with each installation's busiest charged hour as its steady load and
+  a pass starting 5 minutes after the last ended, the repair drains in about 20 hours at the model's
+  1.02 requests an object, inside the 59 hours its earliest receipt has left, and every window keeps
+  the 30% at its reset; the same model at the old 100 requests a pass takes about 133 hours.
+time: 2026-12-25T04:49:25Z
+custom:
+  Issue: INFRA-3663
