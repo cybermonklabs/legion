@@ -50,9 +50,10 @@ type runAccount struct {
 }
 
 // electionBound is how long the process's cluster waits for its first meta leader once its members
-// are ready. A fresh cluster elects one in seconds, and in tens of seconds on a loaded node; one
-// that has elected none in two minutes fails the process's start, naming the election.
-const electionBound = 2 * time.Minute
+// are ready, before it starts afresh, once (processhub.Config): a start elects in under a second, or
+// after raft's election timeout of 4 to 9 s where its first campaign is lost, and this bound holds
+// one such timeout, so that a target with a fresh start still ends within its 60 s.
+const electionBound = 12 * time.Second
 
 // startCluster starts the process's cluster with runs accounts.
 func startCluster(t testing.TB, runs int) *cluster {

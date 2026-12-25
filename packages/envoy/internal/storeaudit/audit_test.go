@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	gobuild "go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats-server/v2/server"
 
@@ -176,10 +179,11 @@ var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top
 
 // topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
 // scenario's helper: one run of one scenario in one build, and the run accounts its runs take of the
-// process's cluster.
+// process's cluster; ci is whether the ci job runs its target (targetsFile).
 type topLevel struct {
 	name, call string
 	accounts   int
+	ci         bool
 }
 
 // processWords are how a top-level test's name and its call name each switched process.
@@ -201,19 +205,20 @@ var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"
 
 // topLevels are the audit's top-level tests, one for each run in each build: each switched
 // process's run on the first hub, the empty hub and the applied hub under each grant, and its
-// controls (controlGrants); in the untagged pass its pair with and without its added settings,
-// which the test compares, and in the storeaudit pass each of the two in a test of its own; each
-// serving process's own-hub runs (ownHubRuns) under each grant; and its run of each store missing
-// alone (missingAloneStores). A case cap holds each top-level test to 60 s, so none makes two runs
-// but the untagged pair, which runs its two one after the other, each on an account of its own.
-// They are in the order toplevel_test.go holds them, which deals them over the target's shards
-// (BUILD.bazel).
+// controls (controlGrants); its run without its added settings, where it drops one, beside its
+// untagged run on the first hub under the release's grant, which the test compares, and in the
+// storeaudit pass in a test of its own; each serving process's own-hub runs (ownHubRuns) under each
+// grant; and its run of each store missing alone (missingAloneStores). A case cap holds each
+// top-level test to 60 s, so none makes two runs but that first-hub pair, which runs its two one
+// after the other, each on an account of its own. They are in the order toplevel_test.go holds
+// them, which deals them over the targets, one a target (BUILD.bazel).
 func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	var tests []topLevel
 	add := func(name, helper string, args ...string) {
 		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", accounts: 1})
 	}
+	dropping := func(name string) bool { return len(droppedSettings(processNamed(t, list, name))) > 0 }
 	everyGrant := func(string) []string { return grants }
 	for _, scenario := range []struct {
 		claim, helper string
@@ -229,19 +234,19 @@ func topLevels(t testing.TB, list storesites.List) []topLevel {
 				for _, b := range builds {
 					add(scenario.claim+"In"+processWords[name].name+grantWords[grant].name+buildWords[b],
 						scenario.helper, processWords[name].ident, grantWords[grant].ident, string(b))
+					if scenario.helper == "noSwitchedProcessWritesOnTheFirstHub" && grant == grantRelease && b == untagged && dropping(name) {
+						tests[len(tests)-1].accounts = 2
+					}
+					if (scenario.helper == "noSwitchedProcessWritesOnTheFirstHub" || scenario.helper == "eachSwitchedProcessNamesAStoreOnTheEmptyHub") && grant == grantRelease && b == untagged {
+						tests[len(tests)-1].ci = true
+					}
 				}
 			}
 		}
 	}
 	for _, name := range switched {
-		dropped := len(droppedSettings(processNamed(t, list, name))) > 0
-		add("AddedSettingsHideNoStoreIn"+processWords[name].name+buildWords[untagged], "addedSettingsHideNoStore", processWords[name].ident)
-		if dropped {
-			tests[len(tests)-1].accounts = 2
-		}
-		add("AddedSettingsRecordWithThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecord", processWords[name].ident, "false")
-		if dropped {
-			add("AddedSettingsRecordWithoutThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecord", processWords[name].ident, "true")
+		if dropping(name) {
+			add("AddedSettingsRecordWithoutThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecordWithoutThem", processWords[name].ident)
 		}
 	}
 	for _, name := range switched {
@@ -313,18 +318,95 @@ func fileTests(t *testing.T, src []byte) map[string][]string {
 	return tests
 }
 
+// targetsFile is each test of the binary with whether the ci job runs its target, which BUILD.bazel
+// makes one a test; TestEachRunHasATopLevelTestOfItsOwn writes it under -update and holds it to the
+// binary's tests.
+const targetsFile = "targets.bzl"
+
+// runlessTests are the package's tests that make no run, those of each test file the build takes
+// but topLevelFile, in file name order and each file in source order: each function named Test, or
+// Test then no lower-case letter, but TestMain, as go test finds a test.
+func runlessTests(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tests []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, "_test.go") || name == topLevelFile {
+			continue
+		}
+		if taken, err := gobuild.Default.MatchFile(".", name); err != nil {
+			t.Fatal(err)
+		} else if !taken {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Name.Name == "TestMain" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(fn.Name.Name, "Test"); ok {
+				if next, _ := utf8.DecodeRuneInString(rest); rest == "" || !unicode.IsLower(next) {
+					tests = append(tests, fn.Name.Name)
+				}
+			}
+		}
+	}
+	return tests
+}
+
+// renderTargets is targetsFile holding runless, the tests that make no run, then tests, each as its
+// name, whether the ci job runs its target and whether it makes runs: the ci job runs each test that
+// makes no run, which starts no cluster, and each top-level test topLevels marks ci; the build
+// service runs the rest, which BUILD.bazel tags manual.
+func renderTargets(runless []string, tests []topLevel) []byte {
+	var src bytes.Buffer
+	src.WriteString("\"\"\"Generated by TestEachRunHasATopLevelTestOfItsOwn with -update. DO NOT EDIT.\"\"\"\n\nTESTS = [\n")
+	for _, name := range runless {
+		fmt.Fprintf(&src, "    (%q, True, False),\n", name)
+	}
+	for _, test := range tests {
+		ci := "False"
+		if test.ci {
+			ci = "True"
+		}
+		fmt.Fprintf(&src, "    (%q, %s, True),\n", "Test"+test.name, ci)
+	}
+	src.WriteString("]\n")
+	return src.Bytes()
+}
+
 // TestEachRunHasATopLevelTestOfItsOwn holds toplevel_test.go to the register, without a hub: each
 // run of topLevels falls in exactly one of its top-level tests, under the name topLevels gives it,
 // and each of its tests makes one run of topLevels, so that a test fits its case cap, and the file
-// is what renderTopLevels writes. Under -update it writes the file.
+// is what renderTopLevels writes. It holds targetsFile to the binary the same way: it lists each
+// test of the binary once, each a target of BUILD.bazel's, so a run the register adds gets a target
+// of its own, and ci runs the targets topLevels marks and those of the tests that make no run.
+// Under -update it writes both files.
 func TestEachRunHasATopLevelTestOfItsOwn(t *testing.T) {
 	want := topLevels(t, register(t))
 	rendered := renderTopLevels(t, want)
+	targets := renderTargets(runlessTests(t), want)
 	if *update {
 		if err := os.WriteFile(topLevelFile, rendered, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(targetsFile, targets, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		return
+	}
+	if listed, err := os.ReadFile(targetsFile); err != nil {
+		t.Fatal(err)
+	} else if !bytes.Equal(listed, targets) {
+		t.Errorf("%s is not the file the register and the binary's tests give: go test -run '^TestEachRunHasATopLevelTestOfItsOwn$' ./internal/storeaudit/ -update writes it", targetsFile)
 	}
 	got, err := os.ReadFile(topLevelFile)
 	if err != nil {
@@ -388,11 +470,16 @@ func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 // noSwitchedProcessWritesOnTheFirstHub: on a hub whose stores the owning code made with the
 // variable unset, with the settings an owning process writes back changed by the hub's admin, the
 // process with the variable writes no store, from any of the three sources, and reaches each open
-// site of a store it needs under production's settings, under grant, in build b.
+// site of a store it needs under production's settings, under grant, in build b. In the untagged
+// pass under the release's grant, its run without its added settings follows on a first hub of its
+// own and is held to this run (addedSettingsHideNoStore).
 func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b build) {
 	list, p, c := soleRun(t, name)
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, productionRun(p, firstHub, b, true), grant, c.fillFirst(t, list, acc))
+	if grant == grantRelease && len(droppedSettings(p)) == 0 {
+		r.notes = append(r.notes, "its run without its added settings is this run: each setting it adds is one a run without them keeps")
+	}
 	res := c.execute(t, list, acc, r, fill)
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
@@ -402,18 +489,24 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b bu
 				t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", name, site, site.Store, recordsOn(res.records, site.Store))
 			}
 		}
+		return
+	}
+	if grant == grantRelease {
+		c.addedSettingsHideNoStore(t, list, p, res)
 	}
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
 // variable writes no store, and in the untagged pass it stops or waits and a line of its output
 // names a store it needs with the message of that store's maker's repair (missingMessages), under
-// grant, in build b.
+// grant, in build b. The run lasts two retry intervals of each store it waits for (waitFloor).
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name, grant string, b build) {
 	list, p, c := soleRun(t, name)
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, productionRun(p, emptyHub, b, true), grant, nil)
 	r.serving = r.window(list)
+	floor, notes := waitFloor(t, list, p, r.settings, nil)
+	r.floor, r.notes = floor, append(r.notes, notes...)
 	res := c.execute(t, list, acc, r, fill)
 	judgeRun(t, res)
 	judgeNoWrites(t, res)

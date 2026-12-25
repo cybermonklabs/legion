@@ -92,7 +92,9 @@ func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
 }
 
 // runOnOwnHub runs p under hr's settings and grant in build b on a fresh account filled as its own
-// hub, and judges each condition of an own-hub run.
+// hub, and judges each condition of an own-hub run. The run lasts two retry intervals of each store
+// the hub lacks that p needs (waitFloor) and, in the untagged pass, the readiness probe's period
+// times its failure threshold (probeFloor), its start and restart together.
 func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.Process, hr ownHubRun, grant string, b build) {
 	t.Helper()
 	release, err := storesites.R()
@@ -102,6 +104,14 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	acc := c.account(t)
 	held, fill := c.fillOwnHub(t, list, release, acc, p, hr.settings)
 	r := run{process: p, settings: hr.settings, hub: ownHub, build: b, serving: 90 * time.Second, grant: grant}
+	r.floor, r.notes = waitFloor(t, list, p, hr.settings, held)
+	if b == untagged {
+		floor, why := probeFloor(t, p)
+		r.floor = max(r.floor, floor)
+		if why != "" {
+			r.notes = append(r.notes, why)
+		}
+	}
 	if grant == grantLessAbsent {
 		var reduced string
 		r.grants, reduced, _ = lessAbsentGrants(t, list, release, p, hr.settings, held)
@@ -114,6 +124,24 @@ func (c *cluster) runOnOwnHub(t *testing.T, list storesites.List, p storesites.P
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
 	judgeOwnHub(t, list, release, p, hr.settings, held, res, w)
+}
+
+// probeFloor is how long an untagged run of p on its own hub lasts at least, its start and restart
+// together from their serving points, and the report's note of it: its readiness probe's period
+// times its failure threshold, the span of reads production's probe fails a pod over; none for a
+// process with no probe.
+func probeFloor(t *testing.T, p storesites.Process) (time.Duration, string) {
+	t.Helper()
+	probe := p.Readiness
+	if probe == nil {
+		return 0, ""
+	}
+	period, err := time.ParseDuration(probe.Period)
+	if err != nil {
+		t.Fatalf("the register's readiness period of %s, %q: %v", p.Name, probe.Period, err)
+	}
+	floor := period * time.Duration(probe.FailureThreshold)
+	return floor, fmt.Sprintf("its start and restart last %s together from their serving points: its readiness probe's period, %s, times its failure threshold, %d", floor, probe.Period, probe.FailureThreshold)
 }
 
 // fillOwnHub fills acc as p's own hub under run: R's start set for the run, each store made by its

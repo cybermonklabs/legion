@@ -163,6 +163,29 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 	return 2 * interval, "two retry intervals of its opens (" + strings.Join(by, ", ") + ")"
 }
 
+// waitFloor is how long a run of p under run on a hub that holds held lasts at least, its starts
+// together from their serving points, and the report's note of it: two retry intervals
+// (holdAfterNaming) of each store p needs under run that the hub lacks, which p waits for, so a
+// create on a later try shows; none where the hub lacks no store p tries again.
+func waitFloor(t *testing.T, list storesites.List, p storesites.Process, run storesites.Settings, held []string) (time.Duration, []string) {
+	t.Helper()
+	var floor time.Duration
+	var waits []string
+	for _, store := range neededStores(list, p.Name, run) {
+		if slices.Contains(held, store) {
+			continue
+		}
+		if hold, why := holdAfterNaming(t, list, p, run, store); hold > 0 {
+			floor = max(floor, hold)
+			waits = append(waits, store+", "+why)
+		}
+	}
+	if floor == 0 {
+		return 0, nil
+	}
+	return floor, []string{fmt.Sprintf("its starts last %s together from their serving points: two retry intervals of each store it waits for (%s)", floor, strings.Join(waits, "; "))}
+}
+
 // eventsReaching are the events of the register that reach p's open of store under run, where no
 // open of it comes at the start: the events a run drives for p to reach the store. Where an open
 // comes at the start, it is none.
