@@ -611,7 +611,16 @@ def _check_artifact(path, logical_name, data):
     return actual
 
 
+def _exception_code(headers):
+    """The ClickHouse error code a response names, which a caller must not read as a retry."""
+    code = headers.get('X-ClickHouse-Exception-Code') if headers else None
+    return code.strip() if isinstance(code, str) and code.strip().isdigit() else None
+
+
 def _insert(url, token, table, data, size, compression):
+    """Send one insert. A refusal names the ClickHouse error code wherever the response carries
+    it, whatever the HTTP status, so a caller does not retry an error the server will raise again.
+    """
     query = urlencode({'query': f'INSERT INTO transcripts.{table} FORMAT JSONEachRow',
                        'wait_end_of_query': '1', 'async_insert': '0'})
     headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size)}
@@ -622,10 +631,13 @@ def _insert(url, token, table, data, size, compression):
     try:
         handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
         with build_opener(*handlers).open(request, timeout=120) as response:
-            if response.headers.get('X-ClickHouse-Exception-Code') or response.read(4096):
-                raise SourceError('Passage writer did not confirm the insert')
+            if (code := _exception_code(response.headers)) or response.read(4096):
+                raise SourceError('Passage writer did not confirm the insert'
+                                  + (f' (ClickHouse error {code})' if code else ''))
     except HTTPError as exc:
-        raise SourceError(f'Passage writer refused the insert (HTTP {exc.code})') from None
+        code = _exception_code(exc.headers)
+        raise SourceError(f'Passage writer refused the insert (HTTP {exc.code}'
+                          + (f', ClickHouse error {code})' if code else ')')) from None
     except (URLError, TimeoutError, ValueError):
         raise SourceError('Passage writer did not confirm the insert') from None
 

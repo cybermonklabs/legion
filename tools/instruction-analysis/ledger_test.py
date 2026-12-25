@@ -299,6 +299,53 @@ class LoadedLedgerTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_a_refusal_names_the_clickhouse_error_code_whatever_the_http_status(self):
+        ledger = module(self)
+        plan = []
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                status, code = plan.pop(0)
+                self.send_response(status)
+                if code:
+                    self.send_header('X-ClickHouse-Exception-Code', code)
+                self.end_headers()
+
+        cases = [
+            # A server that raises the same error again, whatever status carries it.
+            ((503, '252'), 'Passage writer refused the insert (HTTP 503, ClickHouse error 252)'),
+            ((500, '252'), 'Passage writer refused the insert (HTTP 500, ClickHouse error 252)'),
+            ((200, '252'), 'Passage writer did not confirm the insert (ClickHouse error 252)'),
+            ((403, '497'), 'Passage writer refused the insert (HTTP 403, ClickHouse error 497)'),
+            # A refusal with no error code: the proxy answered, ClickHouse did not.
+            ((503, None), 'Passage writer refused the insert (HTTP 503)'),
+            ((502, ''), 'Passage writer refused the insert (HTTP 502)'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                path = root / 'passages.jsonl'
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                for answer, message in cases:
+                    with self.subTest(answer=answer):
+                        plan.append(answer)
+                        with self.assertRaises(ledger.SourceError) as refused:
+                            ledger.load_passages(path, endpoint, token_file)
+                        self.assertEqual(str(refused.exception), message)
+                        self.assertEqual(plan, [])
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_load_checks_every_file_and_writes_turns_before_passages(self):
         ledger = module(self)
         seen = []
