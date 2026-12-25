@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test")
 
 # gazelle:exclude check
 
@@ -16,11 +16,11 @@ exports_files(
     visibility = ["//packages/envoy/alertrules:__pkg__"],
 )
 
-harness_test(
+deadline_test(
     name = "test_rules",
     size = "small",
     src = "test-rules.sh",
-    checkout = True,
+    args = ["--bazel"],
     data = [
         "README.md",
         "delivery.rules.rendered.yaml",
@@ -28,22 +28,21 @@ harness_test(
         "delivery.rules.test-stack.yaml",
         "delivery.rules.yaml",
         "//:.github/ci-tools.yaml",
-        "//:go_work",
+        "//:bazel_pins",
         "//packages/envoy/alertrules:all_files",
-        "//packages/envoy/alerts/check:srcs",
+        "//packages/envoy/alerts/check:all_files",
+        "//packages/envoy/alerts/check:check_binary",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
         "//packages/envoy/internal/catchup:testdata/served-series.txt",
         "//packages/envoy/internal/cipher/natscallout:testdata/served-series.txt",
-        "//packages/envoy/listenerwire/native:alerts_srcs",
         "@promtool_linux_amd64//:promtool",
     ],
-    env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    env = {
+        "PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)",
+        "RULES_CHECK_RUNFILE": "$(rlocationpath //packages/envoy/alerts/check:check_binary)",
+    },
+    tags = ["x86_64"],
     target_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",

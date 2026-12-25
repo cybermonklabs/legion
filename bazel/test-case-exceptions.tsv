@@ -14754,7 +14754,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerSenderMessageLimit"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWaitForHealthy"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines"]	900	-
-//packages/envoy/infra/host:host_pulumilive_test	go	["TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveAdoptionPreviewsClean"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveGoConsumersCanUseTheSDK"]	900	-
 //packages/envoy/infra/host:host_pulumilive_test	go	["TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider"]	900	-

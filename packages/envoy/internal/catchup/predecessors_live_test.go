@@ -199,6 +199,12 @@ func (r *rig) predecessorProgress(sid, cid, pred string) listenerwire.CatchupPre
 	return value
 }
 
+// sameProgress reports whether a and b are one predecessor progress, field by field and range by
+// range; a key with no value reads as the zero value.
+func sameProgress(a, b listenerwire.CatchupPredecessorProgress) bool {
+	return a.MailboxStreamID == b.MailboxStreamID && a.Progress == b.Progress && a.SentThrough == b.SentThrough && slices.Equal(a.Unsent, b.Unsent)
+}
+
 func chainRows(sid string, state catchup.PredecessorState, end time.Time, preds ...string) []catchup.ChainRow {
 	rows := make([]catchup.ChainRow, len(preds))
 	for i, pred := range preds {
@@ -714,6 +720,98 @@ func TestAnInheritedReadSendsACopyAReReadHealsBelowAnotherMailboxsCopyFirst(t *t
 	}
 }
 
+// An inherited read takes the copies a re-read recovers into its page whole before its byte budget
+// cuts it: predecessor P's mailbox A holds copies at a1, a2 and a3, each naming the one before, and
+// its mailbox B copies at b1 and b2 between a2 and a3, each with a body of two fifths of the page.
+// With a1 and a2 passed over once, the read meets b1 and b2, then a3, whose re-read recovers a1 and
+// a2. The page holds two copies, so the read sends a1 and a2 and answers a2 as P's last sequence;
+// the next read sends b1 and b2, and the one after it a3: no copy is passed over.
+func TestAnInheritedReadKeepsEachRecoveredCopyBelowItsByteLimit(t *testing.T) {
+	const successor, predecessor = "ses_heal_limit_successor", "ses_heal_limit_predecessor"
+	chains := catchuptest.NewChains()
+	lr := newLinkRig(t, replicaConfig{chain: chains}, successor)
+	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+	lc := lr.scopedContext(successor)
+	budget, err := native.StoredReadPageBudgetBytes(lr.r.operator.MaxPayload())
+	if err != nil {
+		t.Fatalf("the page budget of the servers' max_payload: %v", err)
+	}
+	body := []byte(strings.Repeat("b", int(budget*2/5)))
+	mailboxA, mailboxB := newContext(), newContext()
+	stored := func(mailbox string, named *native.MailboxPredecessor) uint64 {
+		return lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: predecessor, ContextID: mailbox, Data: body, Predecessor: named})
+	}
+	a1 := stored(mailboxA, nil)
+	a2 := stored(mailboxA, lr.r.named(a1))
+	b1 := stored(mailboxB, nil)
+	b2 := stored(mailboxB, lr.r.named(b1))
+	a3 := stored(mailboxA, lr.r.named(a2))
+	operator := &bus.Client{Conn: lr.r.operator}
+	var mu sync.Mutex
+	passed := map[uint64]bool{}
+	passOnce := func(seq uint64) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if (seq != a1 && seq != a2) || passed[seq] {
+			return false
+		}
+		passed[seq] = true
+		return true
+	}
+	t.Cleanup(catchup.AnswerStoreReadsForTest(lr.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		for err == nil && read.Stream == native.MailboxStream && read.Subject != "" && passOnce(msg.Sequence) {
+			msg, err = operator.NextBySubject(testnats.Context(t), native.MailboxStream, read.Subject, msg.Sequence+1)
+		}
+		return msg, err
+	}))
+	answer, frames := lc.c.inherit("", nil)
+	read := requireInherited(t, answer, frames, a1, a2)
+	if got := coveredThrough(read, predecessor); got != a2 {
+		t.Errorf("the inherited read answered %d as %s's last sequence, want %d, the last recovered copy it sent", got, predecessor, a2)
+	}
+	for _, want := range [][]uint64{{b1, b2}, {a3}} {
+		lr.r.idleOf(lc.sid, lc.n)
+		answer, frames = lc.c.inherit("", native.ProgressReport{{Session: predecessor, LastSeq: coveredThrough(read, predecessor)}})
+		read = requireInherited(t, answer, frames, want...)
+	}
+}
+
+// A stop found while an inherited read selects one predecessor's copies holds every later copy of
+// the read, another predecessor's too: the first predecessor's mailbox holds copies at early and
+// late, and the second's a marker of a kind no build knows between them. The read sends early
+// alone, answers unavailable, and raises the first predecessor's sent bound to early, never to late.
+func TestAStopOnOnePredecessorHoldsTheLaterCopiesOfAnother(t *testing.T) {
+	const first, second = "ses_stop_first", "ses_stop_second"
+	r := newRig(t, rigConfig{})
+	chains := catchuptest.NewChains()
+	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), first, second)...)
+	r.start("a", 0, replicaConfig{chain: chains})
+	cid, _ := r.registerContext(rigSession)
+	c := r.client(1, cid)
+	mailbox := newContext()
+	early := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: first, ContextID: mailbox})
+	r.writer.Marker(second, mailbox, unknownMarker, "", "")
+	late := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: first, ContextID: mailbox})
+	answer, frames := c.inherit("", nil)
+	var sent []uint64
+	for _, d := range frames {
+		sent = append(sent, d.frame.Sequence)
+	}
+	if refusal := answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || !slices.Equal(sent, []uint64{early}) {
+		t.Fatalf("the inherited read sent %v and answered %s, want %d alone, held before %d, and unavailable", sent, encoded(answer), early, late)
+	}
+	r.idleOf(rigSession, cid)
+	if got := r.predecessorProgress(rigSession, cid, first); got.SentThrough != early {
+		t.Errorf("%s's sent bound is %d after the read, want %d, never the later copy %d", first, got.SentThrough, early, late)
+	}
+}
+
+// A predecessor's progress is written under the granted 94-byte key, on the replica's pinned
+// connection, which ends rather than reconnects, so each write rests on a read of its key made on
+// the same connection: an inherited read's raise of the sent bound and the progress an inherited
+// request reports both go there, and none on the reconnecting storage connection. The progress
+// survives a restart, and a mailbox identity change starts it again.
 func TestPredecessorProgressUsesTheGrantedKeyAcrossReplicasAndIdentities(t *testing.T) {
 	sid := strings.Repeat("n", native.NativeSessionIDMaxBytes)
 	pred := strings.Repeat("p", native.NativeSessionIDMaxBytes)
@@ -729,20 +827,30 @@ func TestPredecessorProgressUsesTheGrantedKeyAcrossReplicasAndIdentities(t *test
 	c := r.clientOf(1, sid, cid)
 	seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: pred, ContextID: pcid})
 	answer, frames := c.inherit("", nil)
+	requireInherited(t, answer, frames, seq)
+	r.idleOf(sid, cid)
+	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq}})
+	requireInherited(t, answer, frames)
 	subject, err := native.PredecessorProgressKeySubject(sid, cid, pred)
 	if err != nil || len(subject) != 94 || !strings.HasPrefix(subject, "$KV."+native.PositionsBucket+".p.") {
 		t.Fatalf("progress key %q (%d bytes): %v", subject, len(subject), err)
 	}
-	var written []string
-	for _, published := range a.subjects(t) {
-		if strings.HasPrefix(published, "$KV."+native.PositionsBucket+".") {
-			written = append(written, published)
+	positions := func(subjects []string) []string {
+		var written []string
+		for _, published := range subjects {
+			if strings.HasPrefix(published, "$KV."+native.PositionsBucket+".") {
+				written = append(written, published)
+			}
 		}
+		return written
 	}
-	if len(written) == 0 || slices.ContainsFunc(written, func(published string) bool { return published != subject }) {
-		t.Fatalf("the replica wrote the predecessor progress on %q, want it written only on %s, the 94-byte key under the rendered predecessor-progress grant", written, subject)
+	written := positions(a.pinnedSubjects(t))
+	if len(written) < 2 || slices.ContainsFunc(written, func(published string) bool { return published != subject }) {
+		t.Fatalf("the replica wrote the predecessor progress on its pinned connection on %q, want the raise and the report written only on %s, the 94-byte key under the rendered predecessor-progress grant", written, subject)
 	}
-	requireInherited(t, answer, frames, seq)
+	if stored := positions(a.subjects(t)); len(stored) != 0 {
+		t.Fatalf("the replica wrote the predecessor progress on %q through its reconnecting storage connection, want every write on its pinned connection", stored)
+	}
 	r.idleOf(sid, cid)
 	if err := a.service.Stop(testnats.Context(t)); err != nil {
 		t.Fatal(err)
@@ -842,7 +950,7 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 	beforeValue := r.predecessorProgress(rigSession, cid, pred)
 	answer, frames = c.inherit("", native.ProgressReport{{Session: pred, LastSeq: seq}})
 	requireInherited(t, answer, frames)
-	if got := r.predecessorProgress(rigSession, cid, pred); got != beforeValue {
+	if got := r.predecessorProgress(rigSession, cid, pred); !sameProgress(got, beforeValue) {
 		t.Fatalf("reapplied report changed progress: %+v", got)
 	}
 }
@@ -851,10 +959,10 @@ func TestAFailedPredecessorSentBoundRetriesFramesAndAReportFailureQueuesNothing(
 // its write that another writer's write overtakes is refused, and it reads the key again and
 // writes on what it read, lowering nothing the other writer stored. A proxy holds back the
 // replica's write while the operator writes the key as another replica would. In the create race,
-// the inherited read raises sent_through to the second of two copies on the storage connection
-// while the other writer creates the key with progress at the first. In the update race, a tail's
-// report raises progress to the second copy on the pinned connection while the other writer raises
-// sent_through to a third.
+// the inherited read raises sent_through to the second of two copies on the pinned connection it
+// took at its start while the other writer creates the key with progress at the first. In the
+// update race, a tail's report raises progress to the second copy on the pinned connection while
+// the other writer raises sent_through to a third.
 func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -889,7 +997,7 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 	}
 	requireStored := func(race string, want listenerwire.CatchupPredecessorProgress, writes int) {
 		t.Helper()
-		if got := r.predecessorProgress(rigSession, cid, pred); got != want {
+		if got := r.predecessorProgress(rigSession, cid, pred); !sameProgress(got, want) {
 			t.Fatalf("after the %s race the progress key holds %+v, want %+v", race, got, want)
 		}
 		if n := a.count(t, subject); n != writes {
@@ -901,7 +1009,7 @@ func TestAnOvertakenPredecessorProgressWriteReadsTheKeyAgainAndLowersNothing(t *
 		answer listenerwire.CatchupInheritedAnswer
 		frames []delivery
 	}
-	created := a.proxy.Withhold(subject, "")
+	created := a.pinned.Withhold(subject, "")
 	defer created.Release()
 	read := make(chan inheritedRead, 1)
 	go func() {

@@ -153,7 +153,8 @@ func (run *witnessRun) refusedAt(t *testing.T, what string, applied uint64, stor
 // refuse a witness. A validation record naming 0 stored over a copy the stream still holds, as a
 // write that a leader let land over a message it could not read stores it, is a race write that
 // names nothing: the walk goes on to that copy, as the claim's scan reads it, and applies it before
-// the new copy.
+// the new copy. Where the replica settled such a record as a race write from k while it held k,
+// and k then aged out, the walk from the new copy proves k aged out and applies the new copy.
 func TestTheWalkFollowsAnAppliedCopyThatAgedOut(t *testing.T) {
 	t.Run("a copy naming 0", func(t *testing.T) {
 		run := newAgeOutRun(t, rigConfig{})
@@ -217,6 +218,17 @@ func TestTheWalkFollowsAnAppliedCopyThatAgedOut(t *testing.T) {
 		wc.read("the read after the witness", c, c, c, 30)
 		wc.appliedOnly(wc.k, stored, c)
 	})
+	t.Run("a race write settled from the applied copy that aged out after", func(t *testing.T) {
+		run := newAgeOutRun(t, rigConfig{})
+		wc := run.wc
+		ageOutControl(t, wc.r, wc.k)
+		validation := controlValidation(wc.r, 0)
+		catchup.KeepClaimForTest(wc.a.service, native.ControlStream, wc.identity, validation, catchup.ClaimResult{RaceFrom: wc.k})
+		c := wc.copyNaming(validation, 30)
+		run.lands(t, "the witness of the copy naming the race write", c, c)
+		wc.read("the read after the witness", c, c, c, 30)
+		wc.appliedOnly(wc.k, c)
+	})
 }
 
 // Without proof that the applied copy k aged out, the walk holds a new copy whose chain does not
@@ -224,7 +236,8 @@ func TestTheWalkFollowsAnAppliedCopyThatAgedOut(t *testing.T) {
 // validation record naming, a sequence below ENVOY_CONTROL's first sequence while the stream still
 // holds k, as a write that a leader let land over messages it could not read does; or it names a
 // validation record naming k, which a get answers as missing, as a leader that lost its quorum
-// does, while the stream holds k; or, once k aged out, it names a validation record naming a message
+// does, while the stream holds k; or it names a race write settled from k, a get of which misses
+// while the stream holds k; or, once k aged out, it names a validation record naming a message
 // that does not decode, which proves nothing aged out. Each leaves k applied; the copy that the get
 // missed applies once a get finds k.
 func TestTheWalkHoldsACopyUntilTheAppliedCopyIsProvedAgedOut(t *testing.T) {
@@ -261,6 +274,23 @@ func TestTheWalkHoldsACopyUntilTheAppliedCopyIsProvedAgedOut(t *testing.T) {
 			return leader()
 		})
 		wc.holds("the read whose get of the applied copy answers no message", c, c, wc.k)
+		restore()
+		wc.read("the read once a get finds the applied copy", c, c, c, 30)
+		wc.appliedOnly(wc.k, c)
+	})
+	t.Run("a race write settled from the applied copy whose get misses", func(t *testing.T) {
+		run := newAgeOutRun(t, rigConfig{})
+		wc := run.wc
+		validation := controlValidation(wc.r, 0)
+		catchup.KeepClaimForTest(wc.a.service, native.ControlStream, wc.identity, validation, catchup.ClaimResult{RaceFrom: wc.k})
+		c := wc.copyNaming(validation, 30)
+		restore := catchup.AnswerStoreReadsForTest(wc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+			if read == (bus.StreamRead{Stream: native.ControlStream, Seq: wc.k}) {
+				return bus.SubjectMessage{}, noMessage
+			}
+			return leader()
+		})
+		wc.holds("the read whose get of the race write's copy answers no message", c, c, wc.k)
 		restore()
 		wc.read("the read once a get finds the applied copy", c, c, c, 30)
 		wc.appliedOnly(wc.k, c)

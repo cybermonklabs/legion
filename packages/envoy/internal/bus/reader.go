@@ -24,8 +24,9 @@ type readerOption func(*readerOpts)
 func (o readerOption) applyReader(opts *readerOpts) { o(opts) }
 
 type readerOpts struct {
-	idle   time.Duration
-	prefix string
+	idle         time.Duration
+	prefix       string
+	noEmptyCount bool
 }
 
 // defaultReaderIdle is how long the server keeps a reader that no pull reaches, for a reader opened
@@ -47,6 +48,13 @@ func WithReaderIdle(idle time.Duration) ReaderOption {
 // readers apart from every other consumer of the stream.
 func WithReaderName(prefix string) ReaderOption {
 	return readerOption(func(o *readerOpts) { o.prefix = prefix })
+}
+
+// WithoutEmptyPullCount has a pull that takes no message answer a pending count of 0, with no read
+// of the consumer's count (CONSUMER.INFO), for a caller that ends its read by what it takes and
+// reads no count from an empty pull: its grant then needs no read of its readers' state.
+func WithoutEmptyPullCount() ReaderOption {
+	return readerOption(func(o *readerOpts) { o.noEmptyCount = true })
 }
 
 // Reader is an ordered read OpenReader opened, until Close.
@@ -134,8 +142,9 @@ func (r *Reader) open(ctx context.Context) error {
 // Next answers up to max messages the reader holds, in stream order from where the last call ended,
 // and the count of messages under the filter still to come after them, and waits for none: one
 // pull that asks the consumer for what it holds now (no_wait). A pull that takes none answers the
-// consumer's pending count, read from the server (CONSUMER.INFO). The count is the server's when it
-// is asked: a message stored a moment before may not be counted yet.
+// consumer's pending count, read from the server (CONSUMER.INFO), or 0 with no read on a reader
+// opened WithoutEmptyPullCount. The count is the server's when it is asked: a message stored a
+// moment before may not be counted yet.
 //
 // Next never skips a stream message: a gap in its consumer's delivery sequence is a delivery the
 // reader lost, so it deletes the consumer and makes a new one from just after the last message it
@@ -200,7 +209,7 @@ func (r *Reader) read(ctx context.Context, max int) ([]SubjectMessage, uint64, e
 			}
 			return messages, r.consumer.CachedInfo().NumPending, nil
 		}
-		if len(messages) == 0 {
+		if len(messages) == 0 && !r.opts.noEmptyCount {
 			for {
 				if err := r.client.connectionReady(ctx, r.js.Conn()); err != nil {
 					return nil, 0, err

@@ -11,12 +11,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// A due retired head's slot entry goes before its head does. Where the stream refuses the entry's
+// removal, the pass leaves the context to the next pass: it sends the removal once and no delete of
+// the head.
 func TestTheCollectorRemovesAnEntryBeforeItDeletesTheRetiredHead(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("removal_refused_%t", refused), func(t *testing.T) {
@@ -58,21 +62,17 @@ func TestTheCollectorRemovesAnEntryBeforeItDeletesTheRetiredHead(t *testing.T) {
 			}
 			original := r.writer.Head(c.sid, c.ctx).Revision
 			sent := a.count(t, head)
-			ctx, cancel := context.WithCancel(testnats.Context(t))
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- p.DeleteHeads(ctx) }()
+			if err := p.DeleteHeads(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
 			if refused {
-				testwait.Until(t, "two refused entry removals", func() (int64, bool) { n := attempts.Load(); return n, n >= 2 })
-				cancel()
-				_ = testwait.Receive(t, "the refused removal's end", done)
+				if n := attempts.Load(); n != 1 {
+					t.Errorf("the pass sent %d removals of the slot entry, want one, which was refused", n)
+				}
 				if h := r.writer.Head(c.sid, c.ctx); h.Marker || a.count(t, head) != sent {
 					t.Fatalf("a refused slot removal deleted the retired head at %d: %+v", original, h)
 				}
 				return
-			}
-			if err := testwait.Receive(t, "the retired head's collection", done); err != nil {
-				t.Fatal(err)
 			}
 			headMarked(t, r, c.ctx)
 			listsExactly(t, r, "after collection", c.sid, kept)
@@ -81,6 +81,45 @@ func TestTheCollectorRemovesAnEntryBeforeItDeletesTheRetiredHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A registration of a new context that commits while the collector, having deleted the session's
+// last head, reads the session's keys keeps its slot entry: the collector writes the slot record
+// only on the revision it read before it lists the session's heads, so the registration's head,
+// which commits in the slot record's batch, either stands in that listing or moves that revision.
+// The registration commits during the collector's read of the session's read-fence key, which holds
+// no message.
+func TestARegistrationDuringTheCollectorsSessionReadsKeepsItsSlot(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	fence := "$KV." + native.ContextRecordsBucket + "." + fenceKeyOf(t, rigSession)
+	var armed atomic.Bool
+	var late *contextClient
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{EvidenceStatus: func(_ context.Context, subject string, status bus.StreamStatus) (bus.StreamStatus, error) {
+		if subject == fence && armed.Swap(false) {
+			late.registered(betaTopic)
+		}
+		return status, nil
+	}}})
+	c, _ := collectableRetirement(t, r)
+	clock.advance(73 * time.Hour)
+	late = r.contextOf(1, rigSession, 1)
+	p := collectionAttempt(t, passCollector(a), c.ctx)
+	if err := p.Collect(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := purgeKey(testnats.Context(t), r, catchuptest.ContextRecordsStream, fence); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	if err := p.DeleteHeads(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if armed.Load() {
+		t.Fatal("the collector read no read-fence key of the session after the session's last head went")
+	}
+	headMarked(t, r, c.ctx)
+	listsExactly(t, r, "after the session's last head went", c.sid, late)
 }
 
 var latchChanges = []string{"wall_clock", "identity", "transfer", "revision", "restart", "activated", "purge", "no_message"}

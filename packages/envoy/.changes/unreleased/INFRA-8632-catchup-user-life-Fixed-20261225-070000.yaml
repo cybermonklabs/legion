@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The secrets broker's callout signs a `catchup-store` user to expire with its token and a
+  `catchup-answer` user at the earlier of its token and the authorization request's `iat` plus
+  `CatchupSendingLife`, as it decides them, no longer cut at 900 seconds from the broker's own
+  clock: a catch-up replica's pinned connection lived 15 minutes, and with the broker's clock an
+  hour behind a sending connection's user expired 45 minutes before the hub's `iat`. Every other
+  kind's user keeps the 900-second cap.
+time: 2026-12-25T07:00:00Z
+custom:
+  Issue: INFRA-8632

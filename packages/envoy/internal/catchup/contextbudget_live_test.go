@@ -335,3 +335,98 @@ func TestTheAnswerDoesNotWaitForTheRefund(t *testing.T) {
 		})
 	}
 }
+
+// A part that names one topic twice stores and pays for it once (R7: "a key that already holds its
+// bytes being neither stored nor charged again"): a follow part of beta's text twice is answered
+// with both items stored, the balance falls by one charge of beta's text and its follower index
+// key, the replica publishes each of those keys once, and the bucket's stream takes three messages,
+// the budget's charge and the one batch of the text and its index key.
+func TestAPartThatNamesATopicTwiceStoresAndPaysForItOnce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follower, _ := indexKeysOf(t, c, betaTopic, false)
+	prefix := "$KV." + native.ContextRecordsBucket + "."
+	before := budgetValue(t, r, c)
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	item := native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text}
+	sendContextPart(c, listenerwire.CatchupVerbFollow, newChangeID(), item, item)
+	if got, want := budgetValue(t, r, c).Balance, before.Balance-expectedTopicCost(t, c, betaTopic); got != want {
+		t.Errorf("balance = %d, want %d: one charge of beta's text and its index key", got, want)
+	}
+	for _, key := range []string{collectionTopic(t, c.ctx, betaTopic), follower} {
+		if n := a.count(t, prefix+key); n != 1 {
+			t.Errorf("the replica published %s %d times, want once", key, n)
+		}
+	}
+	if added := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq - last; added != 3 {
+		t.Errorf("the part added %d messages to the bucket's stream, want 3: the charge, beta's text and its index key", added)
+	}
+}
+
+// A registration that finds a topic's text stored and its index keys missing charges each index key
+// it stores, so at a balance of 0 it stores none (R7: each index key of a topic text "costs its
+// value's bytes plus its header bound"): an unfollow part of a registered context stores gamma's
+// text alone, the balance is set to 0, and a registration of the context with gamma is answered
+// unavailable for context_rate and leaves gamma's follower index key unwritten.
+func TestARegistrationOfAStoredTextAtAnEmptyBalanceStoresNoIndexKey(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	text, err := listenerwire.EncodeCatchupTopicText(gammaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendContextPart(c, listenerwire.CatchupVerbUnfollow, newChangeID(), native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
+	collectionPresent(t, r, collectionTopic(t, c.ctx, gammaTopic))
+	follower, _ := indexKeysOf(t, c, gammaTopic, false)
+	if msg, held := collectionKey(t, r, follower); held {
+		t.Fatalf("the unfollow part stored gamma's follower index key at %d, want its text alone", msg.Sequence)
+	}
+	setBudget(t, r, c, 0, clock.now())
+	answer := c.registerWith(c.registerRequest(gammaTopic))
+	if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		t.Fatalf("the registration at a balance of 0 was answered %+v, want unavailable", answer)
+	}
+	if msg, held := collectionKey(t, r, follower); held {
+		t.Errorf("the registration at a balance of 0 stored gamma's follower index key at %d, want none", msg.Sequence)
+	}
+	if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`); n != 1 {
+		t.Errorf("context_rate = %d, want one", n)
+	}
+}
+
+// A registration over its balance stores the topics it names first, in the order it names them,
+// not in byte order (R7: "in the order that the request names them"): at a balance of 1 byte, a
+// registration naming gamma and then alpha stores gamma's text, not alpha's, and answers
+// unavailable for context_rate.
+func TestAPartialRegistrationStoresTheTopicsItNamesFirst(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &testClock{}
+	clock.set(time.Now())
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	setBudget(t, r, c, 1, clock.now())
+	answer := c.registerWith(c.registerRequest(gammaTopic, alphaTopic))
+	if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+		t.Fatalf("the registration over its balance was answered %+v, want unavailable", answer)
+	}
+	collectionPresent(t, r, collectionTopic(t, c.ctx, gammaTopic))
+	if msg, held := collectionKey(t, r, collectionTopic(t, c.ctx, alphaTopic)); held {
+		t.Errorf("the registration over its balance stored alpha's text at %d, which it names second", msg.Sequence)
+	}
+	if n := counter(t, a.service, `envoy_catchup_unavailable_answers_total{reason="context_rate"}`); n != 1 {
+		t.Errorf("context_rate = %d, want one", n)
+	}
+}

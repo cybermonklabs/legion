@@ -477,9 +477,9 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
-	if decision.Expires.Before(expires) {
-		expires = decision.Expires
+	expires := decision.Expires
+	if capped := anchor.Add(userLife); !decision.Uncapped && capped.Before(expires) {
+		expires = capped
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account

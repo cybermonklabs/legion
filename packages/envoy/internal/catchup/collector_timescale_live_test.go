@@ -82,7 +82,7 @@ func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextCli
 	}
 	hold := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "")
 	t.Cleanup(hold.Release)
-	held := s.holds(a, "$KV."+native.ContextRecordsBucket+"."+key)
+	held := s.holds(a, bus.TimedStore, "$KV."+native.ContextRecordsBucket+"."+key)
 	ctx, cancel := context.WithCancel(held.step(testnats.Context(t)))
 	defer cancel()
 	done := make(chan error, 1)
@@ -271,7 +271,7 @@ func TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands(t *te
 		head, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
 		hold := a.pinned.Withhold(head, "KV-Operation: DEL\r\n")
 		defer hold.Release()
-		held := s.holds(a, head)
+		held := s.holds(a, bus.TimedStore, head)
 		ctx, cancel := context.WithCancel(held.step(testnats.Context(t)))
 		done := make(chan error, 1)
 		go func() { done <- p.DeleteHeads(ctx) }()

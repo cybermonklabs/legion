@@ -25,15 +25,23 @@ go_test(
         "budget_proof_live_test.go",
         "export_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = ["//packages/envoy/internal/senderbudget/testdata/replica"],
     deadline = 60,
     embed = [":senderbudget"],
-    shards = 2,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "senderbudget-replica",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/senderbudget/testdata/replica)",
+        }],
+    })},
+    shards = 3,
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
-    # Its live tests start an in-process NATS cluster and dial it, and build testdata/replica with
-    # the host go in the checkout (testcheckout, cmdtest.BuildCommand) to run it as a process.
+    # Its live tests start an in-process NATS cluster and dial it, and run the replica as a process:
+    # testdata/replica's go_binary, which ENVOY_TEST_BINARIES hands cmdtest.BuildCommand in place of
+    # a build with the host go.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -57,5 +65,5 @@ go_test(
 # keep
 test_suite(
     name = "senderbudget_test",
-    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 3)],
+    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 4)],
 )

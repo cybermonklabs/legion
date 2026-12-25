@@ -18,12 +18,14 @@ func witnessMessageID(identity string, p uint64, connection string, attempt uint
 }
 
 // A failed witness needs a fresh read and a new id: a duplicate acknowledgement proves nothing
-// about a later attempt's read, even when both attempts read the same validation record.
+// about a later attempt's read, even when both attempts read the same validation record. Each
+// attempt, and each publish within it, runs only while the replica may store (mayStore), so one
+// whose hub check came to refuse after the dial's check ends the dial and stores no witness.
 func (c *sendingConn) witnessed(ctx context.Context) error {
 	ctx, cancel := serviceboot.FromStop(ctx, c.done)
 	defer cancel()
 	for attempt := uint64(1); ; attempt++ {
-		if !c.s.causeHolds(servingRecordForm) {
+		if !c.s.mayStore(ctx) {
 			return bus.ErrConnectionEnded
 		}
 		if err := ctx.Err(); err != nil {
@@ -35,7 +37,7 @@ func (c *sendingConn) witnessed(ctx context.Context) error {
 		if _, err := c.witnessAttempt(ctx, attempt); err == nil {
 			return nil
 		}
-		if !c.s.causeHolds(servingRecordForm) {
+		if !c.s.mayStore(ctx) {
 			return bus.ErrConnectionEnded
 		}
 		if !sendingPause(ctx, storeRetryWait, nil) {
@@ -85,8 +87,11 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 		if expected != witness.PassSeq {
 			return 0, fmt.Errorf("the guard found a marker at %d on %s, which names no copy", expected, native.ControlPassSubject)
 		}
-		if !s.causeHolds(servingRecordForm) {
+		if !s.mayStore(ctx) {
 			return 0, bus.ErrConnectionEnded
+		}
+		if err := s.hooks.conditional(ctx, writeKindAt(witness.PassSeq, kindWitness, kindSendWitness), native.CatchupWitnessSubject, expected); err != nil {
+			return 0, err
 		}
 		sent = s.now()
 		ack, err = pinned.PublishIfLastSubjectSequenceWithID(ctx, native.ControlStream, write, native.ControlPassSubject, expected, publication)
@@ -122,7 +127,6 @@ func (c *sendingConn) witnessAttempt(ctx context.Context, attempt uint64) (event
 		return event, err
 	}
 	view := s.applied()
-	s.forgetHeldWaits(ctx, pinned, view)
 	if view.Identity != walk.identity && walk.newest.Seq != 0 || view.Identity == walk.identity && view.Seq < walk.newest.Seq {
 		return "witness_mismatch", fmt.Errorf("the walk did not apply every copy up to the witnessed copy %d: the replica's applied copy is %d of %s", walk.newest.Seq, view.Seq, view.Identity)
 	}

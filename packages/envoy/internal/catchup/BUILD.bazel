@@ -195,6 +195,9 @@ go_test(
         "full_store_live_test.go",
         "github_copy_test.go",
         "guard_live_test.go",
+        "guard_rows_budget_live_test.go",
+        "guard_rows_collect_live_test.go",
+        "guard_rows_fence_live_test.go",
         "head_reads_live_test.go",
         "heads_export_test.go",
         "heads_live_test.go",
@@ -217,6 +220,7 @@ go_test(
         "landing_recovery_export_test.go",
         "landing_recovery_live_test.go",
         "largest_change_live_test.go",
+        "lastseqfault_test.go",
         "lease_decision_live_test.go",
         "lease_flush_live_test.go",
         "lease_keeper_live_test.go",
@@ -332,6 +336,8 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/readiness",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/lastseqfault",
+        "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/senderbudget",
@@ -359,8 +365,12 @@ go_tagged_test(
     name = "catchup_natslive_sharded_test",
     of = "catchup_test",
     data = [
+        "//packages/contracts:fixtures/envoy-native/scope-permits.json",
+        "//packages/contracts:fixtures/envoy-native/transfer.json",
         "//packages/envoy/cmd/catchup",
         "//packages/envoy/cmd/catchup:catchup_natslive",
+        "//packages/envoy/listenerwire:test_files",
+        "//packages/envoy/scripts:files_fixtures_github_any",
     ],
     deadline = 60,
     env = {
@@ -383,7 +393,7 @@ go_tagged_test(
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    shards = 830,
+    shards = 571,
     tag = "natslive",
     tags = ["requires-docker"],
 )
@@ -391,7 +401,7 @@ go_tagged_test(
 # keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 831)],
+    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 572)],
 )
 
 # keep

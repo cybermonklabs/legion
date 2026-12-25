@@ -187,6 +187,62 @@ func TestAServiceLogsAnAsynchronousSubscriptionErrorAtErrorWithTheClientsLogger(
 		`"level":"ERROR"`, `"msg":"envoy nats service subscription failed"`, `"service":"slow"`, `"subject":"svc.slow"`, "slow consumer")
 }
 
+// A service added on a connection whose grant subscribes its own pings alone, $SRV.PING.<name> and
+// $SRV.PING.<name>.<id>, as catch-up's answering grant does, logs the server's refusals of its
+// other discovery subscriptions, the bare PING and each form of INFO and STATS, once, at INFO,
+// naming the service, and none of them at ERROR, and it answers its ping. Where its grant refuses
+// its own named ping too, that refusal is still logged at ERROR. A later refusal of another
+// subscription on the connection, logged at ERROR after the earlier ones, shows each has been
+// logged.
+func TestAServiceLogsItsRefusedDiscoverySubscriptionsOnceAtInfo(t *testing.T) {
+	t.Parallel()
+	const name = "granted"
+	const asyncError = `"msg":"envoy nats async error"`
+	for _, row := range []struct {
+		name   string
+		pings  []string
+		errors int
+	}{
+		{"its own pings granted", []string{"$SRV.PING." + name, "$SRV.PING." + name + ".*"}, 1},
+		{"its named ping refused", []string{"$SRV.PING." + name + ".*"}, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: []string{">"}},
+				Subscribe: testnats.GrantRules{Allow: append([]string{"_INBOX.>"}, row.pings...)},
+			}})
+			var logs logtest.Buffer
+			client := serverClient(t, server.URL(), WithEnvironment(testnats.SeedOnly(seed)), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+			service := addService(t, client, ServiceConfig{Name: name, Version: "1.0.0"})
+			if _, err := client.Connection().SubscribeSync("refused.after"); err != nil {
+				t.Fatalf("subscribe to refused.after: %v", err)
+			}
+			if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the subscriptions: %v", err)
+			}
+			testwait.Until(t, "the refusal of refused.after to be logged after every earlier one", func() (string, bool) {
+				return logs.String(), strings.Count(logs.Lines(asyncError), "\n") >= row.errors
+			})
+			if got := strings.Count(logs.Lines(asyncError), "\n"); got != row.errors {
+				t.Errorf("the client logged %d asynchronous errors, want %d:\n%s", got, row.errors, logs.String())
+			}
+			refused := logs.Lines(`"msg":"envoy nats service discovery subscriptions refused"`)
+			if strings.Count(refused, "\n") != 1 || !strings.Contains(refused, `"level":"INFO"`) || !strings.Contains(refused, `"service":"granted"`) {
+				t.Errorf("the refused discovery subscriptions were logged as %q, want one INFO line naming the service:\n%s", refused, logs.String())
+			}
+			if row.errors != 1 {
+				return
+			}
+			ids, err := serverClient(t, server.URL(), WithEnvironment(testnats.SeedOnly(seed))).PingService(testwait.Context(t), name, time.Second)
+			if err != nil || !slices.Equal(ids, []string{service.ID()}) {
+				t.Errorf("the ping of %s answered %v (%v), want the service's id %s", name, ids, err, service.ID())
+			}
+		})
+	}
+}
+
 // An endpoint is not ready until its subscription is flushed on the connection that created the
 // service. Holding that connection while the client holds another makes the flush fail within the
 // client's request wait, rather than confirming the replacement connection or returning nil.

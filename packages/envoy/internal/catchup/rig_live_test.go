@@ -115,7 +115,7 @@ type queuedAnswer struct {
 
 func newRig(t *testing.T, config rigConfig) *rig {
 	t.Helper()
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold:  cmp.Or(config.responseThreshold, responseThreshold),
 		DaemonTokens:       config.daemonTokens,
 		DispatchIdentities: config.dispatchIdentities,

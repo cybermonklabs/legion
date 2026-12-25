@@ -166,7 +166,7 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 // it starts and is healthy once its stores exist.
 func TestAClockSkewSettingMovesNoBound(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	environ := func(threshold string) []string {
 		return catchuptest.Environ(t, cluster, "ENVOY_CATCHUP_CLOCK_SKEW=1m", catchup.MaxQueueAgeSetting+"=5m",
 			catchup.ReadBoundSetting+"=5m", catchup.ResponseThresholdSetting+"="+threshold)

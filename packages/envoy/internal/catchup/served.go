@@ -105,6 +105,9 @@ func (s *Service) writeServed(ctx context.Context) error {
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
 		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindServed, servedSubject, expected); err != nil {
+			return 0, err
+		}
 		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, listenerwire.CatchupServedKey, body, expected)
 		if err == nil {
 			s.logger.Info(servedStoredLine, "sequence", stored, "replaced", expected)
