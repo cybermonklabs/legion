@@ -56,7 +56,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	values, undecodable := url.ParseQuery(r.URL.RawQuery)
-	if undecodable != nil && queryNames(r.URL.RawQuery, dependencyKindParameter) {
+	if undecodable != nil && queryNames(r.URL.RawQuery, "dependency_kind") {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"dependency_kind: the query names dependency_kind and does not decode (%v): send a query in which each pair decodes", undecodable))
 		return
@@ -958,7 +958,7 @@ func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, 
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
-	if given, present := values[dependencyKindParameter]; present {
+	if given, present := values["dependency_kind"]; present {
 		if len(given) != 1 {
 			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
 				"dependency_kind is given %d times; it takes one value", len(given))
@@ -979,8 +979,6 @@ func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, 
 	}
 	return query, ref, unknownKinds, nil
 }
-
-const dependencyKindParameter = "dependency_kind"
 
 var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
