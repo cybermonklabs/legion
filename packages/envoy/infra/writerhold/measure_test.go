@@ -33,9 +33,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const measureSubjects = "notifications.team.measure."
+
+// notificationsConfig is ENVOY_NOTIFICATIONS as the topology table declares it, at replicas copies
+// and with no byte limit, which a test hub has no room to reserve.
+func notificationsConfig(t *testing.T, replicas int) nats.StreamConfig {
+	t.Helper()
+	rows := topology.Declared()
+	i := slices.IndexFunc(rows, func(row topology.Store) bool { return row.Name() == bus.Stream })
+	require.NotEqual(t, -1, i, "the table declares no %s", bus.Stream)
+	config := rows[i].Config()
+	config.Replicas, config.MaxBytes = replicas, -1
+	return config
+}
 
 // newMeasureStack is a stack whose hub holds ENVOY_NOTIFICATIONS, empty, and the connection of a
 // listener that writes it.
@@ -43,7 +56,7 @@ func newMeasureStack(t *testing.T) (*heldStack, *nats.Conn) {
 	t.Helper()
 	h := newHeldStack(t)
 	h.changeNotifications(func(js nats.JetStreamContext) error {
-		config := bus.NotificationStreamConfig(3, 0, false)
+		config := notificationsConfig(t, 3)
 		_, err := js.AddStream(&config)
 		return err
 	})
@@ -452,7 +465,7 @@ func TestHoldMeasureReadsMoreThanTheHubMayOweIt(t *testing.T) {
 	conn := testnats.Connect(t, hub)
 	js, err := conn.JetStream(nats.PublishAsyncMaxPending(4096), nats.MaxWait(10*time.Second))
 	require.NoError(t, err)
-	config := bus.NotificationStreamConfig(1, 0, false)
+	config := notificationsConfig(t, 1)
 	_, err = js.AddStream(&config)
 	require.NoError(t, err)
 	for range messages {
