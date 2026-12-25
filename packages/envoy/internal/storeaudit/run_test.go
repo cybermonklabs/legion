@@ -234,7 +234,9 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		grant = "release"
 	}
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Cluster: c.name, Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
+		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
+			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
+		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
 		written: map[storeVerb]bool{}, startsServe: !r.unread}
 	ran := time.Now()
 	if r.build == storeaudit {
