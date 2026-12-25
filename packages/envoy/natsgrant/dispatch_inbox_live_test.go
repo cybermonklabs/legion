@@ -91,7 +91,7 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	}
 	held := proxy.WithholdPublishAck(bus.Stream, uint64(len(items)))
 	defer held.Drop()
-	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items)
+	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "the stream's commit answer held at the proxy", held.Held())
 	first, err := window.NextMsgWithContext(testnats.Context(t))
 	require.NoError(t, err)
@@ -165,7 +165,7 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		}
 		controlHeld := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+uint64(len(controlItems)))
 		defer controlHeld.Drop()
-		controlAnswer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), controlItems)
+		controlAnswer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), controlItems).Outcome
 		testwait.Receive(t, "the control window's commit answer held at the proxy", controlHeld.Held())
 		first, err := controlWindow.NextMsgWithContext(testnats.Context(t))
 		require.NoError(t, err)

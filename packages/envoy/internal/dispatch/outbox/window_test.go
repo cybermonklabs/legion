@@ -137,8 +137,8 @@ func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOpti
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
-	return w.publisher.sendBatch(ctx, w.window, items)
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	return bustest.FanOutBatch(len(items), w.publisher.sendBatch(ctx, w.window, items))
 }
 
 func (p *heldPublisher) sent() []string {
@@ -569,7 +569,7 @@ func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Env
 	return s.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.PublishBatchAsync(ctx, items)
 }

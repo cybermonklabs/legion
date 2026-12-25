@@ -77,7 +77,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	}
 	cut := len(run)
 	var standIns []int
-	for i, err := range sender.BatchRefusals(items) {
+	for i, err := range batchRefusals(sender, items) {
 		if err == nil {
 			continue
 		}
@@ -94,7 +94,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		for j, i := range standIns {
 			checked[j] = items[i]
 		}
-		for j, err := range sender.BatchRefusals(checked) {
+		for j, err := range batchRefusals(sender, checked) {
 			if err != nil {
 				cut = min(cut, standIns[j])
 			}
@@ -106,7 +106,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	if cut < minLaneBatch {
 		return nil
 	}
-	outcome := sender.PublishBatchAsync(ctx, items[:cut])
+	outcome := sender.PublishBatchAsync(ctx, items[:cut]).Outcome
 	var completed bus.BatchOutcome
 	available := false
 	select {
@@ -129,6 +129,18 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		deps.noteBatches(answered.Err)
 		return answered.Stored, answered.Err
 	})
+}
+
+func batchRefusals(sender bus.Sender, items []bus.BatchItem) []error {
+	refusals, window := sender.BatchRefusals(items)
+	if window == nil {
+		return refusals
+	}
+	refusals = make([]error, len(items))
+	for i := range refusals {
+		refusals[i] = window
+	}
+	return refusals
 }
 
 func (c *chain) stopRun() {

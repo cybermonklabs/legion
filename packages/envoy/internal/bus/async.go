@@ -59,14 +59,25 @@ var ErrNotCaptured = errors.New("the stream does not capture the topic")
 // the window's owner may no longer send at all, whatever the connection does.
 var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
+// ErrWindowStopped answers each send of a window that had no answer when the window stopped, and
+// each send asked of it after: nothing of it is known to be stored, and nothing was sent after the stop.
+var ErrWindowStopped = errors.New("bus: the window stopped before this send's answer")
+
+// ErrReplyPathShut answers a send that the fence refused, with nothing sent. It wraps ErrUnavailable.
+var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnavailable)
+
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
-	BatchRefusals(items []BatchItem) []error
-	PublishBatchAsync(ctx context.Context, items []BatchItem) <-chan BatchOutcome
+	BatchRefusals(items []BatchItem) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
+	// Stop ends the window: from its call, every answer not yet given is ErrWindowStopped, every
+	// later publish, request and batch is refused, and it returns once each fast batch the window
+	// started has ended. Probe still answers as the connection does.
+	Stop()
 }
 
 // RequestOptions shapes one Request.
@@ -117,26 +128,37 @@ type RequestOptions struct {
 // call from several goroutines at once.
 //
 // The window's sends never write at or past deadline, read again at each check so a deadline that
-// moves on (a hold's renewal) is the one in force. A send checks it before anything else: a send
-// past the deadline answers ErrWindowDeadline whatever else is wrong with its message, the answer
-// on which a caller stops its batch and counts nothing, not a refusal it counts once per event
-// (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
-// for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
-// does not capture (PublishAsync, PublishStoredAsync), and last a message past the max payload,
-// headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend). Its first
-// send waits for a connection no later
+// moves on (a hold's renewal) is the one in force. A send checks it before anything else but the
+// window's stop (window.Stop), whose ErrWindowStopped is in the channel when the send returns: a
+// send past the deadline answers ErrWindowDeadline whatever else is wrong with its message, the
+// answer on which a caller stops its batch and counts nothing, not a refusal it counts once per
+// event (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before
+// the wait for a connection: a Request with no message id, a subject NATS does not take, a topic
+// the stream does not capture (PublishAsync, PublishStoredAsync), and last a message past the max
+// payload, headers included: the client's limit until the window pins its connection, then the
+// limit the window read on that connection, to which it holds each later send (window.checkSend).
+// Its first send waits for a connection no later
 // than the deadline, and every send checks it again once pinned, the last act before the write; a
 // send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
 // returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
 // it.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
-	return &window{client: c, deadline: deadline}
+	return c.fencedWindowUntil(deadline, nil)
+}
+
+// fencedWindowUntil is WindowUntil with a fence (window.fence): window.send, window.request and
+// publishBatch ask it immediately before the write, after the pin and the window's own checks; a
+// fence that answers false refuses the send with ErrReplyPathShut and nothing sent. Probe asks
+// nothing. WindowUntil leaves the fence nil, and a nil fence asks nothing.
+func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
+	return &window{client: c, deadline: deadline, fence: fence}
 }
 
 type window struct {
 	client   *Client
 	deadline func() time.Time
+	fence    func() bool
+	stopped  atomic.Bool
 
 	pinning               sync.Mutex
 	conn                  *nats.Conn
@@ -166,6 +188,16 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 	return outcomeOf(w.send(subject, item, msgID))
 }
 
+// Stop refuses every send asked of the window after it with ErrWindowStopped, answered at once
+// with nothing sent. Probe still answers as the connection does.
+func (w *window) Stop() {
+	w.stopped.Store(true)
+}
+
+func (w *window) shut() bool {
+	return w.fence != nil && !w.fence()
+}
+
 func outcomeOf(answer func() error, err error) <-chan error {
 	outcome := make(chan error, 1)
 	if err != nil {
@@ -177,6 +209,9 @@ func outcomeOf(answer func() error, err error) <-chan error {
 }
 
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+	if w.stopped.Load() {
+		return nil, ErrWindowStopped
+	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -196,6 +231,9 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	}
 	if err := w.pinToSend(); err != nil {
 		return nil, err
+	}
+	if w.shut() {
+		return nil, ErrReplyPathShut
 	}
 	return w.sendJetStream(msg)
 }
@@ -218,41 +256,21 @@ func (w *window) pin(wait time.Duration) error {
 func (w *window) pinFirst(wait time.Duration) error {
 	ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), wait)
 	defer cancel()
-	type connection struct {
-		conn *nats.Conn
-		js   nats.JetStreamContext
-		life <-chan struct{}
-	}
 	if entered := w.connectionWaitEntered.Load(); entered != nil {
 		(*entered)()
 	}
-	got, _, err := Bounded(ctx, nil, func() (connection, error) {
-		for {
-			if err := w.client.ensureConnWithContext(ctx); err != nil {
-				return connection{}, err
-			}
-			w.client.mu.Lock()
-			pinned := connection{conn: w.client.Conn, js: w.client.js}
-			w.client.mu.Unlock()
-			life := lifeOf(pinned.conn)
-			ch := life.current()
-			if !pinned.conn.IsConnected() {
-				continue
-			}
-			if connected := w.afterConnected.Load(); connected != nil {
-				(*connected)()
-			}
-			count := pinned.conn.Stats().Reconnects
-			if read := w.pinCountRead.Load(); read != nil {
-				(*read)()
-			}
-			life.settle()
-			if !life.pinIf(ch, count) {
-				continue
-			}
-			pinned.life = ch
-			return pinned, nil
+	afterConnected := func() {
+		if connected := w.afterConnected.Load(); connected != nil {
+			(*connected)()
 		}
+	}
+	countRead := func() {
+		if read := w.pinCountRead.Load(); read != nil {
+			(*read)()
+		}
+	}
+	got, _, err := Bounded(ctx, nil, func() (pinnedLife, error) {
+		return w.client.pinLife(ctx, afterConnected, countRead)
 	})
 	if err != nil {
 		return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
@@ -263,6 +281,46 @@ func (w *window) pinFirst(wait time.Duration) error {
 		w.conn, w.js, w.life = got.conn, got.js, got.life
 	}
 	return nil
+}
+
+// pinnedLife is the client's connection pinned to one of its lives, as a window pins it.
+type pinnedLife struct {
+	conn *nats.Conn
+	js   nats.JetStreamContext
+	life <-chan struct{}
+}
+
+// pinLife waits within ctx for the client's connection (ensureConnWithContext, redialing a closed
+// one), reads the current life of it (lifeOf), skips a connection not yet connected, settles the
+// life and pins it with pinIf, looping until a pin holds. afterConnected runs once the connection
+// reads connected and countRead once its reconnect count is read, each when non-nil.
+func (c *Client) pinLife(ctx context.Context, afterConnected, countRead func()) (pinnedLife, error) {
+	for {
+		if err := c.ensureConnWithContext(ctx); err != nil {
+			return pinnedLife{}, err
+		}
+		c.mu.Lock()
+		pinned := pinnedLife{conn: c.Conn, js: c.js}
+		c.mu.Unlock()
+		life := lifeOf(pinned.conn)
+		ch := life.current()
+		if !pinned.conn.IsConnected() {
+			continue
+		}
+		if afterConnected != nil {
+			afterConnected()
+		}
+		count := pinned.conn.Stats().Reconnects
+		if countRead != nil {
+			countRead()
+		}
+		life.settle()
+		if !life.pinIf(ch, count) {
+			continue
+		}
+		pinned.life = ch
+		return pinned, nil
+	}
 }
 
 func (w *window) expired() error {
@@ -373,6 +431,9 @@ func (w *window) Request(subject string, item contracts.Envelope, opts RequestOp
 }
 
 func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
+	if w.stopped.Load() {
+		return nil, ErrWindowStopped
+	}
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -412,6 +473,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		endReplies(inboxSub, false)
 		return nil, err
+	}
+	if w.shut() {
+		endReplies(inboxSub, false)
+		return nil, ErrReplyPathShut
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()

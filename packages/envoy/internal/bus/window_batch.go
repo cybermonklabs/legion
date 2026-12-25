@@ -33,6 +33,36 @@ type BatchOutcome struct {
 	Err    error // nil exactly when the commit's count covers every item
 }
 
+// BatchSends is one fast batch's answers, as PublishBatchAsync gives them.
+type BatchSends struct {
+	Answers []<-chan error      // one per item, given once
+	Outcome <-chan BatchOutcome // the whole batch, once, for counting
+}
+
+func batchAnswering(n int) (BatchSends, func(BatchOutcome)) {
+	answers := make([]chan error, n)
+	sends := BatchSends{Answers: make([]<-chan error, n)}
+	for i := range answers {
+		answers[i] = make(chan error, 1)
+		sends.Answers[i] = answers[i]
+	}
+	outcome := make(chan BatchOutcome, 1)
+	sends.Outcome = outcome
+	return sends, func(answered BatchOutcome) {
+		for i, answer := range answers {
+			switch {
+			case i < answered.Stored:
+				answer <- nil
+			case answered.Err != nil:
+				answer <- answered.Err
+			default:
+				answer <- ErrBatchStopped
+			}
+		}
+		outcome <- answered
+	}
+}
+
 var (
 	// ErrBatchStopped is matched by every *BatchStopError: the stream stopped the batch, or the bus
 	// sent none of it. The items past Stored go again at once, one at a time.
@@ -41,6 +71,8 @@ var (
 	ErrStreamTakesNoBatch = errors.New("bus: the stream does not allow fast batches")
 	// ErrServerTakesNoBatch is the gate's read of a server before 2.14.0.
 	ErrServerTakesNoBatch = errors.New("bus: the server is older than nats-server 2.14")
+	// ErrBatchSubjectTooLong refuses an item whose subject fits a single publish's reply but not a batch's.
+	ErrBatchSubjectTooLong = errors.New("bus: the subject leaves a batch message's reply no room")
 )
 
 // BatchStopError is a stopped batch. It has no Unwrap, so no stop matches ErrRefused or ErrTooLarge,
@@ -98,20 +130,16 @@ func batchMessage(item BatchItem, subjectLimit int) (*nats.Msg, error) {
 // BatchRefusals pins the window to its connection first, so the max payload it reads is that of the
 // connection the window's sends go out on, and answers, for each item, the refusal a window send of
 // it would meet there before anything is sent (its subject, the topic the stream captures, its size
-// with its headers under its own MsgID), or nil. A deadline passed, or a pin that fails, is the
-// refusal of every item. It sends nothing.
-func (w *window) BatchRefusals(items []BatchItem) []error {
+// with its headers under its own MsgID), or nil. A deadline passed, or a pin that fails, is answered
+// once as the window's refusal, with no refusal of any item. It sends nothing.
+func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
+	if err := w.expired(); err != nil {
+		return nil, err
+	}
+	if err := w.pinToSend(); err != nil {
+		return nil, err
+	}
 	refusals := make([]error, len(items))
-	refusal := w.expired()
-	if refusal == nil {
-		refusal = w.pinToSend()
-	}
-	if refusal != nil {
-		for i := range refusals {
-			refusals[i] = refusal
-		}
-		return refusals
-	}
 	limit, subjectLimit := w.payloadLimit(), w.client.sendSubjectCap()
 	for i, item := range items {
 		msg, err := batchMessage(item, subjectLimit)
@@ -120,19 +148,25 @@ func (w *window) BatchRefusals(items []BatchItem) []error {
 		}
 		refusals[i] = err
 	}
-	return refusals
+	return refusals, nil
 }
 
 // PublishBatchAsync sends items in their order as one JetStream fast batch on a goroutine of its
-// own, and answers its outcome once on the channel. ctx's end stops the batch: nothing is handed off
-// after it, and the commit's wait ends. A batch message carries a longer reply than a send, so a
-// subject a send takes can leave it no room within the server's control line: such a batch stops
-// with nothing sent (*BatchStopError), though BatchRefusals finds no refusal in it.
-func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) <-chan BatchOutcome {
-	outcome := make(chan BatchOutcome, 1)
-	refuse := func(err error) <-chan BatchOutcome {
-		outcome <- BatchOutcome{Err: err}
-		return outcome
+// own, and answers its outcome once on Outcome. Each item's answer on Answers comes from that
+// outcome, before it: nil below its Stored, and its Err, or ErrBatchStopped where Err is nil, for
+// the rest. ctx's end stops the batch: nothing is handed off after it, and the commit's wait ends.
+// A batch message carries a longer reply than a send, so a subject a send takes can leave it no
+// room within the server's control line: such a batch stops with nothing sent (*BatchStopError),
+// though BatchRefusals finds no refusal in it. A batch asked of a stopped window answers
+// ErrWindowStopped as the call returns, with nothing sent.
+func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
+	sends, give := batchAnswering(len(items))
+	refuse := func(err error) BatchSends {
+		give(BatchOutcome{Err: err})
+		return sends
+	}
+	if w.stopped.Load() {
+		return refuse(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
 		return refuse(err)
@@ -163,8 +197,8 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) <-cha
 			}
 		}
 	}
-	go func() { outcome <- w.publishBatch(ctx, messages) }()
-	return outcome
+	go func() { give(w.publishBatch(ctx, messages)) }()
+	return sends
 }
 
 func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (outcome BatchOutcome) {
@@ -258,6 +292,10 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 	for i, msg := range messages {
 		if err := check(); err != nil {
 			outcome.Err = err
+			return outcome
+		}
+		if i == 0 && w.shut() {
+			outcome.Err = ErrReplyPathShut
 			return outcome
 		}
 		if publisher.IsClosed() {

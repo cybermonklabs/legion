@@ -62,11 +62,11 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	if w.passed() {
 		answer := make(chan bus.BatchOutcome, 1)
 		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
-		return answer
+		return bustest.FanOutBatch(len(items), answer)
 	}
 	return w.Sender.PublishBatchAsync(ctx, items)
 }
@@ -103,6 +103,26 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 		return w.Sender.PublishAsync(item)
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
+}
+
+func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
+	answers := make([]chan error, len(sends.Answers))
+	relayed := bus.BatchSends{Answers: make([]<-chan error, len(answers))}
+	for i := range answers {
+		answers[i] = make(chan error, 1)
+		relayed.Answers[i] = answers[i]
+	}
+	outcome := make(chan bus.BatchOutcome, 1)
+	relayed.Outcome = outcome
+	go func() {
+		answered := <-sends.Outcome
+		act(answered)
+		outcome <- answered
+		for i, answer := range sends.Answers {
+			answers[i] <- <-answer
+		}
+	}()
+	return relayed
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)

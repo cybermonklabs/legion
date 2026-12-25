@@ -55,8 +55,8 @@ type laneRecordingPublisher struct {
 	plainActive      int
 	plainPeak        int
 	batchActive      int
-	// firstGate holds the first batch's outcome back from the outbox, so the test reads the
-	// stream before the lane sends again.
+	// firstGate holds the first batch's outcome and answers back from the outbox, so the test
+	// reads the stream before the lane sends again.
 	firstGate chan struct{}
 	release   sync.Once
 }
@@ -91,16 +91,16 @@ type laneRecordingSender struct {
 	publisher *laneRecordingPublisher
 }
 
-func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) []error {
-	refusals := s.Sender.BatchRefusals(items)
+func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+	refusals, window := s.Sender.BatchRefusals(items)
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
 	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: slices.Clone(items), refusals: slices.Clone(refusals)})
 	s.publisher.mu.Unlock()
-	return refusals
+	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	p := s.publisher
 	copied := slices.Clone(items)
 	p.mu.Lock()
@@ -112,10 +112,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 	p.calls = append(p.calls, laneBatchCall{items: copied, overlapped: overlapped})
 	p.batchActive++
 	p.mu.Unlock()
-	incoming := s.Sender.PublishBatchAsync(ctx, items)
-	answer := make(chan bus.BatchOutcome, 1)
-	go func() {
-		outcome := <-incoming
+	return relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
 		at := time.Now()
 		p.mu.Lock()
 		p.calls[index].outcome, p.calls[index].answered = outcome, true
@@ -132,9 +129,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 		p.mu.Lock()
 		p.batchActive--
 		p.mu.Unlock()
-		answer <- outcome
-	}()
-	return answer
+	})
 }
 
 func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan error) <-chan error {
@@ -499,8 +494,8 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene.assertPublishedWithoutAttempts(t, written)
 		refusedOn := map[string]bool{}
 		for _, preflight := range scene.publisher.preflights {
-			for index, item := range preflight.items {
-				if item.Item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(preflight.refusals[index], bus.ErrTooLarge) {
+			for index, refusal := range preflight.refusals {
+				if item := preflight.items[index]; item.Item.SourceEventID == fmt.Sprint(written[4].ID) && errors.Is(refusal, bus.ErrTooLarge) {
 					refusedOn[item.Item.Topic] = true
 				}
 			}

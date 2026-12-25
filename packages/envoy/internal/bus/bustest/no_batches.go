@@ -14,14 +14,53 @@ var errNoBatches = errors.New("the test sender sends no fast batch")
 // time.
 type NoBatches struct{}
 
-// BatchRefusals answers no refusal for any item.
-func (NoBatches) BatchRefusals(items []bus.BatchItem) []error {
-	return make([]error, len(items))
+// BatchRefusals answers no refusal for any item, and no refusal of the window.
+func (NoBatches) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+	return make([]error, len(items)), nil
 }
 
-// PublishBatchAsync answers a stop with nothing sent.
-func (NoBatches) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+// PublishBatchAsync answers a stop with nothing sent, as the call returns.
+func (NoBatches) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus.BatchSends {
 	answer := make(chan bus.BatchOutcome, 1)
 	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: errNoBatches}}
-	return answer
+	return FanOutBatch(len(items), answer)
+}
+
+// Stop does nothing: the test sender has no batch to stop and no answer to take back.
+func (NoBatches) Stop() {}
+
+// FanOutBatch gives each of n items its answer from one batch outcome, for the test senders: it
+// reads the outcome once, answers nil for each item below the outcome's Stored and the outcome's
+// Err (or ErrBatchStopped where Err is nil) for the rest, and passes the outcome on in Outcome.
+// An outcome already in when it is called is given before it returns, so a caller reads a batch
+// refused before anything was sent as the call returns, as it reads a window's.
+func FanOutBatch(n int, outcome <-chan bus.BatchOutcome) bus.BatchSends {
+	answers := make([]chan error, n)
+	sends := bus.BatchSends{Answers: make([]<-chan error, n)}
+	for i := range answers {
+		answers[i] = make(chan error, 1)
+		sends.Answers[i] = answers[i]
+	}
+	passed := make(chan bus.BatchOutcome, 1)
+	sends.Outcome = passed
+	give := func(answered bus.BatchOutcome) {
+		for i, answer := range answers {
+			switch {
+			case i < answered.Stored:
+				answer <- nil
+			case answered.Err != nil:
+				answer <- answered.Err
+			default:
+				answer <- bus.ErrBatchStopped
+			}
+		}
+		passed <- answered
+	}
+	select {
+	case answered := <-outcome:
+		give(answered)
+	default:
+		go func() { give(<-outcome) }()
+	}
+	return sends
 }

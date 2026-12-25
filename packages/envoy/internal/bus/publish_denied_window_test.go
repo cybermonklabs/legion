@@ -150,7 +150,7 @@ func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
 		items[i] = bus.BatchItem{Item: batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))}
 	}
 	items[3] = bus.BatchItem{Item: batchEnvelope(deniedIssueTopic, "denied")}
-	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items))
+	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	var stopped *bus.BatchStopError
 	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishDenied) {
 		t.Fatalf("the batch whose last send is denied = %+v, want a stop caused by the denial", outcome)

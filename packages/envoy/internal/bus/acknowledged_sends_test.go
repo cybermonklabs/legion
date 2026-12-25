@@ -29,12 +29,12 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), items[3:7])), 4)
+	requireBatchCovered(t, testwait.Receive(t, "observed batch", w.PublishBatchAsync(t.Context(), items[3:7]).Outcome), 4)
 	if err := testwait.Receive(t, "uncaptured send", w.PublishAsync(numberedEnvelope(uncapturedTopic, 100))); err == nil {
 		t.Fatal("uncaptured send accepted")
 	}
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:])); outcome.Err == nil {
+	if outcome := testwait.Receive(t, "refused batch", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items[7:]).Outcome); outcome.Err == nil {
 		t.Fatal("disabled batch accepted")
 	}
 	mu.Lock()

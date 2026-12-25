@@ -111,15 +111,15 @@ func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
 	if err := testwait.Receive(t, "a send past its bound", client.WindowUntil(nil).PublishAsync(envelope("past-send-bound", sendBound+1))); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("a send on a subject of %d bytes = %v, want it refused too large", sendBound+1, err)
 	}
-	if outcome := testwait.Receive(t, "a batch at its bound", client.WindowUntil(nil).PublishBatchAsync(t.Context(), batch("at-batch-bound", batchBound))); outcome.Err != nil || outcome.Stored != 2 {
+	if outcome := testwait.Receive(t, "a batch at its bound", client.WindowUntil(nil).PublishBatchAsync(t.Context(), batch("at-batch-bound", batchBound)).Outcome); outcome.Err != nil || outcome.Stored != 2 {
 		t.Fatalf("a batch on subjects of %d bytes = %+v, want both stored", batchBound, outcome)
 	}
 	w := client.WindowUntil(nil)
 	past := batch("past-batch-bound", batchBound+1)
-	if refused := w.BatchRefusals(past); refused[0] != nil || refused[1] != nil {
-		t.Fatalf("the refusals of items on subjects of %d bytes = %v, want none, since a send takes them", batchBound+1, refused)
+	if refused, whole := w.BatchRefusals(past); whole != nil || refused[0] != nil || refused[1] != nil {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want none, since a send takes them", batchBound+1, refused, whole)
 	}
-	outcome := testwait.Receive(t, "a batch past its bound", w.PublishBatchAsync(t.Context(), past))
+	outcome := testwait.Receive(t, "a batch past its bound", w.PublishBatchAsync(t.Context(), past).Outcome)
 	var stopped *BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 {
 		t.Fatalf("a batch on subjects of %d bytes = %+v, want it stopped unsent for too large", batchBound+1, outcome)
@@ -519,7 +519,11 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
 			item := sizeEnvelope(stored, payload)
-			if err := lastWindow.BatchRefusals([]BatchItem{{Item: item}})[0]; err != nil {
+			refusals, refused := lastWindow.BatchRefusals([]BatchItem{{Item: item}})
+			if refused != nil {
+				return refused
+			}
+			if err := refusals[0]; err != nil {
 				return err
 			}
 			return <-lastWindow.PublishAsync(item)
@@ -527,7 +531,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
 			items := []BatchItem{{Item: sizeEnvelope(stored, payload)}, {Item: sizeEnvelope(stored, "control")}}
-			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items)
+			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items).Outcome
 			var stopped *BatchStopError
 			if errors.As(outcome.Err, &stopped) {
 				if errors.Is(outcome.Err, ErrRefused) || errors.Is(outcome.Err, ErrTooLarge) || outcome.Sent != 0 {

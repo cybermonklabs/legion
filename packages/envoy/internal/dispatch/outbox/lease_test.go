@@ -262,23 +262,24 @@ func (s countingSender) PublishStoredAsync(subject string, item contracts.Envelo
 
 // A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
-// passed on as such, since the outbox reads that stop at once.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
-	outcome := s.Sender.PublishBatchAsync(ctx, items)
-	counted := make(chan bus.BatchOutcome, 1)
+// counted and passed on as such, since the outbox reads that stop at once; a later one is counted
+// before the outbox reads the batch's outcome or any of its answers.
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	sends := s.Sender.PublishBatchAsync(ctx, items)
 	count := func(answered bus.BatchOutcome) {
 		for _, item := range items[:min(answered.Sent, len(items))] {
 			s.counter.add(item.Item)
 		}
-		counted <- answered
 	}
 	select {
-	case answered := <-outcome:
+	case answered := <-sends.Outcome:
 		count(answered)
+		counted := make(chan bus.BatchOutcome, 1)
+		counted <- answered
+		return bus.BatchSends{Answers: sends.Answers, Outcome: counted}
 	default:
-		go func() { count(<-outcome) }()
+		return relayBatch(sends, count)
 	}
-	return counted
 }
 
 // startProcess runs an outbox on database's own outbox pool, publishing through a client of its own

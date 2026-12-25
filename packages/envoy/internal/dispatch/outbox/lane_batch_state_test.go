@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,10 +27,10 @@ type laneStateSender struct {
 	plain   []contracts.Envelope
 }
 
-func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus.BatchSends {
 	answer := make(chan bus.BatchOutcome, 1)
 	s.batches <- laneStateBatch{items: slices.Clone(items), answer: answer}
-	return answer
+	return bustest.FanOutBatch(len(items), answer)
 }
 
 func (s *laneStateSender) PublishAsync(item contracts.Envelope) <-chan error {
