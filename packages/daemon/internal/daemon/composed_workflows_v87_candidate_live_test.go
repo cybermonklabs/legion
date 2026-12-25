@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -370,4 +371,43 @@ func v87Launches(rt interface{ Calls() []fake.Call }) []map[string]string {
 		}
 	}
 	return launches
+}
+
+var obsoleteHoldsLoadedRevision string
+
+type obsoleteHoldsEntry struct {
+	Task            string      `json:"task"`
+	Kind            string      `json:"kind"`
+	Place           int         `json:"place"`
+	Role            claim.Role  `json:"role"`
+	Claim           claim.Token `json:"claim"`
+	Entry           int64       `json:"entry"`
+	Starts          int64       `json:"starts"`
+	Branch          string      `json:"branch"`
+	EntryTaskSHA256 string      `json:"entry_task_sha256"`
+	Session         string      `json:"session"`
+	Launch          uint64      `json:"launch"`
+	ClaimState      string      `json:"claim_state"`
+}
+
+func (r *stepRecordsRig) workerForObsoleteHoldsClaim(e obsoleteHoldsEntry) *stepClaimant {
+	t := r.t
+	t.Helper()
+	r.awaitLaunch(e.Claim)
+	launch := lastLaunch(t, r.rt, e.Claim)
+	if launch.ResumeSessionFile != sessionFile(e.Session) {
+		t.Fatalf("obsolete-holds launch for %s did not resume its original session", e.Claim)
+	}
+	r.built.mu.Lock()
+	address := r.built.address
+	r.built.mu.Unlock()
+	c := &stepClaimant{r: r, token: e.Claim, tree: launch.Tree, issue: r.key, role: e.Role,
+		session: e.Session, model: launch.Model, setModel: launch.Model, bootToken: launch.BootToken,
+		sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+	c.secret = c.register(launch.BootToken)
+	sh, d := c.sh, r.d
+	sh.serve(func() { c.serve(sh, d) })
+	c.ready(launch.Generation)
+	r.claims[e.Claim] = c
+	return c
 }

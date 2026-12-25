@@ -1003,7 +1003,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("the held task = %q, want the tester's task with no base-merge sentence, %q", wait.Task, pwTask(spParent, phase.Testing))
 		}
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
@@ -1123,7 +1123,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		token := pwMidPhase(t, pool, spParent, phase.Testing, supervise.StateIdle, "")
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Testing || got.ChildrenWait != nil {
 			t.Fatalf("the parent after the merge = phase %s, held start %+v; want testing", got.Phase, got.ChildrenWait)

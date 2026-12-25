@@ -192,14 +192,6 @@ func (r *ownerRig) pullRequest(key string, number int, state record.PullRequestS
 	})
 }
 
-func (r *ownerRig) merge(key string, number int) {
-	r.t.Helper()
-	if result, err := applyRankedFact(r.t, context.Background(), r.pool, "github", fmt.Sprintf("merged-%d", number),
-		intake.PullRequestMerged{Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key}, r.engine, r.admission); err != nil || result.Refusal != nil {
-		r.t.Fatalf("merge #%d: %+v, %v", number, result.Refusal, err)
-	}
-}
-
 func (r *ownerRig) check(key string) *record.ProductionCheck {
 	r.t.Helper()
 	var check *record.ProductionCheck

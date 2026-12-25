@@ -369,11 +369,11 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	}
 	r.note("holding the issue-lane lock before the implementer's second push and completion")
 
-	r.push(convergeFirstHead, convergeSecondHead, "fix the fault the tests showed")
+	r.push(convergeSecondHead)
 	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
-	r.note("drove the implementer's push of %s and GitHub's synchronize of #%d to it, then its completion there, still in its first turn: 200", convergeSecondHead, r.number)
+	r.note("moved the branch of #%d to %s, the implementer's push, then drove its completion there, still in its first turn: 200", r.number, convergeSecondHead)
 	r.waitFor("the issue in testing again", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	testwait.Eventually(t, "the tester's phases row raised to entry 2", func() bool {
 		phaseEntry, _ := r.entries()
@@ -591,4 +591,8 @@ func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 		t.Fatalf("the state's %s carries phaseEntry %t and givenEntry %t, want both keys", r.key, carriesPhase, carriesGiven)
 	}
 	r.note("read back from GET /legion/v1/state: %s carries phaseEntry %s and givenEntry %s", r.key, phaseEntry, givenEntry)
+}
+
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
 }

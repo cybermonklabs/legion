@@ -93,12 +93,6 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	return false, nil
 }
 
-func (e *Engine) linkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequestLink, error) {
-	return ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequestLink, error) {
-		return e.store.PullRequestLinkOf(ctx, tx, name, number)
-	})
-}
-
 func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
 	return ghrepo.Under(renames, repo, func(name string) (*record.PullRequest, error) {
 		return store.PullRequestRowByNumber(ctx, tx, name, number)
@@ -193,15 +187,6 @@ func (e *Engine) refuseLink(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.store.SetPullRequestLinkTold(ctx, tx, link.Repo, link.Number, &told)
 }
 
-func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (own, atMerge bool, err error) {
-	s, err := pullRequestScope(ctx, e.store, tx, issue, pr)
-	if err != nil || !s.walk.Merges {
-		return false, false, err
-	}
-	own, err = e.ownOfTask(ctx, tx, s, pr)
-	return own, own && s.awaitsMerge(), err
-}
-
 type heldLink struct {
 	link record.PullRequestLink
 	row  *record.PullRequest
@@ -217,10 +202,6 @@ func (h heldLink) hold() record.PullRequestHold {
 		return record.PullRequestHoldUnread
 	}
 	return record.PullRequestHoldOpen
-}
-
-func (h heldLink) held() record.HeldPullRequest {
-	return record.HeldPullRequest{Repo: h.link.Repo, Number: h.link.Number, Hold: h.hold()}
 }
 
 func (h heldLink) why() string {

@@ -461,3 +461,10 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	drainRank(t, pool, admission)
 	return refused
 }
+
+func recordMerged(t *testing.T, pool *pgxpool.Pool, number int, mergeSHA string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $2 where repo = 'acme/widgets' and number = $1`, number, mergeSHA); err != nil {
+		t.Fatalf("record #%d merged: %v", number, err)
+	}
+}

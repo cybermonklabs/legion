@@ -193,7 +193,17 @@ func (r *flowDeliveryRig) fact(id string, fact intake.Fact) {
 
 func (r *flowDeliveryRig) merge(id string, mergedAt time.Time) {
 	r.t.Helper()
-	r.fact(id, intake.PullRequestMerged{Repo: r.issue.Repo, Number: r.number, HeadSHA: "head", Base: "main", MergeSHA: "merge", MergedAt: mergedAt})
+	if _, err := r.pool.Exec(r.t.Context(), `update pull_requests set state = 'merged', head_sha = 'head', base = 'main', merge_sha = 'merge', merged_at = $3
+		where repo = $1 and number = $2`, r.issue.Repo, r.number, mergedAt); err != nil {
+		r.t.Fatalf("record the merge for %s: %v", id, err)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, r.issue.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s for %s: %v", r.issue.Key, id, err)
+		}
+		return r.engine.TakeMerge(ctx, tx, *issue, "default", r.issue.Repo, r.number, true)
+	})
 }
 
 func (r *flowDeliveryRig) wantDelivery(run int64, want time.Time) {

@@ -4,9 +4,7 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -101,87 +98,6 @@ func (l *stepRecordsLive) mintReader(name string) {
 		l.t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
 	l.reader = minted.Token
-}
-
-func (l *stepRecordsLive) walkToTheSecondReview() {
-	l.plan()
-	l.implement()
-	l.test()
-	l.note("planning, implementing and testing completed, each naming its handoff record on Dispatch; %s in reviewing", l.key)
-	l.review("CHANGES_REQUESTED", phase.Implementing)
-	l.note("%s requested changes on the pull request's head: %s back in implementing", stepRecordsPerson, l.key)
-	l.implement()
-	l.test()
-	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
-}
-
-func (l *stepRecordsLive) outage() {
-	t := l.t
-	l.dispatch.stop()
-	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
-	l.review("APPROVED", phase.Accepting)
-	architect := l.worker(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
-		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
-	}
-	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
-		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
-	}
-	if facts := l.storeRows("select event_id from processed_events where source = 'api' and event_id like 'api:signoff:%'"); len(facts) != 0 {
-		t.Fatalf("the refused sign-off left applied sign-off facts %v, want none", facts)
-	}
-	l.note("control: the offline sign-off was refused 502 DISPATCH_FAILED; %s is still accepting with no applied sign-off fact", l.key)
-
-	l.dispatch.start()
-	l.note("the same Dispatch started for the acceptance status write")
-	key := l.key
-	stopped := &seamAct{}
-	stopped.arm(key, func() seamAnswer {
-		if !l.dispatch.stop() {
-			return seamAnswer{err: errors.New("Dispatch did not stop cleanly after the acceptance status write and before the sign-off fact")}
-		}
-		return seamAnswer{}
-	})
-	l.onSignOffStatusWrite(func(_ context.Context, issue string) { stopped.run(issue) })
-	defer l.onSignOffStatusWrite(nil)
-	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": key}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", key, status, body)
-	}
-	ran, answer := stopped.result()
-	if !ran {
-		t.Fatal("the successful sign-off never stopped Dispatch after its acceptance status write")
-	}
-	if answer.err != nil {
-		t.Fatal(answer.err)
-	}
-	l.waitPhase(l.lastStepInto())
-	l.retro()
-	l.note("Dispatch stopped after the acceptance status write and before its fact; the sign-off applied and the retro completed in that outage")
-
-	out, code := l.steps()
-	if code == 0 || !strings.Contains(out, "is unreachable") {
-		t.Fatalf("control: with Dispatch stopped `dispatch steps --issue %s` exited %d and printed %q, want a non-zero exit naming the unreachable server; the walk rode through no outage", l.key, code, out)
-	}
-	l.note("control: `dispatch steps --issue %s` with Dispatch stopped exits %d: %s", l.key, code, firstLine(strings.TrimSpace(out)))
-	unfinished := l.unfinishedRows(record.OutboxKindStepRecord)
-	if unfinished == 0 {
-		t.Fatalf("control: the outbox holds no unfinished step record of %s while Dispatch is stopped: either Dispatch took each record (no outage) or the daemon wrote none", l.key)
-	}
-	l.note("control: the daemon's outbox holds %d unfinished step records of %s", unfinished, l.key)
-
-	l.dispatch.start()
-	restarted := time.Now()
-	l.note("Dispatch started again on the same database and port")
-	l.waitEndedSteps(restarted, "Dispatch restarted", []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[9]})
-
-	l.merge()
-	merged := time.Now()
-	l.waitPhase(phase.Done)
-	l.note("the pull request merged with Dispatch up, and the read of %s's checks closed it: done", l.key)
-	l.waitEndedSteps(merged, "the merge", []stepWant{stepRecordsTen[8]})
 }
 
 func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {

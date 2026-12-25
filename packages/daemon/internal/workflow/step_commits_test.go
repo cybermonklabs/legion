@@ -102,7 +102,10 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 				apply("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
 					Status: "done", Title: "root", Rank: "U"})
 			}
-			apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
+			if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', head_sha = 'head-43', merge_sha = 'merge-43' where repo = 'sjawhar/legion' and number = 43`); err != nil {
+				t.Fatalf("record the merge of #43: %v", err)
+			}
+			settleOnce(t, pool, engine, "LEGION-209")
 			_, end := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
 			if !isEnd(end) || commitOf(end.EndCommit) != "head-43" {
 				t.Fatalf("the end of LEGION-209's merge step = %+v, want it at head-43, the merged head", end)

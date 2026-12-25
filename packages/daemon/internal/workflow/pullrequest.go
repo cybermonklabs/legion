@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -117,91 +116,6 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		before.HeadChecks != after.HeadChecks ||
 		before.ConflictingHead != after.ConflictingHead ||
 		before.MergeSHA != after.MergeSHA
-}
-
-func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, at time.Time) error {
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, at)
-}
-
-func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil || own == nil {
-		return false, err
-	}
-	return e.samePullRequest(*own, pr), nil
-}
-
-func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() || s.walk.Wait == record.StepWaitVerifying {
-		return nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return err
-	}
-	before := e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior))
-	return e.tellStuckRound(ctx, tx, s, reviewer, e.reviewRound(s.roundAt(), reviewer, pulls), before, by)
-}
-
-func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, number int, end func(left *record.PullRequest) bool) (bool, error) {
-	left, issue, err := e.leftRow(ctx, tx, repo, number)
-	if err != nil || left == nil {
-		return false, err
-	}
-	if !end(left) {
-		return true, nil
-	}
-	e.logOnCommit(ctx, "workflow: GitHub ended a pull request its issue left on another repository; the record writes the end on that row alone and tells nobody",
-		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)
-	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
-		return true, err
-	}
-	if left.State == record.PullRequestMerged {
-		if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *left, e.now()); err != nil {
-			return true, err
-		}
-	}
-	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
-}
-
-func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.PullRequest, what string, made time.Time) (bool, error) {
-	if pr.State == record.PullRequestMerged || made.IsZero() {
-		return false, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return false, err
-	}
-	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	own, atMerge, err := e.ownOfRow(ctx, tx, *issue, pr)
-	if err != nil || atMerge || changedInRun(made, own, *issue, run) {
-		return false, err
-	}
-	if err := e.store.ClearEarlierRunPullRequest(ctx, tx, issue.Key, pr.Repo, pr.Number); err != nil {
-		return false, err
-	}
-	name := prName(pr.Repo, pr.Number)
-	began := "its run has no start recorded and stands in " + string(issue.Phase)
-	if run != nil {
-		began = "its run began at " + run.StartedAt.UTC().Format(time.RFC3339)
-	}
-	e.logOnCommit(ctx, "workflow: a merge or a close GitHub made before the issue's run began records nothing of the pull request",
-		"issue", issue.Key, "pullRequest", name, "cause", fmt.Sprintf("GitHub %s it at %s, before %s", what, made.UTC().Format(time.RFC3339), began),
-		"own", own, "linked", pr.Linked)
-	if !pr.Linked {
-		return true, nil
-	}
-	if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, pr.Repo, pr.Number); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 type MergeAt struct {

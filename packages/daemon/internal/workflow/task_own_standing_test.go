@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"context"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -41,81 +39,6 @@ func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
 		t.Fatalf("UNKNOWN: a's reviewer step %+v names no agent: the case's premise", step)
 	}
 	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, want)
-}
-
-func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
-	t.Parallel()
-	engine, root, pool := aheadOfB(t)
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	reviewer := agentClaim(t, root.Key, "reviewer-2")
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, reviewer,
-		record.RunEntry{}, stepClock, true)
-	conflicting := pullRequestsOf(t, pool, root.Key)[44]
-	conflicting.ConflictingHead = conflicting.HeadSHA
-	seedPR(t, pool, conflicting)
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
-		t.Fatalf("UNKNOWN: %s stands in %s, want implementing, where b stands: the case's premise", root.Key, issue.Phase)
-	}
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.scopePullRequest(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		if pr == nil || pr.Number != 44 {
-			t.Fatalf("UNKNOWN: a's pull request is %+v, want #44", pr)
-		}
-		return engine.tellConfirmedConflict(ctx, tx, s, pr)
-	})
-	told := record.ConflictDelivery{Generation: root.Generation, Phase: phase.Reviewing, Repo: conflicting.Repo, Number: 44, Head: conflicting.HeadSHA}
-	if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
-		t.Fatalf("the conflict notices queued = %+v, want %+v alone", got, told)
-	}
-	if messages := roleMessagesOf(t, pool, root.Key); len(messages) != 1 || messages[0].Role != string(reviewer) {
-		t.Fatalf("the role messages = %+v, want one to a's reviewer %s", messages, reviewer)
-	}
-}
-
-func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
-	t.Parallel()
-	engine, root, pool := aheadOfB(t)
-	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.ReplacePullRequestLinks(t.Context(), tx, root.Key, []record.PullRequestLink{link})
-	})
-	const head = "head-link"
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: link.Repo, Number: link.Number,
-		Branch: "fix/other", Base: "main", HeadSHA: head, ConflictingHead: head, Failing: []string{}})
-	if linked := storedPullRequest(t, pool, link.Repo, link.Number); linked == nil || !linked.Linked || linked.Task != "" {
-		t.Fatalf("UNKNOWN: %s#%d is %+v, want the issue's link, no task's: the case's premise", link.Repo, link.Number, linked)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
-		t.Fatalf("UNKNOWN: %s stands in %s, want implementing, where a and b stand: the case's premise", root.Key, issue.Phase)
-	}
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := engine.pullRequest(ctx, tx, link.Repo, link.Number)
-		if err != nil {
-			return err
-		}
-		if pr == nil {
-			t.Fatalf("UNKNOWN: the record holds no row of %s#%d", link.Repo, link.Number)
-		}
-		s, ok, err := engine.issueOfPullRequest(ctx, tx, *pr)
-		if err != nil {
-			return err
-		}
-		if !ok || s.Task() != "c" {
-			t.Fatalf("UNKNOWN: %s#%d is read on the scope of task %q (its issue recorded: %t), want c, the task that merges", link.Repo, link.Number, s.Task(), ok)
-		}
-		return engine.tellConfirmedConflict(ctx, tx, s, pr)
-	})
-	told := record.ConflictDelivery{Generation: root.Generation, Phase: phase.Admitted, Repo: link.Repo, Number: link.Number, Head: head}
-	if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
-		t.Fatalf("the conflict notices queued = %+v, want %+v alone", got, told)
-	}
-	architect := treeRoleToken(t, root.Key, claim.RoleArchitect)
-	if messages := roleMessagesOf(t, pool, root.Key); len(messages) != 1 || messages[0].Role != architect {
-		t.Fatalf("the role messages = %+v, want one to the architect that owns %s, %s", messages, root.Key, architect)
-	}
 }
 
 func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.T) {

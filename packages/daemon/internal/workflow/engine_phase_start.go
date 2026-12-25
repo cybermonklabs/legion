@@ -41,15 +41,14 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 type moveStart struct {
-	into                  phase.Phase
-	role                  claim.Role
-	start                 record.WaitedStart
-	notices               []record.Notice
-	skipsPullRequestCheck bool
-	pull                  taskPull
-	owedEffect            int64
-	obligation            *record.ObligationRef
-	obligationGeneration  uint64
+	into                 phase.Phase
+	role                 claim.Role
+	start                record.WaitedStart
+	notices              []record.Notice
+	pull                 taskPull
+	owedEffect           int64
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {

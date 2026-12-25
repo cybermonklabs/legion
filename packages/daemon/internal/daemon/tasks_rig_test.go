@@ -19,10 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -1061,4 +1063,34 @@ func (r *tasksRig) diagnose() string {
 		fmt.Fprintf(&out, "the daemon's log, its last %d lines:\n%s\n", len(lines), strings.Join(lines, "\n"))
 	}
 	return out.String()
+}
+
+func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
+	t.Helper()
+	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+	}}
+	root := t.TempDir()
+	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
+		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
+		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
+		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
+		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
+	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !r.repo.Handler(w, req) {
+			r.githubMu.Lock()
+			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
+			r.githubMu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
+		}
+	})
+	return r
 }

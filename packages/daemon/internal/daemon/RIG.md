@@ -359,7 +359,6 @@ A checker's wake queued while its claim was `released` and run after the claim f
 An independent hold may keep the pod.
 A release that retains an otherwise idle checker pod, or relabels its claim without teardown, fails the process, pod or Sandbox assertion.
 A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
-The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
 
 `TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
 It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.

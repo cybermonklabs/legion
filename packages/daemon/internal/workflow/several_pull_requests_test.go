@@ -24,10 +24,6 @@ func noCheckEngine() *Engine {
 	return engine
 }
 
-func ownMergedFact() intake.PullRequestMerged {
-	return intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head"}
-}
-
 func linkEvent(t *testing.T, pool *pgxpool.Pool, key, parent string, seq int64, links ...intake.PullRequestLink) intake.DispatchIssue {
 	t.Helper()
 	status := storedIssue(t, pool, key).Status

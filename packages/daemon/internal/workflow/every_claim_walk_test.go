@@ -147,7 +147,7 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), want,
 		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 	return rig, want
 }
@@ -289,7 +289,7 @@ func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), own,
 		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {
 		t.Fatalf("the merge's close reaches the role's own claim %s before the pass; it must spare the claim the look runs on", own)

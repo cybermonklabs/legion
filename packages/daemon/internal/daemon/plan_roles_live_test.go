@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -77,44 +76,6 @@ func (l *planRolesLive) roleBlockStored() string {
 	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 read with ?blocks=true lists plan_role prober (type=%s, model=%s, body %q) and plan_task a (steps %q)",
 		owner.session, id, l.key, role.Attributes["type"], role.Attributes["model"], strings.TrimSpace(role.Text), task.Attributes["steps"])
 	return id
-}
-
-func (l *planRolesLive) planRoleRuns(plan string) {
-	t := l.t
-	t.Helper()
-	status, body := l.registerPlan(plan, 1)
-	if status != http.StatusOK {
-		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
-	}
-	var taken api.PlanRegisterResponse
-	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber)}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and prober", body)
-	}
-	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of %s on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
-	if err := l.walkImplementerProber(); err != nil {
-		t.Fatal(err)
-	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
-	var out string
-	var err error
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		var code int
-		out, code = l.reads.steps()
-		if code != 0 {
-			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
-		}
-		if err = planRoleLinesHold(l.key, out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
-		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
-	}
-	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
 }
 
 func planRoleLinesHold(issue, out string) error {

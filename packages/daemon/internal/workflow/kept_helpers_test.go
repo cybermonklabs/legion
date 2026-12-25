@@ -183,22 +183,6 @@ func checkStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 	return got
 }
 
-func conflictConfirms(t *testing.T, pool *pgxpool.Pool) []time.Time {
-	t.Helper()
-	due := []time.Time{}
-	for _, row := range issueOutboxOf(t, pool, "LEGION-208", string(record.OutboxKindConflictConfirm)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindConflictConfirm, Payload: row.payload})
-		if err != nil {
-			t.Fatalf("decode the second read %d: %v", row.id, err)
-		}
-		if read := payload.(record.ConflictConfirm); read.Number != 42 || read.Head != conflictHead || !row.nextAt.Equal(read.FirstReadAt.Add(conflictConfirmWait)) {
-			t.Fatalf("a second read due at %s reads %+v, want #42 at %s, due a minute after the first read it carries", row.nextAt, read, conflictHead)
-		}
-		due = append(due, row.nextAt)
-	}
-	return due
-}
-
 func decodeSupervise(t *testing.T, row outboxRow) record.SuperviseRequest {
 	t.Helper()
 	var request record.SuperviseRequest
@@ -265,7 +249,7 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 
 func mergeOwnPullRequest(rig *waitRig) {
 	rig.t.Helper()
-	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne})
+	rig.recordMerge(waitRoot, waitRootNumber, waitRootMerge, headOne, rig.now)
 }
 
 func mergedRoot(t *testing.T, rig *waitRig) {
@@ -789,12 +773,12 @@ func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
 
 func (r *waitRig) mergeRoot() {
 	r.t.Helper()
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt})
+	r.recordMerge(waitRoot, waitRootNumber, waitRootMerge, headOne, waitMergedAt)
 }
 
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
+	r.recordMerge(waitChild, waitChildNumber, waitChildMerge, headTwo, waitMergedAt)
 }
 
 func (r *waitRig) ranOut(issue, kind string) {
@@ -1070,7 +1054,18 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.t.Helper()
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: number, Branch: claim.IssueBranch(key),
 		Base: "main", HeadSHA: head, Failing: []string{}})
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
+	r.recordMerge(key, number, merge, head, r.now)
+}
+
+// recordMerge records a merge of the pull request of key, as the merger's report does, and settles
+// the issue on it. The daemon reads no merge event.
+func (r *waitRig) recordMerge(key string, number int, merge, head string, at time.Time) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = $4, merged_at = $5
+		where repo = $1 and number = $2`, waitRepo, number, merge, head, at); err != nil {
+		r.t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	settleOnce(r.t, r.pool, r.engine, key)
 }
 
 func (r *waitRig) standIn(key string, at phase.Phase, status string) {

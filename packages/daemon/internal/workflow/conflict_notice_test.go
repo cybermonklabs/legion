@@ -3,8 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -59,64 +57,6 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 			t.Errorf("after %s, %s's own #%d in %s holds the notice %+v, want none: the notice is of %s#45 alone",
 				after, task, pr.Number, pr.Repo, *pr.ConflictNotice, repo)
 		}
-	}
-}
-
-func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, repo, peer, scope string
-		at                      phase.Phase
-		owner                   claim.Token
-	}{
-		{name: "the link in acme/other, on the scope of c, the task that merges", repo: "acme/other", peer: "sjawhar/legion", scope: "c",
-			at: phase.Admitted, owner: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))},
-		{name: "b's own in sjawhar/legion, on b's scope", repo: "sjawhar/legion", peer: "acme/other", scope: "b",
-			at: phase.Testing, owner: agentClaim(t, "LEGION-208", "test-b")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := twoRepositoryTasks(t, pool)
-
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				pr, err := engine.pullRequest(ctx, tx, tc.repo, 45)
-				if err != nil {
-					return err
-				}
-				if pr == nil {
-					return fmt.Errorf("the record holds no row of %s#45", tc.repo)
-				}
-				s, ok, err := engine.issueOfPullRequest(ctx, tx, *pr)
-				if err != nil {
-					return err
-				}
-				if !ok || s.Task() != tc.scope {
-					return fmt.Errorf("%s#45 is read on the scope of task %q (its issue recorded: %t), want task %s", tc.repo, s.Task(), ok, tc.scope)
-				}
-				return engine.tellConfirmedConflict(ctx, tx, s, pr)
-			})
-			told := record.ConflictDelivery{Generation: 1, Phase: tc.at, Repo: tc.repo, Number: 45, Head: ownTaskHeadB}
-			if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
-				t.Fatalf("the conflict notices queued after %s#45's conflict was told are %+v, want %+v alone", tc.repo, got, told)
-			}
-			assigned := record.ConflictNoticeState{Head: ownTaskHeadB, Generation: 1, Phase: tc.at, Owner: tc.owner}
-			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, assigned, "the assignment")
-
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", told, tc.owner)
-				if err == nil && (pr == nil || pr.Repo != tc.repo || pr.Number != 45 || pr.HeadSHA != ownTaskHeadB) {
-					t.Errorf("the fence of %s#45's queued notice answers the pull request %+v, want %s#45 at %s",
-						tc.repo, pr, tc.repo, ownTaskHeadB)
-				}
-				return err
-			})
-
-			conflictNoticeRowDelivered(t, pool, engine)
-			delivered := assigned
-			delivered.Delivered, delivered.SentLaunch = true, 1
-			noticeOnItsOwnRowAlone(t, pool, tc.repo, tc.peer, delivered, "the delivered end at launch 1")
-		})
 	}
 }
 

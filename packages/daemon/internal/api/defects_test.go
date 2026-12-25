@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
@@ -86,13 +88,35 @@ func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
 
 func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
-		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
-		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {
-		t.Fatalf("merge the pull request of %s: %v", statusRoot, err)
+	var engine *workflow.Engine
+	for _, handler := range handlers {
+		if e, ok := handler.(*workflow.Engine); ok {
+			engine = e
+		}
 	}
+	if engine == nil {
+		t.Fatal("no workflow engine among the handlers")
+	}
+	takeTheMerge(t, h, engine, statusRoot, 42, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))
 	if at := issuePhaseOf(t, h, statusRoot); at != phase.Verifying {
 		t.Fatalf("%s after its merge stands in %s, want verifying", statusRoot, at)
+	}
+}
+
+func takeTheMerge(t *testing.T, h *harness, engine *workflow.Engine, key string, number int, mergedAt time.Time) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(context.Background(), `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
+		where repo = 'acme/widgets' and number = $1 and issue = $2`, number, key, strings.Repeat("c", 40), mergedAt); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's merge take", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		return engine.TakeMerge(ctx, tx, *issue, "default", "acme/widgets", number, true)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}
 }
 
