@@ -11,17 +11,21 @@ import (
 )
 
 // addedSettingsHideNoStore runs p without its added settings, but those a run without them keeps,
-// on a first hub of its own beside with, p's untagged run with them on the first hub under the
-// release's grant, and judges it as every run and on its writes, and against with: it requests no
-// store with does not, so no added setting hides one, and it drives each periodic task and event
-// with drove. A process that drops no setting (droppedSettings) has no run without them: with is
-// that run, as its report line says.
+// as a subtest on a first hub of its own after with, p's untagged run with them on the first hub
+// under the release's grant, and judges it as every run and on its writes, and against with: it
+// requests no store with does not, so no added setting hides one, and it drives each periodic task
+// and event with drove. A process that drops no setting (droppedSettings) has no run without them:
+// with is that run, as its report line says.
 func (c *cluster) addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.Process, with *result) {
 	t.Helper()
 	if len(droppedSettings(p)) == 0 {
 		return
 	}
-	without := c.withoutAddedRun(t, list, p, untagged)
+	var without *result
+	t.Run("without its added settings", func(t *testing.T) { without = c.withoutAddedRun(t, list, p, untagged) })
+	if without == nil {
+		t.FailNow()
+	}
 	requested := func(res *result) map[string]bool {
 		stores := map[string]bool{}
 		for request := range res.requested {

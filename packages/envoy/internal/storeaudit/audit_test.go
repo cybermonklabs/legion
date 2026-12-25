@@ -471,10 +471,28 @@ func TestNoProcessMaySubscribeOnTheTargetsInboxes(t *testing.T) {
 // variable unset, with the settings an owning process writes back changed by the hub's admin, the
 // process with the variable writes no store, from any of the three sources, and reaches each open
 // site of a store it needs under production's settings, under grant, in build b. In the untagged
-// pass under the release's grant, its run without its added settings follows on a first hub of its
-// own and is held to this run (addedSettingsHideNoStore).
+// pass under the release's grant, a process that drops an added setting runs with its added
+// settings and then without them, as two subtests each on a first hub of its own, so the first's
+// account and its stores are gone before the second fills, and the second is held to the first
+// (addedSettingsHideNoStore).
 func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b build) {
 	list, p, c := soleRun(t, name)
+	if b != untagged || grant != grantRelease || len(droppedSettings(p)) == 0 {
+		c.firstHubRun(t, list, p, grant, b)
+		return
+	}
+	var with *result
+	t.Run("with its added settings", func(t *testing.T) { with = c.firstHubRun(t, list, p, grant, b) })
+	if with == nil {
+		t.FailNow()
+	}
+	c.addedSettingsHideNoStore(t, list, p, with)
+}
+
+// firstHubRun runs p on a first hub of its own under grant in build b, judges it as
+// noSwitchedProcessWritesOnTheFirstHub says, and answers its result.
+func (c *cluster) firstHubRun(t *testing.T, list storesites.List, p storesites.Process, grant string, b build) *result {
+	t.Helper()
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, productionRun(p, firstHub, b, true), grant, c.fillFirst(t, list, acc))
 	if grant == grantRelease && len(droppedSettings(p)) == 0 {
@@ -484,27 +502,26 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name, grant string, b bu
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
 	if b == storeaudit {
-		for _, site := range opensOf(list, name, r.settings) {
+		for _, site := range opensOf(list, p.Name, r.settings) {
 			if !res.reached[site] {
-				t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", name, site, site.Store, recordsOn(res.records, site.Store))
+				t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", p.Name, site, site.Store, recordsOn(res.records, site.Store))
 			}
 		}
-		return
 	}
-	if grant == grantRelease {
-		c.addedSettingsHideNoStore(t, list, p, res)
-	}
+	return res
 }
 
 // eachSwitchedProcessNamesAStoreOnTheEmptyHub: on a hub that holds no store, the process with the
 // variable writes no store, and in the untagged pass it stops or waits and a line of its output
 // names a store it needs with the message of that store's maker's repair (missingMessages), under
-// grant, in build b. The run lasts two retry intervals of each store it waits for (waitFloor).
+// grant, in build b. The run lasts two retry intervals of each store it waits for (waitFloor). It
+// reads no readiness probe: a process may stop on a hub that lacks a store it needs at its start.
 func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name, grant string, b build) {
 	list, p, c := soleRun(t, name)
 	acc := c.account(t)
 	r, fill := c.withGrant(t, list, acc, productionRun(p, emptyHub, b, true), grant, nil)
 	r.serving = r.window(list)
+	r.unread = true
 	floor, notes := waitFloor(t, list, p, r.settings, nil)
 	r.floor, r.notes = floor, append(r.notes, notes...)
 	res := c.execute(t, list, acc, r, fill)
@@ -685,7 +702,8 @@ func writesOf(list storesites.List, p string, run storesites.Settings) bool {
 // each store it needs at which the register names no create site of it, sends at least one
 // create or update, which the three sources see, under grant, one of controlGrants, in build b; a
 // process whose register names no create or update site is skipped by name. A control run under the
-// release's grant alone says so in its grant.
+// release's grant alone says so in its grant. It reads no readiness probe: the hub lacks the stores
+// the process makes at its start.
 func theControlsSeeEachGatedWrite(t *testing.T, name, grant string, b build) {
 	list := register(t)
 	p := processNamed(t, list, name)
@@ -695,6 +713,7 @@ func theControlsSeeEachGatedWrite(t *testing.T, name, grant string, b build) {
 	c := clusterOfShard(t)
 	r := productionRun(p, controlHub, b, false)
 	r.serving = r.window(list)
+	r.unread = true
 	acc := c.account(t)
 	fill := c.fillControl(t, list, acc, name, r.settings)
 	if slices.Equal(controlGrants(name), []string{grantRelease}) {

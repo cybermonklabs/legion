@@ -37,7 +37,9 @@ func missingAloneStores(t testing.TB, list storesites.List, name string) []strin
 // requests the store and writes a line in its own output that names the store with the message of
 // its maker's repair; in the storeaudit pass it reaches a site of the store. Each start runs on for
 // holdAfterNaming once that line is there. The run drives only the events that reach the store
-// where no open of it comes at the start, under the release's grant alone.
+// where no open of it comes at the start, under the release's grant alone. It reads the readiness
+// probe only where the store opens after readiness alone: then the hub holds every store the
+// process needs at its start, and where one opens at the start, the process may stop.
 func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b build) {
 	list := register(t)
 	if !slices.Contains(missingAloneStores(t, list, name), store) {
@@ -58,13 +60,13 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b buil
 	r.serving = r.window(list)
 	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
 	r.until, r.untilHold = named, hold
-	r.unread = true
+	r.unread = openedAtStart(list, name, settings, store)
 	r.retryStore, r.retryEvents = store, repeatedEventsReaching(t, list, name, settings, store)
 	r.retryNames = func(line string) bool { return namesMissing(line, only) }
 	r.drives = func(event string) bool { return events[event] }
-	r.notes = []string{
-		fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why),
-		"no readiness read: a run on a hub that lacks a store the process needs judges none",
+	r.notes = []string{fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why)}
+	if r.unread {
+		r.notes = append(r.notes, "no readiness read: the process opens the missing store at its start, and may stop")
 	}
 	if len(r.retryEvents) > 0 {
 		r.notes[0] = fmt.Sprintf("each start runs on after the line that names %s until %s; its window, %s from serving, stretches to the outbox's next attempt before that line and to the event's next two retries after it; elapsed hold and attempts are in each start's report", store, why, r.window(list))
@@ -161,6 +163,22 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 		by = append(by, fmt.Sprintf("%s every %s", reach, periods[reach]))
 	}
 	return 2 * interval, "two retry intervals of its opens (" + strings.Join(by, ", ") + ")"
+}
+
+// openedAtStart is whether p opens or probes store at its start under run, at a site the register
+// marks reached at start.
+func openedAtStart(list storesites.List, p string, run storesites.Settings, store string) bool {
+	for _, site := range list.Sites {
+		if site.Store != store {
+			continue
+		}
+		if slices.ContainsFunc(reachesOf(site, p, run), func(r storesites.Reach) bool {
+			return (r.Use == storesites.UseOpen || r.Use == storesites.UseProbe) && r.When == storesites.WhenStart
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // waitFloor is how long a run of p under run on a hub that holds held lasts at least, its starts
