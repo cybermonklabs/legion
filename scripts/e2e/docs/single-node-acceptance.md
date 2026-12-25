@@ -66,7 +66,6 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   a source without the daemon review route uses its branch creation on admission instead.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged.
-The design gate is off, so `register_gate` opens the issue's work at once.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
 The positive run requires `done` within 90 minutes and listener receipts for both GitHub merges.

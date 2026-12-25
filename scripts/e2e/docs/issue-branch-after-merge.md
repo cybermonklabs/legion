@@ -29,19 +29,19 @@ before them the script refuses a host with no `bun`, no `node_modules`, no `git`
 | `driver` | a test binary of `TestIssueBranchAfterMergeLive` (`internal/daemon/issue_branch_after_merge_live_test.go`, `-tags e2e`) |
 | `proof` | the arms below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted with no design gate.
+The driver boots the whole daemon on the owner's rig (`seededOwnerStepsRig`, of [`owner-steps.sh`](./owner-steps.md#owner-stepssh)) over four issues of one project of the run's own, each at admitted.
 Before the boot it builds each arm's history, on origin with git in the bare repository (`githubtest.GitRepo`) and in the daemon's store:
 the first issue's pull request squash-merged into main as GitHub squashes, a new commit of the same tree on main whose parent is main's head before it, its branch deleted and `refs/pull/<n>/head` kept at the pull request's head, and the record of that pull request merged into main;
 the second issue's own pull request merged into the fourth issue's branch with a merge commit, its head branch kept at the pull request's head, and the record of that pull request merged;
 the third issue's pull request squash-merged into main and its branch deleted as the first's, and the record of the issue as the start of a next change leaves it (`StartNextChange`): generation 2, its next change open there, the merge its branch starts from and the merge snapshot naming that pull request, and no pull request row.
-Each arm gives its issue a plan with one task `a`, an implementer followed by a tester, and opens its gate to deliver the implementer's brief.
+Each arm gives its issue a plan with one task `a`, an implementer followed by a tester, and a person's approval of its spec (`ownerStepsRig.firstStep`) to deliver the implementer's brief.
 Each completion is one run of `scripts/e2e/issue-branch-after-merge.ts` under bun as the implementer's session, with its report, in the shell an omp session runs a program in (`DISPATCH_HOST=omp`, `DISPATCH_SESSION_ID`, `DISPATCH_URL`, `DISPATCH_TOKEN`, with `LEGION_ISSUE` and `LEGION_WORKSPACE`): the plugin's own daemon client runs `executePhaseOp`, with `handoffReport` the real `paneHandoffReport` and `branchHead` the real `findPushedBranchHead`, as `packages/pi-legion/extensions/legion.ts` composes them, and prints the completion the reporter built beside the daemon's answer as one line of JSON.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `arm-one-no-branch-after-own-merge-completion-at-merged-head-taken` | the first issue's plan and gate; a colocated `jj git clone` of origin standing on the merged head (`git fetch origin +<head>:refs/tags/legion-merged/<KEY>`, `jj git import`, `jj new <head>`), `jj git fetch`, and the plugin's completion with an implement report naming that head | the delivered brief does not offer to recreate `legion/<KEY>`, and origin does not hold it; the completion carries the merged head as `commit` beside the report; the daemon takes it, and the issue moves into `testing` |
-| `arm-two-merge-into-another-issue-taken` | the second issue's plan and gate; a clone with `jj git fetch` and `jj new legion/<KEY>@origin`, and the plugin's completion with a report naming the merged head | the brief does not offer to prepare the branch again; the branch remains at the recorded merged head; the daemon takes the completion at that head, and the issue moves into `testing` |
-| `arm-three-next-change-branch-at-base` | the third issue's plan and gate at generation 2, then the agent's branch preparation against the real origin | the brief names the base and previous merged head; origin initially lacks `legion/<KEY>`; preparation creates the branch and leaves the working copy at the base's head |
+| `arm-one-no-branch-after-own-merge-completion-at-merged-head-taken` | the first issue's plan and spec approval; a colocated `jj git clone` of origin standing on the merged head (`git fetch origin +<head>:refs/tags/legion-merged/<KEY>`, `jj git import`, `jj new <head>`), `jj git fetch`, and the plugin's completion with an implement report naming that head | the delivered brief does not offer to recreate `legion/<KEY>`, and origin does not hold it; the completion carries the merged head as `commit` beside the report; the daemon takes it, and the issue moves into `testing` |
+| `arm-two-merge-into-another-issue-taken` | the second issue's plan and spec approval; a clone with `jj git fetch` and `jj new legion/<KEY>@origin`, and the plugin's completion with a report naming the merged head | the brief does not offer to prepare the branch again; the branch remains at the recorded merged head; the daemon takes the completion at that head, and the issue moves into `testing` |
+| `arm-three-next-change-branch-at-base` | the third issue's plan and spec approval at generation 2, then the agent's branch preparation against the real origin | the brief names the base and previous merged head; origin initially lacks `legion/<KEY>`; preparation creates the branch and leaves the working copy at the base's head |
 
 What the proof stands in for lies outside the branch's path and the completion's:
 the broker is a native `nats-server`;
@@ -53,5 +53,5 @@ Each merge, the deletion of a merged branch and the records the daemon keeps of 
 
 ## Focused regression test
 
-`TestImplementerBranchOfferAfterMerge` opens the gate through the workflow engine and reads the queued brief.
+`TestImplementerBranchOfferAfterMerge` starts the issue's first phase through the workflow engine (`TriggerFirstPhase`) and reads the queued brief.
 It fails if a retry offers to prepare the branch again after the task's own pull request merged, including a merge into another issue's branch.

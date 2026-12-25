@@ -67,16 +67,33 @@ export const documentReadRoutes: readonly string[] = [
 ];
 
 export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
+  "/api/v1/asks/{id}":
+    "an ask and its thread; an anchor quotes words of a document, never a version's text",
   "/api/v1/block-links": "the links between two documents' blocks, not a version's text",
+  "/api/v1/comments/{id}":
+    "a comment and its thread; an anchor quotes words of a document, never a version's text",
   "/api/v1/comments/{id}/blocks": "a comment's blocks, not a document's",
+  "/api/v1/events/log":
+    "the event log; an artifact.version or artifact.human_edited event carries a diff of a document's markdown, never a whole version",
+  "/api/v1/github/app-installation/{owner}/{repo}":
+    "whether Dispatch's GitHub App is installed on a repository",
+  "/api/v1/issues": "issue summaries with the primary document's id, not its text",
+  "/api/v1/issues/{key}":
+    "the issue's detail; its artifacts carry version metadata and approval, not a version's text",
   "/api/v1/issues/{key}/decisions":
     "the issue's decision records as Dispatch keeps them, not a document version",
+  "/api/v1/issues/{key}/events":
+    "the issue's events; an artifact.version or artifact.human_edited event carries a diff of a document's markdown, never a whole version",
+  "/api/v1/issues/{key}/handoffs/{phase}/latest": "the newest handoff of a phase, not a document",
+  "/api/v1/issues/{key}/messages/{id}": "a message and its replies, not a document",
   "/api/v1/issues/{key}/results":
     "the issue's checks and their results as Dispatch parses and records them, not a document version",
   "/api/v1/me/documents/{id}/read": "the number of the version the caller last read",
   "/api/v1/messages/{id}/blocks": "a message's blocks, not a document's",
   "/api/v1/near-copy-checks": "near-copy check records",
   "/api/v1/near-copy-checks/{id}": "a near-copy check record",
+  "/api/v1/projects": "the project list and each default repository",
+  "/api/v1/projects/{key}/legion/daemon": "the project's Legion daemon setting",
   "/api/v1/projects/{key}/plans":
     "finished issues with the plan the daemon wrote for each run, not a document",
   "/api/v1/projects/{key}/results": "CI results of the project's spec checks at a commit",
@@ -84,14 +101,22 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
   "/api/v1/related-checks": "counts of related-item checks",
   "/api/v1/schema/blocks": "the block schema, which no document holds",
   "/api/v1/search/results": "search hits, not a document read",
+  "/api/v1/whoami": "who Dispatch takes the caller for",
   "/api/v2/block-links": "the links between two documents' blocks, not a version's text",
   "/api/v2/block-schema": "the block schema, which no document holds",
   "/api/v2/design-gate-changes": "the ids and times of changed design-gate records",
   "/api/v2/going-runs/{id}/plan": "the plan a Going run stored, not a document",
+  "/api/v2/issues/{key}":
+    "the issue's row; its artifacts carry metadata and approval, never text or blocks",
   "/api/v2/issues/{key}/checks":
     "the issue's checks as Dispatch parses them, not a document version",
   "/api/v2/issues/{key}/decisions":
     "the issue's decision records as Dispatch keeps them, not a document version",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}": "whether a task launch may receive its work",
+  "/api/v2/issues/{key}/runs/{run}/report": "a run's report receipt, not a document",
+  "/api/v2/issues/{key}/runs/{run}/reports/{receipt}": "a run's report receipt, not a document",
+  "/api/v2/issues/{key}/workflow":
+    "the issue's task workflow and the plan the daemon wrote, not a document version",
   "/api/v2/legion/admission-blocks": "the daemons' admission blocks",
   "/api/v2/merge-bot/tree-checks": "the merge bot's tree checks",
   "/api/v2/merge-window/decisions": "the merge window's decision journal",
@@ -100,6 +125,8 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
   "/api/v2/projects/{key}/plans":
     "finished issues with the plan the daemon wrote for each run, not a document",
   "/api/v2/related-check-stats": "counts of related-item checks",
+  "/api/v2/repositories/{owner}/{repo}/forward-merge":
+    "the merge window's forward-merge verdict for two commits",
   "/api/v2/search-results": "search hits, not a document read",
   "/api/v2/settings/text-model": "a setting",
 };
@@ -120,6 +147,7 @@ export type Verdict = {
   github: Counted[];
   runtime: { why: string; count: number }[];
   unattributed: RecordLine[];
+  unclassified: RecordLine[];
   unopened: RecordLine[];
   others: { side: string; count: number }[];
   control: { document: number; github: number } | null;
@@ -153,6 +181,13 @@ export function documentRoute(line: RecordLine): string | undefined {
   return documentReadRoutes.find((pattern) => routeMatches(pattern, line.path));
 }
 
+export function classifiedRead(line: RecordLine): boolean {
+  return (
+    documentRoute(line) !== undefined ||
+    Object.keys(notDocumentReadRoutes).some((pattern) => routeMatches(pattern, line.path))
+  );
+}
+
 export function runtimeGitHub(line: RecordLine): string | undefined {
   if (line.method === "GET" && /^\/repos\/[^/]+\/[^/]+$/.test(line.path))
     return "GET /repos/{owner}/{repo}";
@@ -184,6 +219,7 @@ export function judge(lines: RecordLine[], control?: Control, unreadable: number
     const route = documentRoute(line);
     return route === undefined ? [] : [{ ...line, route }];
   });
+  const unclassified = dispatch.filter((line) => line.method === "GET" && !classifiedRead(line));
   const engine = github.filter((line) => runtimeGitHub(line) === undefined);
   const unattributedDispatch = unattributed.filter((line) => line.side === "dispatch").length;
   const unattributedGitHub = unattributed.filter((line) => line.side === "github").length;
@@ -202,6 +238,10 @@ export function judge(lines: RecordLine[], control?: Control, unreadable: number
     why.push(
       `the recorder could not name the process of ${unattributedDispatch} Dispatch requests`
     );
+  if (unclassified.length > 0)
+    why.push(
+      `the daemon's process made ${unclassified.length} Dispatch GET requests on a route in neither documentReadRoutes nor notDocumentReadRoutes, so whether they read a document is unknown`
+    );
   if (unattributedGitHub > 0)
     why.push(
       `the recorder could not name the process of ${unattributedGitHub} GitHub connections or requests`
@@ -211,7 +251,10 @@ export function judge(lines: RecordLine[], control?: Control, unreadable: number
       `the daemon's process refused the recorder's certificate on ${unopened.length} GitHub connections, so what went over them is unread`
     );
   const documentsKnown =
-    unreadable.length === 0 && dispatch.length > 0 && unattributedDispatch === 0;
+    unreadable.length === 0 &&
+    dispatch.length > 0 &&
+    unattributedDispatch === 0 &&
+    unclassified.length === 0;
   const githubKnown =
     unreadable.length === 0 &&
     github.length > 0 &&
@@ -271,6 +314,7 @@ export function judge(lines: RecordLine[], control?: Control, unreadable: number
     github: counted,
     runtime,
     unattributed,
+    unclassified,
     unopened,
     others,
     control: planted,
@@ -336,6 +380,8 @@ export function report(v: Verdict): string {
     lines.push(
       `  no process named: ${line.method} ${line.host}${line.path} (${line.status}) at ${line.at}`
     );
+  for (const line of v.unclassified)
+    lines.push(`  unclassified Dispatch read: GET ${line.path} (${line.status}) at ${line.at}`);
   for (const line of v.unopened)
     lines.push(`  unread connection: CONNECT ${line.host} at ${line.at}`);
   return lines.join("\n");

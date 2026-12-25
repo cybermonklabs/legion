@@ -552,7 +552,7 @@ write_legion_config() {
 }
 
 start_daemon() {
-  local name=${1:-daemon} binaries=${2:-$kit}
+  local name=${1:-daemon} binaries=${2:-$kit} state=${3:-$state} legion_database=${4:-legion}
   [ -n "${rig_keeper_socket[daemon_keeper]:-}" ] || keep_port daemon_keeper port_daemon
   write_legion_config
   launch_daemon "$name" "$binaries"
@@ -680,10 +680,14 @@ count_inputs() {
 }
 
 run_daemon_inputs_controls() {
-  local outer=$check
+  local outer=$check control=$work/daemon-inputs-control
   begin daemon-inputs-control
+  mkdir -p "$control/state"
+  chmod 0700 "$control/state"
+  docker exec "$rig_postgres_id" createdb -U legion legion_control ||
+    fail "Postgres made no database legion_control for the control daemon (above)"
   start_recorder control
-  start_daemon control_daemon "$work/daemon-inputs-control/kit"
+  start_daemon control_daemon "$control/kit" "$control/state" legion_control
   until_true 300 "the control daemon's two planted reads to reach the egress recorder" planted_reads_recorded
   stop_agents || fail "the control daemon and its tmux server were not all stopped (above)"
   rm -f "$recorder_client_pid_file"
@@ -899,13 +903,12 @@ instructions_for_work() {
   cat >"$work/instructions.md" <<EOF
 # Single-node acceptance run
 
-This is a test project on a scratch Dispatch and the test repository $repo. The design gate is off.
+This is a test project on a scratch Dispatch and the test repository $repo.
 Use only the supplied plan-md and verification-md, both version 1.
 
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
-plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
-the plan registers, register the issue's spec with register_gate as your role says.
+plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue.
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
@@ -941,8 +944,8 @@ instructions_for_control() {
 For the architect on the idle control (the issue has no plan-md): register nothing and write to no
 repository. Answer each notice and reminder with one line saying you are standing by.
 
-For the architect on the review control: read plan-md version 1 and register it unchanged, then
-register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+For the architect on the review control: read plan-md version 1 and register it unchanged. If
+registration is refused, report the reason and stop.
 Do not merge or sign off; the driver closes the pull request.
 
 For the implementer: do the one task as your role says, on the branch in your brief. Report the

@@ -101,19 +101,6 @@ function separatePodWorldRequest(
   const owner = world.kind === "root" || world.kind === "child";
   const { subject, root, tree } = momentIssues(fixture, world);
   const implement = world.kind === "implementer" ? undefined : implementOf(fixture);
-  const gates: WorldRequest["gates"] = [];
-  if (world.kind === "root") {
-    if (subject.spec.approvedVersion === null)
-      throw new Error(`the root owner's issue ${subject.key} has no approved spec`);
-    gates.push({
-      step: "spec",
-      gated: true,
-      version: subject.spec.approvedVersion,
-      approved: subject.spec.approvedVersion,
-      artifact: subject.spec.artifact,
-      open: true,
-    });
-  }
   return WorldRequest.parse({
     project: fixture.project,
     repository,
@@ -141,7 +128,6 @@ function separatePodWorldRequest(
         phase: null,
       },
     ],
-    gates,
     subject: subject.key,
     plan: {
       task: world.task,

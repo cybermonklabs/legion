@@ -8,6 +8,7 @@ import {
   notDocumentReadRoutes,
   parseRecord,
   type RecordLine,
+  report,
   routeMatches,
 } from "./daemon-inputs";
 
@@ -169,6 +170,32 @@ test("a request whose process went unnamed, or a GitHub connection the daemon wo
   expect(unread.why).toEqual([
     "the daemon's process refused the recorder's certificate on 1 GitHub connections, so what went over them is unread",
   ]);
+});
+
+test("a daemon Dispatch GET on a route in neither list makes the document count UNKNOWN", () => {
+  const unlisted = request({ path: "/api/v1/unlisted-route" });
+  const verdict = judge([...booted, unlisted]);
+  expect(verdict.verdict).toBe("UNKNOWN");
+  expect(verdict.documentReads).toBeNull();
+  expect(verdict.githubReads).toBe(1);
+  expect(verdict.unclassified).toEqual([unlisted]);
+  expect(verdict.why).toEqual([
+    "the daemon's process made 1 Dispatch GET requests on a route in neither documentReadRoutes nor notDocumentReadRoutes, so whether they read a document is unknown",
+  ]);
+  expect(report(verdict)).toContain(
+    "\n  unclassified Dispatch read: GET /api/v1/unlisted-route (200) at 2026-12-25T10:00:00Z"
+  );
+  const listed = judge([
+    ...booted,
+    request({ path: "/api/v1/issues/SN1-1/results" }),
+    request({ path: "/api/v2/issues/SN1-1/workflow" }),
+    request({ method: "POST", path: "/api/v1/unlisted-route" }),
+    request({ client: "other", path: "/api/v1/unlisted-route" }),
+  ]);
+  expect(listed.why).toEqual([]);
+  expect(listed.verdict).toBe("COUNTED");
+  expect(listed.documentReads).toBe(0);
+  expect(listed.unclassified).toEqual([]);
 });
 
 test("the controls pass only when each planted read counts exactly once", () => {

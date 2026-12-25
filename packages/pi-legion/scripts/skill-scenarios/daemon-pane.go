@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -132,7 +131,7 @@ func rigClaim(role claim.Role, root bool) (supervise.Claim, error) {
 }
 
 func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, guidance []byte) (string, error) {
-	prompt, err := rolePrompt(stateDir, rigProject, c, repository, defaultBranch, config.Gates{})
+	prompt, err := rolePrompt(stateDir, rigProject, c, repository, defaultBranch)
 	if err != nil {
 		return "", err
 	}
@@ -344,7 +343,7 @@ func firstBytes(path string, n int) ([]byte, error) {
 	return head[:read], nil
 }
 
-func rolePromptInputs(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (paths []string, addressing string, err error) {
+func rolePromptInputs(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string) (paths []string, addressing string, err error) {
 	composer, err := prompts.New(stateDir)
 	if err != nil {
 		return nil, "", err
@@ -353,22 +352,22 @@ func rolePromptInputs(stateDir, project string, c supervise.Claim, repository gh
 	if err != nil {
 		return nil, "", err
 	}
-	addressing, err = promptAddressing(project, c, repository, defaultBranch, gates)
+	addressing, err = promptAddressing(project, c, repository, defaultBranch)
 	if err != nil {
 		return nil, "", err
 	}
 	return parts.RolePromptPaths, addressing, nil
 }
 
-func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
-	paths, addressing, err := rolePromptInputs(stateDir, project, c, repository, defaultBranch, gates)
+func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string) (string, error) {
+	paths, addressing, err := rolePromptInputs(stateDir, project, c, repository, defaultBranch)
 	if err != nil {
 		return "", err
 	}
 	return joinedPrompt(paths, addressing)
 }
 
-func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
+func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string) (string, error) {
 	addressing, err := daemon.AddressingFragment(project, c, repository, defaultBranch, []string{repository.Owner()})
 	if err != nil {
 		return "", err
@@ -378,9 +377,6 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	}
 	if ownsPlan(c) && daemonHasKey("models") {
 		addressing += " " + modelsFragmentCopy()
-	}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + daemon.DesignGateFragment(gates.Steps())
 	}
 	if c.Role == claim.RoleArchitect && checksProduction() {
 		addressing += " " + productionCheckLine(rigProductionCheck)
@@ -403,7 +399,7 @@ func joinedPrompt(paths []string, addressing string) (string, error) {
 func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
 		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,
-	}, repository, req.DefaultBranch, config.Gates{Design: []record.DesignStep{}})
+	}, repository, req.DefaultBranch)
 	if err != nil {
 		return "", err
 	}

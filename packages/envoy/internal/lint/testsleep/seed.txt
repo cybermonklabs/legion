@@ -16,10 +16,6 @@ packages/daemon/internal/cipher/contract_test.go 1
 packages/daemon/internal/claudebridge/background_result_test.go 1
 packages/daemon/internal/claudebridge/bridge_test.go 2
 packages/daemon/internal/daemon/admission_liveness_test.go 1
-packages/daemon/internal/daemon/approved_version_news_live_test.go 1
-packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4
-packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1
-packages/daemon/internal/daemon/approved_version_news_sessions_setup_live_test.go 1
 packages/daemon/internal/daemon/architect_sweep_test.go 1
 packages/daemon/internal/daemon/automatic_upgrade_live_test.go 1
 packages/daemon/internal/daemon/boot_replay_test.go 1

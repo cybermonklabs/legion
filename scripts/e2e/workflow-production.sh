@@ -218,7 +218,7 @@ Its one repository is \`$repo\`, whose default branch is \`main\`.
 Work as your role says, with these facts of this deployment:
 
 - A person wrote each issue's spec and approved it as it stands.
-  An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
+  An architect writes no spec of its own.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   The architect that manages an issue writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.

@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -61,7 +69,9 @@ test("the control plants its two reads at the start of the daemon's run, in an o
   const dir = join(work, "daemon-inputs-control");
   const original = readFileSync(daemonGo, "utf8").split("\n");
   const planted = readFileSync(join(dir, "daemon.go"), "utf8").split("\n");
-  const start = original.findIndex((line) => line.startsWith("func run(ctx context.Context, cfg config.Config"));
+  const start = original.findIndex((line) =>
+    line.startsWith("func run(ctx context.Context, cfg config.Config")
+  );
   expect(start).toBeGreaterThan(0);
   expect(planted[start + 1]).toBe(call);
   expect(planted.filter((line) => line !== call)).toEqual(original);
@@ -70,7 +80,9 @@ test("the control plants its two reads at the start of the daemon's run, in an o
   expect(source).toContain(
     'go read(http.DefaultClient, strings.TrimRight(dispatchURL, "/")+"/api/v1/artifacts/daemon-inputs-control-abcd1234/versions/1")'
   );
-  expect(source).toContain('read(githubrest.HTTPClient(), "https://api.github.com"+"/repos/o/r/pulls/1")');
+  expect(source).toContain(
+    'read(githubrest.HTTPClient(), "https://api.github.com"+"/repos/o/r/pulls/1")'
+  );
   const daemonDir = join(repository, "packages", "daemon", "internal", "daemon");
   expect(JSON.parse(readFileSync(join(dir, "overlay.json"), "utf8"))).toEqual({
     Replace: {
@@ -179,7 +191,13 @@ start_daemon`
   ];
   const at = control.indexOf("ANTHROPIC_API_KEY");
   expect(control.slice(at + 1, at + 1 + routed.length)).toEqual(routed);
-  expect(control.slice(-5)).toEqual([`${work}/control-kit/legion`, "start", "--config", `${work}/legion.yaml`, ""]);
+  expect(control.slice(-5)).toEqual([
+    `${work}/control-kit/legion`,
+    "start",
+    "--config",
+    `${work}/legion.yaml`,
+    "",
+  ]);
   expect(readFileSync(join(work, "control_daemon.await"), "utf8").split("\n").slice(0, 2)).toEqual([
     "control_daemon",
     "4242",
@@ -195,4 +213,70 @@ start_daemon`
   expect(daemon).not.toContain("HTTPS_PROXY");
   expect(daemon).toContain(`${work}/kit/legion\nstart\n`);
   expect(existsSync(join(work, "client.pid"))).toBe(false);
+});
+
+test("the control daemon runs on a state directory and a database of its own, and the run's daemon on the run's", () => {
+  const work = workWithTools();
+  writeFileSync(join(work, "github-apps.yaml"), "github_apps: {}\n");
+  const run = bash(
+    work,
+    `set -euo pipefail
+work=$1 state=$1/state evidence=$1/evidence kit=$1/kit omp_home=$1/home profile=p realbin=$1/realbin rig_path=/usr/bin
+model_base_url= port_daemon=4000 port_dispatch=4100 project=SNX pin=omp@1 rig_postgres_id=pg-1 check=setup
+pg_url=postgres://legion:pw@127.0.0.1:5432 listener_host=127.0.0.2 port_listener=4200 nats_host=127.0.0.2 port_nats=4222
+recorder_url= recorder_client_pid_file=$1/client.pid planted_document=/api/v1/artifacts/a/versions/1 planted_github=/repos/o/r/pulls/1
+app_key_unsets=() session_unsets=() dispatch_broker_daemon_env=() recorder_env=()
+declare -A rig_keeper_socket=([daemon_keeper]=$1/keeper)
+note() { :; }
+begin() { check=$1; }
+pass() { :; }
+fail() { printf 'FAIL: %s\\n' "$*" >&2; exit 1; }
+docker() { printf '%s\\n' "$*" >>"$work/docker.calls"; }
+start_recorder() { :; }
+stop_recorder() { :; }
+until_true() { :; }
+stop_agents() { :; }
+count_inputs() { :; }
+start_kept() { printf '%s\\n' "$@" >"$work/$1.args"; printf -v "$1_pid" '%s' 4242; }
+await_start() { :; }
+legion_path() { printf '%s\\n' "$1/bin:$2"; }
+${functions("scratch_legion_config")}
+${functions("scratch_pane_env")}
+${functions("write_legion_config")}
+${functions("start_daemon")}
+${functions("launch_daemon")}
+${functions("await_daemon_health")}
+${functions("run_daemon_inputs_controls")}
+run_daemon_inputs_controls
+cp "$work/legion.yaml" "$work/control.yaml"
+start_daemon`
+  );
+  expect(run.stderr).toBe("");
+  expect(run.exitCode).toBe(0);
+  type Config = {
+    postgres_dsn: string;
+    state_dir: string;
+    runtime: { tmux: { pane_env: Record<string, string> } };
+  };
+  const controlState = join(work, "daemon-inputs-control", "state");
+  expect(readFileSync(join(work, "docker.calls"), "utf8")).toBe(
+    "exec pg-1 createdb -U legion legion_control\n"
+  );
+  expect(statSync(controlState).mode & 0o777).toBe(0o700);
+  const control = Bun.YAML.parse(readFileSync(join(work, "control.yaml"), "utf8")) as Config;
+  expect(control.postgres_dsn).toBe(
+    "postgres://legion:pw@127.0.0.1:5432/legion_control?sslmode=disable"
+  );
+  expect(control.state_dir).toBe(controlState);
+  expect(control.runtime.tmux.pane_env.XDG_STATE_HOME).toBe(`${controlState}/home/.local/state`);
+  expect(readFileSync(join(work, "control_daemon.args"), "utf8")).toContain(
+    `\nPATH=${controlState}/bin:${work}/realbin:/usr/bin\n`
+  );
+  const daemon = Bun.YAML.parse(readFileSync(join(work, "legion.yaml"), "utf8")) as Config;
+  expect(daemon.postgres_dsn).toBe("postgres://legion:pw@127.0.0.1:5432/legion?sslmode=disable");
+  expect(daemon.state_dir).toBe(join(work, "state"));
+  expect(daemon.runtime.tmux.pane_env.XDG_STATE_HOME).toBe(`${work}/state/home/.local/state`);
+  expect(readFileSync(join(work, "daemon.args"), "utf8")).toContain(
+    `\nPATH=${work}/state/bin:${work}/realbin:/usr/bin\n`
+  );
 });

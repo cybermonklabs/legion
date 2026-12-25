@@ -172,8 +172,6 @@ dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 projects:
   $project: {}
-gates:
-  design: off
 admission_cap: 6
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
