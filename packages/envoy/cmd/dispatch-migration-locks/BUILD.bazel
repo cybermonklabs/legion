@@ -104,11 +104,11 @@ go_test(
     go_test_part(
         name = name,
         size = "small",
+        of = "dispatch-migration-locks_test",
         args = [
             "-test.run",
             anchored(tests),
         ],
-        of = "dispatch-migration-locks_test",
         shared = True,
         tags = ["cpu:16"],
     )
@@ -121,11 +121,11 @@ go_test(
     go_test_part(
         name = "judge_added_migrations_%d_test" % share,
         size = "small",
+        of = "dispatch-migration-locks_test",
         args = [
             "-test.run",
             "^%s$$/^share_%d$$" % (JUDGING, share),
         ],
-        of = "dispatch-migration-locks_test",
         shared = True,
         tags = ["cpu:16"],
     )

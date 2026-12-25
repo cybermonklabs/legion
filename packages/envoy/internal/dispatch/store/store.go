@@ -269,18 +269,14 @@ type MigrateOptions struct {
 }
 
 func (s *Store) MigrateSet(ctx context.Context, set fs.FS, options ...MigrateOptions) error {
-	migrations, err := s.loadSet(func() ([]pgmigrate.Migration, error) {
-		return pgmigrate.LoadBuilt(set, "migrations")
-	})
-	if err != nil {
-		return err
-	}
-	locking := s.locking
+	run := s
 	for _, option := range options {
-		locking.IndexBuildTimeout = cmp.Or(option.IndexBuildTimeout, locking.IndexBuildTimeout)
-		locking.RetryBudget = cmp.Or(option.RetryBudget, locking.RetryBudget)
+		with := *run
+		with.locking.IndexBuildTimeout = cmp.Or(option.IndexBuildTimeout, with.locking.IndexBuildTimeout)
+		with.locking.RetryBudget = cmp.Or(option.RetryBudget, with.locking.RetryBudget)
+		run = &with
 	}
-	return s.applyPendingWith(ctx, locking, migrations, pgmigrate.Through(math.MaxInt))
+	return run.migrate(ctx, set)
 }
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
@@ -463,11 +459,7 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
-	return s.applyPendingWith(ctx, s.locking, migrations, selected)
-}
-
-func (s *Store) applyPendingWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, selected func(int) bool) error {
-	run := locking.ForRun()
+	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err

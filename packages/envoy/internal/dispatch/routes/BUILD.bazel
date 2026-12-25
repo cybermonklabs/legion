@@ -86,6 +86,8 @@ go_test(
         "served_origins_base_test.go",
         "served_origins_test.go",
         "session_expiry_test.go",
+        "statements_hook_socket_routes_test.go",
+        "statements_hook_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
     ],
