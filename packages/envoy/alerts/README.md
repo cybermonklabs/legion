@@ -297,10 +297,10 @@ An incident can remain open for up to fifteen minutes after another replica send
 ### EnvoyCatchupTransferLatchWrittenBack
 
 A committing registration of a moved session wrote back the session's activation latch from its `activated` transfer key, since the slot record held no latch or one below the place of the session's newest move in its transition chain.
-Only two restores take that latch: a restore of `envoy_context_records` that `envoy_transfers` did not share, and a restore of `envoy_transfers` to before the transfer key's end after the collector deleted the session's slot record.
+Its possible causes are a restore of `envoy_context_records` that `envoy_transfers` did not share, a restore of `envoy_transfers` to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, and an operator's write or a fault.
 So the rule fires at the first write-back even when no follow was lost.
 The error log line names the session, the transfer and its place, and `confirmed=false` where the commit's answer was lost.
-Confirm which of the two restores ran, and its recovery records.
+Confirm which of the two restores ran, and its recovery records; where neither ran, find the operator's write or the fault that took the latch.
 With `confirmed=true` the write-back repaired the latch, so later tail reads name the transfer in `session_transfer`.
 With `confirmed=false` the batch drew no answer and may not be stored: read the session's slot record at its stream's leader.
 Until it holds a latch at or above the transfer's place, tail reads do not name this transfer in `session_transfer`, and the session's next registration writes the latch back again and counts again.

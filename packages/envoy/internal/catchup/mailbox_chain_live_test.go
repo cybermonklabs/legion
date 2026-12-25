@@ -1014,10 +1014,11 @@ func TestADaemonReadAfterARestoreChecksItsFirstRecordsPredecessor(t *testing.T) 
 }
 
 // A re-read that does not reach the copy C it was made for counts for nothing: answered from an
-// older state that holds neither C nor its predecessor B, as a deposed leader answers, it is made
-// once more, and a second that reaches C and returns B heals the gap. C names B at a time past its
-// expiry, so a reader that takes the short re-read as proof that B is gone passes B over. A second
-// re-read that falls short too answers unavailable and counts outcome persisting.
+// older state that holds neither C nor its predecessor B, as a deposed leader answers it and the
+// read of the newest copy that shows its end, it is made once more, and a second that reaches C and
+// returns B heals the gap. C names B at a time past its expiry, so a reader that takes the short
+// re-read as proof that B is gone passes B over. A second re-read that falls short too answers
+// unavailable and counts outcome persisting.
 func TestAReReadThatDoesNotReachTheCopyIsMadeOnceMore(t *testing.T) {
 	lr := newLinkRig(t, replicaConfig{})
 	for _, short := range []int64{1, 2} {
@@ -1036,10 +1037,20 @@ func TestAReReadThatDoesNotReachTheCopyIsMadeOnceMore(t *testing.T) {
 				}
 				return slices.Delete(slices.Clone(batch), i, i+1), pending, nil
 			}))
+			newest, err := (&bus.Client{Conn: lr.r.operator}).MessageAt(testnats.Context(t), native.MailboxStream, first)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var rereads atomic.Int64
+			var older atomic.Bool
 			t.Cleanup(catchup.AnswerStoreReadsForTest(lr.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-				if read.Stream == native.MailboxStream && read.Subject == lc.mailbox && read.Seq == first+1 && rereads.Add(1) <= short {
+				switch {
+				case read.Stream != native.MailboxStream || read.Subject != lc.mailbox:
+				case read.Seq == first+1 && rereads.Add(1) <= short:
+					older.Store(true)
 					return bus.SubjectMessage{}, bus.ErrNoMessage
+				case read.Seq == 0 && older.Swap(false):
+					return newest, nil
 				}
 				return leader()
 			}))

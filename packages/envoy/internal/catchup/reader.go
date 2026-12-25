@@ -411,21 +411,10 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-s.recaptureReserve()))
 		defer cancel()
 	}
-	newest, err := s.store.LastBySubject(ctx, native.MailboxStream, f.filter)
-	if errors.Is(err, bus.ErrNoMessage) {
-		status, statusErr := s.store.StreamStatus(ctx, native.MailboxStream, f.filter)
-		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
-			status, statusErr = answer(ctx, f.filter, status)
-		}
-		if statusErr == nil && status.ID == f.identity && (status.FirstSequence > f.tail || status.LastSequence >= f.tail && status.Subjects != nil && len(status.Subjects) == 0) {
-			return out, nil
-		}
-		err = errors.Join(err, statusErr)
-	}
+	end, err := s.mailboxEnd(ctx, s.store, f.identity, f.filter, f.tail)
 	if err != nil {
-		return s.endedOr(ctx, out, fmt.Errorf("read the newest item of %s in %s: %w", f.filter, native.MailboxStream, err))
+		return s.endedOr(ctx, out, err)
 	}
-	end := min(newest.Sequence, f.tail)
 	if end <= f.start {
 		return out, nil
 	}
@@ -546,6 +535,37 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			}
 		}
 	}
+}
+
+// mailboxEnd is where a read of filter's items in ENVOY_MAILBOXES through the captured tail ends: the
+// sequence of the newest item, read at the stream's leader on conn after the capture, or the tail
+// where that item is above it, and 0 where the filter holds nothing to read, as sendFrames proves
+// it. A newest item that reads "no message" while the index lists one is read once more, and one
+// still missed is bus.ErrUnreadableSubject, counted as a persisting miss of reader mailbox.
+func (s *Service) mailboxEnd(ctx context.Context, conn *bus.Client, identity, filter string, tail uint64) (uint64, error) {
+	failed := func(err error) (uint64, error) {
+		return 0, fmt.Errorf("read the newest item of %s in %s: %w", filter, native.MailboxStream, err)
+	}
+	for range 2 {
+		newest, err := conn.LastBySubject(ctx, native.MailboxStream, filter)
+		if err == nil {
+			return min(newest.Sequence, tail), nil
+		}
+		if !errors.Is(err, bus.ErrNoMessage) {
+			return failed(err)
+		}
+		status, statusErr := conn.StreamStatus(ctx, native.MailboxStream, filter)
+		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
+			status, statusErr = answer(ctx, filter, status)
+		}
+		switch {
+		case statusErr != nil || status.ID != identity || status.FirstSequence <= tail && (status.LastSequence < tail || status.Subjects == nil):
+			return failed(errors.Join(err, statusErr))
+		case status.FirstSequence > tail || len(status.Subjects) == 0:
+			return 0, nil
+		}
+	}
+	return failed(s.persistingMiss(ReadMissMailbox, &bus.UnreadableSubjectError{Stream: native.MailboxStream, Subject: filter}))
 }
 
 // endedOr is out with boundEnded when ctx has reached its deadline, the frames' bound; any other end

@@ -672,9 +672,11 @@ type passItem struct {
 // one leader read for each item, in sequence order, and reports whether it returned the item at
 // through. A first pass, given no known items, decides each item by r.keep, measures each kept one
 // and stops before the first the page would not take after those it returned
-// (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. A later pass
-// reads through and returns only the items that known, those the page's earlier passes returned in
-// sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
+// (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. It ends
+// short of both only where the leader holds no later item (bus.Client.NextBySubject), and one the
+// leader holds and cannot read fails the page (pageReadError), where it leaves a later pass short.
+// A later pass reads through and returns only the items that known, those the page's earlier passes
+// returned in sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
 // (repositoryVisible), decides each item of the page once. Under chain, each record it reads, one
 // past through included, has the predecessor it names checked (chainStep): the records a re-read
 // heals come first, a term marker is held back, and the pass stops before a record whose retention
@@ -686,11 +688,11 @@ func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint
 pass:
 	for next := cursor + 1; next <= through && !(known == nil && len(sizes) == r.max); {
 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+		if errors.Is(err, bus.ErrNoMessage) || known != nil && errors.Is(err, bus.ErrUnreadableSubject) {
 			break
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, false, s.pageReadError(r, err)
 		}
 		records := []chainRecord{{msg: msg}}
 		if chain != nil {
@@ -732,6 +734,20 @@ pass:
 		}
 	}
 	return items, read == through, nil
+}
+
+// pageReadError is err, which ended a read of r's subject, as persistingMiss takes it for reader
+// page or, for a mailbox, reader mailbox. The subject of an item that the leader holds and twice
+// answered as none (bus.ErrUnreadableSubject) counts in envoy_unreadable_subject_total too.
+func (s *Service) pageReadError(r pageRead, err error) error {
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		s.countUnreadable(r.stream)
+	}
+	reader := ReadMissPage
+	if r.stream == native.MailboxStream {
+		reader = ReadMissMailbox
+	}
+	return s.persistingMiss(reader, err)
 }
 
 // readAgain reads a page of ENVOY_NOTIFICATIONS again from cursor through the last item of first,
@@ -848,7 +864,7 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 		first, err := s.store.NextBySubject(ctx, r.stream, ">", state.first)
 		switch {
 		case err != nil:
-			return 0, "", err
+			return 0, "", s.pageReadError(r, err)
 		case !r.start.since.After(first.Time):
 			gapKind = native.GapKindRetention
 		}
@@ -878,7 +894,7 @@ func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState
 		mid := low + (high-low)/2
 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, mid)
 		if err != nil {
-			return 0, err
+			return 0, s.pageReadError(r, err)
 		}
 		if msg.Time.Before(r.start.since) {
 			low = msg.Sequence + 1

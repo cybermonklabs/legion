@@ -288,8 +288,9 @@ func sameWatermark(t *testing.T, c *contextClient, first listenerwire.CatchupReg
 	}
 }
 
-// A forward miss after a creation-only context's creation ends the scan when a newest read and a
-// second forward read both find the subject's next record at or past the bound.
+// A forward miss after a creation-only context's creation, which an older state of the stream
+// answers beside the creation as the subject's newest message, ends the scan when a newest read and
+// a second forward read both find the subject's next record at or past the bound.
 func TestAFirstWatermarkMissEndsAtANextRecordPastItsBound(t *testing.T) {
 	for _, mode := range []string{"at_bound", "past_bound"} {
 		t.Run(mode, func(t *testing.T) {
@@ -301,10 +302,18 @@ func TestAFirstWatermarkMissEndsAtANextRecordPastItsBound(t *testing.T) {
 			if _, next := storeCreation(r, c, revision); mode == "at_bound" {
 				bound = next
 			}
-			var missed atomic.Bool
+			older, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, creation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var missed, ended atomic.Bool
 			restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-				if read.Stream == bus.Stream && read.Subject == c.contextSubject() && read.Seq == creation+1 && missed.CompareAndSwap(false, true) {
+				switch {
+				case read.Stream != bus.Stream || read.Subject != c.contextSubject():
+				case read.Seq == creation+1 && missed.CompareAndSwap(false, true):
 					return bus.SubjectMessage{}, noMessage
+				case read.Seq == 0 && missed.Load() && ended.CompareAndSwap(false, true):
+					return older, nil
 				}
 				return leader()
 			})
@@ -313,8 +322,8 @@ func TestAFirstWatermarkMissEndsAtANextRecordPastItsBound(t *testing.T) {
 			if err != nil || earlier {
 				t.Fatalf("headBefore whose next record is %s answered earlier %v, error %v; want no earlier head", mode, earlier, err)
 			}
-			if !missed.Load() {
-				t.Fatal("headBefore did not reach the missed forward read")
+			if !missed.Load() || !ended.Load() {
+				t.Fatal("headBefore did not reach the older state's end of the subject")
 			}
 		})
 	}

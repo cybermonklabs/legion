@@ -159,9 +159,10 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 // TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a
 // moved session wrote back from its activated transfer key, where the slot record it read before
 // its batch held no latch or one below the move's place in the chain, also where the commit's answer
-// is lost: each a latch that envoy_context_records restored without envoy_transfers, or
-// envoy_transfers restored to before the key's end after the collector deleted the slot record,
-// left missing. It alerts at its first count.
+// is lost: each a latch left missing or low by a restore of envoy_context_records that
+// envoy_transfers did not share, by a restore of envoy_transfers to before an operator's or a fault's
+// delete of the session's transfer key after the collector deleted the session's slot record, or by
+// an operator's write or a fault. It alerts at its first count.
 const TransferLatchWrittenBackSeries = "envoy_catchup_transfer_latch_written_back_total"
 
 // activation is what a registration that activates a transfer takes from it: the head's

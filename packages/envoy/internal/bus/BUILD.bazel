@@ -167,6 +167,7 @@ go_test(
         "connect_background_test.go",
         "connect_deadline_test.go",
         "connect_options_live_test.go",
+        "connect_options_test.go",
         "connect_trailing_wait_test.go",
         "connected_cut_during_hooks_test.go",
         "connected_flag_test.go",
