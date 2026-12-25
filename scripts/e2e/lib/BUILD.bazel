@@ -88,6 +88,14 @@ harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "daemon_go_job_run_test",
+    size = "small",
+    src = "daemon-go-job-run.test.sh",
+    data = ["daemon-go-job-run.sh"],
+    tools = ["jq"],
+)
+
 bun_script_test(
     name = "typecheck",
     size = "small",

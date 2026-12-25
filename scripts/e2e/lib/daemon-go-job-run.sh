@@ -62,14 +62,64 @@ daemon_go_results() {
   ' "$log"
 }
 
+daemon_go_batch_events() {
+  python3 -c '
+import json, os, select, sys, time
+
+limit, window = int(sys.argv[1]), float(sys.argv[2])
+source, out = sys.stdin.fileno(), sys.stdout.buffer
+batch, size, opened, pending = [], 2, None, b""
+
+def flush():
+    global batch, size, opened
+    if batch:
+        out.write(b"[" + b",".join(batch) + b"]\n")
+        out.flush()
+    batch, size, opened = [], 2, None
+
+def add(raw):
+    global size, opened
+    text = raw.decode("utf-8", "replace")
+    try:
+        event = isinstance(json.loads(text), dict)
+    except ValueError:
+        event = False
+    item = text.encode() if event else json.dumps(text).encode()
+    if batch and size + len(item) + 1 > limit:
+        flush()
+    batch.append(item)
+    size += len(item) + 1
+    if opened is None:
+        opened = time.monotonic()
+
+while True:
+    wait = None if opened is None else max(0.0, opened + window - time.monotonic())
+    if not select.select([source], [], [], wait)[0]:
+        flush()
+        continue
+    chunk = os.read(source, 1 << 16)
+    if not chunk:
+        break
+    *lines, pending = (pending + chunk).split(b"\n")
+    for line in lines:
+        add(line)
+    if opened is not None and time.monotonic() - opened >= window:
+        flush()
+if pending:
+    add(pending)
+flush()
+' "${1:-15000}" "${2:-1}"
+}
+
 daemon_go_run_tests() {
   local log=$1 err=$2
   shift 2
   set +e
-  "$@" 2>>"$err" | tee -a "$log"
+  "$@" 2>>"$err" | tee -a -p "$log" | daemon_go_batch_events
   local -a statuses=("${PIPESTATUS[@]}")
   set -e
   [ "${statuses[1]}" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
+  [ "${statuses[2]}" -eq 0 ] || echo "the step's batched stdout stopped (exit ${statuses[2]}): Cloud Logging lacks the rest of its events, which $log keeps" >&2
   status=${statuses[0]}
 }
 

@@ -215,6 +215,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the run's bucket.
+`step-<n>.log` holds each `go test -json` event on a line of its own.
+The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON array per line, holding the events of at most about one second or 15,000 bytes.
+A batch of one event can be longer. A line that `go test` printed that is not a JSON object is a string in the array.
+To read a pod's events back from the log store, unpack the arrays in the JSON that `gcloud logging read --format=json` prints:
+
+```sh
+jq -c '.[] | .textPayload // .jsonPayload | (fromjson? // .) | if type == "array" then .[] else . end'
+```
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
