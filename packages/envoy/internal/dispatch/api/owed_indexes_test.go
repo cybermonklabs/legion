@@ -586,11 +586,11 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	since := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	first := store.OwedIndex{
 		OwableIndex: store.OwableIndex{Schema: "a.b", Table: "first", Index: "c"},
-		OwedSince: since, Age: 7 * time.Hour,
+		OwedSince:   since, Age: 7 * time.Hour,
 	}
 	second := store.OwedIndex{
 		OwableIndex: store.OwableIndex{Schema: "a", Table: "second", Index: "b.c"},
-		OwedSince: since, Age: 7 * time.Hour,
+		OwedSince:   since, Age: 7 * time.Hour,
 	}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

@@ -62,7 +62,7 @@ func openSecondStore(t *testing.T, databaseURL string, files map[string]string, 
 		testwait.Returns(t, "every connection of the second store's pool to come back, so the pool closes", store.Pool.Close)
 	})
 	store.migrations = loadSet(t, files)
-	return store
+	return withTestDeadline(t, store)
 }
 
 func owedNames(t *testing.T, store *Store) []string {

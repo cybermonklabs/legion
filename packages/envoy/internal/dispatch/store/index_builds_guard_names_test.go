@@ -76,7 +76,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	} {
 		for _, rename := range []struct {
 			name, before, sql, table string
-			refused, drops            bool
+			refused, drops           bool
 		}{
 			{name: "large to small constraint renames",
 				before: "alter table things add constraint old_key unique (id);\ncreate table ib_small (id integer constraint small_key unique);\ninsert into ib_small values (1)",

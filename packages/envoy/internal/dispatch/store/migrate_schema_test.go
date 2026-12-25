@@ -25,7 +25,7 @@ func openWithSearchPath(t *testing.T, database *Store, path string) *Store {
 		t.Fatalf("open a store whose connections name search_path %s: %v", path, err)
 	}
 	t.Cleanup(store.Pool.Close)
-	return store
+	return withTestDeadline(t, store)
 }
 
 // A search_path whose current_schema() is not public, or that resolves to schemas other than
@@ -226,6 +226,7 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open store as %s: %v", role, err)
 			}
+			withTestDeadline(t, runner)
 			t.Cleanup(runner.Pool.Close)
 
 			var before []string

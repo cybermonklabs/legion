@@ -10,8 +10,8 @@
 #
 # The writer is Dispatch's store test binary. With DISPATCH_SEEDED_TEMPLATE_KEYS set, its TestMain
 # migrates the database DISPATCH_SEEDED_TEMPLATE_DATABASE names through the set, seeds it and writes
-# the set's digest, the made keys and the roles the database's policies and grants name to the keys
-# file. DISPATCH_SEEDED_TEMPLATE_BASE names the change base's state file, whose set the writer reads
+# the set's digest, the made keys, database/login defaults and the role-isolation decision to the
+# keys file. DISPATCH_SEEDED_TEMPLATE_BASE names the change base's state file, whose set the writer reads
 # in place of its embedded one; where the state is not base, the writer makes no database and leaves
 # the keys file empty, and the dump is empty too. DISPATCH_SEEDED_TEMPLATE_FIXTURE, which --fixture
 # sets, names a fixture set of the writer's own, which it migrates in place of either set.

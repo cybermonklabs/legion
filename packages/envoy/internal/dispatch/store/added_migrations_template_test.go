@@ -263,6 +263,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	withTestDeadline(t, reference)
 	t.Cleanup(reference.Pool.Close)
 	referenceMade, _, err := migrateRecordingKeys(t.Context(), reference, migrationFiles)
 	if err != nil {

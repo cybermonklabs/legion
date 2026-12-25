@@ -80,10 +80,10 @@ type DeclaredIndex struct {
 // Table name the index and its table as "schema.name", as the failed line writes them.
 // LifecycleName is its lossless IndexLifecycleName, separate from those display fields.
 type IndexBuildFailure struct {
-	Index, Table string
+	Index, Table  string
 	LifecycleName string
-	SQLState     SQLState
-	Err          error
+	SQLState      SQLState
+	Err           error
 }
 
 func (f *IndexBuildFailure) Error() string {
@@ -96,9 +96,9 @@ func (f *IndexBuildFailure) Unwrap() error { return f.Err }
 // cancel, a broken connection, any failure but an IndexBuildFailure. Index names the index as
 // "schema.name"; LifecycleName is its lossless identity for the loop's retry order.
 type OwedIndexRetry struct {
-	Index string
+	Index         string
 	LifecycleName string
-	Err   error
+	Err           error
 }
 
 func (e *OwedIndexRetry) Error() string {

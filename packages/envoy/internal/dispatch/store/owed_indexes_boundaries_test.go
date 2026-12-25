@@ -51,8 +51,7 @@ func TestOwedReplayChecksTheSchemaAfterTheFinalGrant(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, "grant usage, create on schema public to "+quoted+
 				"; create table public.t (k integer); insert into public.t values (1), (2); alter table public.t owner to "+quoted+
 				"; create schema "+quoted+" authorization "+quoted+
-				"; create table "+quoted+".t (k integer); insert into "+quoted+".t select generate_series(1, 20000); alter table "+quoted+".t owner to "+quoted+
-				"; revoke all on schema "+quoted+" from public; revoke usage on schema "+quoted+" from "+quoted); err != nil {
+				"; create table "+quoted+".t (k integer); insert into "+quoted+".t select generate_series(1, 20000); alter table "+quoted+".t owner to "+quoted); err != nil {
 				t.Fatalf("stage the public and hidden tables: %v", err)
 			}
 			var publicBytes, hiddenBytes int64
@@ -61,6 +60,9 @@ func TestOwedReplayChecksTheSchemaAfterTheFinalGrant(t *testing.T) {
 			}
 			if hiddenBytes <= publicBytes {
 				t.Fatalf("hidden table is %d bytes, want larger than public.t (%d bytes)", hiddenBytes, publicBytes)
+			}
+			if _, err := database.Pool.Exec(ctx, "revoke all on schema "+quoted+" from public; revoke usage on schema "+quoted+" from "+quoted); err != nil {
+				t.Fatalf("revoke initial usage on %s: %v", role, err)
 			}
 			parsed, err := url.Parse(databaseURL)
 			if err != nil {
@@ -72,6 +74,7 @@ func TestOwedReplayChecksTheSchemaAfterTheFinalGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			withTestDeadline(t, runner)
 			t.Cleanup(runner.Pool.Close)
 			runner.migrations = loadSet(t, map[string]string{
 				"0001_t_k.up.sql":   markedSQL("t_k", "t (k)"),

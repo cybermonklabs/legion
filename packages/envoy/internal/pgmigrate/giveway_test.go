@@ -125,14 +125,7 @@ func requireOneGiveWayLine(t *testing.T, records *logtest.Recorder, index, table
 	}
 }
 
-// Under GiveWayTo the lock watch cancels a session of that application that blocks a relation lock
-// the runner waits for. Session S, a concurrent build of s_c on t, waits for H's older snapshot
-// while it holds SHARE UPDATE EXCLUSIVE on t, and Exec's first lock on t waits for S. The watch's
-// reading of that wait cancels S, whose statement fails with 57014, and the migration applies
-// within its 5 s Timeout: its first lock, of 2 s, does not time out. The watch writes one WARN line
-// for S, naming s_c, t and S's pid.
 func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) {
-	// Not parallel: it swaps the default logger to read the watch's WARN line.
 	ctx := context.Background()
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -158,12 +151,7 @@ func holdRowAfterCancels(query string) string {
 	return "select * from (" + query + ") q where q.locktype::text || pg_sleep(0.5)::text is not null"
 }
 
-// The reading that cancels S lets Exec's first lock through, and watchExec stops the watch once
-// that lock is granted, which can be before the reading's row has come back: the watch must still
-// read the row and write S's WARN line. Here each reading's row waits half a second on the server
-// after its cancels (holdRowAfterCancels), so the stop comes first.
 func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
-	// Not parallel: it swaps the default logger to read the watch's WARN line.
 	ctx := context.Background()
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -186,13 +174,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
-// Nor may the attempt's cut end the reading that cancels S before its row comes back. On a fake
-// clock the run's budget puts the cut 1 s past the start, and the first lock's first reading, an
-// interval in, cancels S and holds its row half a second on the server (holdRowAfterCancels). Once
-// S's statement has ended, the test moves the fake to the cut, while that row is still held: the
-// watch must still read the row and write S's WARN line, and Exec applies the migration.
 func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
-	// Not parallel: it swaps the default logger to read the watch's WARN line.
 	ctx := context.Background()
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -207,7 +189,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	const budget = time.Second
-	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
+	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t), watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 		return held.Exec(ctx, tx, alterT(), nil)
 	})
@@ -226,15 +208,38 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
-// A concurrent drop holds its table too: S's drop index concurrently t_x holds SHARE UPDATE
-// EXCLUSIVE on t and waits on the virtualxid of H, whose transaction read t inside savepoint a.
-// Once S waits, H rolls back to the savepoint, so it holds no lock on t and stays open, and S
-// still waits on it. Exec's first lock on t waits for S alone; under GiveWayTo the watch cancels S,
-// whose statement fails with 57014, the migration applies within its 5 s Timeout while H stays
-// open, and the watch writes one WARN line naming t_x, t and S's pid. The same with S's
-// application_name other times out, with a *LockTimeoutError, and writes no such line.
+func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T) {
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
+	runner := connect(t, ctx, url)
+	tx, err := runner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	const budget = time.Millisecond
+	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, Deadline: giveUp(t), watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
+	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return held.Exec(ctx, tx, alterT(), nil)
+	})
+	fake.AwaitArmedAt(t, "the attempt's cut before the first watch tick", start.Add(budget))
+	fake.Advance(budget)
+	requireCancelled(t, ended)
+	if err := testwait.Receive(t, "Exec to return after its cutting reading gives way", applied); err != nil {
+		t.Fatalf("Exec = %v, want nil: the cutting reading cancels only the build blocking its first lock", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+}
+
 func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
-	// Not parallel: it swaps the default logger to read the watch's WARN line.
 	for _, row := range []struct {
 		application string
 		givesWay    bool
@@ -303,9 +308,6 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 	}
 }
 
-// The watch cancels only a session of GiveWayTo's application: with S's application_name other,
-// Exec under a Timeout of 1 s gives up on its first lock with a *LockTimeoutError, and
-// pg_stat_progress_create_index still lists S's build.
 func TestTheWatchCancelsNoSessionOfAnotherApplication(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -325,10 +327,6 @@ func TestTheWatchCancelsNoSessionOfAnotherApplication(t *testing.T) {
 	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
 }
 
-// The watch cancels only a session that blocks the wait it reads. S, of GiveWayTo's application,
-// builds on t, and the migration alters u, whose ACCESS EXCLUSIVE waits for H's read of u alone: a
-// relation wait that S does not block. Exec under a Timeout of 1 s gives up with a
-// *LockTimeoutError naming that wait, and S still builds.
 func TestTheWatchCancelsNoBuildThatDoesNotBlockTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -352,12 +350,6 @@ func TestTheWatchCancelsNoBuildThatDoesNotBlockTheWait(t *testing.T) {
 	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
 }
 
-// The watch cancels no session at a wait of any locktype but relation. S, of GiveWayTo's
-// application, builds a partial index on t, whose predicate sleeps on each row, so S keeps a
-// snapshot through its long table scan. A marked build on u, under GiveWayTo and an
-// IndexBuildTimeout of 2 s, waits for older snapshots on S's virtualxid, which the test reads
-// before the build returns: the build times out with a *LockTimeoutError, and S still builds, in
-// the same backend.
 func TestTheWatchCancelsNoBuildThatAWaitForOlderSnapshotsMeets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -409,9 +401,6 @@ func TestTheWatchCancelsNoBuildThatAWaitForOlderSnapshotsMeets(t *testing.T) {
 	requireStillBuilding(t, ctx, admin, sPID, scanned)
 }
 
-// A Locking with no GiveWayTo, cipherd's runner's, cancels no session: with S, of the application
-// a Locking could give way to, holding t, the zero Locking's Exec gives up on its first lock with a
-// *LockTimeoutError, and pg_stat_progress_create_index still lists S's build.
 func TestAZeroLockingCancelsNoSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -431,11 +420,6 @@ func TestAZeroLockingCancelsNoSession(t *testing.T) {
 	requireStillBuilding(t, ctx, connect(t, ctx, url), pid, ended)
 }
 
-// A marked build's or drop's 40P01 whose detail names a process that pg_stat_activity no longer
-// lists, such as a background build that has ended, is a *GiveWayDeadlockError under GiveWayTo,
-// naming that process, and the error itself without GiveWayTo. The control is the same deadlock
-// with a live session of another application: the error itself under GiveWayTo too. The detail
-// is written as Postgres writes it (TestARunRetriesADeadlockWithASessionThatGivesWay logs one).
 func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -481,18 +465,7 @@ func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
 	}
 }
 
-// Under GiveWayTo a run tries a marked drop again after a deadlock with a session that gives way.
-// W holds an uncommitted insert into t, and S starts a concurrent build of t_s on t, which waits
-// for W. The run's drop of t_other, at the default IndexBuildTimeout, whose watch first reads 12 s
-// in, takes its snapshot and waits for S's SHARE UPDATE EXCLUSIVE on t. The test commits W the
-// moment the drop waits, so S reaches its wait for older snapshots, which waits for the drop, well
-// inside the drop's first second, and the drop's own deadlock check, at the default
-// deadlock_timeout of 1 s, ends the drop with 40P01. RetryLockTimeouts returns nil: S's index is
-// valid once the drop has aborted, and the second attempt drops t_other with nothing to cancel.
-// The same run with S's application_name other returns the 40P01. Where S rather than the drop is
-// ended, the test fails saying so; it logs the 40P01's detail as Postgres wrote it.
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
-	// Not parallel: its deadlock check is timed.
 	for _, row := range []struct {
 		application string
 		retried     bool
@@ -543,7 +516,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			runner := connect(t, ctx, url)
 			runnerPID := runner.PgConn().PID()
 			drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
-			locking := Locking{GiveWayTo: giveWayApplication}.ForRun()
+			locking := Locking{GiveWayTo: giveWayApplication, Deadline: giveUp(t)}.ForRun()
 			var attempts []error
 			done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 				return locking.RetryLockTimeouts(ctx, drop.Name, func(ctx context.Context) error {

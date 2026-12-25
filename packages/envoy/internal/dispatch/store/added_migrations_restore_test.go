@@ -342,6 +342,7 @@ func testRolePolicyTemplateRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	withTestDeadline(t, reference)
 	t.Cleanup(reference.Pool.Close)
 	made, _, _ := migrateAndSeed(t, ctx, reference, set)
 	want := factsOf(t, reference, made)
@@ -542,7 +543,7 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 	for _, statement := range []string{
 		"alter database " + template + " set statement_timeout = '45s'",
 		"alter database " + template + " set lock_timeout = '11s'",
-		"alter database " + template + " set dispatch.template_probe = E'catalog=it''s\\\\exact'",
+		"alter database " + template + " set application_name = E'catalog=it''s\\\\exact'",
 		"alter role current_user in database " + template + " set statement_timeout = '30s'",
 	} {
 		adminExec(t, admin, statement)
@@ -551,14 +552,14 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var missing *string
-	err = control.QueryRow(ctx, "select current_setting('dispatch.template_probe', true)").Scan(&missing)
+	var missing string
+	err = control.QueryRow(ctx, "show application_name").Scan(&missing)
 	_ = control.Close(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if missing != nil {
-		t.Fatalf("a file-copy-only control kept the template's database default %q", *missing)
+	if missing == "catalog=it's\\exact" {
+		t.Fatalf("a file-copy-only control kept the template's database default %q", missing)
 	}
 	for _, row := range []struct {
 		name    string
@@ -575,7 +576,7 @@ func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
 			}{
 				{name: "statement_timeout", want: "30s"},
 				{name: "lock_timeout", want: "11s"},
-				{name: "dispatch.template_probe", want: "catalog=it's\\exact"},
+				{name: "application_name", want: "catalog=it's\\exact"},
 			} {
 				var got string
 				if err := store.Pool.QueryRow(t.Context(), "select current_setting($1)", setting.name).Scan(&got); err != nil {
@@ -639,4 +640,3 @@ func TestAddedMigrationsCountingCopyPreservesCatalogDefaults(t *testing.T) {
 		}
 	}
 }
-

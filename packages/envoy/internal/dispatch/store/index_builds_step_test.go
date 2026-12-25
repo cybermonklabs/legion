@@ -45,7 +45,7 @@ func openStepTestStore(t *testing.T, opts ...OpenOption) (*Store, string) {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the test store's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store, databaseURL
+	return withTestDeadline(t, store), databaseURL
 }
 
 func holdSnapshot(t *testing.T, store *Store) (end func() error, pid uint32) {
@@ -987,6 +987,7 @@ func TestTheRunHoldsTheRunKeyFromTheGuardToItsLastMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a second store on the database: %v", err)
 	}
+	withTestDeadline(t, other)
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the second store's pool to come back, so the pool closes", other.Pool.Close)
 	})

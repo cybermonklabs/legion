@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,12 +310,17 @@ const testOwnConnections = "search-index-budget-test"
 func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	t.Parallel()
 	const budget = 3
-	store := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(budget)))
+	builds := &buildBackend{}
+	store := dropSearchIndexes(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		poolOf(budget)(config)
+		config.ConnConfig.Tracer = builds
+	}))
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
 	ctx := context.Background()
 	own := store.Pool.Config().ConnConfig
+	own.Tracer = nil
 	own.RuntimeParams["application_name"] = testOwnConnections
 	connectOwn := func() *pgx.Conn {
 		t.Helper()
@@ -367,18 +373,22 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		built, err := store.BuildSearchIndexes(ctx)
 		done <- answer{built, err}
 	}()
-	testwait.Until(t, "the first build to wait for the writer", func() (bool, bool) {
+	writerPID := writer.PgConn().PID()
+	testwait.Until(t, "the first build's backend to wait for the writer", func() (string, bool) {
 		select {
 		case got := <-done:
 			t.Fatalf("the build answered %q, %v before it waited for the writer", got.built, got.err)
 		default:
 		}
+		pid := builds.pid.Load()
+		if pid == 0 {
+			return "the build has sent no create index concurrently", false
+		}
 		var waiting bool
-		if err := reader.QueryRow(ctx, `select exists(select 1 from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike 'create index concurrently%')`).Scan(&waiting); err != nil {
+		if err := reader.QueryRow(ctx, `select $1::integer = any(pg_blocking_pids($2))`, int32(writerPID), int32(pid)).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		return waiting, waiting
+		return fmt.Sprintf("the build's backend %d waits for the writer's %d: %t", pid, writerPID, waiting), waiting
 	})
 	first := fake.AwaitArmed(t, "the build's lock watch to arm its first reading", 1)[0]
 	interval := first.Sub(start)
@@ -409,6 +419,17 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	}
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
+
+type buildBackend struct{ pid atomic.Uint32 }
+
+func (b *buildBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "create index concurrently") {
+		b.pid.CompareAndSwap(0, conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (*buildBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 const slowSearchIndexName = "search_index_test_slow"
 

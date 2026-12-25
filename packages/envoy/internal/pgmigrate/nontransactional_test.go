@@ -1143,7 +1143,16 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.URL(t)
 	conn := connect(t, ctx, url)
-	if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind); set lock_timeout = 0"); err != nil {
+	if _, err := conn.Exec(ctx, `create table things (kind text); create index things_kind on things (kind);
+		create function check_drop_lock_timeout() returns event_trigger language plpgsql as $fn$
+		begin
+			if current_setting('lock_timeout')::interval <> current_setting('pgmigrate_test.drop_lock_timeout')::interval then
+				raise exception 'drop ran with lock_timeout %, want %',
+					current_setting('lock_timeout'), current_setting('pgmigrate_test.drop_lock_timeout');
+			end if;
+		end $fn$;
+		create event trigger check_drop_lock_timeout on ddl_command_start when tag in ('DROP INDEX') execute function check_drop_lock_timeout();
+		set pgmigrate_test.drop_lock_timeout = '300ms'; set lock_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
 	holder := connect(t, ctx, url)
@@ -1157,15 +1166,10 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	short := Locking{Timeout: 30 * time.Second, IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
-	started := time.Now()
 	err = short.ExecNonTransactional(ctx, conn, dropMigration(), nil)
-	waited := time.Since(started)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout {
 		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError whose Timeout is %v, the Locking's IndexBuildTimeout", err, short.IndexBuildTimeout)
-	}
-	if waited >= short.Timeout/3 {
-		t.Fatalf("the drop gave up after %v, want well before the Locking's Timeout of %v: it waited under Timeout, not under the IndexBuildTimeout of %v", waited, short.Timeout, short.IndexBuildTimeout)
 	}
 	if want := "(the concurrent drop's 300ms)"; !timedOut.Drop || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q, Drop %t, does not name the drop's bound as %q", err, timedOut.Drop, want)
@@ -1175,6 +1179,9 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 		t.Fatalf("after the timed-out drop things_kind = %+v, want the INVALID index on things it left", left)
 	}
 	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_lock_timeout', $1, false)`, IndexBuildLockTimeout.String()); err != nil {
 		t.Fatal(err)
 	}
 	if err := (Locking{Clock: fake}).ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {

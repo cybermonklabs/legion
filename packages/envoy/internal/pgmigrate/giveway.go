@@ -25,10 +25,6 @@ const giveWayIndexName = `coalesce(
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
 							and c.relkind = 'i'))`
 
-// giveWayJobSession is a session of the application that gives way ($2), in the current database,
-// and not the runner's own. runner names the runner's pid: the lock watch reads on a connection of
-// its own, so it names the runner by the pid it watches, where the runner's own reads name
-// pg_backend_pid().
 func giveWayJobSession(runner string) string {
 	return `a.datid = (select oid from pg_database where datname = current_database())
 				and a.application_name = $2::text
@@ -52,7 +48,7 @@ var (
 	giveWayColumn = `,
 	` + giveWayCancel("$1", `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])`)
 	giveWayLockWaitQuery   = lockWaitColumns + giveWayColumn + lockWaitRows
-	giveWayCancelWaitQuery = lockWaitColumns + cancelWaitColumn + giveWayColumn + lockWaitRows
+	giveWayCancelWaitQuery = lockWaitColumns + cancelWaitColumn + strings.ReplaceAll(giveWayColumn, "$2", "$3") + lockWaitRows
 	giveWayOnQuery         = `select ` + giveWayCancel("pg_backend_pid()", `exists (select 1 from pg_locks h
 					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))`)
 	giveWayDeadlockQuery = `select coalesce(bool_or(` + giveWayJobSession("pg_backend_pid()") + `), false) or count(*) < cardinality($1::int[])

@@ -213,6 +213,7 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string)
 		if err != nil {
 			t.Fatalf("open the seeded template of %s: %v", what, err)
 		}
+		withTestDeadline(t, store)
 		defer store.Pool.Close()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = migrateAndSeed(t, ctx, store, set)
@@ -322,6 +323,7 @@ func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.Admitted
 	if err != nil {
 		t.Fatal(err)
 	}
+	withTestDeadline(t, store)
 	defer store.Pool.Close()
 	store.admitted = admitted
 	_, migrated, seeded := migrateAndSeed(t, t.Context(), store, base)
@@ -396,7 +398,7 @@ func openCountingCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 func fsFiles(files fstest.MapFS) map[string]string {
