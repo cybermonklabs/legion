@@ -366,22 +366,43 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 			}
 		}
 	}
+	unselected := createInteractionIssue(t, rig.handler, "UNSEL", "A visible project excluded by the flag", "The spec.\n").Key
+	visibleDoc := uploadDocument(t, rig.handler, "/api/v1/issues/"+unselected, "visible.md", "# Visible\n\nWritten in.\n").Artifact
 	if err := os.WriteFile(flag, []byte("project:"+brokerTestProject+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		outside := "/api/" + version + "/artifacts/" + privateDoc.ID
-		response := rig.serve(caller.presenting(t, http.MethodDelete, outside, sessionToken, nil))
-		expectRefusal(t, "delete outside the selected project", response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
-		requireLive(t, rig.database, privateDoc.ID)
+		for _, document := range []model.Artifact{visibleDoc, privateDoc} {
+			outside := "/api/" + version + "/artifacts/" + document.ID
+			response := rig.serve(caller.presenting(t, http.MethodDelete, outside, sessionToken, nil))
+			expectRefusal(t, "delete outside the selected project", response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+			requireLive(t, rig.database, document.ID)
+		}
 
 		document := uploadDocument(t, rig.handler, "/api/v1/issues/"+open, version+"-selected.md", "# Selected\n\nWritten in.\n").Artifact
 		inside := "/api/" + version + "/artifacts/" + document.ID[:24]
-		response = rig.serve(caller.presenting(t, http.MethodDelete, inside, sessionToken, nil))
+		response := rig.serve(caller.presenting(t, http.MethodDelete, inside, sessionToken, nil))
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("delete a written document by prefix in the selected project: status=%d body=%s, want 204", response.Code, response.Body.String())
 		}
 		requireDeletedBy(t, rig.database, document.ID, "session", brokerTestSession)
+	}
+}
+
+func TestMarkedDeleteListsTheMissingActorRefusal(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
+	issue := createInteractionIssue(t, handler, "DACT", "A shared token omits its actor", "The spec.\n")
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "design.md", "# Design\n\nWritten in.\n").Artifact
+	const route = "/api/v2/artifacts/{id}"
+	response := agentRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, map[string]any{}, "agent-token")
+	expectRefusal(t, "delete by a shared token with no actor", response, http.StatusBadRequest, "ACTOR_KIND")
+	requireLive(t, database, document.ID)
+
+	code, _ := refusalOf(t, response)
+	_, published := readOpenAPI(t, apiV2)
+	if status := published.Paths[route]["delete"].RefusalCodes[code]; status != float64(response.Code) {
+		t.Fatalf("%s answered %d %s, but OpenAPI lists %v", route, response.Code, code, status)
 	}
 }
 
