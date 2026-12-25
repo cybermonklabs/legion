@@ -659,9 +659,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-children-panel"
         role="tabpanel"
       >
-        {activatedTabs.children ? (
-          <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
-        ) : null}
+        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
