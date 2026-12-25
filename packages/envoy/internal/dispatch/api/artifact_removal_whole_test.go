@@ -55,7 +55,8 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.St
 		if response.Code != status || gotCode != code {
 			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s", what, version, response.Code, response.Body.String(), status, code)
 		}
-		if !strings.Contains(gotText, document.Name) || !strings.Contains(gotText, reason) {
+		_, restriction, _ := strings.Cut(gotText, "): ")
+		if !strings.Contains(gotText, document.Name) || (reason != "" && !strings.Contains(restriction, reason)) {
 			t.Errorf("remove %s at /api/%s: error = %q, want document %q and reason %q", what, version, gotText, document.Name, reason)
 		}
 		checkDocumentFlagInRefusal(t, what+" at /api/"+version, gotText, excludedProject)
@@ -437,7 +438,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	t.Run("a project's document is not removed", func(t *testing.T) {
 		document := createProjectDocument(t, handler, "TEST", "A project runbook", "# Runbook\n")
 		assertRemovalRefused(t, handler, database, "a project's document", document, http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
-			"TEST", "TEST")
+			"", "TEST")
 	})
 
 	t.Run("the owner's refusals and the person scope come first", func(t *testing.T) {

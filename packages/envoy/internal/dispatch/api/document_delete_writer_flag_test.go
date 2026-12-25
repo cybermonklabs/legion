@@ -58,7 +58,7 @@ func checkDocumentFlagInRefusal(t *testing.T, step, text, excludedProject string
 		}
 		return
 	}
-	if !hasFlag || !strings.Contains(text, "project "+excludedProject) || !strings.Contains(text, "off") {
+	if !hasFlag || !strings.Contains(text, "off for project "+excludedProject) {
 		t.Errorf("%s: error = %q, want document_delete off for project %s", step, text, excludedProject)
 	}
 }
@@ -91,7 +91,8 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 			checkDocumentFlagAnswer(t, "delete the primary document", protected, http.StatusConflict, code)
 			_, protectedText := refusalOf(t, protected)
 			checkDocumentFlagInRefusal(t, "delete the primary document", protectedText, "")
-			if !strings.Contains(protectedText, reason) {
+			_, restriction, _ := strings.Cut(protectedText, "): ")
+			if !strings.Contains(restriction, reason) {
 				t.Errorf("delete the primary document: error = %q, want the primary-document reason %q", protectedText, reason)
 			}
 			for i, key := range []string{issue, other} {
