@@ -23,6 +23,7 @@ CODE_RULES = [
     "eventtypes",
     "expectsreply",
     "fixtureimports",
+    "floorreads",
     "formgate",
     "goingauthorrule",
     "headcuts",
