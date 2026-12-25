@@ -31,9 +31,7 @@ func requireWriteUnknown(t *testing.T, err error) {
 	}
 }
 
-func guardedAPI(requests interface {
-	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-}, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
+func guardedAPI(requests Requester, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
 	registry := metrics.New()
 	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	return api, registry
@@ -291,7 +289,8 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		_, url, js := lonelyStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.FileStorage, AllowMsgTTL: true})
 		marker := nats.NewMsg(subject)
 		marker.Header.Set(kvOperationHeader, kvDeleteMarker)
-		marker.Header.Set(nats.MsgTTLHdr, "2s")
+		// The guard's reads must end before the marker does, so the TTL is long beside them.
+		marker.Header.Set(nats.MsgTTLHdr, "10s")
 		placed, err := js.PublishMsg(marker)
 		if err != nil {
 			t.Fatalf("store a delete marker with a TTL: %v", err)
@@ -425,6 +424,40 @@ func TestExpectEmptyGuardKeepingItsReadReadsAgainAfterAWrongLastSequence(t *test
 			}
 			if got := unreadableCount(t, registry, stream, guardWriter); got != row.unreadable {
 				t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want %d", stream, guardWriter, got, row.unreadable)
+			}
+		})
+	}
+}
+
+func TestExpectEmptyGuardKeepingItsReadWritesNothingOverAMarker(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_guard_kept_marker"
+	stream := "KV_" + bucket
+	js, kv, api := lonelyBucket(t, bucket)
+	for name, remove := range map[string]func(key string) error{
+		"deleted": func(key string) error { return kv.Delete(key) },
+		"purged":  func(key string) error { return kv.Purge(key) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			subject := "$KV." + bucket + "." + name
+			put(t, kv, name)
+			if err := remove(name); err != nil {
+				t.Fatalf("remove %s: %v", name, err)
+			}
+			marker := lastSequence(t, js, stream, subject)
+			var wrote []uint64
+			write := publishAt(js, subject, "created", &wrote)
+			_, err := CreateIfAbsentKeepingRead(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context) (*nats.PubAck, error) {
+				return write(ctx, 0)
+			})
+			if !errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || IsCASConflict(err) {
+				t.Fatalf("answered %v, want ErrChangedSinceRead alone: the key was removed after the writer read it", err)
+			}
+			if len(wrote) > 0 {
+				t.Fatalf("wrote at expected sequences %v, want no write over the marker", wrote)
+			}
+			if got := lastSequence(t, js, stream, subject); got != marker {
+				t.Fatalf("the key's last sequence is %d, want %d, its marker's", got, marker)
 			}
 		})
 	}

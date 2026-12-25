@@ -26,10 +26,6 @@ const (
 
 const claimNoMessage = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
 
-func withSubjectGuardRequests(requests roleGuardRequests) OpenOption {
-	return func(o *openOpts) { o.guardRequests = requests }
-}
-
 type claimGuardFixture struct {
 	stream, subject string
 
@@ -153,7 +149,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			claimMessageGet: {claimNoMessage},
 		}}
 		registry := metrics.New()
-		reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+		reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		reg.subjectGuard.Requests = fixture
 		if count, exported := claimSeries(t, registry, stream, "role_claim"); !exported || count != 0 {
 			t.Fatalf("before any claim the series of the role claim's writer reads %d, exported %t; want it exported at 0", count, exported)
 		}
@@ -186,7 +183,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 				claimMessageGet: {claimNoMessage},
 			}}
 			registry := metrics.New()
-			reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+			reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+			reg.subjectGuard.Requests = fixture
 			if count, exported := claimSeries(t, registry, stream, "interest_record"); !exported || count != 0 {
 				t.Fatalf("before any write the series of the interest record's writer reads %d, exported %t; want it exported at 0", count, exported)
 			}
@@ -225,7 +223,8 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 					claimMessageGet: {tc.firstGet, claimToServer},
 				}}
 				registry := metrics.New()
-				reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+				reg := openRegistry(t, conn, WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+				reg.subjectGuard.Requests = fixture
 				ctx := testwait.Context(t)
 				kv, _ := reg.watcher.Handle()
 				stored, err := kv.Legacy().Put(key, []byte(liveRow(key)))

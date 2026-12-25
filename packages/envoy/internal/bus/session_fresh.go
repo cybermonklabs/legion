@@ -40,7 +40,7 @@ func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg,
 }
 
 func (r clientRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
-	return createSelection(ctx, r.client.subjectGuard(), stream, subject, writer, write)
+	return createSelection(ctx, r.client.subjectGuard, stream, subject, writer, write)
 }
 
 // ConnRequester sends a confirmed request on Conn (RequestConfirmedOnConn): a selection store's

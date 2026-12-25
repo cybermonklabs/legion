@@ -381,7 +381,6 @@ func census(ctx context.Context, conn Requester, in CensusInput, declared []stre
 	}
 	limited, changed := report.limitNotifications(ctx, conn)
 	if changed {
-		// The first listing still holds the old retention and cannot justify a consumer delete.
 		if err := listing(); err != nil {
 			report.Unknown = append(report.Unknown, "the listing inside the meta barrier after the retention change: "+err.Error())
 			return report, nil

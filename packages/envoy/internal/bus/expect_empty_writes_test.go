@@ -26,10 +26,6 @@ const (
 
 const writerNoMessage = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
 
-func withSubjectGuardRequests(requests jetStreamRequests) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.subjectGuardRequests = requests })
-}
-
 type writerGuardFixture struct {
 	stream, subject string
 
@@ -151,11 +147,12 @@ func writerSeries(t *testing.T, registry *metrics.Registry, stream, writer strin
 
 func writerClient(t *testing.T, registry *metrics.Registry, fixture *writerGuardFixture) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithUnreadableSubjects(RegisterUnreadableSubjects(registry)), withSubjectGuardRequests(fixture))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1), WithUnreadableSubjects(RegisterUnreadableSubjects(registry)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	client.subjectGuard.Requests = fixture
 	return client
 }
 
