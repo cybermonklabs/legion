@@ -182,6 +182,21 @@ bun_test(
 )
 
 bun_test(
+    name = "production_read_decoder_test",
+    size = "small",
+    srcs = ["e2e/acceptance/decode-updates.test.ts"],
+    bun_args = ["e2e/acceptance/decode-updates.test.ts"],
+    data = [
+        "e2e/acceptance/decode-updates.ts",
+        "e2e/acceptance/production-read-evidence.ts",
+        "e2e/acceptance/production-read.ts",
+        "e2e/pg-url.ts",
+        "//packages/proof-editor:srcs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -610,6 +625,30 @@ _HOST_BROWSER_TOOLS = [
     "playwright_chromium",
     "postgresql_server",
 ]
+
+bun_script_test(
+    name = "e2e_production_safe_delete",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["bash", "e2e/acceptance/production-delete-test-stack.sh"],
+    data = [
+        ":e2e_harness_data",
+        "e2e/acceptance/production-delete-check.spec.ts",
+    ],
+    directory = "packages/dispatch",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+    },
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "e2e-project:chromium",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["jq"],
+)
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 

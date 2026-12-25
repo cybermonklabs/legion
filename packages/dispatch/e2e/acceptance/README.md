@@ -4,6 +4,43 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## Acceptance drivers
 
+`e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
+It deletes and restores the first through Chromium and the second using the `dispatch` command line.
+It waits for the newest version of each document, then reads both documents' stored Yjs updates from PostgreSQL.
+Only the decoded PostgreSQL read can finish the check.
+
+Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
+Pass one of `delete_count_fence_off`, `capability_check_off`, `generation_check_off`, `compaction`, `checkpoint`, or `empty` as `--test_arg` to run that case instead.
+Each invocation starts its own test stack with `with-harness.sh` and runs the same four commands as the deployed check.
+The row passes when each refusal control fails on the corresponding stored text, the compaction run finds one row per document with the right text, or the checkpoint and empty runs leave the result unknown.
+The earlier-page control is inconclusive if its socket does not open writable and send the update.
+
+For a deployment, use a new private directory as `DISPATCH_CHECK_DIR`.
+Set `DISPATCH_URL` to the deployment and `DISPATCH_CHECK_PROJECT` to the scratch project for which the flag is enabled.
+Set `DISPATCH_SESSION_ID` to the calling agent's session.
+Use the credential broker to pass a short-lived personal bearer with `person` to the first command as `DISPATCH_CHECK_BEARER`.
+Revoke the bearer when the check ends.
+The first command records the releases named by `DISPATCH_CHECK_S1_TAG`, `DISPATCH_CHECK_S1_DIGEST`, `DISPATCH_CHECK_S2_TAG`, and `DISPATCH_CHECK_S2_DIGEST`.
+It reads the live fleet using `DISPATCH_CHECK_KUBE_CONTEXT`, `DISPATCH_CHECK_KUBE_NAMESPACE`, `DISPATCH_CHECK_KUBE_SELECTOR`, `DISPATCH_CHECK_KUBE_DEPLOYMENT`, and `DISPATCH_CHECK_KUBE_CONTAINER`.
+Set those inputs for the chosen deployment, not for a different fleet.
+Set `DISPATCH_CHECK_READ_ORIGIN` to the same deployment origin, `DISPATCH_CHECK_READ_CONTROLLER` to the session that can read that deployment's database, and `DISPATCH_CHECK_READ_ISSUE` to the issue that will hold the request and answer.
+Commands 2 and 3 use the operator's regular Dispatch and Envoy credentials for coordination, not the check bearer.
+If coordination uses a different Dispatch deployment, set `DISPATCH_CHECK_COORDINATION_URL` to that origin.
+
+From `packages/dispatch`, run the following four commands in order:
+
+```bash
+status=0; bash e2e/acceptance/production-delete-check.sh || status=$?
+test "$status" -eq 4 && slug=$(bash e2e/acceptance/production-read-request.sh "$DISPATCH_CHECK_DIR/scenario.json") &&
+  bash e2e/acceptance/production-read-wait.sh "$slug" &&
+  bun e2e/acceptance/decode-updates.ts --from-artifact "$slug"
+```
+
+Exit 4 means the scenario is recorded but the database read is pending.
+The request sends the controller a read-only query for only those two documents.
+It reads a checkpoint's position, never its contents.
+The last command combines the scenario and the database result, and never passes with a missing document or a checkpoint.
+
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling
