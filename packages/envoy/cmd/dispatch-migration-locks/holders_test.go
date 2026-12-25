@@ -109,7 +109,6 @@ func TestHoldersTakeAccessShareAndRowExclusiveInReadCommitted(t *testing.T) {
 			if row.relation == "loose_sequence" {
 				return
 			}
-			// A row committed now is seen by the reader's next statement: READ COMMITTED.
 			id := int64(100 + i)
 			if _, err := conn.Exec(ctx, "insert into things (id, kind) values ($1, 'committed after the holders')", id); err != nil {
 				t.Fatal(err)
@@ -124,8 +123,6 @@ func TestHoldersTakeAccessShareAndRowExclusiveInReadCommitted(t *testing.T) {
 		})
 	}
 
-	// The control: a REPEATABLE READ transaction that read before the commit keeps its snapshot and
-	// does not see the row, so the rows above tell the isolation levels apart.
 	control, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)

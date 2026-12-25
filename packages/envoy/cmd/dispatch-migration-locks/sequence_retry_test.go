@@ -23,9 +23,7 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 		bound    = 200 * time.Millisecond
 	)
 	for _, row := range []struct {
-		name, file, sql string
-		// refused says the row also runs a lock proof on linked's sequence, whose holder
-		// PostgreSQL refuses.
+		name, file, sql          string
 		refused, owned, advances bool
 	}{
 		{
@@ -129,7 +127,6 @@ func TestRetryProofHoldsTheActualSequence(t *testing.T) {
 			if err == nil && row.refused {
 				_, err = conn.Exec(ctx, "alter table "+linked+" owner to pg_read_all_data")
 			}
-			// A run copies the template, which no other session may be connected to then.
 			conn.Close(ctx)
 			if err != nil {
 				t.Fatal(err)

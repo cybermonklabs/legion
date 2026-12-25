@@ -149,8 +149,6 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return code
 }
 
-// flagRefusal follows dispatch-seed's flag diagnostics: name the flag, never its refused value.
-// A pasted URL can occupy the flag name too, so only flagNameShape names are printed.
 func flagRefusal(err error) string {
 	text := err.Error()
 	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
@@ -184,10 +182,8 @@ func flagRefusal(err error) string {
 	return "an argument cannot be read as a flag"
 }
 
-// flagNameShape is a letter followed by letters, digits or dashes.
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
-// appendTo appends the output to path as one Markdown block under the job's heading.
 func appendTo(path string, text []byte) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {

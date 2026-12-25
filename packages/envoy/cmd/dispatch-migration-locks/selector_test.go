@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// selectorSchema is the fixture release's migration: tables the release's code names directly
-// (alpha), through a view (beta_view over beta), through a function it calls (gamma_count over
-// gamma) and through a trigger of a table it writes (delta's, which writes epsilon); a table only
-// the head's code names (zeta); and one no code names (omega).
 const selectorSchema = `create table alpha (id bigint primary key);
 create table beta (id bigint primary key);
 create view beta_view as select id from beta;
@@ -30,14 +26,9 @@ create table zeta (id bigint primary key);
 create table omega (id bigint primary key);
 `
 
-// dynamicSchema is a later release's migration: a function whose body names its relation in
-// dynamic SQL, which no reader can resolve.
 const dynamicSchema = `create function dyn_exec() returns void language plpgsql as $$ begin execute 'delete from ' || 'omega'; end $$;
 `
 
-// picksSchema is another later release's migration: two overloads of pick, a namesake in the
-// schema other, and a function whose one quoted name, "other.pick", is spelled as that namesake is,
-// each reading a table of its own.
 const picksSchema = `create table pick_one (id bigint);
 create table pick_two (id bigint);
 create table pick_three (id bigint);
@@ -50,10 +41,6 @@ create function "other.pick"() returns bigint language sql stable as $$ select c
 create function other.pick() returns bigint language sql stable as $$ select count(*) from pick_three $$;
 `
 
-// laterSchema is what the database holds beside the releases' tables: a table the release's Go
-// names only by folding two constants (split_name), tables SQL must quote, pick(text) as the base
-// changed it after the release, to read pick_four, and no "other.pick", which the base dropped, so
-// only the release's own definition reaches pick_five.
 const laterSchema = `create table split_name (id bigint primary key);
 create table "with.dot" (id bigint primary key);
 create table "Mixed Case" (id bigint primary key);
@@ -72,9 +59,6 @@ create function n() returns bigint language sql stable as $$ select count(*) fro
 drop function "other.pick"();
 `
 
-// dependentSchema is what the database holds for a release's reach through relations no
-// statement names: a column default that calls a function which writes another table, and the
-// partitions of a partitioned table, which a read or a write of the parent locks.
 const dependentSchema = `create table default_target (id bigint);
 create function default_fill() returns bigint language plpgsql as $$ begin insert into default_target (id) values (1); return 1; end $$;
 create table default_source (id bigint default default_fill());
@@ -112,7 +96,6 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 	head := r.change("the head", files(
 		code, "package api\n\nconst (\n\treadZeta = \"select id from zeta\"\n"+shared,
 	))
-	// Each later release branches from the release, so only its own change tells it apart.
 	later := func(branch, message string, changed map[string]string) string {
 		r.git("checkout", "--quiet", "-b", branch, release)
 		return r.change(message, changed)
@@ -137,8 +120,6 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		migration("4_pick_integer.up.sql"), "create function pick(integer) returns bigint language sql stable as $$ select count(*) from pick_one $$;\ndrop function pick(integer);\n",
 		"packages/envoy/internal/dispatch/api/picks.go", "package api\n\nconst picks = `select pick($1::bigint), pick($2::text), other.pick(), \"other.pick\"()`\n",
 	))
-	// Nine build-specific files give cross-file package constants 81 possible texts, more than
-	// the reader lists. Function-local constants do not form alternatives across scopes.
 	overflowFiles := files(
 		"packages/envoy/internal/dispatch/api/overflow.go", "package api\nfunc overflowRead() string { return \"select \" + column + \" from \" + table }\n",
 	)

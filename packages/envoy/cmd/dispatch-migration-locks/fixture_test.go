@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// go test parses its flags inside m.Run, so an explicit -parallel still wins.
 const migrationLocksTestParallelism = 20
 
 func TestMain(m *testing.M) {
@@ -54,16 +53,8 @@ func TestMain(m *testing.M) {
 	}))
 }
 
-// wrapperGit is the Legion image's git wrapper, which leads a pod's PATH and is on no PATH of CI.
 const wrapperGit = "/opt/legion/bin/git"
 
-// guardEnvironment keeps a pod's live environment from every git these tests start, in this
-// process (readChange, readReleaseSource) and in the check and apply processes they start, which
-// inherit it: it unsets each LEGION_*, GIT_*, JJ_*, GH_* and GITHUB_* variable but the tests' own
-// (LEGION_TEST_*, GITHUB_ACTIONS), the SSH agent's and the session store's, ignores every git
-// configuration but a fixture repository's own, and takes off PATH each directory whose git is the
-// image's wrapper (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md). No
-// test of this package then reads or writes the pod's own repository, configuration or credential.
 func guardEnvironment() error {
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
@@ -110,8 +101,6 @@ func podVariable(name string) bool {
 	return false
 }
 
-// fixtureRepo is a real git repository of a test's own, under its temporary directory; every git
-// command runs with that directory as its working directory.
 type fixtureRepo struct {
 	t   *testing.T
 	dir string
@@ -129,7 +118,6 @@ func newFixtureRepoAt(t *testing.T, dir string) *fixtureRepo {
 	return r
 }
 
-// git runs git in the repository, with a fixture identity, and answers its trimmed output.
 func (r *fixtureRepo) git(args ...string) string {
 	r.t.Helper()
 	cmd := exec.Command("git", args...)
@@ -145,8 +133,6 @@ func (r *fixtureRepo) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// change writes each file of files (a path below the repository and its text), removes each whose
-// text is empty, and commits them.
 func (r *fixtureRepo) change(message string, files map[string]string) string {
 	r.t.Helper()
 	for path, text := range files {
@@ -171,7 +157,6 @@ func (r *fixtureRepo) change(message string, files map[string]string) string {
 
 func migration(name string) string { return migrationsDir + "/" + name }
 
-// files is the map of each path to the text that follows it in pairs.
 func files(pairs ...string) map[string]string {
 	m := make(map[string]string, len(pairs)/2)
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -180,10 +165,6 @@ func files(pairs ...string) map[string]string {
 	return m
 }
 
-// The base's migrations, as a fixture repository's main holds them: numbered, so their file names
-// sort apart from their versions (10 before 9), and 10 takes ACCESS EXCLUSIVE on messages, a table
-// every page reads, which the check never judges since it is setup. The head of most fixtures
-// deletes 10's file, which the base's schema still holds.
 var baseFiles = files(
 	migration("1_people.up.sql"), "create table people (email text primary key, member_kind text not null default 'full');\n",
 	migration("2_messages.up.sql"), "create table messages (id bigserial primary key, body text not null);\n",
@@ -192,24 +173,12 @@ var baseFiles = files(
 	migration("10_widgets.down.sql"), "drop table widgets;\nalter table messages drop column widget_id;\n",
 )
 
-// releaseCode is the Dispatch server's code at the fixture's releases: non-test Go whose SQL names
-// people, messages and things, a test file and a test-support package that name widgets and
-// gadgets, which the selector must not read.
 var releaseCode = files(
 	"packages/envoy/internal/dispatch/api/inbox.go", "package api\n\nconst inbox = `select m.id from messages m join people p on p.email = $1`\n\nconst things = \"update things set kind = $1 where id = $2\"\n",
 	"packages/envoy/internal/dispatch/api/inbox_test.go", "package api\n\nconst gadgets = \"select * from gadgets\"\n",
 	"packages/envoy/internal/dispatch/store/storetest/storetest.go", "package storetest\n\nconst widgets = \"select * from widgets\"\n",
 )
 
-// releaseFixture builds a fixture repository with the release script and this history:
-//
-//	floor (tag legion-envoy-v30.11.0, the script's floor) - the release (tag legion-envoy-v30.12.0,
-//	below the base) - base, main's commit the head branches from - main after the base (tag
-//	legion-envoy-v30.14.0, origin/main)
-//
-// and the head branch change from base, one commit for each of head (tag legion-envoy-v30.13.0 on
-// the first, after the base): each map adds its files and removes those whose text is empty. It
-// answers the repository and the commits by name.
 func releaseFixture(t *testing.T, head ...map[string]string) (*fixtureRepo, map[string]string) {
 	t.Helper()
 	return releaseFixtureAt(t, t.TempDir(), head...)
@@ -254,8 +223,6 @@ func releaseFixtureAt(t *testing.T, dir string, head ...map[string]string) (*fix
 	return r, commits
 }
 
-// releaseFixtureBase keeps the fixture's inputs immutable after once finishes. Each judge takes
-// its own database copy; TestMain owns the server and directory until every test has ended.
 type releaseFixtureBase struct {
 	once       sync.Once
 	server     *server
@@ -269,14 +236,12 @@ type releaseFixtureBase struct {
 
 var sharedReleaseBase releaseFixtureBase
 
-// sharedReleaseFixtureBase builds no fixture until a database test asks for one.
 func sharedReleaseFixtureBase(t *testing.T) *releaseFixtureBase {
 	t.Helper()
 	ctx := testwait.Context(t)
 	rawURL := serverURL(t)
 	shared := &sharedReleaseBase
 	shared.once.Do(func() {
-		// A fixture helper can end this test with Fatal; later callers must fail too.
 		shared.err = fmt.Errorf("the shared release fixture's setup in %s did not finish", t.Name())
 		var err error
 		if shared.server, err = openServer(ctx, rawURL); err != nil {
@@ -321,9 +286,6 @@ func sharedReleaseFixtureBase(t *testing.T) *releaseFixtureBase {
 	return shared
 }
 
-// twoAddedMigrations is a head that adds two forward migrations out of their versions' order,
-// the later version first, the second depending on the first, beside a rollback script and a census
-// of the first, and deletes a base file whose table the second references.
 var twoAddedMigrations = []map[string]string{
 	files(migration("20261207120000_gadget_widgets.up.sql"),
 		"set local lock_timeout = '500ms';\nalter table gadgets add column widget_id bigint references widgets (id);\n"),
@@ -336,7 +298,6 @@ var twoAddedMigrations = []map[string]string{
 	),
 }
 
-// serverURL is the PostgreSQL 18 server the database tests make their databases on.
 func serverURL(t *testing.T) string {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -346,15 +307,11 @@ func serverURL(t *testing.T) string {
 	return server
 }
 
-// applyBinary is this command, built once per test process, which the checker starts as its apply
-// children.
 func applyBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.Build(t, "dispatch-migration-locks")
 }
 
-// testChecker is a checker on the test server whose output the test reads, with its databases
-// dropped when the test ends.
 func testChecker(t *testing.T, repository string, out *bytes.Buffer) *checker {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -375,7 +332,6 @@ func testChecker(t *testing.T, repository string, out *bytes.Buffer) *checker {
 		out: out, list: list, server: s, scratch: t.TempDir()}
 }
 
-// databaseName is the database a URL names.
 func databaseName(t *testing.T, rawURL string) string {
 	t.Helper()
 	parsed, err := url.Parse(rawURL)
@@ -385,8 +341,6 @@ func databaseName(t *testing.T, rawURL string) string {
 	return strings.TrimPrefix(parsed.Path, "/")
 }
 
-// runCheckCommand runs the built command's check in the fixture repository against the server
-// URL given, and answers its exit code and output.
 func runCheckCommand(t *testing.T, repository, server string) (int, string) {
 	t.Helper()
 	cmd := exec.Command(applyBinary(t), "check", "--database-url", server)

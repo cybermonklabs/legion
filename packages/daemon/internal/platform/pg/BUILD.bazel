@@ -1,9 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_SOURCE_WALK = [
-    "TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard",
-    "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
-]
+_GATE_WALK = ["TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate"]
 
 go_library(
     name = "pg",
@@ -13,12 +10,20 @@ go_library(
         "codecs.go",
         "commit.go",
         "counts.go",
+        "dial.go",
         "doc.go",
+        "first.go",
+        "gate.go",
         "keys.go",
         "locks.go",
+        "migrate.go",
         "open.go",
+        "opening.go",
         "pool.go",
         "retry.go",
+        "session.go",
+        "session_retry.go",
+        "sessionstore.go",
         "statement.go",
         "tx.go",
     ],
@@ -26,7 +31,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/treelock",
+        "//packages/envoy/clock",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -41,18 +49,23 @@ go_test(
     srcs = [
         "class_test.go",
         "codecs_test.go",
-        "commit_guard_test.go",
+        "commit_first_test.go",
         "commit_test.go",
         "distinct_test.go",
         "from_raw_test.go",
+        "gate_package_loader_test.go",
+        "gate_test.go",
         "guard_test.go",
         "keys_test.go",
-        "lock_boundary_test.go",
         "lock_options_test.go",
+        "opening_test.go",
         "query_refusal_test.go",
+        "readonly_test.go",
         "retry_test.go",
         "rewriter_test.go",
         "row_test.go",
+        "session_retry_test.go",
+        "session_test.go",
         "statement_args_test.go",
         "statement_test.go",
         "tx_test.go",
@@ -60,49 +73,45 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SOURCE_WALK),
+        anchored(_GATE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg/gatewalk",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",
     ],
 )
 
-# The source checks read the checkout and load Envoy's store with the host Go tool; they open no
-# database, so the part starts none of pg_test's services.
 # keep
 go_test_part(
-    name = "pg_source_walk_test",
-    timeout = "long",
+    name = "pg_gate_walk_test",
+    size = "small",
+    timeout = "short",
     of = "pg_test",
     args = [
         "-test.run",
-        anchored(_SOURCE_WALK),
+        anchored(_GATE_WALK),
     ],
-    data = [
-        "//:go.work",
-        "//:go.work.sum",
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
-    ],
-    services = [],
-    tags = [
-        "external",
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = ["//packages/daemon/internal/platform/pg/gatewalk:validation"],
+    env = {
+        "LEGION_PG_GATE_VALIDATION": "$(rlocationpath //packages/daemon/internal/platform/pg/gatewalk:validation)",
+    },
+    tags = [],
 )

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// judgeAddedWithSetup runs setupSQL on a private template before any judged run copies it.
 func judgeAddedWithSetup(t *testing.T, head map[string]string, setupSQL string) (migrationResult, *checker, string, pgmigrate.Migration) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -114,24 +113,17 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 	t.Parallel()
 	replaced := pgmigrate.Identity{Name: "20261207130000_things_vacuum.up.sql", Checksum: strings.Repeat("a", 64)}
 	for _, row := range []struct {
-		name, file, sql string
-		setupSQL        string
-		// proof is the label of the run that proves the retry, and holder its holder.
-		proof, holder string
-		phase         string
-		bound         time.Duration
-		logged        string
-		// indexBuildTimeout is the proof's failed child's index build bound, zero for production's.
+		name, file, sql   string
+		setupSQL          string
+		proof, holder     string
+		phase             string
+		bound             time.Duration
+		logged            string
 		indexBuildTimeout time.Duration
-		// sqlLock is a lock of the migration's own SQL on the held relation, which the fresh
-		// child's commit holds and no failed attempt's ever did; empty where the first lock's
-		// mode is the SQL's too.
-		sqlLock  string
-		recorded pgmigrate.Identity
-		// index is the index a concurrent build makes: one build of it finishes, the fresh child's.
-		index string
-		// dropped is the index a concurrent drop removes instead of building one.
-		dropped string
+		sqlLock           string
+		recorded          pgmigrate.Identity
+		index             string
+		dropped           string
 	}{
 		{
 			name:     "transactional_first_lock",
@@ -171,8 +163,6 @@ func TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes(t *te
 			name: "concurrent_index_drop",
 			file: "20261207160000_drop_messages_body.up.sql",
 			sql:  "-- pgmigrate:non-transactional\ndrop index concurrently if exists messages_body;\n",
-			// run drops its database before returning, so record the index's absence in that
-			// database at the version commit, with the same backend and transaction as its audit.
 			setupSQL: fmt.Sprintf(`create index messages_body on messages (body);
 				create function retry_index_drop_audit() returns trigger language plpgsql as $audit$
 				begin
@@ -370,7 +360,6 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 		t.Fatalf("the proof's children are %+v; want a failed child followed by a fresh process that completed", proof.Children)
 	}
 
-	// The proof's audit is read on its failed-attempt database after the fresh child's restart.
 	commit := slices.IndexFunc(proof.Audit, func(a auditRow) bool {
 		return a.Version == int64(added.Version) && a.Relation == proof.Options.Relation.OID &&
 			a.Mode == "RowExclusiveLock" && a.Granted
@@ -386,8 +375,6 @@ func TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors(t *testing.T) {
 	}
 }
 
-// retryBudgetRecords models production's logged duration fields, not a runtime clock or budget
-// override. The overshoot case repeats the last actual attempt after a late pause.
 func retryBudgetRecords(overshoot bool) []map[string]any {
 	const name = "20261207150000_things_kind.up.sql"
 	reason := (&pgmigrate.LockTimeoutError{

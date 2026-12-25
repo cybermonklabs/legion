@@ -1,8 +1,5 @@
-// packages/envoy/cmd/cipher/secret_prompt_unix.go
 //go:build (linux || darwin) && (amd64 || arm64)
 
-// The value prompt's reader on Linux and macOS. The reader alone changes the terminal's settings;
-// the signal watcher reports each signal, and before a stop discards what the terminal holds unread.
 package main
 
 import (
@@ -20,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // pasteGapDeciseconds is how long, in tenths of a second, the terminal must stay quiet after the
@@ -28,20 +25,10 @@ import (
 // the rest of a paste can arrive in a later write than its first line.
 const pasteGapDeciseconds = 2
 
-// splitMarkGapMillis is how long, in milliseconds, the post-line drain waits for the rest of a
-// paste-start mark split across writes, longer than pasteGapDeciseconds: its completion opens a
-// paste whose content would otherwise reach the shell, and a terminal may split those six bytes
-// across writes a quiet window apart.
 const splitMarkGapMillis = 1000
 
-// maxPasteDrain bounds how long the reader waits for an open bracketed paste's closing mark: it
-// gives the paste up once it has fallen quiet this long without closing. The drain of unbracketed
-// input after the line has no total bound; it ends after pasteGapDeciseconds of quiet. Tests
-// shorten maxPasteDrain.
 var maxPasteDrain = 10 * time.Second
 
-// The bracketed-paste sequences (xterm's mode 2004): the reader turns the mode on while it reads,
-// and a terminal that supports it then sends each paste between pasteStart and pasteEnd.
 var (
 	bracketedPasteOn  = []byte("\x1b[?2004h")
 	bracketedPasteOff = []byte("\x1b[?2004l")
@@ -49,16 +36,6 @@ var (
 	pasteEnd          = []byte("\x1b[201~")
 )
 
-// readHiddenAtTerminal reads one hidden line, drains refused input, and restores the
-// terminal only after joining its signal watcher. Bracketed pastes are read through
-// their closing mark; what follows the line is drained through a 200 ms quiet window,
-// and a paste that begins there through its closing mark. deadline, unless it is the
-// zero time, ends the read with errValueTimedOut (readHidden); it is read on promptClock,
-// whose timer at the deadline wakes the read (watchDeadline).
-// prompt runs once the reader holds the terminal with echo off, to show the label:
-// a prompt started in the background shows nothing until fg gives it the terminal.
-// It holds promptBusy from its start to its very end, an end by a signal included, so
-// create's own watch on the signals (watchCreateSignals) leaves a signal to the prompt.
 func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard func(reason error)) (line []byte, err error) {
 	promptBusy.Lock()
 	defer promptBusy.Unlock()
@@ -75,7 +52,7 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 		return nil, err
 	}
 	tty.watch = watch
-	var saved *unix.Termios // nil until the reader holds the terminal: nothing to restore before
+	var saved *unix.Termios
 	defer func() {
 		tty.unwatchDeadline()
 		pending := watch.stop()
@@ -91,12 +68,6 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 				err = errPromptStopped
 			}
 		}
-		// The prompt can end while another process group holds the terminal: a signal after
-		// Ctrl-Z and bg, or an orphaned group after bg and its shell's exit. The terminal is then
-		// as that group has it, and a restore from the background would stop the job until fg, or
-		// write the paste-off mark onto that group's line. When the check itself fails (EIO on a
-		// hung-up terminal), the restore runs, and answers that failure as having nothing to
-		// restore to.
 		restore := saved != nil
 		if restore {
 			held, err := tty.holdsTerminal()
@@ -112,9 +83,6 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			endBySignal(tty.death)
 		}
 	}()
-	// The settings the reader restores are read only once its group holds the terminal: a
-	// prompt started in the background waits behind the shell's line editor, whose settings
-	// are not the ones fg hands back.
 	if err := tty.whenHeld(func() (err error) {
 		saved, err = unix.IoctlGetTermios(fd, ioctlGetTermios)
 		return err
@@ -122,26 +90,11 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 		return nil, err
 	}
 	mode := *saved
-	// The reader acts on the terminal's signal keys itself (promptReader.keys), so ISIG is off: the
-	// kernel's own handling discards only what is queued before a key, leaves what follows it in
-	// the same write for the shell, and acts on a key inside a paste, where it is pasted text.
 	mode.Lflag &^= unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG
-	// IEXTEN is off too: macOS acts on Ctrl-V (VLNEXT) and Ctrl-O (VDISCARD) under it whatever
-	// ICANON and ISIG say (bsd/kern/tty.c, ttyinput), so a pasted Ctrl-V would vanish from the
-	// value and Ctrl-O would toggle output discard. On Linux n_tty lowercases input under IUCLC
-	// only while IEXTEN is set (I_IUCLC(tty) && L_IEXTEN(tty)), even outside canonical mode, so
-	// clearing it keeps a value typed with IUCLC on from being lowercased. The reader does its own
-	// word erase.
 	mode.Lflag &^= unix.IEXTEN
-	// Ctrl-S and Ctrl-Q reach the reader as control bytes, refused like any other: with IXON on,
-	// the terminal would take them, so a pasted one would vanish from the value, and a lone
-	// Ctrl-S would leave the prompt waiting with its output suspended.
 	mode.Iflag &^= unix.IXON
-	// Poll owns both waits. Reads themselves never block, including after resume.
 	mode.Cc[unix.VMIN], mode.Cc[unix.VTIME] = 0, 0
 	tty.current = &mode
-	// The label shows once the reader holds the terminal in its own mode. A stop before it
-	// discards nothing: nothing has been typed for the entry yet.
 	if err := tty.whenHeld(func() error {
 		if prompt != nil {
 			prompt()
@@ -153,23 +106,11 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 	tty.stopped, tty.notice = false, nil
 	r := newPromptReader(saved, controlling, ignored)
 	buf := make([]byte, 512)
-	// entered is whether any byte of the entry has come; expired, whether the value deadline has
-	// passed with the entry under way.
 	entered, expired := false, false
 	if !deadline.IsZero() {
 		tty.watchDeadline()
 	}
 	for {
-		// Outside a paste the read blocks until input; an open paste bounds each read at
-		// maxPasteDrain, so it is the quiet since the last input that gives a still-arriving
-		// paste up, not the time since it began. A create's value deadline ends any read, in a
-		// paste or not, until it passes: its timer wakes the read then, which answers as a poll's
-		// timeout does (watchDeadline). With nothing of the entry come, the prompt then ends,
-		// errValueTimedOut. With the entry under way, a byte read, a paste or a paste mark open, or
-		// a stop's refusal waiting for Enter, it ends only as a stop's refused entry does: it says
-		// at once that the entry is refused (onDiscard), and reads on to the line's end, an open
-		// paste through its closing mark, so no part of the value, typed or pasted, is echoed or
-		// reaches the shell; the entry's refusal is then errValueTimedOut.
 		tty.wait = -1
 		if r.inPaste {
 			tty.wait = int(maxPasteDrain.Milliseconds())
@@ -178,15 +119,8 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			if !entered && !r.inPaste && len(r.pending) == 0 && r.err == nil {
 				return nil, errValueTimedOut
 			}
-			// The notice says what ends the entry from here (valueDeadlineNotice): inside an
-			// open paste a signal key is pasted text, and the interrupt key ends the process
-			// only where it has a signal to send.
 			notice := valueDeadlineNotice{inPaste: r.inPaste, interrupt: r.interruptKey()}
 			expired, r.err, tty.notice = true, errValueTimedOut, notice
-			// The rest of the entry is read with the deadline no longer watched: this check can
-			// come before the timer's byte is taken (input read just past the deadline), and
-			// neither that byte, which this notice's whenHeld or a later read takes, nor a wake
-			// recorded before it, may end a read of the rest, which would leave it for the shell.
 			tty.unwatchDeadline()
 			if err := tty.whenHeld(tty.noticeDiscard); err != nil {
 				return nil, err
@@ -199,8 +133,6 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			return nil, err
 		}
 		if tty.stopped {
-			// The stop discarded unread bytes or paste marks, with no count of what
-			// was lost. Drain a fresh line instead of keeping a partial value.
 			r = promptReader{special: r.special, keys: r.keys, err: errPromptStopped}
 			if expired {
 				r.err = errValueTimedOut
@@ -209,11 +141,9 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 		}
 		if n == 0 {
 			if !deadline.IsZero() && !expired && !promptClock.Now().Before(deadline) {
-				continue // the deadline has passed: the check above decides how the read ends
+				continue
 			}
 			if r.inPaste && time.Since(began) >= maxPasteDrain {
-				// The paste fell quiet for the whole bound without closing, so the signal
-				// keys pressed since were pasted text: give it up rather than read it forever.
 				if expired {
 					return nil, errValueTimedOut
 				}
@@ -241,8 +171,6 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 			break
 		}
 	}
-	// The line has ended: the drain reads what follows it whatever the deadline, so its timer's
-	// byte, written as the line ended or still to come, ends none of its quiet windows.
 	tty.unwatchDeadline()
 	if !r.pasted || len(r.pending) > 0 || r.err != nil {
 		if err := drainAfterTheLine(&tty, &r, buf); err != nil {
@@ -259,41 +187,26 @@ func readHiddenAtTerminal(fd int, deadline time.Time, prompt func(), onDiscard f
 }
 
 type promptTerminal struct {
-	fd          int
-	controlling bool          // whether fd was this process's controlling terminal when the prompt began
-	current     *unix.Termios // the reader's own mode; nil until it has read the settings it restores
-	watch       *promptWatch
-	death       syscall.Signal
-	wait        int       // poll timeout in milliseconds; -1 until the line ends
-	deadline    time.Time // the value deadline (readHiddenAtTerminal's), or the zero time
-	stopped     bool
-	onDiscard   func(reason error)
-	// mayBeBackground is set at the first stop or resume and never cleared: the reader may
-	// since have been put in the background, so it holds the terminal again before each poll.
+	fd              int
+	controlling     bool
+	current         *unix.Termios
+	watch           *promptWatch
+	death           syscall.Signal
+	wait            int
+	deadline        time.Time
+	stopped         bool
+	onDiscard       func(reason error)
 	mayBeBackground bool
-	notice          error // why the entry was refused, for onDiscard once the reader holds the terminal; nil for no notice
-	applied         bool  // whether t.current and bracketed paste are already in effect
-	// deadlineTimer is the timer that writes the deadline's byte while the value deadline is
-	// watched, from the main loop's start until the deadline passes there or the line ends
-	// (watchDeadline, unwatchDeadline); nil otherwise. Only while the deadline is watched does its
-	// wake end a read (read).
-	deadlineTimer clock.Timer
-	woke          bool // whether the deadline's byte has been taken (signal) since read last looked
+	notice          error
+	applied         bool
+	deadlineTimer   clock.Timer
+	woke            bool
 }
 
-// watchDeadline arms the value deadline's timer on promptClock and watches the deadline. A fake
-// clock cannot end a real poll, so the deadline bounds no poll's wait: at the deadline the timer's
-// function writes the deadline's byte to the watcher's pipe (promptWatch.deadlinePassed), which
-// every read polls beside the terminal, and while the deadline is watched the wake that byte
-// records ends the read as a poll's timeout would (read), so the main loop reads the clock then.
 func (t *promptTerminal) watchDeadline() {
 	t.deadlineTimer = promptClock.AfterFunc(t.deadline.Sub(promptClock.Now()), t.watch.deadlinePassed)
 }
 
-// unwatchDeadline stops the value deadline's timer and its watch, and clears a wake recorded
-// before it, so no wake ends a read from here: a byte the timer wrote, or writes while it is
-// stopped, is an event the next read takes and passes over. The main loop calls it as the
-// deadline passes there and once the line has ended, and the reader again as it returns.
 func (t *promptTerminal) unwatchDeadline() {
 	t.woke = false
 	if t.deadlineTimer != nil {
@@ -302,13 +215,6 @@ func (t *promptTerminal) unwatchDeadline() {
 	}
 }
 
-// apply puts the reader's mode and bracketed paste in effect. One resume can reach here more than
-// once (the watcher's event, and an EINTR on whichever other blocked syscall the same resume
-// woke), so once applied it rereads the mode, a read that never stops the process, and reapplies
-// only when the mode differs, rather than repeat a paste-on write that shows over a real terminal.
-// A caught stop clears applied (signal); a stop no handler sees (SIGSTOP from another process)
-// lets the shell put its own mode back, echo on, while the job is stopped, and only the reread
-// shows that.
 func (t *promptTerminal) apply() error {
 	if t.applied {
 		now, err := unix.IoctlGetTermios(t.fd, ioctlGetTermios)
@@ -332,24 +238,15 @@ func (t *promptTerminal) apply() error {
 		}
 		break
 	}
-	// A terminal opened read-only cannot enable bracketed paste.
 	_, _ = unix.Write(t.fd, bracketedPasteOn)
 	t.applied = true
 	return nil
 }
 
-// sameMode reports whether a and b set the same input, output and local modes and control
-// characters. The control modes and speeds are left out: they are the line's hardware settings,
-// which neither the prompt nor a shell changes, and which a driver may adjust as it applies them.
 func sameMode(a, b *unix.Termios) bool {
 	return a.Iflag == b.Iflag && a.Oflag == b.Oflag && a.Lflag == b.Lflag && a.Cc == b.Cc
 }
 
-// restoreTerminal puts the terminal back to saved, once the signal watcher has joined. A
-// tcsetattr from a background process group blocks, by the kernel's own job control, until the
-// job is foregrounded, then completes; ENOTTY (fd is not this process's controlling terminal, as
-// the unit tests' bare pseudo-terminal) or EIO (the group is orphaned, which the kernel discards
-// rather than blocks) mean there is nothing to restore to.
 func (t *promptTerminal) restoreTerminal(saved *unix.Termios) error {
 	for {
 		err := unix.IoctlSetTermios(t.fd, ioctlSetTermiosFlush, saved)
@@ -369,8 +266,6 @@ func (t *promptTerminal) signal(event promptSignal) error {
 	}
 	switch {
 	case event.sig == 0:
-		// The value deadline's byte (promptWatch.deadlinePassed), no signal: a wake, which read
-		// answers while the deadline is watched. It ends nothing here, and is no stop or resume.
 		t.woke = true
 		return nil
 	case promptStopSignal(event.sig):
@@ -383,9 +278,6 @@ func (t *promptTerminal) signal(event promptSignal) error {
 	return nil
 }
 
-// whenHeld runs f once this process's group holds the terminal, in the reader's own mode once it
-// has one, with every event the watcher has reported taken and no stop begun since (whileHeld). A
-// prompt started in the background, or sent there by a stop and bg, waits here for fg.
 func (t *promptTerminal) whenHeld(f func() error) error {
 	for {
 		if err := t.settle(); err != nil {
@@ -402,8 +294,6 @@ func (t *promptTerminal) whenHeld(f func() error) error {
 	}
 }
 
-// settle waits until this process's group holds the terminal with every event the watcher has
-// reported taken.
 func (t *promptTerminal) settle() error {
 	for {
 		if err := t.waitForeground(); err != nil {
@@ -415,12 +305,6 @@ func (t *promptTerminal) settle() error {
 	}
 }
 
-// whileHeld runs f only while this process's group holds the terminal and no stop has begun since
-// the reader last took an event, and reports whether it ran. The watcher writes a stop's event
-// before the stop and holds t.watch.stopping until the stop is over, so f never runs in a prompt
-// such a stop has sent to the background: either the event is already there, or the stop waits
-// for f. A stop no handler sees (SIGSTOP) is not held off; the foreground check narrows it to the
-// moment between that check and f.
 func (t *promptTerminal) whileHeld(f func() error) (bool, error) {
 	t.watch.stopping.Lock()
 	defer t.watch.stopping.Unlock()
@@ -433,15 +317,8 @@ func (t *promptTerminal) whileHeld(f func() error) (bool, error) {
 	return true, f()
 }
 
-// holdsTerminal reports whether this process's group holds the terminal, by a read-only
-// ioctl that never stops it.
 func (t *promptTerminal) holdsTerminal() (bool, error) {
 	if sid, err := unix.Getsid(0); err == nil && sid == unix.Getpid() {
-		// A session leader is never stopped by this terminal: it either just
-		// acquired it (already foreground, by the kernel's own TIOCSCTTY rule)
-		// or its process group is orphaned, where the kernel skips job control
-		// entirely (tty_check_change's own orphan check) rather than stopping
-		// it. Either way nothing will ever change what TIOCGPGRP answers here.
 		return true, nil
 	}
 	for {
@@ -451,13 +328,8 @@ func (t *promptTerminal) holdsTerminal() (bool, error) {
 		}
 		if errors.Is(err, unix.ENOTTY) {
 			if !t.controlling {
-				// fd was never this process's controlling terminal (a bare pseudo-terminal
-				// opened directly, as the unit tests do): job control cannot apply to it.
 				return true, nil
 			}
-			// The terminal was this process's controlling terminal and is no longer: its
-			// session lost it when the leader, the shell, exited. Only a session leader can
-			// take a controlling terminal, so no shell can hand this one back.
 			return false, errNoForeground
 		}
 		if err != nil {
@@ -467,11 +339,6 @@ func (t *promptTerminal) holdsTerminal() (bool, error) {
 	}
 }
 
-// controllingTerminal reports whether fd is this process's controlling terminal, by a read-only
-// ioctl that answers ENOTTY for any other terminal (Linux's tiocgpgrp, XNU's isctty check). A
-// terminal that is not, in a session whose leader has exited, may have been the controlling
-// terminal until that exit, which took it from the session: that is errNoForeground, since no
-// shell can hand it back, and ENOTTY alone cannot tell it from a terminal that never was.
 func controllingTerminal(fd int) (bool, error) {
 	for {
 		_, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
@@ -491,22 +358,6 @@ func controllingTerminal(fd int) (bool, error) {
 	}
 }
 
-// SIGCONT from bg resumes the process, not its ownership of the terminal. Do not
-// apply termios or read again until fg has actually handed the terminal back.
-//
-// A background start races a shell's single fg handshake: the kernel's own
-// SIGTTOU stop on the first termios-changing ioctl can resume and recheck
-// foreground ownership entirely inside that one blocked syscall, with no
-// EINTR ever reaching apply()'s own retry. If that recheck still finds the
-// old group in front (tcsetpgrp has not yet taken effect), the process stops
-// itself again before fg's single SIGCONT-and-wait ever returns control to
-// us, and nothing sends a second SIGCONT. So every caller touches the
-// terminal only after this has independently confirmed foreground with a
-// read-only ioctl of its own, which never triggers that stop.
-//
-// A value deadline ends the wait too: the prompt waits in the background then, so what the
-// terminal sends is the shell's, and nothing of the entry is the prompt's to drain. The wait reads
-// the deadline on promptClock at each turn, and the deadline's byte, an event, ends a turn at once.
 func (t *promptTerminal) waitForeground() error {
 	for {
 		held, err := t.holdsTerminal()
@@ -516,9 +367,6 @@ func (t *promptTerminal) waitForeground() error {
 		if held {
 			return nil
 		}
-		// No shell can hand an orphaned group the terminal (its starting shell has
-		// gone), and the kernel discards the stops it would take, so waiting would
-		// never end.
 		if orphaned, err := processGroupOrphaned(); err != nil {
 			return err
 		} else if orphaned {
@@ -527,16 +375,12 @@ func (t *promptTerminal) waitForeground() error {
 		if !t.deadline.IsZero() && !promptClock.Now().Before(t.deadline) {
 			return errValueTimedOut
 		}
-		// fg need not send SIGCONT to a job that bg already left running, so the
-		// wait rechecks every 50 ms; an event ends it at once.
 		if _, err := t.nextEvent(50); err != nil {
 			return err
 		}
 	}
 }
 
-// nextEvent takes the watcher's next event, if one comes within timeout milliseconds, and records
-// it (signal). Every event the reader acts on comes through here.
 func (t *promptTerminal) nextEvent(timeout int) (bool, error) {
 	event, took, err := t.watch.next(timeout)
 	if err != nil || !took {
@@ -545,8 +389,6 @@ func (t *promptTerminal) nextEvent(timeout int) (bool, error) {
 	return true, t.signal(event)
 }
 
-// noticeDiscard tells the person, once the reader holds the terminal again, that the entry under
-// way is refused and why (onDiscard): a stop discarded it, or the value deadline passed.
 func (t *promptTerminal) noticeDiscard() error {
 	if reason := t.notice; reason != nil {
 		t.notice = nil
@@ -557,9 +399,6 @@ func (t *promptTerminal) noticeDiscard() error {
 	return nil
 }
 
-// raise sends sig to this process's group, as the kernel does for a signal key under ISIG, and
-// takes the watcher's event for it before the reader touches the terminal again: a stop is over,
-// or a terminating signal answers its error, when raise returns.
 func (t *promptTerminal) raise(sig syscall.Signal) error {
 	if err := unix.Kill(0, sig); err != nil {
 		return fmt.Errorf("send %s: %w", sig, err)
@@ -578,12 +417,6 @@ func (t *promptTerminal) raise(sig syscall.Signal) error {
 	}
 }
 
-// flushInput discards what the terminal holds unread while this process's group holds it, as the
-// kernel's own handling of a signal key would: what arrived with or before Ctrl-Z would otherwise
-// reach the shell once the stop gives it the terminal. Keys typed after the stop has taken effect
-// go to the shell. From the background a flush would stop the job (tty_check_change), so it is
-// skipped there. It answers discardInput's error, which run records on the stop path, and touches no
-// watcher state, so it is safe to call before the reader has assigned t.watch.
 func (t *promptTerminal) flushInput() error {
 	held, err := t.holdsTerminal()
 	if err != nil || !held {
@@ -598,20 +431,11 @@ func (t *promptTerminal) flushInput() error {
 func (t *promptTerminal) read(buf []byte) (int, error) {
 	event := false
 	for {
-		// An event, perhaps a stop about to take effect, is taken before the terminal is
-		// touched again, and once a stop or resume has come the reader may have been put
-		// in the background since: either way it goes on only once it holds the terminal
-		// in its own mode.
 		if event || t.mayBeBackground {
 			if err := t.whenHeld(t.noticeDiscard); err != nil {
 				return 0, err
 			}
 		}
-		// The value deadline's wake, whoever took its byte (this read's whenHeld, or the main
-		// loop's, as the expired path's notice), ends the read as the poll's timeout would while
-		// the deadline is watched, and the main loop reads the clock then. Once it is not (the
-		// rest of an entry after the deadline, the drain after the line), the wake ends nothing
-		// and the read goes on.
 		if t.woke {
 			t.woke = false
 			if t.deadlineTimer != nil {
@@ -627,29 +451,23 @@ func (t *promptTerminal) read(buf []byte) (int, error) {
 	}
 }
 
-// promptReader is the state of one read at the prompt, fed each read's bytes in turn.
 type promptReader struct {
-	special func(c byte, index int) bool // whether c is the terminal's control character index
-	keys    [3]promptKey                 // the terminal's signal keys (signalKeys)
-	line    []byte                       // the value read so far
-	pending []byte                       // bytes that may begin a paste mark split across reads
-	inPaste bool                         // inside a bracketed paste
-	ended   bool                         // the line has ended; only line endings may follow
-	more    bool                         // something but line endings followed the line
-	pasted  bool                         // the line was ended inside a bracketed paste
-	err     error                        // a refusal whose remaining input must be drained
+	special func(c byte, index int) bool
+	keys    [3]promptKey
+	line    []byte
+	pending []byte
+	inPaste bool
+	ended   bool
+	more    bool
+	pasted  bool
+	err     error
 }
 
-// promptKey is one of the terminal's signal keys (VINTR, VQUIT, VSUSP) as the reader handles it
-// outside a paste: c sends sig to the process group, as the kernel would under ISIG, or does
-// nothing when sig is 0, as the inherited SIG_IGN would have it. c is 0 for a key not set.
 type promptKey struct {
 	c   byte
 	sig syscall.Signal
 }
 
-// newPromptReader is a read at the prompt under saved, the settings the shell handed it: its
-// editing characters, and its signal keys (signalKeys).
 func newPromptReader(saved *unix.Termios, controlling bool, ignored []int) promptReader {
 	return promptReader{keys: signalKeys(saved, controlling, ignored), special: func(c byte, index int) bool {
 		v := saved.Cc[index]
@@ -657,10 +475,6 @@ func newPromptReader(saved *unix.Termios, controlling bool, ignored []int) promp
 	}}
 }
 
-// signalKeys answers the terminal's signal keys from saved, the settings the shell handed the
-// prompt. On a terminal that is not this process's controlling terminal the kernel would send
-// their signals to that terminal's foreground group rather than this one, so there they are
-// control bytes like any other.
 func signalKeys(saved *unix.Termios, controlling bool, ignored []int) [3]promptKey {
 	var keys [3]promptKey
 	if !controlling {
@@ -672,7 +486,7 @@ func signalKeys(saved *unix.Termios, controlling bool, ignored []int) [3]promptK
 	}{{unix.VINTR, syscall.SIGINT}, {unix.VQUIT, syscall.SIGQUIT}, {unix.VSUSP, syscall.SIGTSTP}} {
 		c := saved.Cc[k.cc]
 		if c == 0 || c == 0xff {
-			continue // not set: _POSIX_VDISABLE is 0 on Linux and 0xff on Darwin
+			continue
 		}
 		keys[i] = promptKey{c: c, sig: k.sig}
 		if slices.Contains(ignored, k.cc) {
@@ -682,7 +496,6 @@ func signalKeys(saved *unix.Termios, controlling bool, ignored []int) [3]promptK
 	return keys
 }
 
-// key answers the signal key c is, if it is one.
 func (r *promptReader) key(c byte) (promptKey, bool) {
 	for _, k := range r.keys {
 		if k.c != 0 && k.c == c {
@@ -692,9 +505,6 @@ func (r *promptReader) key(c byte) (promptKey, bool) {
 	return promptKey{}, false
 }
 
-// interruptKey is the byte of the terminal's interrupt key where, outside a paste, it ends the
-// process by SIGINT, and 0 where no key does: VINTR not set, SIGINT inherited as ignored, or a
-// terminal that is not this process's controlling one (signalKeys).
 func (r *promptReader) interruptKey() byte {
 	if k := r.keys[0]; k.sig == syscall.SIGINT {
 		return k.c
@@ -702,13 +512,6 @@ func (r *promptReader) interruptKey() byte {
 	return 0
 }
 
-// feed scans a whole read's bytes and reports whether the read is over: the line has ended and no
-// bracketed paste is open (r.ended && !r.inPaste). The line's end does not stop the scan, so a
-// paste, a paste mark split across reads, or more text that begins in the same read as the line's
-// end is handled as it would be in a read of its own: the paste opens and is read on through its
-// close, and anything but line endings after the line is more than one line (r.more). A signal key
-// outside a paste answers its signal and ends the scan there, the bytes after it discarded. Inside
-// a paste it is pasted text, a control byte refused like any other.
 func (r *promptReader) feed(b []byte) (bool, syscall.Signal) {
 	b = append(r.pending, b...)
 	r.pending = nil
@@ -735,11 +538,9 @@ func (r *promptReader) feed(b []byte) (bool, syscall.Signal) {
 			if k.sig != 0 {
 				return r.ended, k.sig
 			}
-			continue // an inherited ignored signal: its key does nothing
+			continue
 		}
 		if r.ended {
-			// The line has ended; anything but line endings after it, typed or pasted, is
-			// more than one line.
 			if c != '\r' && c != '\n' {
 				r.more = true
 			}
@@ -778,8 +579,6 @@ func (r *promptReader) feed(b []byte) (bool, syscall.Signal) {
 	return r.ended && !r.inPaste, 0
 }
 
-// textAfterRefusal notes that the value went on past the control byte it refused, so that byte
-// came before the value's end rather than at it.
 func (r *promptReader) textAfterRefusal() {
 	if refused, ok := r.err.(promptControlByteError); ok {
 		refused.textAfter = true
@@ -787,8 +586,6 @@ func (r *promptReader) textAfterRefusal() {
 	}
 }
 
-// eraseWord removes trailing blanks, then the preceding word, by rune as canonical terminal
-// VWERASE does. The separating blank stays for the word that follows.
 func eraseWord(b []byte) []byte {
 	for len(b) > 0 {
 		r, size := utf8.DecodeLastRune(b)
@@ -807,15 +604,6 @@ func eraseWord(b []byte) []byte {
 	return b
 }
 
-// drainAfterTheLine reads, and so discards, what follows the line, feeding each read to r. Outside
-// a paste it ends once the terminal has been quiet for pasteGapDeciseconds, except that a
-// paste-start mark left pending holds it for splitMarkGapMillis, long enough for the rest of a mark
-// split across writes to arrive and open its paste. An open paste restarts the bound at each read,
-// as the main loop does: it is read through its closing mark however far apart its writes arrive,
-// given up only once it has fallen quiet for the whole bound, so a signal key inside it is pasted
-// text; a signal key outside a paste acts as it does in the line, and the rest of that read is
-// discarded. Anything but line endings, and a paste or paste mark still open when the drain ends, is
-// more than one line (r.more).
 func drainAfterTheLine(tty *promptTerminal, r *promptReader, buf []byte) error {
 	for {
 		switch {
@@ -831,8 +619,6 @@ func drainAfterTheLine(tty *promptTerminal, r *promptReader, buf []byte) error {
 			return err
 		}
 		if tty.stopped {
-			// The stop discarded what the terminal held unread, a paste's closing mark perhaps,
-			// so the drain waits for none, and the entry is refused.
 			r.inPaste, r.pending, tty.stopped = false, nil, false
 			if r.err == nil {
 				r.err = errPromptStopped
@@ -851,10 +637,6 @@ func drainAfterTheLine(tty *promptTerminal, r *promptReader, buf []byte) error {
 	return nil
 }
 
-// readTerminal waits for input, a watcher event or the quiet window's end. A result of -1 means
-// retry (input gone before read); -2 means the watcher has an event the reader must take before it
-// touches the terminal again, since a stop may be about to take effect. Tests wrap it to place
-// signals and hang-ups at these boundaries.
 var readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(wake), Events: unix.POLLIN}}
 	n, err := unix.Poll(fds, timeout)
@@ -876,30 +658,18 @@ type promptSignal struct {
 	err error
 }
 
-// promptWatch is the prompt's signal watcher. It never changes the terminal's settings: for each
-// signal it writes one byte, the signal's number, to the wake pipe, so an event and the wake-up that
-// announces it are one thing, taken only by next. A stop's byte is written before the stop, under
-// stopping, which the watcher holds until the process resumes: the reader can keep a stop off its
-// baseline read and label (whileHeld), and a reader that takes the byte waits the stop out. The
-// value deadline's timer writes one byte more, 0, which no signal uses (deadlinePassed).
 type promptWatch struct {
-	fd           int // the wake pipe's read end, polled with the terminal
+	fd           int
 	wake, notify *os.File
 	signals      chan os.Signal
 	done, joined chan struct{}
-	flush        func() error // discards the terminal's unread input before a stop (flushInput)
+	flush        func() error
 	stopping     sync.Mutex
-	stopErr      error // why a stop failed, written under stopping
-	// closed is whether stop has begun to close the pipe, so deadlinePassed writes nothing; wakes
-	// guards it, held by deadlinePassed across its write and by stop as it sets closed.
-	wakes  sync.Mutex
-	closed bool
+	stopErr      error
+	wakes        sync.Mutex
+	closed       bool
 }
 
-// deadlinePassed writes the value deadline's byte, 0, to the wake pipe, so a read polling it wakes
-// at the deadline (promptTerminal.watchDeadline), and next answers it as sig 0. It runs as the
-// deadline's timer fires, on a goroutine of its own that the reader's stop of the timer does not
-// wait for, so it writes nothing once stop has begun to close the pipe.
 func (w *promptWatch) deadlinePassed() {
 	w.wakes.Lock()
 	defer w.wakes.Unlock()
@@ -908,9 +678,6 @@ func (w *promptWatch) deadlinePassed() {
 	}
 }
 
-// watchPromptSignals starts the watcher. SIGCONT is a wake only; SIGTTIN and SIGTTOU retain their
-// default actions, and a signal whose kernel disposition is SIG_IGN stays ignored, the terminal
-// control character of its key answered in ignored.
 func watchPromptSignals(flush func() error) (*promptWatch, []int, error) {
 	watched := []os.Signal{syscall.SIGCONT}
 	var ignored []int
@@ -954,23 +721,13 @@ func (w *promptWatch) run() {
 				continue
 			}
 			w.stopping.Lock()
-			// The byte goes first, so the reader never touches the terminal while the stop
-			// takes effect: a poll in flight can report the terminal ready for input the flush
-			// below discards, and a read on that readiness can be caught mid-syscall by the
-			// stop, then raise SIGTTIN once bg leaves the job in the background.
 			_, _ = w.notify.Write([]byte{byte(sig)})
-			// What the terminal holds unread is the entry the stop discards; left there it
-			// would reach the shell once the stop gives it the terminal. A failed flush and a
-			// failed stop are both recorded here, under stopping where next reads stopErr, so
-			// the refused entry reports the first of them.
 			if err := w.flush(); err != nil && w.stopErr == nil {
 				w.stopErr = err
 			}
 			if err := stopBy(sig); err != nil && w.stopErr == nil {
 				w.stopErr = err
 			}
-			// On Darwin stopBy must clear os/signal's handler bookkeeping before Notify can
-			// reinstall it. On Linux it is still installed.
 			signal.Notify(w.signals, sig)
 			w.stopping.Unlock()
 		case <-w.done:
@@ -979,8 +736,6 @@ func (w *promptWatch) run() {
 	}
 }
 
-// ready reports whether the watcher has an event the reader has not taken, waiting up to timeout
-// milliseconds for one.
 func (w *promptWatch) ready(timeout int) (bool, error) {
 	fds := []unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLIN}}
 	for {
@@ -992,9 +747,6 @@ func (w *promptWatch) ready(timeout int) (bool, error) {
 	}
 }
 
-// next takes the watcher's next event, if one comes within timeout milliseconds. A stop's event is
-// answered only once the stop is over, with its failure if it failed. The value deadline's byte is
-// answered as sig 0 (deadlinePassed), which promptTerminal.signal takes as the deadline's wake.
 func (w *promptWatch) next(timeout int) (promptSignal, bool, error) {
 	if ready, err := w.ready(timeout); err != nil || !ready {
 		return promptSignal{}, false, err
@@ -1012,16 +764,10 @@ func (w *promptWatch) next(timeout int) (promptSignal, bool, error) {
 	return event, true, nil
 }
 
-// stop joins the watcher, so no late resume can race the reader's final restore, and answers
-// what the reader has not taken: a death arriving at the read's end, which still takes effect
-// after restoration, including one Notify queued but the watcher did not receive; else a stop.
-// The value deadline's byte is no signal: it neither ends one left pending nor is answered as one.
 func (w *promptWatch) stop() promptSignal {
 	close(w.done)
 	<-w.joined
 	signal.Stop(w.signals)
-	// The deadline's timer, stopped by the reader, may still be running its function: from here
-	// that function writes nothing, so every byte it wrote is on the pipe for the reads below.
 	w.wakes.Lock()
 	w.closed = true
 	w.wakes.Unlock()
@@ -1053,10 +799,6 @@ func promptStopSignal(sig os.Signal) bool {
 	return sig == syscall.SIGTSTP
 }
 
-// raiseSignal ends the process by sig at its kernel default, and reports that it sent it: SIGQUIT
-// at the kernel's action rather than Go's goroutine dump, core dumps disabled first, since the
-// process may hold a cloud credential, and a value it read. exitBySignal exits with sig's shell
-// status should the process outlive it.
 func raiseSignal(sig os.Signal) bool {
 	s, ok := sig.(syscall.Signal)
 	if !ok {

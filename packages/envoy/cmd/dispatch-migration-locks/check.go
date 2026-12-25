@@ -17,22 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// proofIndexBuildTimeout is the per-invocation bound of a concurrent build or drop's retry proof
-// alone: one second per lock wait, so the unchanged production retry budget can hold at least three
-// distinct attempts. The proof uses the real clock and does not measure production's five-minute
-// lock wait, which every safety run keeps.
 const proofIndexBuildTimeout = time.Second
 
-// maxConcurrentRuns bounds the independent holder and unheld runs on their own database copies.
 const maxConcurrentRuns = 6
 
-// checker is one check of a change: its inputs, the server its databases live on and its output.
 type checker struct {
-	repository  string
-	databaseURL string
-	applyBinary string
-	// runnerTimeout is the runner's Timeout the write bound reads for a statement that sets no
-	// lock_timeout of its own: pgmigrate.LockTimeout, as every Store Open returns runs.
+	repository    string
+	databaseURL   string
+	applyBinary   string
 	runnerTimeout time.Duration
 	out           io.Writer
 	list          everyPageList
@@ -41,7 +33,6 @@ type checker struct {
 	scratch       string
 }
 
-// migrationResult is one added migration's judgement, with what its verdicts read.
 type migrationResult struct {
 	Report    report
 	Selection selection
@@ -53,8 +44,6 @@ func (c *checker) say(format string, args ...any) {
 	fmt.Fprintf(c.out, format+"\n", args...)
 }
 
-// check takes the check of the change in c.repository. It answers whether every added migration
-// passed, and an error where the check could not be taken.
 func (c *checker) check(ctx context.Context) (bool, error) {
 	ch, err := readChange(ctx, c.repository)
 	if err != nil {
@@ -134,8 +123,6 @@ func (c *checker) check(ctx context.Context) (bool, error) {
 	return passed, nil
 }
 
-// writeSet writes set, laid out as the runner reads one (its files under migrations/), into a
-// directory of its own under scratch.
 func writeSet(scratch, name string, set fstest.MapFS) (string, error) {
 	dir := filepath.Join(scratch, name)
 	if err := os.MkdirAll(filepath.Join(dir, "migrations"), 0o755); err != nil {
@@ -149,9 +136,6 @@ func writeSet(scratch, name string, set fstest.MapFS) (string, error) {
 	return dir, nil
 }
 
-// buildBase applies every migration of the base, read from its commit, to an empty database through
-// the runner (store.MigrateSet in a fresh apply child), as setup: no lock of theirs is judged. That
-// database is the progressing schema each added migration's runs copy.
 func (c *checker) buildBase(ctx context.Context, base string, set fstest.MapFS, migrations []pgmigrate.Migration) (string, error) {
 	template := c.server.name("base")
 	if err := c.server.create(ctx, template, ""); err != nil {
@@ -188,7 +172,6 @@ func (c *checker) buildBase(ctx context.Context, base string, set fstest.MapFS, 
 	return template, nil
 }
 
-// applyOnce runs one fresh apply child of set on database, with no observer, to its exit.
 func (c *checker) applyOnce(ctx context.Context, database, set, label string) (childRun, error) {
 	ch, err := c.startChild(ctx, label, database, c.server.nextName("a"), set, 0)
 	if err != nil {
@@ -203,8 +186,6 @@ func (c *checker) applyOnce(ctx context.Context, database, set, label string) (c
 	return ch.run, nil
 }
 
-// staticTimeout is the runner bound the typed reader gives a statement that sets none: the
-// runner's Timeout, or for a concurrent build or drop, its index build bound, which no SET replaces.
 func staticTimeout(m pgmigrate.Migration, runner time.Duration) time.Duration {
 	if m.NonTransactional {
 		return pgmigrate.IndexBuildLockTimeout
@@ -212,10 +193,6 @@ func staticTimeout(m pgmigrate.Migration, runner time.Duration) time.Duration {
 	return runner
 }
 
-// judgeMigration judges one added migration: it reads the migration's statements on the
-// progressing schema, makes a discovery run, selects the relations it touches that the release
-// uses, makes a holder run and an unheld run for each, proves the runner's bounded retry, computes
-// the five verdicts and applies the migration to the progressing schema.
 func (c *checker) judgeMigration(ctx context.Context, t *target) migrationResult {
 	var result migrationResult
 	j := judgement{Migration: t.Migration.Name, RunnerTimeout: c.runnerTimeout, List: c.list, Kept: map[string]bool{}}
@@ -260,7 +237,6 @@ func (c *checker) judgeMigration(ctx context.Context, t *target) migrationResult
 	return finish()
 }
 
-// releaseUseLines are the selector's inputs as the log names them.
 func releaseUseLines(use releaseUse) []string {
 	lines := []string{fmt.Sprintf("selector: the release's code names %d relations: %s", len(use.Named), strings.Join(use.Named, ", "))}
 	if len(use.Functions) > 0 {
@@ -283,7 +259,6 @@ func releaseUseLines(use releaseUse) []string {
 	return lines
 }
 
-// runAll makes the migration's runs and fills j from them.
 func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.StatementLock, census []pgmigrate.TouchedTable, cat catalog, use releaseUse, j *judgement) migrationResult {
 	var result migrationResult
 	t.Statements, t.Catalog = statements, cat
@@ -383,23 +358,6 @@ func (c *checker) runAll(ctx context.Context, t *target, statements []pgmigrate.
 	return result
 }
 
-// retryProof proves the runner's bounded retry once for the migration, with a session still holding
-// a lock: at least three distinct target attempts through the production budget's terminal refusal,
-// a failed exit, no partial row, and a fresh process on the same database running the migration's
-// SQL and committing its version once the lock is released. A concurrent
-// build or existing concurrent drop always has its own proof, under a one-second index build
-// bound, holding a writer on its table. An absent index keeps the statement's other effects: a
-// holder blocks their SQL on an existing touched relation instead (retryBlocker). A transactional
-// migration has its proof from a holder run that already exhausted its attempts.
-// Where release traffic blocks none of its statements, a session blocks the statement itself
-// where the migration's shape allows one (renamedIndex), and otherwise holds ACCESS EXCLUSIVE on
-// an existing relation it touches (retryBlocker), which may block the runner's first lock on a
-// table: the attempts then time out in the first-lock phase, before the runner sends the
-// migration's SQL, and the log says so. Where the migration touches no existing relation, the
-// proof does not apply, and the discovery run applied it. Version-table preparation and the
-// advisory key, which come before the migration's attempt, never stand in for it (run fails a run
-// whose holders blocked them), so a migration whose only existing relation is the version table
-// fails its proof. A holder statement PostgreSQL refuses fails its run (startHolders).
 func (c *checker) retryProof(ctx context.Context, t *target, result migrationResult) (*runResult, string) {
 	if t.Migration.NonTransactional {
 		var table relationInfo
@@ -458,12 +416,6 @@ func (c *checker) retryProof(ctx context.Context, t *target, result migrationRes
 	return nil, "retry proof: the migration touches no existing relation a session can hold, so no lock can block it and the proof does not apply; the discovery run applied it"
 }
 
-// retryBlocker chooses a physical blocker without changing the table identities used by the
-// safety rules. An owned sequence alone does not take a lock on its table, so hold the sequence
-// itself when no statement requests its table. Otherwise prefer relations named by top-level SQL
-// over inventory-only dependencies, with a table or view before a materialized view or unowned
-// sequence. Called-code-only migrations retain the conservative inventory fallback. The version
-// table is runner preparation, never the proof's blocker.
 func retryBlocker(t *target, touched []relationInfo) relationInfo {
 	for _, statement := range t.Statements {
 		for _, request := range statement.Requests {
@@ -507,12 +459,6 @@ func retryBlocker(t *target, touched []relationInfo) relationInfo {
 	return relationInfo{}
 }
 
-// renamedIndex is an existing index the migration renames (ALTER INDEX ... RENAME), as the
-// discovery run read the rename's SHARE UPDATE EXCLUSIVE on it. Release traffic blocks no part of
-// such a rename, and an ACCESS EXCLUSIVE holder on its table blocks only the runner's first lock;
-// but the rename updates the index's pg_class row, so a session holding that row FOR UPDATE
-// (holdCatalogRow) blocks the statement itself, once the runner's first lock on the table is
-// granted.
 func renamedIndex(t *target, runs []runResult) (relationInfo, bool) {
 	tables := map[string]bool{}
 	for _, s := range t.Statements {
@@ -545,9 +491,6 @@ func renamedIndex(t *target, runs []runResult) (relationInfo, bool) {
 	return relationInfo{}, false
 }
 
-// runLines are what the log names of a run: its children, their attempts and exits, and its notes.
-// An attempt's lock_timeout is the one the runner's log names, its own setting for the phase,
-// which a migration's SET LOCAL replaces for its SQL (retryEvidence holds the effective bound).
 func runLines(r runResult) []string {
 	var lines []string
 	for _, child := range r.Children {

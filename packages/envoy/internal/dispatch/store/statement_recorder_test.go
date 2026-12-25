@@ -20,15 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// execer is the one call every pool this test reaches answers a statement through: a pgx pool, a
-// store.Pool and a hijacked connection alike.
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// recordedPool is one pool of the store's, as a request reaches it: send runs statements on it on
-// ctx. A pool that runs the caller's SQL runs sql alone; a pool whose statements are its own (the
-// health probe's read, the registry's admission) ignores sql and sends those, and fixed says so.
 type recordedPool struct {
 	send  func(ctx context.Context, sql string) error
 	fixed bool
@@ -111,7 +106,6 @@ func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 		}},
 	}
 
-	// The structural inventory: every *pgxpool.Pool field of store.Pool has a row of its own name.
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
 	storeType := reflect.TypeFor[store.Pool]()
 	var fields []string
@@ -134,7 +128,6 @@ func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
 		row := rows[name]
 		t.Run(name, func(t *testing.T) {
-			// A pool whose statements are its own is held to what one call records alone.
 			var alone []string
 			if row.fixed {
 				recorder := &store.StatementRecorder{}
@@ -224,7 +217,6 @@ func TestEveryPoolOfTheStoreRecordsARequestsStatements(t *testing.T) {
 // statement, a batch or a copy.
 func TestAStatementWithNoRecorderAllocatesNothing(t *testing.T) {
 	// Not parallel: testing.AllocsPerRun counts the allocations of every goroutine of the process,
-	// and refuses to run in a parallel test.
 	pool := store.OpenLatestMigratedTestStore(t).Pool
 	tracer := pool.Config().ConnConfig.Tracer
 	batches, batched := tracer.(pgx.BatchTracer)

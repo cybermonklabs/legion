@@ -312,10 +312,8 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 	)
 	createSequence := "create sequence " + sequence + ";\n"
 	createView := "create materialized view " + view + " as select 1 as one;\n"
-	// Each effect as a migration's SELECT and PL/pgSQL's PERFORM both read it after their keyword.
 	sequenceEffect := "nextval('" + sequence + "')"
 	viewEffect := "one from " + view
-	// onDrop makes a DDL event trigger that runs effect at the start of every DROP INDEX.
 	onDrop := func(effect string) string {
 		return `create function retry_effect_on_drop() returns event_trigger language plpgsql as $effect$
 			begin
@@ -329,19 +327,12 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 	dropLogged := fmt.Sprintf("%dms", proofIndexBuildTimeout.Milliseconds())
 	for _, row := range []struct {
 		name, file, setup, sql string
-		// effect is the relation the migration's effect locks, kind its relkind, and mode the lock
-		// the effect asks for there, which every failed attempt waits for.
-		effect, kind, mode string
-		// phase is the phase every attempt times out in, bound its effective lock_timeout, and
-		// logged the lock_timeout the runner's log names for each attempt.
-		phase  string
-		bound  time.Duration
-		logged string
-		// indexBuildTimeout is the proof's failed child's index build bound, zero for production's.
-		indexBuildTimeout time.Duration
-		// drop says the migration is the marked concurrent drop of an absent index, which records
-		// its version in a transaction of its own, apart from the effect's.
-		drop bool
+		effect, kind, mode     string
+		phase                  string
+		bound                  time.Duration
+		logged                 string
+		indexBuildTimeout      time.Duration
+		drop                   bool
 	}{
 		{
 			name:   "transactional_sequence",
@@ -442,8 +433,6 @@ func TestRetryProofBlocksSequenceAndMaterializedViewEffects(t *testing.T) {
 					break
 				}
 			}
-			// Each failed attempt is a transaction of its own that the observer saw waiting for the
-			// effect's lock on the held relation itself.
 			waited := map[string]bool{}
 			for _, tx := range proof.Transactions {
 				if slices.ContainsFunc(tx.Locks, func(l observedLock) bool {

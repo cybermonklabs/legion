@@ -46,6 +46,8 @@ const Marker = "/* project access: "
 
 func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 
+const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
+
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a restricted member, whether any project is private, and whether
 // Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
@@ -65,40 +67,76 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. It is a variable, not a
-// function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
-// Resolve sends it.
-var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
+// present projects. Resolve's other access tables have no shadows. Keep the statement in a
+// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
+var VisibleProjectsSQL = visibleProjectsMarker + `
+		select resolved.*
+		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
+			as credential(person, broker, agent, listed)
+		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
+
+// Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
+var visibleProjectsForCredential = `
 		with deployment as (
 			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
-			select $1::text as person,
-				case when $1::text is null then null
+			select credential.person,
+				case when credential.person is null then null
 					else coalesce(
-						(select member_kind from people where email = $1::text),
-						case when $2::boolean then 'full' end)
+						(select member_kind from people where email = credential.person),
+						case when credential.broker then 'full' end)
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
 				coalesce(person.member_kind = 'restricted', false) as restricted,
-				coalesce(cardinality($4::text[]), 0) > 0 as listed,
+				coalesce(cardinality(credential.listed), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
 				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
-				and ((viewer.person is not null and not $3::boolean)
+				and ((viewer.person is not null and not credential.agent)
 					or case when viewer.restricted and viewer.listed
-						then p.key = any($4::text[])
-						else p.visibility = 'public' or coalesce(p.key = any($4::text[]), false)
+						then p.key = any(credential.listed)
+						else p.visibility = 'public' or coalesce(p.key = any(credential.listed), false)
 					end)), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
-			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
+			viewer.listed and (not credential.broker or viewer.private or viewer.restricted)
 		from viewer
 		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
+
+// ResolveArgumentSQL computes the visibility argument in the row read's own database snapshot.
+// Bind the authenticated credential with CredentialArgument, not a recorded writer.
+func ResolveArgumentSQL(parameter string) string {
+	return `(select jsonb_build_object(
+		'person', credential.person, 'session', credential.session,
+		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
+		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
+		from jsonb_to_record(` + parameter + `::jsonb)
+			as credential(person text, session text, broker boolean, agent boolean, listed text[])
+		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
+			as resolved(sees, restricted, private, keep_list))`
+}
+
+type visibilityCredential struct {
+	Person  *string  `json:"person"`
+	Session *string  `json:"session"`
+	Broker  bool     `json:"broker"`
+	Agent   bool     `json:"agent"`
+	Listed  []string `json:"listed"`
+}
+
+// CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
+func CredentialArgument(actor model.Actor) ([]byte, error) {
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(credential)
+}
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
@@ -264,6 +302,58 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
+
+// RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
+// stays in place for indexed callers; a roster can group its project pairs
+// and unpack the listener's single JSON record once instead.
+const RosterSessionsSQL = Marker + "SessionClause */ " + `
+	with listed as materialized (
+		select id from unnest($1::text[]) as roster(id)
+	), viewer as materialized (
+		select session, sees, open_viewer, all_sessions, has_private,
+			not all_sessions and case when has_private then
+				exists (select 1 from session_projects_filled)
+			else not open_viewer end as check_projects
+		from (
+			select $2::jsonb->>'session' as session, $2::jsonb->'sees' as sees,
+				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
+				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
+				coalesce(($2::jsonb->>'private')::boolean, false) as has_private
+		) flags
+	), written as materialized (
+		select pair.session_id,
+			bool_or(viewer.sees ? pair.project_key) as seen,
+			bool_or(not (viewer.sees ? pair.project_key)) as unseen,
+			bool_or(project.visibility = 'private' and not (viewer.sees ? pair.project_key)) as hidden
+		from public.session_projects pair cross join viewer
+		left join public.projects project on project.key = pair.project_key
+		where (select check_projects from viewer) and pair.session_id = any($1::text[])
+		group by pair.session_id
+	), listener as materialized (
+		select entry.key, entry.value
+		from viewer
+		cross join lateral jsonb_each((
+			select case when jsonb_typeof(projects) = 'object' then projects else '{}'::jsonb end
+			from public.route_roster_session_projects where id = true
+		)) entry
+		where viewer.has_private and viewer.check_projects and exists (
+			select 1 from listed left join written on written.session_id = listed.id
+			where written.session_id is null and listed.id is distinct from viewer.session
+		)
+	)
+	select listed.id from listed cross join viewer
+	left join written on written.session_id = listed.id
+	left join listener on listener.key = listed.id
+	where viewer.all_sessions or listed.id = viewer.session
+		or (viewer.open_viewer and not viewer.has_private)
+		or (viewer.check_projects and case
+			when viewer.open_viewer then case
+				when written.session_id is not null then not written.unseen
+				else listener.value <@ viewer.sees end
+			when written.seen then not viewer.has_private or not coalesce(written.hidden, false)
+			when viewer.has_private and written.session_id is null then
+				listener.value <> '[]'::jsonb and listener.value <@ viewer.sees
+			else false end)`
 
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam
 // may read: the transcript the live agent view relays, whose tool results hold whatever the
@@ -485,8 +575,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
-// The switch to private refuses while a direct message is one of them (api's
-// privateProjectIncomplete).
+// A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
+// census --store` before its first project turns private, and backfills the graph store where the
+// census finds one.
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)
@@ -503,6 +594,31 @@ func PartyClause(partiesExpr, viewerParam string) string {
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
 		SessionContentClause("substr(party, 9)", viewerParam)))
+}
+
+func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
+	if actor.Credential == nil {
+		return visibilityCredential{}, ErrUnresolvedActor
+	}
+	credential := visibilityCredential{
+		Broker: actor.Credential.Session != "",
+		Agent:  actor.Kind != "user" || actor.Act != nil,
+		Listed: actor.Credential.Projects,
+	}
+	login := ""
+	switch {
+	case actor.Kind == "user":
+		login = model.CanonicalLogin(actor.ID)
+	case actor.Owner != nil:
+		login = model.CanonicalLogin(*actor.Owner)
+	}
+	if login != "" {
+		credential.Person = &login
+	}
+	if actor.Kind == "session" && actor.ID != "" {
+		credential.Session = &actor.ID
+	}
+	return credential, nil
 }
 
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
@@ -527,34 +643,24 @@ func PartyClause(partiesExpr, viewerParam string) string {
 // does not name. Each write check of internal/dispatch/api asks it with the visibility of the
 // project that the write names.
 func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Viewer, error) {
-	if actor.Credential == nil {
-		return model.Viewer{}, ErrUnresolvedActor
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return model.Viewer{}, err
 	}
-	var person *string
-	login := ""
-	switch {
-	case actor.Kind == "user":
-		login = model.CanonicalLogin(actor.ID)
-	case actor.Owner != nil:
-		login = model.CanonicalLogin(*actor.Owner)
+	var viewer model.Viewer
+	if credential.Person != nil {
+		viewer.Person = *credential.Person
 	}
-	if login != "" {
-		person = &login
-	}
-	listed := actor.Credential.Projects
-	broker := actor.Credential.Session != ""
-	agent := actor.Kind != "user" || actor.Act != nil
-	viewer := model.Viewer{Person: login}
-	if actor.Kind == "session" {
-		viewer.Session = actor.ID
+	if credential.Session != nil {
+		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
 		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
-		viewer.Lists = listed
+		viewer.Lists = credential.Listed
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closeAfterProbeStatement closes the real connection after PostgreSQL answers the probe statement.
-// The next rollback must fail, without replacing the driver's SQL execution or error handling.
-// testdb's reconnectAfterTerminate uses the same query-tracer boundary between real statements.
 type closeAfterProbeStatement struct {
 	statement    string
 	last         string
@@ -122,11 +119,6 @@ func TestProbeRecordsRollbackFailuresAndPreservesStatementErrors(t *testing.T) {
 	}
 }
 
-// pauseAfterFirstRollback stops the probe loop's goroutine inside its first rollback, after
-// PostgreSQL answered it, until resume closes. The test closes the loop's ended channel there,
-// so the loop reads the end after a completed probe, whether granted or timed out.
-// With closeTerminal it closes the connection once PostgreSQL answers the terminal probe's
-// statement, so that probe's rollback fails. It replaces no driver SQL execution or error handling.
 type pauseAfterFirstRollback struct {
 	statement     string
 	closeTerminal bool
@@ -219,7 +211,6 @@ func TestTheProbeStreamEndsWithOneProbeAfterItsTransaction(t *testing.T) {
 			t.Cleanup(func() { conn.Close(ctx) })
 			p := probes{ctx: probeCtx, relation: relation, run: "stream-end", reader: time.Second, running: map[int32]bool{}}
 			ended, done := make(chan struct{}), make(chan struct{})
-			// end closes ended before resume, so the paused loop reads the end at its next check.
 			end := sync.OnceFunc(func() {
 				close(ended)
 				close(resume)

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The rules a migration's report judges, as its lines name them. The read bound is one rule with
-// two verdicts, the reader probe's and the hold timer's, so five verdicts stand for four rules.
 const (
 	ruleOneTable      = "one-table"
 	ruleEveryPageList = "every-page-list"
@@ -22,11 +20,6 @@ const (
 	ruleWriteBound    = "write-bound"
 )
 
-// The bounds the rules hold a migration to: a writer waits at most writeBound, a reader at most
-// its request's bound plus readMargin, and a lock that blocks a release's reads or writes is held at
-// most holdBound from its grant to its transaction's end. The reader probe's own lock_timeout is its
-// request's largest known bound plus readerProbeHeadroom, so a wait past the read bound is seen
-// before the probe gives up. No allowance is added to any of them.
 const (
 	writeBound          = 500 * time.Millisecond
 	readMargin          = 500 * time.Millisecond
@@ -34,22 +27,15 @@ const (
 	readerProbeHeadroom = 1500 * time.Millisecond
 )
 
-// lockModeRank orders pg_locks' modes from weakest to strongest.
 var lockModeRank = map[string]int{
 	"AccessShareLock": 1, "RowShareLock": 2, "RowExclusiveLock": 3, "ShareUpdateExclusiveLock": 4,
 	"ShareLock": 5, "ShareRowExclusiveLock": 6, "ExclusiveLock": 7, "AccessExclusiveLock": 8,
 }
 
-// shareOrStronger is a mode of SHARE or stronger: each conflicts with ROW EXCLUSIVE, a release's
-// writes, and so blocks writers, and ACCESS EXCLUSIVE also blocks readers.
 func shareOrStronger(mode string) bool { return lockModeRank[mode] >= lockModeRank["ShareLock"] }
 
-// locksRows is a relation lock taken where a transaction writes rows (ROW EXCLUSIVE) or locks
-// them (ROW SHARE: SELECT FOR UPDATE or SHARE, and a foreign key's check).
 func locksRows(mode string) bool { return mode == "RowExclusiveLock" || mode == "RowShareLock" }
 
-// modeName is mode as PostgreSQL's documentation and the rules name it: ACCESS EXCLUSIVE for
-// AccessExclusiveLock.
 func modeName(mode string) string {
 	name, ok := strings.CutSuffix(mode, "Lock")
 	if !ok {
@@ -67,8 +53,6 @@ func modeName(mode string) string {
 	return strings.ToUpper(strings.Join(words, " "))
 }
 
-// diagnostic is one failure of a rule: the relation and lock mode it names and what was seen.
-// key folds the same failure seen in several runs into one line, which lists the runs.
 type diagnostic struct {
 	Relation string
 	Mode     string
@@ -77,8 +61,6 @@ type diagnostic struct {
 	key      string
 }
 
-// verdict is one rule's answer for one migration. Judged is false where a failure of the job left
-// the rule's evidence incomplete, Note saying why; such a verdict does not pass.
 type verdict struct {
 	Judged   bool
 	Failures []diagnostic
@@ -87,7 +69,6 @@ type verdict struct {
 
 func (v verdict) passed() bool { return v.Judged && len(v.Failures) == 0 }
 
-// fail adds d, or adds run to the failure already reported under d's key.
 func (v *verdict) fail(d diagnostic, run string) {
 	if d.key == "" {
 		d.key = d.Relation + "\x00" + d.Mode + "\x00" + d.Detail
@@ -106,9 +87,6 @@ func (v *verdict) fail(d diagnostic, run string) {
 	v.Failures = append(v.Failures, d)
 }
 
-// report is one added migration's five verdicts, the evidence they read and every failure of the
-// job that left a verdict without its evidence. Every report holds all five verdicts, whatever
-// failed (TestEveryRuleHasAVerdictInEveryReport).
 type report struct {
 	Migration     string
 	OneTable      verdict
@@ -120,13 +98,11 @@ type report struct {
 	Failures      []string
 }
 
-// ruleVerdict is one of a report's verdicts with the rule it answers.
 type ruleVerdict struct {
 	Rule    string
 	Verdict *verdict
 }
 
-// verdicts lists the report's five verdicts in the order the summary prints them.
 func (r *report) verdicts() []ruleVerdict {
 	return []ruleVerdict{
 		{ruleOneTable, &r.OneTable},
@@ -137,7 +113,6 @@ func (r *report) verdicts() []ruleVerdict {
 	}
 }
 
-// passed says every verdict passed and nothing failed.
 func (r report) passed() bool {
 	if len(r.Failures) > 0 {
 		return false
@@ -150,7 +125,6 @@ func (r report) passed() bool {
 	return true
 }
 
-// remedy is what the rules' failure lines tell the author to do.
 func remedy(rule string) string {
 	if rule == ruleWriteBound {
 		return "set local lock_timeout = '500ms' in the migration, before the statement"
@@ -158,8 +132,6 @@ func remedy(rule string) string {
 	return "one transaction per table, or a table of its own"
 }
 
-// write prints the report: its evidence, each verdict, and each failure with the migration, the
-// relation, the lock mode, the rule and its remedy.
 func (r report) write(w io.Writer) {
 	for _, line := range r.Evidence {
 		fmt.Fprintf(w, "  %s\n", line)
@@ -186,40 +158,26 @@ func (r report) write(w io.Writer) {
 	}
 }
 
-// observedLock is one relation lock a migration's transaction waited for or held, by the table it
-// stands for (an index's or an owned sequence's table, a view or an unowned sequence itself), with
-// the grant bracket and hold the reducer read (reduceTimeline).
 type observedLock struct {
-	Relation string
-	// Object is the locked relation where it is not Relation itself: an index, a toast table or an
-	// owned sequence.
-	Object    string
-	Mode      string
-	Granted   bool
-	WaitStart *time.Time
-	// WaitSeenEnd is the end of the first observation that no longer saw the request waiting.
+	Relation    string
+	Object      string
+	Mode        string
+	Granted     bool
+	WaitStart   *time.Time
 	WaitSeenEnd *time.Time
-	// GrantAfter and GrantBy bracket the grant: the last observation that did not see it granted
-	// (or the file's send), and the first that did (or the commit audit's read).
-	GrantAfter time.Time
-	GrantBy    time.Time
-	// Hold is the upper bound of the time the lock was held: from GrantAfter to the transaction's
-	// observed end.
-	Hold   time.Duration
-	Source string
+	GrantAfter  time.Time
+	GrantBy     time.Time
+	Hold        time.Duration
+	Source      string
 }
 
-// observedTransaction is one transaction of the runner's backend in one run.
 type observedTransaction struct {
 	Run         string
 	PID         int32
 	Transaction string
-	// End is the end of the first observation that no longer saw the transaction. Committed says
-	// the commit audit recorded it, so it committed a migration's version row; a transaction
-	// without one rolled back, or was a step of the runner's own that records no version.
-	End       time.Time
-	Committed bool
-	Locks     []observedLock
+	End         time.Time
+	Committed   bool
+	Locks       []observedLock
 }
 
 func (tx observedTransaction) ending() string {
@@ -229,40 +187,31 @@ func (tx observedTransaction) ending() string {
 	return "ended without a version row"
 }
 
-// probeResult is one reader or writer probe: a short transaction of its own that took the lock a
-// release's read (ACCESS SHARE) or write (ROW EXCLUSIVE) takes, timed from its send to its return.
 type probeResult struct {
-	Run         string
-	Relation    string
-	Kind        string // reader or writer
-	Trigger     string // queued: started once a wait was observed; granted: while a lock was held
-	Transaction string
-	LockTimeout time.Duration
-	Took        time.Duration
-	TimedOut    bool
-	// ObservedWaiting says an observation saw the probe's backend wait on an ungranted lock.
+	Run             string
+	Relation        string
+	Kind            string
+	Trigger         string
+	Transaction     string
+	LockTimeout     time.Duration
+	Took            time.Duration
+	TimedOut        bool
 	ObservedWaiting bool
 	Err             string
 }
 
-// judgement is everything one added migration's verdicts are read from.
 type judgement struct {
 	Migration     string
 	Statements    []pgmigrate.StatementLock
 	RunnerTimeout time.Duration
-	// Kept is the existing relations the migration touches and the newest release uses.
-	Kept         map[string]bool
-	List         everyPageList
-	Transactions []observedTransaction
-	Probes       []probeResult
-	Evidence     []string
-	// Failures are failures of the job's runs for this migration: an error that is no lock wait,
-	// a proof that did not hold. Each fails the job, and leaves each verdict that would pass not
-	// judged, since its evidence may be incomplete.
-	Failures []string
+	Kept          map[string]bool
+	List          everyPageList
+	Transactions  []observedTransaction
+	Probes        []probeResult
+	Evidence      []string
+	Failures      []string
 }
 
-// judge computes the migration's five verdicts.
 func judge(j judgement) report {
 	r := report{Migration: j.Migration, Evidence: slices.Clone(j.Evidence), Failures: slices.Clone(j.Failures)}
 	r.OneTable = j.oneTable()
@@ -282,9 +231,6 @@ func judge(j judgement) report {
 	return r
 }
 
-// staticRowTables is the kept relations whose rows the migration's statements can write or lock,
-// excluding automatic foreign-key paths ruled out by a plain UPDATE's columns. Inventory alone
-// is not row evidence; unknown paths and trigger effects still count, even on empty tables.
 func (j judgement) staticRowTables() []string {
 	created := map[string]bool{}
 	for _, s := range j.Statements {
@@ -303,8 +249,6 @@ func (j judgement) staticRowTables() []string {
 	return slices.Sorted(maps.Keys(rows))
 }
 
-// oneTable fails a transaction that holds or waits for SHARE or stronger on more than one kept
-// table, or writes or locks rows of more than one.
 func (j judgement) oneTable() verdict {
 	v := verdict{Judged: true}
 	staticRows := j.staticRowTables()
@@ -380,8 +324,6 @@ func describeTables(tables map[string][]string) string {
 	return strings.Join(parts, ", ")
 }
 
-// everyPageList fails an ACCESS EXCLUSIVE lock, requested or held, on a relation of the list:
-// one the runs saw, or one the typed reader reads from the migration's statements.
 func (j judgement) everyPageList() verdict {
 	v := verdict{Judged: true}
 	for _, s := range j.Statements {
@@ -419,9 +361,6 @@ func (j judgement) everyPageList() verdict {
 	return v
 }
 
-// readerBound is the lock bound a reader of relation waits behind: the effective bound of the
-// migration's ACCESS EXCLUSIVE request on it where the typed reader knows one, else the largest
-// known bound of its requests on it (largestKnownBound), and why.
 func readerBound(statements []pgmigrate.StatementLock, relation string, runner time.Duration) (time.Duration, string) {
 	if statement, request, ok := pgmigrate.MatchStatementLock(statements, relation, "AccessExclusiveLock"); ok && request.Timeout.Known && request.Timeout.Duration > 0 {
 		return request.Timeout.Duration, fmt.Sprintf("the effective lock_timeout of %q", firstLineOf(statement.Text))
@@ -430,8 +369,6 @@ func readerBound(statements []pgmigrate.StatementLock, relation string, runner t
 	return bound, "the largest known lock bound of the migration's requests on " + relation
 }
 
-// largestKnownBound is the largest known, nonzero bound of the migration's requests on relation,
-// or the runner's Timeout where none is known.
 func largestKnownBound(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
 	var largest time.Duration
 	for _, s := range statements {
@@ -447,14 +384,10 @@ func largestKnownBound(statements []pgmigrate.StatementLock, relation string, ru
 	return largest
 }
 
-// readerProbeTimeout is a reader probe's own lock_timeout on relation: the largest known bound of
-// the migration's requests on it plus readerProbeHeadroom, so a wait past the read bound is seen.
 func readerProbeTimeout(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
 	return largestKnownBound(statements, relation, runner) + readerProbeHeadroom
 }
 
-// readProbe fails a reader probe whose wait, from its send to its return, passed its request's
-// bound plus readMargin, and a reader probe that failed for another reason.
 func (j judgement) readProbe() verdict {
 	v := verdict{Judged: true}
 	for _, p := range j.Probes {
@@ -477,8 +410,6 @@ func (j judgement) readProbe() verdict {
 	return v
 }
 
-// holdTimer fails a lock of SHARE or stronger on a kept relation whose hold, from the bracket's
-// lower end to its transaction's end, has an upper bound above holdBound.
 func (j judgement) holdTimer() verdict {
 	v := verdict{Judged: true}
 	for _, tx := range j.Transactions {
@@ -496,12 +427,6 @@ func (j judgement) holdTimer() verdict {
 	return v
 }
 
-// writeBound fails a writer-blocking request on a kept relation whose effective bound is unknown,
-// zero or above writeBound, and a writer probe that timed out or failed. Each request the typed
-// reader reads is judged under its own bound, so a later request of the same relation and mode
-// under a weaker bound (after a savepoint's rollback released the first, say) is never hidden by
-// an earlier, bounded one. An observed lock no request of its relation and mode explains has no
-// known bound.
 func (j judgement) writeBound() verdict {
 	v := verdict{Judged: true}
 	type request struct{ relation, mode string }
@@ -567,8 +492,6 @@ func (j judgement) writeBound() verdict {
 	return v
 }
 
-// evidence is what the summary names beside the verdicts: each kept relation's requests and their
-// effective bounds, each wait, each grant bracket and hold, and the probes.
 func (j judgement) evidence() []string {
 	var lines []string
 	for _, s := range j.Statements {
@@ -639,7 +562,6 @@ func (j judgement) evidence() []string {
 	return lines
 }
 
-// firstLineOf is the first line of SQL text that is not blank or a comment, at most 120 bytes.
 func firstLineOf(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -660,7 +582,6 @@ func firstLineOf(text string) string {
 
 func roundDuration(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
 
-// clockText is an instant of the server's clock as the summary prints it.
 func clockText(t time.Time) string {
 	if t.IsZero() {
 		return "unknown"

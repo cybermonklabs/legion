@@ -36,7 +36,6 @@ type StatementRecorder struct {
 	sealed     bool
 }
 
-// statementRecorderKey carries a context's StatementRecorder (RecordStatements).
 type statementRecorderKey struct{}
 
 // RecordStatements is ctx carrying recorder: every statement sent on it, or on a context derived
@@ -45,13 +44,11 @@ func RecordStatements(ctx context.Context, recorder *StatementRecorder) context.
 	return context.WithValue(ctx, statementRecorderKey{}, recorder)
 }
 
-// statementRecorderOf is the StatementRecorder ctx carries, and nil for none.
 func statementRecorderOf(ctx context.Context) *StatementRecorder {
 	recorder, _ := ctx.Value(statementRecorderKey{}).(*StatementRecorder)
 	return recorder
 }
 
-// record keeps sql, unless the recorder is sealed.
 func (r *StatementRecorder) record(sql string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -60,7 +57,6 @@ func (r *StatementRecorder) record(sql string) {
 	}
 }
 
-// recordBatch keeps every query batch queues, in its order, unless the recorder is sealed.
 func (r *StatementRecorder) recordBatch(batch *pgx.Batch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -82,8 +78,6 @@ func (r *StatementRecorder) Seal() []string {
 	return append([]string{}, r.statements...)
 }
 
-// copyStatement is the statement pgx sends for a copy into table of columns (pgx's copyFrom.run),
-// for a recorder: the one text the copy's relation can be read from.
 func copyStatement(table pgx.Identifier, columns []string) string {
 	quoted := make([]string, len(columns))
 	for index, column := range columns {

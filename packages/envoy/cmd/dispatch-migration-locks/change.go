@@ -16,19 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The repository paths the check reads: Dispatch's store migrations, and the script that names
-// the release production ran before the change.
 const (
 	migrationsDir = "packages/envoy/internal/dispatch/store/migrations"
 	releaseScript = "packages/envoy/scripts/build-dispatch-build.sh"
 )
 
-// releaseTrees are the trees whose non-test Go and SQL the newest release's reads and writes come
-// from: the Dispatch server's command and its packages, read at the release's commit.
 var releaseTrees = []string{"packages/envoy/cmd/dispatch", "packages/envoy/internal/dispatch"}
 
-// change is what a check compares: the head, its merge base with main and the forward migrations
-// the head adds, in version order.
 type change struct {
 	Root  string
 	Head  string
@@ -37,13 +31,8 @@ type change struct {
 	Added []pgmigrate.Migration
 }
 
-// repository runs git in one checkout. dir is the working directory of each git it starts and is
-// never passed to -C as well, so a relative dir is resolved once, from this process's working
-// directory.
 type repository struct{ dir string }
 
-// git runs git with args in r.dir and answers its standard output, or an error carrying its
-// standard error.
 func (r repository) git(ctx context.Context, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", args...)
@@ -64,11 +53,6 @@ func (r repository) commit(ctx context.Context, revision string) (string, error)
 	return strings.TrimSpace(string(out)), nil
 }
 
-// readChange reads the change in the checkout at dir: its head, origin/main, their merge base, and
-// the forward migrations the head adds to Dispatch's store since that base. The base is the merge
-// base with main on a pull request and in a merge group alike, never merge_group.base_sha, which a
-// queue builds on the group ahead, so a diff from it holds this group's entry alone
-// (.github/ci-notes/ci.md, "The commit a change is measured against").
 func readChange(ctx context.Context, dir string) (change, error) {
 	top, err := repository{dir}.git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -114,9 +98,6 @@ func readChange(ctx context.Context, dir string) (change, error) {
 	return c, nil
 }
 
-// readTree reads every file of dir at commit except historical .census.sql companions, which
-// pgmigrate.Load no longer accepts. Like edited-migrations, it lists names with git ls-tree and
-// reads git's objects, never the working tree, which may have deleted or edited them.
 func (r repository) readTree(ctx context.Context, commit, dir string) (map[string][]byte, error) {
 	listing, err := r.git(ctx, "ls-tree", "-z", "--name-only", commit+":"+dir)
 	if err != nil {
@@ -146,10 +127,6 @@ func (r repository) readTree(ctx context.Context, commit, dir string) (map[strin
 	return files, nil
 }
 
-// prefetchBlobs resolves paths through trees before checking object presence without lazy
-// fetching. A partial clone then requests all missing blobs from its promisor remote at once,
-// rather than letting cat-file start one fetch per missing blob. A complete local repository
-// never needs a remote. Missing paths and non-blobs remain the content reader's errors.
 func (r repository) prefetchBlobs(ctx context.Context, commit string, paths []string) error {
 	args := []string{"--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--"}
 	listing, err := r.git(ctx, append(args, paths...)...)
@@ -235,7 +212,6 @@ func (r repository) prefetchBlobs(ctx context.Context, commit string, paths []st
 	return nil
 }
 
-// blobs reads each of paths at commit through one git cat-file --batch, in the order given.
 func (r repository) blobs(ctx context.Context, commit string, paths []string) ([][]byte, error) {
 	if len(paths) == 0 {
 		return nil, nil
@@ -286,9 +262,6 @@ func (r repository) blobs(ctx context.Context, commit string, paths []string) ([
 	return texts, nil
 }
 
-// readBaseSet reads the base's migration directory, every file as the base commit holds it, as a
-// set laid out as the runner reads one (its files under migrations/), and the base's forward
-// migrations in the runner's order.
 func readBaseSet(ctx context.Context, root, base string) (fstest.MapFS, []pgmigrate.Migration, error) {
 	files, err := repository{root}.readTree(ctx, base, migrationsDir)
 	if err != nil {
@@ -305,11 +278,6 @@ func readBaseSet(ctx context.Context, root, base string) (fstest.MapFS, []pgmigr
 	return set, migrations, nil
 }
 
-// resolveRelease asks the script CI's two-build job asks for the release production ran before
-// the change: the newest legion-envoy-v* tag that is an ancestor of the merge base of HEAD and
-// origin/main. It answers the release's commit and the script's note naming the tag. The script
-// runs by its path below root, with root its working directory, so a relative root is resolved
-// once, as repository resolves its dir.
 func resolveRelease(ctx context.Context, root string) (commit, note string, err error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "bash", releaseScript, "--previous-release", "--resolve")

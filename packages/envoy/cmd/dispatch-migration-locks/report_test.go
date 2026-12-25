@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reportFieldInventory is every verdict field of a report, the rule its lines name, and a
-// judgement on which that rule alone fails. A verdict field added to report with no row here fails
-// TestEveryRuleHasAVerdictInEveryReport by its name, so no rule is reported without a behavior
-// that shows it failing. A field may have more rows, each a named way its rule alone fails.
 var reportFieldInventory = []struct {
 	name, field, rule string
 	failing           func() judgement
@@ -54,8 +50,6 @@ var reportFieldInventory = []struct {
 		j.Statements[0].Requests[0].Timeout = pgmigrate.EffectiveLockTimeout{Known: true, Duration: pgmigrate.LockTimeout}
 		return j
 	}},
-	// The first ACCESS EXCLUSIVE on things is bounded at 500 ms and released by the rollback to
-	// its savepoint; the second, of the same relation and mode, runs with lock_timeout 0.
 	{"WriteBound_later_same_mode_request_unbounded", "WriteBound", ruleWriteBound, func() judgement {
 		j := passingJudgement()
 		unbounded := statementOf("lock table things in access exclusive mode", "things", "AccessExclusiveLock", 0)
@@ -69,8 +63,6 @@ var reportFieldInventory = []struct {
 	}},
 }
 
-// passingJudgement is one migration inside all four rules: ACCESS EXCLUSIVE on a table outside
-// the every-page list under a 500 ms bound, held 100 ms, with probes that waited 100 ms.
 func passingJudgement() judgement {
 	return judgement{
 		Migration:     "20261207190000_things_column.up.sql",
@@ -132,7 +124,6 @@ func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 		t.Errorf("report has %d verdict fields %v, want the five of R2's four rules", len(fields), fields)
 	}
 
-	// verdicts() is what the summary prints and what passed() reads: each field once, by rule.
 	var r report
 	listedVerdicts := r.verdicts()
 	if len(listedVerdicts) != 5 {
@@ -209,7 +200,6 @@ func TestEveryRuleHasAVerdictInEveryReport(t *testing.T) {
 		t.Errorf("the other three rules share one remedy apart from the write bound's: %q, %q, %q, %q", remedy(ruleOneTable), remedy(ruleEveryPageList), remedy(ruleReadProbe), remedy(ruleHoldTimer))
 	}
 
-	// A run that failed for another reason leaves no verdict passing and no verdict out.
 	failed := passingJudgement()
 	failed.Failures = []string{"the migration failed for another reason than a lock wait: ERROR: column \"nope\" does not exist (SQLSTATE 42703)"}
 	failed.Transactions, failed.Probes = nil, nil

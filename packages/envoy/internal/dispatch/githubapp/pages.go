@@ -20,10 +20,38 @@ import (
 // attempt, so the hook's context covers token mints as well as the page request.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
+type installationReadRetryKey struct{}
+
+// WithInstallationReadRetry lets the caller retry the GETs used to resolve an
+// installation and its grant. Token creation is not a read and stays single-attempt.
+func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Context {
+	return context.WithValue(ctx, installationReadRetryKey{}, retry)
+}
+
+func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
+	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
+	if retry == nil {
+		return cache.get(ctx, key, installationLookupCalls, fetch)
+	}
+	var result V
+	var failure error
+	retry(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+		result, failure = cache.get(asked, key, installationLookupCalls, fetch)
+		if failure == nil {
+			return nil, 0, nil, nil
+		}
+		if status, ok := errors.AsType[*StatusError](failure); ok {
+			return nil, status.Status, nil, nil
+		}
+		return nil, 0, nil, failure
+	})
+	return result, failure
+}
+
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	consecutive       bool // Cancellation refuses a next link that skips or repeats a page.
+	consecutive       bool
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -36,10 +64,6 @@ func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, err
 	return target, q, nil
 }
 
-// walkPages keeps the original request path and filters. GitHub's Link may use a
-// repository number instead of its name; only the SDK's page number is needed.
-// A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
-// A callback may stop without an SDK response when it handles a terminal status itself.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
 	target, q, err := c.pageTarget(path, walk.perPage)
 	if err != nil {
@@ -80,8 +104,6 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	}
 }
 
-// walkPagesBackward starts at the last page, saving the first response so reaching
-// it needs no extra request. The cap counts requests, including the first.
 func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
 	target, q, err := c.pageTarget(path, perPage)
 	if err != nil {
@@ -178,11 +200,8 @@ func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage,
 	})
 }
 
-// nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 
-// checkPageRelation checks the link's size and origin. go-github parses the page
-// values, but does not check where the link points and silently ignores malformed URLs.
 func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
 	rel := `rel="` + relation + `"`
 	var found bool
@@ -212,9 +231,6 @@ func (c *Client) checkPageRelation(header http.Header, relation string) (bool, e
 	return found, nil
 }
 
-// linkedPage is page, the page go-github read from the Link header's relation, or 0 where the
-// header names no such relation. go-github reads only the first Link header and only a numeric
-// page, so a relation it read no page from is an error: the listing cannot follow it.
 func (c *Client) linkedPage(header http.Header, relation string, page int) (int, error) {
 	found, err := c.checkPageRelation(header, relation)
 	if err != nil || !found {
@@ -230,8 +246,31 @@ func (c *Client) linkedPage(header http.Header, relation string, page int) (int,
 // and GitHub's total_count.
 type ActionsPageDecode func([]byte) (count, total int, err error)
 
-// A run can hold a 65,536-character head commit message. The largest of 300
-// runs measured on GitHub was 79,943 bytes, so ten fit in the 1 MiB bound.
+// WorkflowPath resolves a workflow file name or path to the path GitHub sends in workflow_run.
+func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	target := c.base + RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
+	if err != nil {
+		return "", err
+	}
+	if err := checkStatus(status, body); err != nil {
+		return "", fmt.Errorf("GET %s: %w", ShownBody(target), err)
+	}
+	var answer struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", fmt.Errorf("decode workflow from %s: %w", ShownBody(target), ShownErr(err))
+	}
+	if answer.Path == "" {
+		return "", fmt.Errorf("workflow from %s has no path", ShownBody(target))
+	}
+	return answer.Path, nil
+}
+
 const workflowRunsPageSize = 10
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
@@ -286,15 +325,6 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 	return err
 }
 
-// ListRepositoryArtifacts lists the artifacts of owner/repo named name, of every run, and
-// requires a whole listing.
-func (c *Client) ListRepositoryArtifacts(ctx context.Context, owner, repo, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := RepoPath(owner, repo) + "/actions/artifacts?name=" + url.QueryEscape(name)
-	what := fmt.Sprintf("artifacts of %s/%s named %q", owner, repo, name)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
-	return err
-}
-
 // ActionsPageStatusError is a refusal of the listing itself, not of the preceding
 // token lookup. Its StatusError carries GitHub's status and body.
 type ActionsPageStatusError struct{ *StatusError }
@@ -336,8 +366,6 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		}
 		listed += count
 		split := page == 1 && splitAt >= 0 && total > splitAt
-		// GitHub's count and an empty page end the listing too: a Link that repeats a page or
-		// goes back would never end it.
 		return response, split || count == 0 || listed >= pageTotal, nil
 	})
 	if err == nil && whole && listed < total {
@@ -346,21 +374,45 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 	return total, err
 }
 
-// ListPullRequestFiles visits each page of pull request number's files, 100 to a page, following
-// GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
-// installation token, and a page GitHub refuses ends the listing with CheckRepositoryResponse's
-// error.
-func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, maxPages int, retry PageRetry, visit func([]byte) error) error {
+// PullRequestFilesResponseLimit bounds each page of a pull request's files. A page of files with
+// their patches passes the 1 MiB bound of a single read for large changes, so a page is read
+// within PollResponseLimit, the bound of the other large listings.
+const PullRequestFilesResponseLimit = PollResponseLimit
+
+// PullRequestFilesPageTooLargeError reports a page of a pull request's files that GitHub answered
+// with success and whose body passed PullRequestFilesResponseLimit: the same page at the same head
+// passes it again. A refusal, a failed read of another status, or a failed token request is never
+// this error.
+type PullRequestFilesPageTooLargeError struct {
+	Page, PerPage int
+	Limit         int64
+}
+
+func (e *PullRequestFilesPageTooLargeError) Error() string {
+	return fmt.Sprintf("page %d of the files, %d to a page, passes the %d-byte bound", e.Page, e.PerPage, e.Limit)
+}
+
+// ListPullRequestFiles visits each page of pull request number's files, perPage to a page, each
+// read within PullRequestFilesResponseLimit, following GitHub's next-page links, and reads at most
+// maxPages pages. Each page asks for its own installation token, and a page GitHub refuses ends the
+// listing with CheckRepositoryResponse's error. A successful page past the bound ends it with a
+// *PullRequestFilesPageTooLargeError.
+func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, perPage, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/files", number)
-	return c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PullRequestFilesResponseLimit}, retry)
+		var tooLarge *ResponseTooLargeError
+		var otherStatus *ResponseReadError
+		if errors.As(err, &tooLarge) && !errors.As(err, &otherStatus) && (status == 0 || status/100 == 2) {
+			err = &PullRequestFilesPageTooLargeError{Page: page, PerPage: perPage, Limit: tooLarge.Limit}
+		}
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target)
 		}
@@ -374,14 +426,23 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 	})
 }
 
-// commitPullsPerPage is GitHub's default page size for a commit's pull requests: each carries its
-// body and both its repositories, so a page of 100 can pass the 1 MiB bound of a read.
-const commitPullsPerPage = 30
+// commitPullsPerPage is GitHub's default page size for a commit's pull requests, and
+// CommitPullRequestsResponseLimit bounds each page's body in place of the generic 1 MiB
+// (responseLimit). Each pull request in the list is GitHub's whole object, with its body and both
+// its repositories, and a commit that many pull requests hold, such as one merged into each of
+// their branches, fills every page with them: one such page of 30 has measured 1,917,258 bytes, its
+// largest pull request 277,376 bytes. Thirty of that largest fit within PollResponseLimit twice
+// over, where a page of 100 of them would pass it.
+const (
+	commitPullsPerPage              = 30
+	CommitPullRequestsResponseLimit = PollResponseLimit
+)
 
 // ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
-// following GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
-// installation token. GitHub's 422 for a commit the repository lacks ends the listing with no page
-// visited; any other refusal ends it with CheckRepositoryResponse's error.
+// each read within CommitPullRequestsResponseLimit, following GitHub's next-page links, and reads
+// at most maxPages pages. Each page asks for its own installation token. GitHub's 422 for a commit
+// the repository lacks ends the listing with no page visited; a page past the bound ends it with a
+// *ResponseTooLargeError, and any other refusal with CheckRepositoryResponse's error.
 func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -392,7 +453,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: CommitPullRequestsResponseLimit}, retry)
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}
@@ -454,24 +515,82 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 	return messages, read, err
 }
 
-// BranchRuleResult is a branch's required checks and its validator, if a single short
-// page supplied one. NotModified tells the caller to keep its cached result.
-type BranchRuleResult struct {
-	Required    []string
-	ETag        string
-	NotModified bool
+// ReviewRule is what a branch's pull_request rules require of reviews: the most approvals any of
+// them requires (required_approving_review_count), each of require_code_owner_review,
+// require_last_push_approval and required_review_thread_resolution that any of them turns on, and
+// RequiredReviewers where any required_reviewers entry asks at least one approval
+// (minimum_approvals), since GitHub holds a pull request to every rule that applies to its base.
+type ReviewRule struct {
+	Approvals                                      int
+	CodeOwners, LastPushApproval, ThreadResolution bool
+	RequiredReviewers                              bool
 }
 
-// BranchRuleChecks lists required status contexts and code scanning tools. If a
-// conditional first page returns 304 with a Link, discard its validator and read
-// the first page again unconditionally before following the new listing's links.
-func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
+// BranchRuleResult is a branch's required checks; by required status check, the integration_id
+// of each App a rule takes it from alone (CheckApps, ascending, a check no rule pins to an App
+// absent); whether a merge_queue rule applies (MergeQueue); what its pull_request rules require of
+// reviews; and its validator, if a single short page supplied one. NotModified tells the caller to
+// keep its cached result.
+type BranchRuleResult struct {
+	Reviews     ReviewRule
+	Required    []string
+	CheckApps   map[string][]int64
+	MergeQueue  bool
+	ETag        string
+	NotModified bool
+	ByRuleset   map[int64][]BranchRuleEvidence
+}
+
+// BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.
+type BranchRuleEvidence struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters,omitempty"`
+}
+
+// BranchRulesetSnapshot is the version and conditions of a single repository-visible ruleset.
+type BranchRulesetSnapshot struct {
+	ID          int64     `json:"id"`
+	Target      string    `json:"target"`
+	Enforcement string    `json:"enforcement"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Conditions  struct {
+		RefName *struct {
+			Include []string `json:"include"`
+			Exclude []string `json:"exclude"`
+		} `json:"ref_name"`
+	} `json:"conditions"`
+	Rules []BranchRuleEvidence `json:"rules"`
+}
+
+// BranchRuleset reads the ruleset through the repository, including inherited rulesets GitHub
+// makes visible there. It does not ask for the source organization's administration history.
+func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, id int64) (BranchRulesetSnapshot, error) {
+	var result BranchRulesetSnapshot
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/rulesets/"+strconv.FormatInt(id, 10), owner+"/"+repo)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
+	}
+	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
+		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
+	}
+	return result, nil
+}
+
+// BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
+// is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
+// (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and
+// read the first page again unconditionally before following the new listing's links.
+func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, retry PageRetry, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
 	}
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})
+	apps := make(map[string][]int64)
 	var result BranchRuleResult
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
@@ -479,7 +598,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if page == 1 {
 			options.etag = etag
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, options, nil)
+		body, status, header, response, err := c.readListPage(ctx, token, target, options, retry)
 		if err != nil {
 			return nil, false, err
 		}
@@ -495,7 +614,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				discardValidator()
 			}
 			options.etag = ""
-			body, status, header, response, err = c.readListPage(ctx, token, target, options, nil)
+			body, status, header, response, err = c.readListPage(ctx, token, target, options, retry)
 			if err != nil {
 				return nil, false, err
 			}
@@ -504,15 +623,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Checks []struct {
-					Context string `json:"context"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			}
+			BranchRuleEvidence
+			RulesetID int64 `json:"ruleset_id"`
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
@@ -520,21 +632,60 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if rules == nil {
 			return nil, false, fmt.Errorf("branch rules of %s: expected a rules array", branch)
 		}
-		// Only a complete, short first page may be reused. A full first page
-		// can gain another page without changing its validator.
 		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
 			result.ETag = header.Get("ETag")
 		}
 		for _, rule := range rules {
+			if rule.RulesetID > 0 {
+				if result.ByRuleset == nil {
+					result.ByRuleset = make(map[int64][]BranchRuleEvidence)
+				}
+				result.ByRuleset[rule.RulesetID] = append(result.ByRuleset[rule.RulesetID], rule.BranchRuleEvidence)
+			}
+			var parameters struct {
+				Approvals        int  `json:"required_approving_review_count"`
+				CodeOwners       bool `json:"require_code_owner_review"`
+				LastPushApproval bool `json:"require_last_push_approval"`
+				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			}
+			if len(rule.Parameters) != 0 {
+				if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
+					return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
+				}
+			}
 			switch rule.Type {
+			case "pull_request":
+				p, reviews := parameters, &result.Reviews
+				reviews.Approvals = max(reviews.Approvals, p.Approvals)
+				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
+				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
+				reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
+				for _, reviewer := range p.Reviewers {
+					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
+				}
 			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
+				for _, check := range parameters.Checks {
 					names[check.Context] = struct{}{}
+					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
+						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
+					}
 				}
 			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
+				for _, tool := range parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
+			case "merge_queue":
+				result.MergeQueue = true
 			}
 		}
 		return response, false, nil
@@ -551,5 +702,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		result.Required = append(result.Required, name)
 	}
 	slices.Sort(result.Required)
+	for _, ids := range apps {
+		slices.Sort(ids)
+	}
+	result.CheckApps = apps
 	return result, nil
 }

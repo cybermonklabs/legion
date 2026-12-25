@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dropAuditTable is a table with an index, the index the drop audit's migration drops.
 const dropAuditTable = "create table control_drop (id bigint primary key, note text);\ncreate index control_drop_note on control_drop (note);\ninsert into control_drop (id, note) select n, 'note ' || n from generate_series(1, 10) n;\n"
 
 // The drop audit on a real server: a marked DROP INDEX CONCURRENTLY of an existing index, run by
@@ -27,7 +26,6 @@ const dropAuditTable = "create table control_drop (id bigint primary key, note t
 // sleeps; the hold lasts as long as the drop makes it.
 func TestTheDropAuditRecordsTheCompletedDropsOwnHold(t *testing.T) {
 	// Not parallel: its run starts a real runner process on the shared server, as the package's
-	// timed runs do.
 	ctx := testwait.Context(t)
 	var out bytes.Buffer
 	c := testChecker(t, "", &out)
@@ -57,7 +55,6 @@ func TestTheDropAuditRecordsTheCompletedDropsOwnHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	tg := &target{Migration: m, Set: set, Template: template, Statements: statements, Catalog: cat, VersionModes: map[string]bool{}}
-	// As runAll resolves it: the drop's exact existing target in the template's catalog.
 	drop := tg.concurrentDrop()
 	index, ok := cat.byName[drop.Name]
 	if drop.Name == "" || drop.Absent || !ok || index.Kind != "i" {

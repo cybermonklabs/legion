@@ -149,7 +149,6 @@ func TestTheNewestReleaseIsTheTagTheBuildScriptResolves(t *testing.T) {
 	if !strings.Contains(note, "legion-envoy-v30.12.0") {
 		t.Errorf("the script's note %q does not name the tag it chose", note)
 	}
-	// Both newer tags are real and newer, and neither is in the base's history.
 	headTag, mainTag := r.git("rev-parse", "legion-envoy-v30.13.0^{commit}"), r.git("rev-parse", "legion-envoy-v30.14.0^{commit}")
 	if headTag != commits["head1"] || mainTag != commits["main"] || release == headTag || release == mainTag {
 		t.Errorf("tags after the base: v30.13.0 %s (want the head's first commit %s), v30.14.0 %s (want main %s); the release %s must be neither",
@@ -207,7 +206,6 @@ func TestRepositoryReadsBlobsFromPartialClone(t *testing.T) {
 		oids[p] = origin.git("rev-parse", commit+":"+p)
 		allOIDs = append(allOIDs, oids[p])
 	}
-	// One requested blob is already present before the batched reader starts.
 	partial.git("cat-file", "blob", oids["present.sql"])
 	localTypes := func() map[string]string {
 		t.Helper()

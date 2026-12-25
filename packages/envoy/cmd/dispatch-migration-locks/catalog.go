@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// versionTable is the table Dispatch's runner records each applied migration in. The runner's own
-// reads and writes of it are bookkeeping, not the migration's (bookkeeping).
 const versionTable = "schema_migrations"
 
-// relationInfo is one relation of a database's catalog: its name as regclass prints it on
-// Dispatch's search_path (public's relations unqualified, as pgmigrate names them), its own name
-// as pg_class holds it (relname, unquoted), its relkind, and the relation it belongs to: an
-// index's table, a toast table's owner, an owned sequence's table. A view and an unowned sequence
-// belong to none.
 type relationInfo struct {
 	OID       uint32
 	Name      string
@@ -28,15 +21,11 @@ type relationInfo struct {
 	OwnerRole string
 }
 
-// catalog is the relations of one database before a migration runs. Every scenario's database is
-// a file copy of the database it was read from, so their relations keep these OIDs; a relation
-// the catalog does not hold was made after it was read.
 type catalog struct {
 	byOID  map[uint32]relationInfo
 	byName map[string]relationInfo
 }
 
-// catalogQuery reads every relation of the database's own schemas with what it belongs to.
 const catalogQuery = `
 	select c.oid, c.oid::regclass::text, c.relname::text, c.relkind::text,
 		coalesce(case
@@ -72,9 +61,6 @@ func readCatalog(ctx context.Context, q pgmigrate.Querier) (catalog, error) {
 	return c, nil
 }
 
-// owner is the relation that oid stands for in the rules: an index's, toast table's or owned
-// sequence's table, followed to the end, and the relation itself otherwise. ok is false for an
-// OID the catalog does not hold, a relation made after the catalog was read.
 func (c catalog) owner(oid uint32) (relationInfo, bool) {
 	r, ok := c.byOID[oid]
 	if !ok {
@@ -90,7 +76,6 @@ func (c catalog) owner(oid uint32) (relationInfo, bool) {
 	return r, true
 }
 
-// ownerByName is owner for a relation named as the catalog names it.
 func (c catalog) ownerByName(name string) (relationInfo, bool) {
 	r, ok := c.byName[strings.TrimPrefix(name, "public.")]
 	if !ok {
@@ -99,7 +84,6 @@ func (c catalog) ownerByName(name string) (relationInfo, bool) {
 	return c.owner(r.OID)
 }
 
-// holdable is a relation a session can hold a release's locks on: a table, a view or a sequence.
 func (r relationInfo) holdable() bool {
 	switch r.Kind {
 	case "r", "p", "f", "v", "m", "S":
@@ -108,7 +92,6 @@ func (r relationInfo) holdable() bool {
 	return false
 }
 
-// kindName names a relation's kind for the log.
 func (r relationInfo) kindName() string {
 	switch r.Kind {
 	case "r", "p":

@@ -1,15 +1,19 @@
 package sandbox
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// next is the next observation, failing the test when none arrives before the test binary's
-// deadline (testwait.Context): Observe evaluates on a goroutine of its own, which a loaded machine
-// may take longer than any fixed span to run.
 func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	select {
@@ -30,23 +31,13 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 		}
 		return obs
 	case <-testwait.Context(t).Done():
-		t.Fatal("no observation before the test binary's deadline")
+		t.Fatal("no observation before its testwait bound expired")
 	}
 	return runtime.Observation{}
 }
 
-// sameReport is whether b is a repeat of a: the same verdict about the same incarnation. Observe
-// evaluates a claim again whenever anything about its Sandbox, its pod or its launcher's state
-// reaches the runtime (Observe's doc), and only Gone and NotRecordedProcess take a claim out of the
-// watch, so an Alive, an
-// Uncertain or a StaleAddress may come again at its recorded locator: before a change a test makes
-// reaches the runtime, or, since the runtime evaluates the smallest marked claim first
-// (nextDirty), before another claim's first report. A loaded machine makes a repeat more likely,
-// never wrong. nextChange, firstOfEach and the wait of TestAVerdictEvaluatedAcrossSuspendIsNotDelivered
-// skip a repeat by this rule.
 func sameReport(a, b runtime.Observation) bool { return a.Kind == b.Kind && a.Locator == b.Locator }
 
-// nextChange is the next observation that is not a repeat of seen (sameReport).
 func nextChange(t *testing.T, observations <-chan runtime.Observation, seen runtime.Observation) runtime.Observation {
 	t.Helper()
 	for {
@@ -56,10 +47,6 @@ func nextChange(t *testing.T, observations <-chan runtime.Observation, seen runt
 	}
 }
 
-// firstOfEach is the first observation of each of claims, in the order the runtime emitted them,
-// read until every claim has one. A repeat of a claim's first observation (sameReport) is skipped,
-// and any other second observation of a claim fails the test, since a second verdict about a claim
-// is not what a first observation reads.
 func firstOfEach(t *testing.T, observations <-chan runtime.Observation, claims ...claim.Token) []runtime.Observation {
 	t.Helper()
 	var seen []runtime.Observation
@@ -77,7 +64,6 @@ func firstOfEach(t *testing.T, observations <-chan runtime.Observation, claims .
 	return seen
 }
 
-// quiet fails the test when an observation arrives within the window.
 func quiet(t *testing.T, observations <-chan runtime.Observation, window time.Duration) {
 	t.Helper()
 	select {
@@ -95,9 +81,28 @@ func runningSandbox(t *testing.T, token claim.Token, role claim.Role) k8sruntime
 	return sandboxObject(t, SandboxName(token), "uid-sandbox-"+string(role), modeRunning, claimLabels(role))
 }
 
-// The observations of a claim carry the incarnation the runtime recorded, whatever pod they saw:
-// the supervisor fences on that incarnation, so a death stamped with any other would never reach
-// the machine (B3). Once Gone or NotRecordedProcess is delivered the claim leaves the watch.
+func TestStartupReportsAnInitialInformerFailureWithoutWaitingForAPoll(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		kube := kubefake.NewClientset()
+		kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			// An expired list avoids client-go's process-wide logging backoff in fake time.
+			return true, nil, apierrors.NewResourceExpired("the pod list was refused")
+		})
+		clients := kubeClients{dyn: newDynamic(t), kube: kube}
+		r, err := configure(testOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		err = r.startInformers(ctx, runtimeClients{informers: clients, requests: clients})
+		if err == nil || !strings.Contains(err.Error(), "failed before the stores synced") || !strings.Contains(err.Error(), "the pod list was refused") {
+			t.Fatalf("starting the informers = %v, want the initial pod list failure before the startup deadline", err)
+		}
+	})
+}
+
 func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	t.Parallel()
 	t.Run("gone", func(t *testing.T) {
@@ -138,8 +143,6 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 			t.Fatal(err)
 		}
 		first := next(t, observations)
-		// One write that swaps the pod under the name, as a store sees a delete and a create it
-		// caught up on at once.
 		if err := g.kube.Tracker().Update(podsGVR, runningPod(workerToken, "uid-pod-recreated", claim.RoleTester), testNamespace); err != nil {
 			t.Fatal(err)
 		}
@@ -150,10 +153,6 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	})
 }
 
-// A launcher's report that the recorded generation exited reaches the watch when the frame is read,
-// as a change of the claim's pod does: the claim is evaluated at once and reported Gone. Read only at
-// the next probe, which the rig sets an hour away (newRig's ProbeInterval), the report waits for
-// it, and a role process that ends before it is ready is heard of a whole probe interval late.
 func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
@@ -162,8 +161,6 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
 	launcher, _ := serveLauncherPipe(t, session)
 	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}
-	// A write returns once the frame loop has read it, after it handled every frame before it, so
-	// the second write returns with the first state held.
 	sendFrame(t, launcher, running)
 	sendFrame(t, launcher, running)
 	observations, err := g.r.Observe(g.ctx)
@@ -185,9 +182,6 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	}
 }
 
-// An issue pod killed while no runtime ran is reported Gone the moment a new runtime is told of
-// its claim, stamped with the incarnation recorded before, and nothing is relaunched; a claim in
-// another issue pod that lived through it is Alive at its recorded incarnation (B3, re-adoption).
 func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
 	t.Parallel()
 	killed := podObject(SandboxName(childToken), "uid-pod-child", "uid-sandbox-implementer", claimLabels(claim.RoleImplementer), corev1.PodStatus{
@@ -218,15 +212,6 @@ func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
 	}
 }
 
-// A re-adopted claim whose issue pod lived through the restart but whose role launcher has not
-// yet reconnected (every real launcher redials every second, internal/launcher/launcher.go's
-// reconnectDelay; a fresh listener's first sweep can run before that) is Uncertain, never Gone or
-// NotRecordedProcess, at its unchanged recorded locator, exactly as evaluate() is written
-// (observe.go: "!connected" is Uncertain) and as the supervisor's judge() is written
-// (supervise/machine.go: Uncertain only counts a streak and re-arms the same probe timer — it
-// starts no deadline, suspends nothing, and relaunches nothing). Once the launcher reports in,
-// the very next evaluation is Alive at that same locator, with no write in between: the stage 4a
-// live re-adopt check hit exactly this ordering (LEGION-462).
 func TestADisconnectedLauncherAtReadoptionIsUncertainThenAliveNeverRelaunched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, rootToken, claim.RoleArchitect), runningPod(rootToken, "uid-pod-root", claim.RoleArchitect)},
@@ -267,11 +252,6 @@ func TestADisconnectedLauncherAtReadoptionIsUncertainThenAliveNeverRelaunched(t 
 	}
 }
 
-// Suspend drops the claim from the watch, as tmux does: when it returns the watch no longer holds
-// the claim, Observe delivers nothing of it evaluated after that moment while its launcher reports
-// the child gone, and a Probe of the recorded locator answers Gone (P1) — while the issue pod,
-// which other roles share, stays. The live suspend check in live_lifecycle_test.go applies the
-// same rule.
 func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -287,7 +267,6 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	returnedAt := g.r.now()
-	// The rig's clock stands still; moved on, anything Observe evaluates from here is stamped later.
 	g.advance(time.Second)
 	if recorded, ok := g.r.recorded(workerToken); ok {
 		t.Fatalf("Suspend returned with the claim still in the watch, at %s", recorded.Incarnation)
@@ -320,9 +299,6 @@ func TestSuspendTakesTheClaimOutOfTheWatch(t *testing.T) {
 	}
 }
 
-// A verdict evaluated while Suspend takes the claim out of the watch is not delivered. The Stage 4a
-// run on production hit it: Suspend's shutdown frame ended the pod, Observe began evaluating the
-// death — the log read is its slow step — and Suspend returned before the Gone was sent.
 func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
@@ -353,9 +329,6 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	g.update(g.pod(SandboxName(workerToken)), func(p *corev1.Pod) {
 		p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 143, "Error")}}
 	})
-	// Observe sends on an unbuffered channel and evaluates one claim at a time, so a repeat of the
-	// first Alive (sameReport) waits on this test to be read before the ended pod is evaluated:
-	// the wait reads it, and fails on anything else.
 	ended := testwait.Context(t)
 	for evaluating := false; !evaluating; {
 		select {
@@ -366,7 +339,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 				t.Fatalf("%s at %+v (open %t) before Observe began evaluating the ended pod, want only a repeat of the first Alive", obs.Kind, obs.Locator, ok)
 			}
 		case <-ended.Done():
-			t.Fatal("Observe never began evaluating the ended pod before the test binary's deadline")
+			t.Fatal("Observe never began evaluating the ended pod before its testwait bound expired")
 		}
 	}
 	if err := g.r.Suspend(g.ctx, loc); err != nil {
@@ -376,8 +349,6 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 	quiet(t, observations, 300*time.Millisecond)
 }
 
-// Every watched claim is evaluated again each probe interval, with no change to its objects: the
-// supervisor retries a waiting delivery on an Alive, as it does at each tmux sweep.
 func TestEveryWatchedClaimIsEvaluatedEachProbeInterval(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
@@ -401,11 +372,6 @@ func TestEveryWatchedClaimIsEvaluatedEachProbeInterval(t *testing.T) {
 	}
 }
 
-// The daemon's sweep reads its claims unordered against the machines, so it can hand
-// ReconcileOrphans a locator the claim has since relaunched past. A stale located Known never
-// displaces the watch's newer incarnation: otherwise Observe reports the stale one gone and drops
-// the claim, leaving the live pod unwatched, and a stale Suspend then stops the newer relaunch
-// (decision 3d).
 func TestAStaleKnownLocatorNeverDisplacesANewerIncarnation(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -430,19 +396,12 @@ func TestAStaleKnownLocatorNeverDisplacesANewerIncarnation(t *testing.T) {
 	}
 }
 
-// The boot reconciliation names, in the log, each Sandbox whose pod runs an image other than the
-// runtime's — a pod the previous release launched, whose agents call this daemon as that release
-// until a relaunch replaces the pod — with the image it runs and the configured one, one warning
-// per Sandbox, the daemon-launched controller's included, and nothing of a pod on the configured
-// image. A warning alone: the drifted pod's claim is adopted as any other and nothing is written.
-// Every later sweep warns again until the pod is replaced, and not after.
 func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	spec := workerSpec(t)
 	issue, controller := g.spawn(spec), g.spawn(controllerSpec(t))
 	child := g.spawn(childSpec(t))
-	// The child's pod already runs the release the restarted daemon pins.
 	g.update(g.pod(child.Sandbox.Name), func(pod *corev1.Pod) {
 		for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 			for i := range containers {
@@ -480,8 +439,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if recorded, ok := r2.recorded(workerToken); !ok || recorded != issue {
 		t.Errorf("the watch holds %+v for the drifted pod's claim, want it adopted at %s", recorded, issue.Incarnation)
 	}
-	// The repository cache the first launch made has a lifecycle of its own, which the same sweep
-	// runs (repocache_test.go); nothing of the issue and controller pods is written.
 	cache := CacheSandboxName(testProject, spec.Repository)
 	var writes []action
 	for _, w := range g.writes() {
@@ -506,7 +463,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if kept.Sandbox.PodUID != issue.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s running the older image, which its update round replaces", issue.Sandbox.PodUID)
 	}
-	// The round over, the pod is replaced and the next launch makes one on the configured image.
 	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}

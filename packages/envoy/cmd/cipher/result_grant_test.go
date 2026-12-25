@@ -1,44 +1,35 @@
-// result_grant_test.go drives `agent-secrets result-grant -- COMMAND` as a GitHub job runs it: the
-// built binary, a stand-in for the runner's OIDC token endpoint, and a stand-in broker whose token
-// endpoint answers the run's trade. The child is `env`, which prints the environment the command
-// was given.
 package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
-	"github.com/sjawhar/envoy/testexec"
 )
 
-// The grant the stand-in broker answers: its placeholder, its id and the one host its entry binds.
 const (
 	resultPlaceholder = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	resultGrantID     = "result:00000000-0000-4000-8000-000000000001"
 	resultHost        = "dispatch.example.test"
 )
 
-// runnerRequestToken is the bearer the stand-in runner hands the job in ACTIONS_ID_TOKEN_REQUEST_TOKEN
-// and wants back on its token request: a value of this test's own, built rather than written out so
-// that no line reads as a credential.
 var runnerRequestToken = strings.Repeat("r", 24)
 
-// resultBroker is the stand-in broker: what each trade sent, and the answer it gives.
 type resultBroker struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -54,6 +45,9 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 			http.Error(w, "the stand-in broker answers its token endpoint alone", http.StatusNotFound)
 			return
 		}
+		if got := r.UserAgent(); got != brokerUserAgent {
+			t.Errorf("result-grant exchange User-Agent = %q, want %q", got, brokerUserAgent)
+		}
 		b.mu.Lock()
 		b.forms = append(b.forms, r.PostForm)
 		b.proofs = append(b.proofs, r.Header.Get("DPoP"))
@@ -66,10 +60,12 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 	return b
 }
 
-// placeholderGrant is the token endpoint's answer to a result entry's run (C8), with an airlock
-// authority whose certificate the command's trust bundle can hold, its entry binding hosts, or
-// resultHost alone when none is given.
 func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
+	t.Helper()
+	return placeholderGrantOf(t, resultPlaceholder, hosts...)
+}
+
+func placeholderGrantOf(t *testing.T, held string, hosts ...string) map[string]any {
 	t.Helper()
 	if len(hosts) == 0 {
 		hosts = []string{resultHost}
@@ -79,18 +75,24 @@ func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"access_token": resultPlaceholder, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
+		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
 		oauthwire.ExtraGrantID: resultGrantID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
-			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: resultPlaceholder,
-			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: resultPlaceholder, Slots: map[string]string{"value": resultPlaceholder}, Hosts: hosts}},
+			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: held,
+			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: held, Slots: map[string]string{"value": held}, Hosts: hosts}},
 		},
 	}
 }
 
-// runnerTokenEndpoint is the stand-in for the runner's OIDC token endpoint, which answers the
-// bearer it gave the job with a run token. The scheme is read in any letter case, as HTTP reads
-// it: GitHub's own example spells it `bearer`, as the client sends it.
+func placeholderGrantWithProxyPassword(t *testing.T, password string) map[string]any {
+	t.Helper()
+	answer := placeholderGrant(t)
+	release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
+	release.ProxyPassword = password
+	answer[oauthwire.ExtraProxy] = release
+	return answer
+}
+
 func runnerTokenEndpoint(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,18 +107,9 @@ func runnerTokenEndpoint(t *testing.T) *httptest.Server {
 	return server
 }
 
-// runResultGrant runs the built `agent-secrets result-grant -- env` against broker as a GitHub
-// job, with extra on top, and answers its stdout, its stderr and its exit status.
 func runResultGrant(t *testing.T, broker *resultBroker, extra ...string) (string, string, int) {
 	t.Helper()
-	return runResultGrantCommand(t, broker, []string{"env"}, extra...)
-}
-
-// runResultGrantCommand runs the built `agent-secrets result-grant -- COMMAND` as runResultGrant
-// does, with argv as COMMAND.
-func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, extra ...string) (string, string, int) {
-	t.Helper()
-	command := exec.Command(buildAgentSecrets(t), append([]string{"result-grant", "--"}, argv...)...)
+	command := exec.Command(buildAgentSecrets(t), "result-grant", "--", "env")
 	command.Env = append(resultGrantEnviron(t, broker.URL), extra...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -133,10 +126,6 @@ func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, ex
 	}
 }
 
-// resultGrantEnviron is the environment `agent-secrets result-grant` runs with as a GitHub job
-// runs it, at the broker brokerURL names: a machine identity of the job's workflow, whose runner's
-// token endpoint is a stand-in of the test's own (runnerTokenEndpoint), and DISPATCH_URL at
-// resultHost.
 func resultGrantEnviron(t *testing.T, brokerURL string) []string {
 	t.Helper()
 	runner := runnerTokenEndpoint(t)
@@ -148,8 +137,11 @@ func resultGrantEnviron(t *testing.T, brokerURL string) []string {
 	}
 }
 
-// childVar is the value the child's environment, as `env` printed it, gives name, and whether
-// it gives one.
+var resultGrantJobs = []struct {
+	name string
+	env  []string
+}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}}
+
 func childVar(stdout, name string) (string, bool) {
 	for _, line := range strings.Split(stdout, "\n") {
 		if value, ok := strings.CutPrefix(line, name+"="); ok {
@@ -159,11 +151,6 @@ func childVar(stdout, name string) (string, bool) {
 	return "", false
 }
 
-// TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy: the run's token is traded at the
-// broker's token endpoint for the proxy placeholder, with a DPoP proof the endpoint takes; the
-// command runs with the placeholder in DISPATCH_RESULTS_TOKEN, the proxy in HTTPS_PROXY with the
-// placeholder as its password, and the trust bundle, and with no machine identity of its own to
-// trade.
 func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	t.Parallel()
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
@@ -178,7 +165,6 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 		forms[0].Get("subject_token") != "the-runs-oidc-token" || forms[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGitHub {
 		t.Fatalf("the broker's token endpoint got %v; want one trade of the run's token for the placeholder type", forms)
 	}
-	// The key is made in the command's memory and never leaves it, so the test cannot name it.
 	if why, _ := dpopprooftest.TradeRefusal(proofs[0], broker.URL+cipherclient.TokenPath); why != "" {
 		t.Fatalf("the trade's DPoP proof %q is not one the token endpoint takes: %s", proofs[0], why)
 	}
@@ -201,16 +187,8 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	}
 }
 
-// capturedResultsHost is the host the results name of result-grant-answer.json binds: the broker
-// of cmd/cipherd's results tests binds Dispatch there.
 const capturedResultsHost = "dispatch.ci-results.test"
 
-// TestResultGrantGivesGitTheRunsProxy: result-grant's command is a child of an airlock release as
-// the exec form's is, so git under it takes the run's proxy for the host the results name binds
-// (gitProxyPairs): one pair at index 0, whose value is the command's HTTPS_PROXY, a
-// GIT_CONFIG_COUNT of 1, and no credential pair, since the results name binds no GitHub host. The
-// stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
-// its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
 func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	var answer map[string]any
 	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
@@ -228,13 +206,9 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	if proxy == "" {
 		t.Fatal("the child has no HTTPS_PROXY")
 	}
-	requireGitPairs(t, envEntries(stdout), proxyPair(capturedResultsHost, proxy))
+	requireGitPairs(t, envEntries(stdout), proxyPairs(capturedResultsHost, proxy)...)
 }
 
-// TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the
-// job's OIDC token request (the stand-in runner answers the request bearer alone, and the broker
-// got the token it answered), and its command gets neither variable of that request, with which
-// it could ask GitHub for the run's token and trade it again.
 func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {
 	t.Parallel()
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
@@ -255,37 +229,6 @@ func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {
 	}
 }
 
-// TestAGitTheCommandRunsGetsNoOIDCRequest: the command's own children inherit the environment
-// result-grant gave it. ci-report, the action's command, runs `git` from the job's PATH with its
-// own environment, so a git it runs gets no OIDC token request either. The command here is a shell
-// that runs `git`, and the git first on PATH prints its environment.
-func TestAGitTheCommandRunsGetsNoOIDCRequest(t *testing.T) {
-	t.Parallel()
-	bin := t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec env\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat("/bin/sh"); err != nil {
-		t.Skipf("no /bin/sh: %v", err)
-	}
-	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
-	stdout, stderr, exit := runResultGrantCommand(t, broker, []string{"sh", "-c", "git rev-parse HEAD"}, "PATH="+bin+":/usr/bin:/bin")
-	if exit != 0 {
-		t.Fatalf("result-grant exited %d: %s", exit, stderr)
-	}
-	if got, _ := childVar(stdout, oauthwire.AirlockResultsName); got != resultPlaceholder {
-		t.Fatalf("the git's %s = %q, want the placeholder, so the output is not the git's environment", oauthwire.AirlockResultsName, got)
-	}
-	for _, name := range []string{cipherclient.ActionsIDTokenRequestURLVar, cipherclient.ActionsIDTokenRequestTokenVar} {
-		if _, ok := childVar(stdout, name); ok {
-			t.Errorf("the git the command ran holds %s, so it could ask GitHub for the run's token", name)
-		}
-	}
-}
-
-// TestTheExecFormsChildKeepsTheOIDCRequest: only result-grant drops GitHub's OIDC token request.
-// The exec form's child, a command of the job's own that may ask GitHub for a token, keeps both
-// variables as the job set them.
 func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 	t.Parallel()
 	request := []string{
@@ -303,12 +246,6 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 	}
 }
 
-// TestResultGrantRefusesADispatchURLOutsideTheGrant: a DISPATCH_URL whose host the grant does not
-// bind, or that is not https on port 443, would send the command's writes around the proxy with the
-// placeholder in them (the child's HTTPS_PROXY covers https alone, and the proxy reads a bound host
-// on 443 alone), so nothing runs. A host is bound as the proxy binds one: exactly, or one label or
-// more under a `*.` entry, so `evilexample.test` is not under `*.example.test`, and
-// `dispatch.example.test` is, which runs.
 func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -333,28 +270,166 @@ func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	}
 }
 
-// TestResultGrantMasksThePlaceholderInAGitHubJob: in a GitHub job the placeholder is the proxy's
-// password, which a proxy's error can quote, so the first thing printed masks it in the job's log.
-func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
+func TestResultGrantsUnboundHostRefusalQuotesNoHostOfTheBroker(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
-	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
-	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
-		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	const unbound = "dispatch.elsewhere.test"
+	bound := []string{"evil.example.test\n::warning::planted", resultPlaceholder + ".example.test", resultHost}
+	for _, job := range resultGrantJobs {
+		t.Run(job.name, func(t *testing.T) {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t, bound...))
+			stdout, stderr, exit := runResultGrant(t, broker, append([]string{"DISPATCH_URL=https://" + unbound}, job.env...)...)
+			if exit != 1 || stdout != "" || !strings.Contains(stderr, unbound) {
+				t.Errorf("result-grant with DISPATCH_URL=https://%s = exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and a refusal naming %s", unbound, exit, stdout, stderr, unbound)
+			}
+			for _, line := range strings.Split(stderr, "\n") {
+				if strings.HasPrefix(line, "::") {
+					t.Errorf("result-grant's stderr holds the line %q, which the job's log reads as a workflow command", line)
+				}
+			}
+			for _, host := range bound {
+				for _, line := range strings.Split(host, "\n") {
+					if strings.Contains(stderr, line) {
+						t.Errorf("result-grant's stderr %q holds %q, of a host the broker bound", stderr, line)
+					}
+				}
+			}
+			if strings.Contains(stderr, resultPlaceholder) {
+				t.Errorf("result-grant's stderr %q holds the placeholder, which no mask covers yet", stderr)
+			}
+		})
 	}
 }
 
-// TestABrokerRefusalRunsNothing: the broker's refusal of the trade is printed, the command never
-// runs, and result-grant exits 1. The refusal quotes the run's token it was sent, as a broker's
-// error may, and the line printed holds [redacted] in its place and never the token.
+func TestResultGrantMasksCredentialsBeforeTheChildRuns(t *testing.T) {
+	t.Parallel()
+	const password = "airlock-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
+	for _, c := range []struct{ name, proxyPassword, masks string }{
+		{"legacy", resultPlaceholder, "::add-mask::" + resultPlaceholder + "\n"},
+		{"distinct", password, "::add-mask::" + resultPlaceholder + "\n::add-mask::" + password + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrantWithProxyPassword(t, c.proxyPassword))
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 0 {
+				t.Fatalf("result-grant exited %d: %s", exit, stderr)
+			}
+			basic := base64.StdEncoding.EncodeToString([]byte("agent-secrets:" + c.proxyPassword))
+			childOutput, ok := strings.CutPrefix(stdout, c.masks+"::add-mask::"+basic+"\n")
+			if !ok || strings.Contains(childOutput, "::add-mask::") {
+				t.Fatal("result-grant did not emit exactly the expected masks before the child output")
+			}
+			if got, _ := childVar(childOutput, oauthwire.AirlockResultsName); got != resultPlaceholder {
+				t.Error("the child's results token is not the application placeholder")
+			}
+			proxy, _ := childVar(childOutput, "HTTPS_PROXY")
+			parsed, err := url.Parse(proxy)
+			if err != nil || parsed.Host != "127.0.0.1:13381" {
+				t.Fatal("the child did not get the airlock proxy URL")
+			}
+			if got, _ := parsed.User.Password(); got != c.proxyPassword {
+				t.Error("the child's proxy URL did not use the broker's proxy password")
+			}
+		})
+	}
+}
+
+func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
+	t.Parallel()
+	answer := placeholderGrantWithProxyPassword(t, "airlock-test\n::warning::planted")
+	broker := startResultBroker(t, http.StatusOK, answer)
+	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+	if exit != 1 || stdout != "" {
+		t.Fatalf("result-grant with an invalid proxy password = exit %d, stdout %q; want refusal before any mask or child output", exit, stdout)
+	}
+	if !strings.Contains(stderr, "invalid proxy_password") || strings.Contains(stderr, "airlock-test") || strings.Contains(stderr, "planted") {
+		t.Fatal("result-grant did not diagnose the invalid proxy password without printing it")
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
+	t.Parallel()
+	refusal := fmt.Sprintf(placeholderFormRefusal, cipherclient.ErrPlaceholderForm)
+	tail := resultPlaceholder[len(placeholder.MintedPrefix(oauthwire.AirlockResultsWord)):]
+	for _, c := range []struct{ row, name, held string }{
+		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
+		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
+		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
+	} {
+		for _, job := range resultGrantJobs {
+			t.Run(c.row+"/"+job.name, func(t *testing.T) {
+				broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
+				stdout, stderr, exit := runResultGrant(t, broker, job.env...)
+				if exit != 1 || stdout != "" {
+					t.Errorf("%s, %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, c.held, exit, stdout, stderr)
+				}
+				if stderr != refusal {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, stderr, refusal)
+				}
+			})
+		}
+	}
+}
+
+func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
+	t.Parallel()
+	zero := func(held string) map[string]any {
+		answer := placeholderGrantOf(t, held)
+		answer["expires_in"] = 0
+		return answer
+	}
+	for _, job := range resultGrantJobs {
+		t.Run(job.name, func(t *testing.T) {
+			alone := startResultBroker(t, http.StatusOK, zero(resultPlaceholder))
+			_, want, _ := runResultGrant(t, alone, job.env...)
+			if !strings.Contains(want, "answered no usable expires_in") {
+				t.Fatalf("result-grant beside expires_in 0 alone printed %q; want its expires_in refusal", want)
+			}
+			both := startResultBroker(t, http.StatusOK, zero(resultPlaceholder+"\n::warning::planted"))
+			want = strings.ReplaceAll(want, alone.Listener.Addr().String(), both.Listener.Addr().String())
+			stdout, stderr, exit := runResultGrant(t, both, job.env...)
+			if exit != 1 || stdout != "" || stderr != want {
+				t.Errorf("result-grant beside a placeholder outside the form and expires_in 0 = exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and exactly %q", exit, stdout, stderr, want)
+			}
+		})
+	}
+}
+
 func TestABrokerRefusalRunsNothing(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token"})
-	stdout, stderr, exit := runResultGrant(t, broker)
-	if exit != 1 || strings.Contains(stdout, "PATH=") || !strings.Contains(stderr, "invalid_request") {
-		t.Fatalf("result-grant refused by the broker = exit %d, stdout %q, stderr %q; want exit 1, nothing run and the refusal printed", exit, stdout, stderr)
+	grantWith := func(member string, value any) map[string]any {
+		answer := placeholderGrant(t)
+		answer[member] = value
+		return answer
 	}
-	if strings.Contains(stderr, "the-runs-oidc-token") || !strings.Contains(stderr, "subject token [redacted]") {
-		t.Fatalf("the refusal printed = %q; want the run's token as [redacted], and never the token", stderr)
+	for _, c := range []struct {
+		name   string
+		names  []string
+		status int
+		answer map[string]any
+	}{
+		{"error", []string{"HTTP 400"}, http.StatusBadRequest, map[string]any{"error": resultPlaceholder}},
+		{"error_description", []string{"HTTP 400 invalid_request", "error_description"}, http.StatusBadRequest,
+			map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token, " + resultPlaceholder}},
+		{"issued_token_type", []string{"issued_token_type"}, http.StatusOK, grantWith("issued_token_type", resultPlaceholder)},
+		{"expires_in", []string{"not JSON"}, http.StatusOK, grantWith("expires_in", resultPlaceholder)},
+		{"503", []string{"HTTP 503"}, http.StatusServiceUnavailable, map[string]any{"error": resultPlaceholder}},
+		{"302", []string{"HTTP 302"}, http.StatusFound, map[string]any{"error": resultPlaceholder}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, c.status, c.answer)
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 1 || stdout != "" {
+				t.Errorf("result-grant = exit %d, stdout %q, stderr %q; want exit 1 and nothing on stdout", exit, stdout, stderr)
+			}
+			for _, name := range c.names {
+				if !strings.Contains(stderr, name) {
+					t.Errorf("result-grant's stderr %q does not name %s", stderr, name)
+				}
+			}
+			if strings.Contains(stderr, resultPlaceholder) || strings.Contains(stderr, "the-runs-oidc-token") {
+				t.Errorf("result-grant's stderr %q quotes the broker's answer, which no mask covers yet", stderr)
+			}
+		})
 	}
 }

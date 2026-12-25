@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/store/storetest/testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql questionMapOriginal joins ../../internal/dispatch/store/storetest/testdata, whose capture of #6986's original question-map migration TestTheControls runs
-
 import (
 	"bytes"
 	"context"
@@ -24,15 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// historical is one original migration as its author first wrote it: the file the controls read
-// and the SHA-256 of its capture, which testdata/controls/provenance.md records with its source and
-// the command that captured it.
 type historical struct {
 	path, sha256 string
 }
 
-// The three original migrations the controls run. The question-map migration is read where
-// storetest keeps its capture, which this package does not copy.
 var (
 	questionMapOriginal = historical{
 		filepath.Join("..", "..", "internal", "dispatch", "store", "storetest", "testdata", "20261203165018_question_map_revisions.e46dcf5c.up.sql"),
@@ -48,7 +41,6 @@ var (
 	}
 )
 
-// read answers the migration's text, refusing bytes that are not its capture's.
 func (h historical) read(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(h.path)
@@ -61,17 +53,8 @@ func (h historical) read(t *testing.T) string {
 	return string(data)
 }
 
-// controlBaseBefore is the version of the question-map migration,
-// 20261203165018_question_map_revisions. The controls' base is every embedded migration below it
-// except the files of the three originals' versions (controlBaseSet). That migration's ten tables,
-// messages and check_results stand there as they stood for the three original migrations.
 const controlBaseBefore = 20261203165018
 
-// controlBaseSet is every embedded migration file below controlBaseBefore except the files of the
-// three originals' versions, laid out as the runner reads a set, and its forward migrations in the
-// runner's order. The embedded set holds the role-grammar migration, 20261202192055, below
-// controlBaseBefore: leaving the three versions out runs each original under its own version on a
-// base that records none of them.
 func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	t.Helper()
 	embedded := store.Migrations()
@@ -107,9 +90,6 @@ func controlBaseSet(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	return set, migrations
 }
 
-// controlRun is one run of a judged migration on one existing relation, made as the check makes
-// its runs (checker.run), with probes: a holder run, whose sessions take the release's locks
-// before the child starts and end as policy says, or an unheld run.
 type controlRun struct {
 	kind         string
 	relation     string
@@ -118,26 +98,18 @@ type controlRun struct {
 	releaseAfter time.Duration
 }
 
-// holderRun keeps the release's reader and writer on relation through every attempt of the child,
-// as the check's holder run does.
 func holderRun(relation string) controlRun {
 	return controlRun{kind: "holder", relation: relation, holders: []string{holdRead, holdWrite}, policy: releaseAtExit}
 }
 
-// releasedAfterWait keeps holders on relation until after has passed since the observer first saw
-// the migration wait (releaseAfterWait): the migration waits about that long, then runs on.
 func releasedAfterWait(relation string, after time.Duration, holders ...string) controlRun {
 	return controlRun{kind: "holder", relation: relation, holders: holders, policy: releaseAfterWait, releaseAfter: after}
 }
 
-// unheldRun runs the child with no holder: the migration is granted its locks at once, and the
-// probes run against them until its transaction ends.
 func unheldRun(relation string) controlRun {
 	return controlRun{kind: "unheld", relation: relation}
 }
 
-// judged is one judgement of a migration with what it read: the typed reader's statements, the
-// catalog before the migration, each run, and the report as the summary prints it.
 type judged struct {
 	report     report
 	statements []pgmigrate.StatementLock
@@ -146,8 +118,6 @@ type judged struct {
 	output     string
 }
 
-// addedSet loads file, holding sql, as the one forward migration a change adds, and writes the set
-// its apply children run, set with file added, into the directory name under the checker's scratch.
 func addedSet(t *testing.T, c *checker, name string, set fstest.MapFS, file, sql string) (pgmigrate.Migration, string) {
 	t.Helper()
 	added, err := pgmigrate.Load(fstest.MapFS{"migrations/" + file: {Data: []byte(sql)}}, "migrations")
@@ -166,12 +136,6 @@ func addedSet(t *testing.T, c *checker, name string, set fstest.MapFS, file, sql
 	return added[0], dir
 }
 
-// judgeOn judges m, whose set is in the directory set, as the check judges an added migration:
-// the typed reader reads its statements on template, each of runs is a run of the check's own
-// (checker.run: the runner in a fresh apply child on a file copy of template, the observer, the
-// commit audit and the probes), and judge computes the five verdicts from what they read. The kept
-// relations, the release's use, are kept, given rather than selected: a change of the selector,
-// which TestTheSelectorKeepsTouchedRelationsTheReleaseUses tests, cannot hide a fault of the rules.
 func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migration, kept []string, runs []controlRun) judged {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -190,7 +154,6 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 		t.Fatal(err)
 	}
 	tg := &target{Migration: m, Set: set, Template: template, Statements: statements, Catalog: cat, VersionModes: map[string]bool{}}
-	// As runAll reads them: the modes the migration's own statements request on the version table.
 	for _, s := range statements {
 		for _, r := range s.Requests {
 			if r.Relation == versionTable {
@@ -223,9 +186,6 @@ func judgeOn(t *testing.T, c *checker, template, set string, m pgmigrate.Migrati
 	return got
 }
 
-// controlDiagnostic is what a failing verdict's diagnostic must name: its relation (the tables
-// joined, for the one-table rule), a lock mode as modeName spells it, and what more its detail
-// must hold, such as an effective bound or a statement.
 type controlDiagnostic struct {
 	relation, mode string
 	detail         []string
@@ -243,12 +203,6 @@ func (c controlDiagnostic) names(d diagnostic) bool {
 	return true
 }
 
-// checkVerdicts checks each of the report's five verdicts against verdicts, a P or an F for each
-// of one-table, every-page-list, read-probe, hold-timer and write-bound, in that order; and, for
-// each verdict that fails, that a failure of its rule names each of fails[rule], and that the
-// summary's line of that failure names the migration, the rule, the relation, the lock mode and
-// the rule's remedy. A run that failed for another reason, which leaves no verdict passing, fails
-// the row by its own failure.
 func checkVerdicts(t *testing.T, got judged, verdicts string, fails map[string][]controlDiagnostic) {
 	t.Helper()
 	marks := strings.Fields(verdicts)
@@ -291,10 +245,6 @@ func checkVerdicts(t *testing.T, got judged, verdicts string, fails map[string][
 	}
 }
 
-// summaryNames checks that a passing migration's summary names the migration in each verdict's
-// line, and on each kept relation each request's lock mode and effective bound, each wait the runs
-// saw by its transaction and waitstart, and each lock held by its transaction and both ends of its
-// grant bracket. It answers the number of waits.
 func summaryNames(t *testing.T, got judged, kept ...string) int {
 	t.Helper()
 	lines := strings.Split(got.output, "\n")
@@ -355,8 +305,6 @@ func summaryNames(t *testing.T, got judged, kept ...string) int {
 	return waits
 }
 
-// waitedThenGranted is the transaction of r, and its lock, that waited for mode on relation and
-// was then granted it.
 func waitedThenGranted(r runResult, relation, mode string) (observedTransaction, observedLock, bool) {
 	for _, tx := range r.Transactions {
 		for _, lock := range tx.Locks {
@@ -368,7 +316,6 @@ func waitedThenGranted(r runResult, relation, mode string) (observedTransaction,
 	return observedTransaction{}, observedLock{}, false
 }
 
-// committedHolding is the transaction of r that committed holding mode on relation, and that lock.
 func committedHolding(r runResult, relation, mode string) (observedTransaction, observedLock, bool) {
 	for _, tx := range r.Transactions {
 		if !tx.Committed {
@@ -383,7 +330,6 @@ func committedHolding(r runResult, relation, mode string) (observedTransaction, 
 	return observedTransaction{}, observedLock{}, false
 }
 
-// probesOf is the probes of kind against transaction that trigger started.
 func probesOf(probes []probeResult, transaction, kind, trigger string) []probeResult {
 	var of []probeResult
 	for _, p := range probes {
@@ -394,37 +340,21 @@ func probesOf(probes []probeResult, transaction, kind, trigger string) []probeRe
 	return of
 }
 
-// controlRow is one control: a migration, its catalog pre-state, the release's use, the runs that
-// bring out its rule, and the five verdicts it must get.
 type controlRow struct {
-	name string
-	// file is the migration's file name: an original's own version where the base records none,
-	// else a version of the control's own.
-	file string
-	sql  string
-	// pre are the statements run on the row's copy of the base before the migration is read: the
-	// relations, rows, triggers and indexes it finds.
-	pre string
-	// kept is the release's use: the existing relations the release reads or writes that the
-	// migration touches.
-	kept []string
-	runs []controlRun
-	// runnerTimeout is the runner's Timeout the typed reader gives a statement that sets no
-	// lock_timeout, zero for production's; the apply children keep production's discipline.
+	name          string
+	file          string
+	sql           string
+	pre           string
+	kept          []string
+	runs          []controlRun
 	runnerTimeout time.Duration
-	// verdicts are one-table, every-page-list, read-probe, hold-timer and write-bound, P or F.
-	verdicts string
-	fails    map[string][]controlDiagnostic
-	// check checks what else the row's rule asks of what the runs read.
-	check func(t *testing.T, got judged)
+	verdicts      string
+	fails         map[string][]controlDiagnostic
+	check         func(t *testing.T, got judged)
 }
 
-// questionMapTables are the ten existing tables the original question-map migration creates its
-// twenty-three triggers on, in the order the one-table rule names them.
 var questionMapTables = []string{"artifact_versions", "artifacts", "asks", "comments", "document_blocks", "graph_nodes", "graph_tuples", "messages", "project_access", "projects"}
 
-// Catalog pre-states the controls share: two tables of a hundred rows each, which the fills and
-// row locks write or lock, and a trigger function that writes nothing.
 const (
 	fillTables = `create table control_fill_a (id bigint primary key, note text);
 create table control_fill_b (id bigint primary key, note text);
@@ -433,9 +363,7 @@ insert into control_fill_b (id) select generate_series(1, 100);
 `
 	controlNoop = "create function control_noop() returns trigger language plpgsql as $$ begin return null; end $$;\n"
 	set500      = "set local lock_timeout = '500ms';\n"
-	// fkTables is a table between a parent its foreign key references and a child whose foreign
-	// key references it, with a hundred rows each and two parents.
-	fkTables = `create table control_fk_parent (id bigint primary key);
+	fkTables    = `create table control_fk_parent (id bigint primary key);
 create table control_fk_mid (id bigint primary key, parent_id bigint not null references control_fk_parent (id), note text);
 create table control_fk_child (mid_id bigint primary key references control_fk_mid (id) on delete cascade);
 insert into control_fk_parent (id) values (1), (2);
@@ -444,14 +372,10 @@ insert into control_fk_child (mid_id) select generate_series(1, 100);
 `
 )
 
-// controlRows are the controls, row by row, over the three original migrations' texts.
 func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 	roleGrammarRuns := []controlRun{releasedAfterWait("check_results", 200*time.Millisecond, holdRead, holdWrite), unheldRun("check_results")}
 	return []controlRow{
 		{
-			// The original question-map migration: twenty-three triggers on ten existing tables in
-			// one transaction, under its own 500 ms. The commit audit reads SHARE ROW EXCLUSIVE on
-			// all ten held at once at its commit, though it waited for none of them.
 			name:     "question_map_original",
 			file:     "20261203165018_question_map_revisions.up.sql",
 			sql:      questionMap,
@@ -463,8 +387,6 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 			},
 		},
 		{
-			// One transaction updates rows of two existing tables: both its relation locks are ROW
-			// EXCLUSIVE, which blocks no reader or writer, and it writes two tables' rows.
 			name:     "two_table_fill",
 			file:     "20261207200001_control_two_table_fill.up.sql",
 			pre:      fillTables,
@@ -477,9 +399,6 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 			},
 		},
 		{
-			// One transaction updates one table, under the runner's bound. The runner's own
-			// bookkeeping, its insert into the version table, which the release's runner code
-			// reads and writes too, is left out: it makes the fill no second table.
 			name:     "one_table_fill",
 			file:     "20261207200002_control_one_table_fill.up.sql",
 			pre:      fillTables,
@@ -511,10 +430,6 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 			},
 		},
 		{
-			// A fill of one table that changes no key column. Its foreign key's parent and the
-			// child whose foreign key references it are tables the release uses, but PostgreSQL
-			// checks a foreign key on an update only where a key changes, so the transaction
-			// locks no row of either: it writes one table's rows.
 			name:     "one_table_fill_with_foreign_keys",
 			file:     "20261207200015_control_one_table_fill_with_foreign_keys.up.sql",
 			pre:      fkTables,
@@ -524,9 +439,6 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 			verdicts: "P P P P P",
 		},
 		{
-			// The same fill where it changes the foreign key's value: PostgreSQL locks the new
-			// parent's row (ROW SHARE), so the transaction writes one table's rows and locks
-			// another's. The child's key does not change, so none of its rows is locked.
 			name:     "one_table_fill_changing_a_foreign_key",
 			file:     "20261207200016_control_one_table_fill_changing_a_foreign_key.up.sql",
 			pre:      fkTables,
@@ -539,7 +451,6 @@ func controlRows(questionMap, sendKey, roleGrammar string) []controlRow {
 			},
 		},
 		{
-			// A fill of one table fires its trigger, which writes another table.
 			name: "trigger_writes_second",
 			file: "20261207200003_control_trigger_writes_second.up.sql",
 			pre: `create table control_source (id bigint primary key, note text);
@@ -557,10 +468,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// The transaction creates a table and takes ACCESS EXCLUSIVE on it and on one existing
-			// table outside the list, under 500 ms. The release's use names the new table too, as
-			// a release's code that names a table of its name would: the rules still leave it out,
-			// since the transaction creates it.
 			name:     "new_and_existing",
 			file:     "20261207200004_control_new_and_existing.up.sql",
 			pre:      "create table control_existing (id bigint primary key, note text);\n",
@@ -570,8 +477,6 @@ insert into control_source (id) select generate_series(1, 100);
 			verdicts: "P P P P P",
 		},
 		{
-			// The original Send-key migration: ACCESS EXCLUSIVE on messages, a table every page
-			// reads, under the runner's 5 s.
 			name:     "send_key_original",
 			file:     "20261204090404_message_send_request_key.up.sql",
 			sql:      sendKey,
@@ -584,8 +489,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// ACCESS EXCLUSIVE on messages under the migration's own 500 ms: the list rule fails it
-			// whatever its bound, and the write bound passes it.
 			name:     "messages_500",
 			file:     "20261207200005_control_messages_500.up.sql",
 			sql:      set500 + "alter table messages add column control_note text;\n",
@@ -597,8 +500,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// A non-concurrent DROP INDEX of an index on messages takes ACCESS EXCLUSIVE on its
-			// table, messages, where the rules read it.
 			name:     "messages_index",
 			file:     "20261207200006_control_messages_index.up.sql",
 			pre:      "create index control_messages_author on messages (author);\n",
@@ -611,9 +512,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// ACCESS EXCLUSIVE on a table outside the list under 500 ms, held through a 2 s sleep:
-			// a reader probe waits past the bound plus 500 ms, the hold passes 500 ms, and a writer
-			// probe times out.
 			name:     "read_sleep_2",
 			file:     "20261207200007_control_read_sleep_2.up.sql",
 			pre:      "create table control_sleep (id bigint primary key, note text);\n",
@@ -641,8 +539,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// A trigger's SHARE ROW EXCLUSIVE under 500 ms, held through a 1 s sleep: it blocks no
-			// read, the hold passes 500 ms, and a writer probe times out while it is held.
 			name:     "trigger_sleep_1",
 			file:     "20261207200008_control_trigger_sleep_1.up.sql",
 			pre:      "create table control_trigger (id bigint primary key);\n" + controlNoop,
@@ -667,9 +563,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// ACCESS EXCLUSIVE on a table outside the list under 500 ms waits 400 ms behind the
-			// release's reader, which ends then, and is held 200 ms: the hold and the reader probe
-			// queued behind it pass, and the writer queued behind it waits past 500 ms.
 			name:     "wait_400_hold_200",
 			file:     "20261207200009_control_wait_400_hold_200.up.sql",
 			pre:      "create table control_wait (id bigint primary key);\n",
@@ -689,7 +582,6 @@ insert into control_source (id) select generate_series(1, 100);
 				if lock.GrantAfter.IsZero() || lock.GrantBy.IsZero() || lock.Hold > holdBound {
 					t.Errorf("the hold's grant bracket [%s, %s] and upper bound %s; want both ends and a hold within %s", clockText(lock.GrantAfter), clockText(lock.GrantBy), lock.Hold, holdBound)
 				}
-				// The reader's own lock_timeout is the request's bound, 500 ms, plus 1.5 s.
 				reader := probesOf(r.Probes, tx.Transaction, holdRead, "queued")
 				if len(reader) != 1 || !reader[0].ObservedWaiting || reader[0].TimedOut || reader[0].Err != "" || reader[0].LockTimeout != 2*time.Second || reader[0].Took <= 500*time.Millisecond {
 					t.Errorf("the queued reader probes %+v; want one, seen waiting behind the queued request, that waited through the wait and the hold, past a writer's 500 ms, and returned under its own lock_timeout of 2 s", reader)
@@ -704,11 +596,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// A writer-blocking request under the migration's own 600 ms. The writer probe the
-			// observer queues behind it sees only the part of its wait left, about 400 ms here,
-			// since the release's sessions end 400 ms after the observer saw it wait, as a probe
-			// started 200 ms into a 600 ms wait sees 400 ms: the probe passes its own 500 ms, and
-			// the write bound fails on the request's effective bound, 600 ms, alone.
 			name:     "own_600_late_probe",
 			file:     "20261207200010_control_own_600_late_probe.up.sql",
 			pre:      "create table control_late (id bigint primary key, kind text);\n",
@@ -732,8 +619,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// The migration sets 500 ms, then a set_config call that can set lock_timeout, before
-			// a writer-blocking statement: that statement's bound is unknown.
 			name:     "set_config_unknown",
 			file:     "20261207200011_control_set_config_unknown.up.sql",
 			pre:      "create table control_config (id bigint primary key);\n" + controlNoop,
@@ -746,9 +631,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// The original role-grammar migration: one ACCESS EXCLUSIVE on check_results, outside
-			// the list, with no lock_timeout of its own, so under the runner's 5 s. It waits behind
-			// the release's reader and writer for 200 ms, as a holder run's would, and runs on.
 			name:     "role_grammar_default",
 			file:     "20261202192055_check_results_role_grammar.up.sql",
 			sql:      roleGrammar,
@@ -760,7 +642,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// The same file with the remedy's line added before it.
 			name:     "role_grammar_500",
 			file:     "20261202192055_check_results_role_grammar.up.sql",
 			sql:      set500 + roleGrammar,
@@ -777,9 +658,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// A single-table trigger with no lock_timeout of its own, read under a runner's very
-			// large Timeout, both timeouts off: the typed reader gives its request that bound. The
-			// unheld run waits out no part of it, and the apply child keeps production's.
 			name:          "trigger_timeout_off",
 			file:          "20261207200012_control_trigger_timeout_off.up.sql",
 			pre:           "create table control_off (id bigint primary key);\n" + controlNoop,
@@ -793,7 +671,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// One transaction locks rows of two existing tables, FOR UPDATE and FOR SHARE.
 			name:     "two_table_row_locks",
 			file:     "20261207200013_control_two_table_row_locks.up.sql",
 			pre:      fillTables,
@@ -806,10 +683,6 @@ insert into control_source (id) select generate_series(1, 100);
 			},
 		},
 		{
-			// One transaction holds SHARE on one table outside the list while it waits for SHARE
-			// on another, behind the release's writer kept through every attempt. Its 100 ms bound
-			// keeps the writer probe queued behind it and its hold well inside 500 ms, so the
-			// one-table rule alone fails it.
 			name:     "held_while_waiting",
 			file:     "20261207200014_control_held_while_waiting.up.sql",
 			pre:      "create table control_held (id bigint primary key);\ncreate table control_waited (id bigint primary key);\n",
@@ -900,7 +773,6 @@ func TestTheControls(t *testing.T) {
 	}
 }
 
-// batchesTable is the table a fill in batches writes, three hundred rows of it.
 const batchesTable = "create table control_batches (id bigint primary key, note text);\ninsert into control_batches (id) select generate_series(1, 300);\n"
 
 // A fill in three SQL batches, each its own migration and so its own transaction, is timed batch

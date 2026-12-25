@@ -387,8 +387,6 @@ func TestStatementLocksReadsTheSequenceThatNextvalAdvances(t *testing.T) {
 		}
 		return statements[len(statements)-1]
 	}
-	// existing is what s requests on relations the schema holds, each of which must be under the
-	// known 500ms in force; a request on the table the migration creates is left out.
 	existing := func(t *testing.T, s StatementLock, created string) []string {
 		t.Helper()
 		var got []string

@@ -11,20 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/registrywrite"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// listenerWritesFixture holds the three requests the mirror makes of the Envoy listener's Legion
-// agent registry. This test pins what the daemon sends; the listener's own
-// TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux replays the same file against the real
-// listener mux over real NATS, so the two modules' sides of the contract are one file and neither
-// can move alone. The path reaches into packages/envoy, which the daemon module already requires
-// at that place (the `replace github.com/sjawhar/envoy => ../envoy` in go.mod).
 const listenerWritesFixture = "../../../envoy/cmd/listener/testdata/legion-daemon-writes.json"
 
-// listenerWrite is one request of the fixture: the route it belongs to, for a reader, and the
-// request itself.
 type listenerWrite struct {
 	Route  string          `json:"route"`
 	Method string          `json:"method"`
@@ -32,7 +26,6 @@ type listenerWrite struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// recordingListener answers every registry write 200 and records it.
 type recordingListener struct {
 	*httptest.Server
 	writes []listenerWrite
@@ -64,6 +57,11 @@ func TestTheMirrorsWritesAreTheOnesTheFixtureHolds(t *testing.T) {
 		Store: &fakeStore{rows: []store.AgentConversation{history}}, Log: (&logs{}).logger(),
 	})
 	mirror.Put(registered)
+	mirror.Put(store.AgentConversation{
+		Session: "ses-controller", Project: legionProject, Role: claim.RoleController, Token: claim.ControllerToken(legionProject),
+		Harness: runtime.BackendOmp, Location: "/sessions/ses-controller.jsonl",
+		StartedAt: time.Date(2026, 10, 20, 9, 10, 0, 0, time.UTC), Source: store.ConversationRegistered,
+	})
 
 	ctx := context.Background()
 	mirror.beat(ctx, time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC))

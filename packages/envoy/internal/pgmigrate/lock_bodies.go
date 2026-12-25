@@ -8,8 +8,6 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
-// lockBody follows the container shapes captured in testdata/lock-bodies. Expressions are
-// always parsed by PostgreSQL's typed SQL parser, never searched for SQL-looking words.
 type lockBody struct {
 	statements     []statement
 	dynamic        bool
@@ -42,7 +40,6 @@ func readLockBodyJSON(data []byte) (lockBody, error) {
 				}
 			}
 		case map[string]any:
-			// Stable key order makes fallback diagnostics independent of map iteration.
 			keys := make([]string, 0, len(n))
 			for key := range n {
 				keys = append(keys, key)
@@ -108,8 +105,6 @@ func lockBodySQL(query string, mode int) (string, error) {
 	case 2:
 		return "SELECT " + query, nil
 	case 3, 4, 5:
-		// Reuse the existing scanner only to locate PL/pgSQL's assignment delimiter.
-		// Both sides, including subscripts on the target, remain typed SQL expressions.
 		start, end, depth := -1, -1, 0
 		_ = scanSQL(query, func(token sqlToken) error {
 			if start >= 0 || token.kind != sqlOther {
@@ -154,7 +149,6 @@ func (w *relationWalk) plpgsql(definition string, entry *StatementLock, bound *E
 			return err
 		}
 	}
-	// A called body is not a top-level explicit SET that can restore knowledge.
 	if body.timeoutUnknown || body.dynamic {
 		*bound = unknownLockTimeout("lock_timeout can change in " + source)
 	}

@@ -26,14 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// statementsHookPath is the statements test hook's /api/v1 path.
 const statementsHookPath = "/api/v1/statements/_test/read"
 
-// statementsPerson is the person the statements hook's tests sign in, with a session cookie, as
-// the browser suite's dev sign-in signs a person in.
 const statementsPerson = "alice@d.example"
 
-// statementsAnswer is the statements hook's answer, as a browser test reads it.
 type statementsAnswer struct {
 	Method     string   `json:"method"`
 	Path       string   `json:"path"`
@@ -44,10 +40,6 @@ type statementsAnswer struct {
 	Reasons    []string `json:"reasons"`
 }
 
-// statementsRig is the router main serves under DISPATCH_TEST_HOOKS=1 over a database of the
-// test's own, resolving a person by their session cookie against the database's sessions
-// (identity.CookieIdentity), as a deployment and the browser suite's server do, and the cookie of
-// statementsPerson, who has signed in.
 type statementsRig struct {
 	database      *store.Store
 	handler       http.Handler
@@ -55,7 +47,6 @@ type statementsRig struct {
 	replayThrough func(http.Handler)
 }
 
-// newStatementsRig builds the rig, with configure's change to its options where it is not nil.
 func newStatementsRig(t *testing.T, configure func(*AppContextOptions)) statementsRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -93,10 +84,6 @@ func newStatementsRig(t *testing.T, configure func(*AppContextOptions)) statemen
 	return statementsRig{database: database, handler: handler, cookie: cookie, replayThrough: background.ReplayThrough}
 }
 
-// serve sends method target with body as JSON, where it is not nil, as the signed-in person's page
-// sends it: with the session cookie, unless header names an Authorization, and the page's Origin,
-// and with header's own headers. It touches no *testing.T, so a row may run it on a goroutine of
-// its own.
 func (rig statementsRig) serve(ctx context.Context, method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	var reader io.Reader = http.NoBody
 	if body != nil {
@@ -122,7 +109,6 @@ func (rig statementsRig) serve(ctx context.Context, method, target string, body 
 	return response
 }
 
-// created sends a POST of body to target and answers its JSON answer, failing t unless it is a 2xx.
 func (rig statementsRig) created(t *testing.T, target string, body any) map[string]any {
 	t.Helper()
 	response := rig.serve(testwait.Context(t), http.MethodPost, target, body, nil)
@@ -136,14 +122,11 @@ func (rig statementsRig) created(t *testing.T, target string, body any) map[stri
 	return answer
 }
 
-// replay asks the statements hook to replay the request input names, failing t unless the hook
-// answers 200.
 func (rig statementsRig) replay(t *testing.T, input map[string]any, header http.Header) statementsAnswer {
 	t.Helper()
 	return statementsAnswerOf(t, input, rig.serve(testwait.Context(t), http.MethodPost, statementsHookPath, input, header))
 }
 
-// statementsAnswerOf decodes the hook's answer to input, failing t unless it is a 200.
 func statementsAnswerOf(t *testing.T, input map[string]any, response *httptest.ResponseRecorder) statementsAnswer {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -156,12 +139,10 @@ func statementsAnswerOf(t *testing.T, input map[string]any, response *httptest.R
 	return answer
 }
 
-// replayOf is the hook's body for GET target.
 func replayOf(target string) map[string]any {
 	return map[string]any{"method": http.MethodGet, "path": target}
 }
 
-// requireRelations fails t unless answer, the replay of what, answered 200 and reads each of want.
 func requireRelations(t *testing.T, what string, answer statementsAnswer, want ...string) {
 	t.Helper()
 	if answer.Status != http.StatusOK {
@@ -174,7 +155,6 @@ func requireRelations(t *testing.T, what string, answer statementsAnswer, want .
 	}
 }
 
-// statementWith is the first of statements that holds text, and whether one does.
 func statementWith(statements []string, text string) (string, bool) {
 	for _, statement := range statements {
 		if strings.Contains(statement, text) {
@@ -369,7 +349,6 @@ func TestTheStatementsHookRecordsLiveSocketReplay(t *testing.T) {
 
 	const build = "/assets/index-statements-replay.js"
 	const dashboardBuild = "build-statements-replay"
-	// Without exactly one live dashboard build, retiredBuild never reads dashboard_builds.
 	if _, err := rig.database.Pool.Exec(context.Background(),
 		`insert into dashboard_builds (build, entry) values ($1, $2)`, dashboardBuild, build); err != nil {
 		t.Fatalf("publish the replay's dashboard build: %v", err)
@@ -429,7 +408,6 @@ func TestTheStatementsHookReplaysTheLiveSocketThroughTheHostFence(t *testing.T) 
 		}
 		requireHost("another.test", router).ServeHTTP(w, r)
 	})
-	// Install the same outer handler for replays, as routes.New does.
 	rig.replayThrough(rig.handler)
 	const target = "/ws/live?web_build=/assets/index-statements-fence.js"
 	direct := rig.serve(testwait.Context(t), http.MethodGet, target, nil, nil)
@@ -487,13 +465,8 @@ func TestTheStatementsHookAnswersNoDeliveryViewWithoutItsReads(t *testing.T) {
 func TestTheRecorderKeepsADetachedFollowUp(t *testing.T) {
 	t.Parallel()
 	rig := newStatementsRig(t, nil)
-	// A text this process has read for display before would be in its display cache, and read
-	// from there with nothing to store; this one no reader has seen.
 	description := "A description no reader has seen: **" + rand.Text() + "**"
 	rig.created(t, "/api/v1/priorities", map[string]string{"title": "A follow-up's priority", "description": description})
-	// The write hands the store of its description's tree to the server's background work
-	// (storeTreesDetached), which can land after the write has answered: the rows are cleared
-	// once that store has landed, or it would put back the tree the replayed read must miss.
 	sum := pmdoc.TextSum(description)
 	testwait.Eventually(t, "the priority's write to store its description's display tree", func() bool {
 		var stored bool
@@ -542,8 +515,6 @@ func TestWorkOnTheServersContextIsNotRecorded(t *testing.T) {
 	if key == "" {
 		t.Fatal("the issue's create answered no key")
 	}
-	// Written to the row, so no request of this process has read the listener's answer before the
-	// replay does.
 	if _, err := rig.database.Pool.Exec(context.Background(), `update issues set route = $2 where key = $1`, key, "role:statements-reviewer"); err != nil {
 		t.Fatalf("route the issue: %v", err)
 	}

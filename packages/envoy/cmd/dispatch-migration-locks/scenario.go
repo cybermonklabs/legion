@@ -20,51 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// childURLVariable carries an apply child's database URL, so no URL with its password stands in a
-// process's arguments.
 const childURLVariable = "DISPATCH_MIGRATION_LOCKS_DATABASE_URL"
 
-// lockNotAvailable is the SQLSTATE PostgreSQL cancels a statement with when its lock_timeout runs
-// out.
 const lockNotAvailable = "55P03"
 
-// The spans a run holds itself to. A concurrent build's safety run releases its holders once the
-// wait and the probes queued behind it are recorded, or observationWindow after the child starts.
-// A child that outlives childDeadline is ended, and its run fails.
 const (
 	observationWindow = 5 * time.Second
 	childDeadline     = 15 * time.Minute
 )
 
-// releasePolicy says when a run's holders end their transactions.
 type releasePolicy int
 
 const (
-	// releaseAtExit keeps the holders until the child exits and its failed-attempt state is
-	// checked, or until the holder watchdog fires after the production retry budget and one final
-	// attempt at the largest known bound. A watchdog release never proves retry exhaustion.
 	releaseAtExit releasePolicy = iota
-	// releaseAfterObserved ends them once a wait and the probes queued behind it are recorded, or
-	// observationWindow after the child starts: a concurrent build's safety run.
 	releaseAfterObserved
-	// releaseAfterWait ends them releaseAfter after the first wait observed.
 	releaseAfterWait
 )
 
-// holderKinds name the sessions a run holds on its relation.
 const (
 	holdRead            = "reader"
 	holdWrite           = "writer"
 	holdAccessExclusive = "access exclusive"
-	// holdCatalogRow holds an index's pg_class row FOR UPDATE: the retry proof of a migration that
-	// renames the index (ALTER INDEX ... RENAME), whose statement updates that row and so waits for
-	// the holder, after the runner's first lock on the index's table was granted.
-	holdCatalogRow = "catalog row"
+	holdCatalogRow      = "catalog row"
 )
 
-// The phases of a runner's attempt that can time out: its SHARE UPDATE EXCLUSIVE first lock,
-// before it sends any migration SQL; the migration's own SQL; a concurrent build or the drop of
-// its leftover; and a marked concurrent drop.
 const (
 	phaseFirstLock      = "first-lock"
 	phaseSQL            = "migration-SQL"
@@ -72,9 +51,6 @@ const (
 	phaseConcurrentDrop = "concurrent-drop"
 )
 
-// attemptPhase is the phase in which a timed-out attempt waited, as the runner's own error names
-// the bound the wait ran under (pgmigrate.LockTimeoutError): the first lock's, the index build's,
-// the concurrent drop's, or the migration's Timeout otherwise.
 func attemptPhase(reason string) string {
 	switch {
 	case strings.Contains(reason, "(the first lock's "):
@@ -87,23 +63,16 @@ func attemptPhase(reason string) string {
 	return phaseSQL
 }
 
-// runOptions is one run of an added migration on a copy of the progressing schema.
 type runOptions struct {
-	Kind     string // discovery, holder, unheld, retry proof, lock proof
-	Relation relationInfo
-	Holders  []string
-	Probes   bool
-	Policy   releasePolicy
-	// ReleaseAfter is releaseAfterWait's span.
-	ReleaseAfter time.Duration
-	// IndexBuildTimeout is the per-invocation index build bound of the first child: zero keeps
-	// production's, and only the concurrent-index retry proof sets one second.
+	Kind              string
+	Relation          relationInfo
+	Holders           []string
+	Probes            bool
+	Policy            releasePolicy
+	ReleaseAfter      time.Duration
 	IndexBuildTimeout time.Duration
-	// ExpectRetries says the holders must outlast every attempt of the first child, which must
-	// exit non-zero; a fresh child then runs on the same database once they are released.
-	ExpectRetries bool
-	// ExpectPhase, where set, is the phase every timed-out attempt must have waited in.
-	ExpectPhase string
+	ExpectRetries     bool
+	ExpectPhase       string
 }
 
 func (o runOptions) label() string {
@@ -113,9 +82,6 @@ func (o runOptions) label() string {
 	return o.Kind + " " + o.Relation.Name
 }
 
-// childAttempt is one timed-out attempt the runner logged: its log key (migration, or table for a
-// step on its version table), the name, the attempt's number, the bound it waited under as the
-// runner logged it, the runner's error and phase, and the shared retry-budget evidence.
 type childAttempt struct {
 	Key         string
 	Name        string
@@ -130,7 +96,6 @@ type childAttempt struct {
 	BudgetValid bool
 }
 
-// childRun is one apply child: its exit, the attempts it logged and its final error.
 type childRun struct {
 	Label             string
 	Application       string
@@ -143,8 +108,6 @@ type childRun struct {
 	Output            string
 }
 
-// migrationAttempts are distinct numbered attempts of the migration itself, not version-table
-// steps or a terminal log that repeats the last attempt after a pause overshot the budget.
 func (c childRun) migrationAttempts(name string) []childAttempt {
 	var attempts []childAttempt
 	for _, a := range c.Attempts {
@@ -157,18 +120,12 @@ func (c childRun) migrationAttempts(name string) []childAttempt {
 	return attempts
 }
 
-// These are the production runner's two terminal budget refusals and its nonterminal retry log
-// (pgmigrate.Locking.retryLockTimeouts). A cancelled pause returns the same last lock error without
-// either terminal message, so the final error or an attempt count alone proves no exhaustion.
 const (
 	retryPauseMessage     = "pgmigrate: a migration gave up waiting for a lock; after its pause the runner tries it again, unless the pause takes the run's timed-out attempts and pauses past its retry budget"
 	retryBudgetMessage    = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the next pause would take the run's timed-out attempts and pauses past its retry budget, so the runner fails"
 	retryOvershootMessage = "pgmigrate: a migration gave up waiting for a lock on its last attempt; the pause after it took the run's timed-out attempts and pauses past its retry budget, so the runner fails"
 )
 
-// exhaustedAttempts requires the runner's own budget refusal, valid production-budget readings,
-// at least three distinct target attempts, and the same lock failure in the final process error.
-// A watchdog, caller cancellation or incomplete observation cannot provide that proof.
 func (c childRun) exhaustedAttempts(name string) bool {
 	attempts := c.migrationAttempts(name)
 	if c.Exit <= 0 || c.Interrupted != "" || len(attempts) < 3 || len(c.Attempts) == 0 {
@@ -184,7 +141,6 @@ func (c childRun) exhaustedAttempts(name string) bool {
 	number := 0
 	for i, a := range c.Attempts {
 		bound, err := time.ParseDuration(a.LockTimeout)
-		// Cleanup of an INVALID index wraps the same target migration's lock failure.
 		reason := a.Reason
 		if a.Key != "migration" || a.Name != name || !a.BudgetValid ||
 			a.Budget != pgmigrate.LockTimeoutRetryBudget || a.Spent < spent ||
@@ -201,9 +157,6 @@ func (c childRun) exhaustedAttempts(name string) bool {
 		}
 		terminal := i == len(c.Attempts)-1
 		if a.Attempt == number {
-			// Only a pause overshoot can log the same failed attempt twice. The runner rounds
-			// spent to milliseconds, so a true overshoot past the whole-millisecond budget rounds
-			// to at least budget.
 			if !terminal || a.Message != retryOvershootMessage || i == 0 {
 				return false
 			}
@@ -219,13 +172,10 @@ func (c childRun) exhaustedAttempts(name string) bool {
 			number = a.Attempt
 			switch a.Message {
 			case retryPauseMessage:
-				// budget - pause is a whole number of milliseconds, so true spent <= budget - pause
-				// always rounds to at most budget - pause.
 				if terminal || a.Pause != pause || a.Spent+pause > a.Budget {
 					return false
 				}
 			case retryBudgetMessage:
-				// True spent > budget - pause always rounds to at least budget - pause.
 				if !terminal || a.Spent+pause < a.Budget {
 					return false
 				}
@@ -239,7 +189,6 @@ func (c childRun) exhaustedAttempts(name string) bool {
 	return number == len(attempts)
 }
 
-// attemptPhases are the distinct phases of attempts, in their order.
 func attemptPhases(attempts []childAttempt) []string {
 	var phases []string
 	for _, a := range attempts {
@@ -250,8 +199,6 @@ func attemptPhases(attempts []childAttempt) []string {
 	return phases
 }
 
-// runResult is one run: its children, what the observer and the audit read, its probes, and each
-// failure: an error that is no lock wait, or a proof that did not hold.
 type runResult struct {
 	Options      runOptions
 	Database     string
@@ -262,26 +209,17 @@ type runResult struct {
 	Probes       []probeResult
 	Notes        []string
 	Failures     []string
-	// Retry is the first child's evidence where it exhausted its attempts under the holders.
-	Retry *retryEvidence
-	// Retried says the child exhausted its attempts under the holders and recorded no row, and a
-	// fresh child then ran the migration's SQL and committed its version on the same database.
-	// Transactional failures leave no schema change; concurrent drops leave their target present.
-	Retried bool
+	Retry        *retryEvidence
+	Retried      bool
 }
 
-// target is one added migration as its runs need it.
 type target struct {
-	Migration  pgmigrate.Migration
-	Set        string
-	Template   string
-	Statements []pgmigrate.StatementLock
-	Catalog    catalog
-	// Dropped is the exact existing index of an admitted marked concurrent drop, in the template
-	// catalog whose OIDs every run's file copy preserves. An initially absent target has no OID.
-	Dropped relationInfo
-	// VersionModes are the modes the migration's own statements request on the version table,
-	// which are never taken for the runner's bookkeeping.
+	Migration    pgmigrate.Migration
+	Set          string
+	Template     string
+	Statements   []pgmigrate.StatementLock
+	Catalog      catalog
+	Dropped      relationInfo
 	VersionModes map[string]bool
 }
 
@@ -292,8 +230,6 @@ func (t *target) concurrentDrop() pgmigrate.ConcurrentIndexDrop {
 	return t.Statements[0].ConcurrentDrop
 }
 
-// An absent index does not make DDL event-trigger calls or their effects disappear. Only a
-// statement with no other discovered effects is checked as an unchanged-schema absence.
 func (t *target) absentDropWithoutEffects() bool {
 	if !t.concurrentDrop().Absent {
 		return false
@@ -302,17 +238,13 @@ func (t *target) absentDropWithoutEffects() bool {
 	return len(s.Requests) == 0 && len(s.Functions) == 0 && len(s.CreatedRelations) == 0 && len(s.Reasons) == 0
 }
 
-// child is a started apply process.
 type child struct {
 	done chan struct{}
 	run  childRun
 }
 
-// applyFailed is the message the apply command logs its runner's error under.
 const applyFailed = "dispatch-migration-locks: the migration set failed"
 
-// startChild starts a fresh apply process on database with set, under application, with the
-// index build bound indexTimeout where it is nonzero.
 func (c *checker) startChild(ctx context.Context, label, database, application, set string, indexTimeout time.Duration) (*child, error) {
 	args := []string{"apply", "--set", set}
 	if indexTimeout > 0 {
@@ -348,8 +280,6 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	return ch, nil
 }
 
-// readChildLog reads the runner's timed-out attempts and the apply command's final error from a
-// child's JSON log lines.
 func readChildLog(output string) ([]childAttempt, string) {
 	var attempts []childAttempt
 	var final string
@@ -402,13 +332,6 @@ func readChildLog(output string) ([]childAttempt, string) {
 	return attempts, final
 }
 
-// holders are the sessions a run holds on its relation: READ COMMITTED transactions that took a
-// release's read lock (ACCESS SHARE, by a read of the relation) or its write lock (ROW EXCLUSIVE),
-// or a lock proof's ACCESS EXCLUSIVE or catalog row. Each statement returns before the next
-// starts, and READ COMMITTED keeps no snapshot past it, so a holder holds its lock and no old
-// snapshot. Each holder's transaction ends in a rollback (release), which undoes a lock proof's
-// REFRESH or owner change; a sequence writer's nextval is not undone. roles is each session's
-// current_user, read in its transaction before its statement, which the run's log names.
 type holders struct {
 	conns    []*pgx.Conn
 	kinds    []string
@@ -416,13 +339,6 @@ type holders struct {
 	released bool
 }
 
-// holderStatement is the statement a holder or a probe of kind runs on relation. LOCK TABLE
-// refuses a materialized view and a sequence, so each takes its lock through a statement of its
-// own kind: a sequence's ROW EXCLUSIVE through nextval; a materialized view's ACCESS EXCLUSIVE
-// through REFRESH ... WITH NO DATA, which runs none of the view's query; and a sequence's ACCESS
-// EXCLUSIVE through ALTER SEQUENCE ... OWNER TO its catalog owner. Keeping that owner also
-// preserves a sequence's link to its table. PostgreSQL still checks the holder's privileges;
-// startHolders names any refusal and the session's effective role.
 func holderStatement(kind string, relation relationInfo) (string, bool) {
 	switch kind {
 	case holdRead:
@@ -455,11 +371,6 @@ func holderStatement(kind string, relation relationInfo) (string, bool) {
 	return "", false
 }
 
-// startHolders opens one session for each of kinds on relation in database, each in a READ
-// COMMITTED transaction that has taken its lock when this returns. A kind the relation takes no
-// such lock for (a write lock on a materialized view) is skipped. A holder statement PostgreSQL
-// refuses is an error that names the holder, its relation, the session's current_user and
-// PostgreSQL's error, SQLSTATE included, which fails the run.
 func startHolders(ctx context.Context, s *server, database string, relation relationInfo, kinds []string) (*holders, error) {
 	h := &holders{}
 	for _, kind := range kinds {
@@ -491,7 +402,6 @@ func startHolders(ctx context.Context, s *server, database string, relation rela
 	return h, nil
 }
 
-// pids are the holders' backends.
 func (h *holders) pids() []uint32 {
 	pids := make([]uint32, len(h.conns))
 	for i, conn := range h.conns {
@@ -500,7 +410,6 @@ func (h *holders) pids() []uint32 {
 	return pids
 }
 
-// release ends every holder's transaction and session.
 func (h *holders) release() {
 	if h == nil || h.released {
 		return
@@ -514,8 +423,6 @@ func (h *holders) release() {
 	}
 }
 
-// probeRun records one probe's result, backend, span on the observer's clock and whether it is
-// the bounded terminal measurement after an observed transaction end.
 type probeRun struct {
 	result     probeResult
 	pid        int32
@@ -523,26 +430,20 @@ type probeRun struct {
 	terminal   bool
 }
 
-// probes are the reader and writer probes of one run on its relation: queued probes started once a
-// wait of the migration's transaction is observed, and back-to-back probes while that transaction
-// holds a lock that blocks a release's reads or writes, until it ends. A timed-out stream can
-// add one bounded terminal probe after the observed end.
 type probes struct {
-	ctx      context.Context
-	server   *server
-	database string
-	relation relationInfo
-	run      string
-	reader   time.Duration
-	mu       sync.Mutex
-	running  map[int32]bool
-	runs     []probeRun
-	all      sync.WaitGroup
-	// sent counts the queued probes started and inFlight those that have not returned.
+	ctx            context.Context
+	server         *server
+	database       string
+	relation       relationInfo
+	run            string
+	reader         time.Duration
+	mu             sync.Mutex
+	running        map[int32]bool
+	runs           []probeRun
+	all            sync.WaitGroup
 	sent, inFlight int
 }
 
-// pids are the backends of the probes running now.
 func (p *probes) pids() []int32 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -554,7 +455,6 @@ func (p *probes) pids() []int32 {
 	return pids
 }
 
-// kinds are the probes the relation takes: a reader always, a writer where a release writes it.
 func (p *probes) kinds() []string {
 	kinds := []string{holdRead}
 	if _, ok := holderStatement(holdWrite, p.relation); ok {
@@ -563,7 +463,6 @@ func (p *probes) kinds() []string {
 	return kinds
 }
 
-// startQueued starts one probe of each kind against the waiting transaction tx.
 func (p *probes) startQueued(tx transactionKey) {
 	for _, kind := range p.kinds() {
 		p.mu.Lock()
@@ -589,14 +488,12 @@ func (p *probes) startQueued(tx transactionKey) {
 	}
 }
 
-// queuedRecorded says queued probes were sent and every one has returned.
 func (p *probes) queuedRecorded() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.sent > 0 && p.inFlight == 0
 }
 
-// startLoops starts each probe kind's loop for transaction tx; ended marks its observed end.
 func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 	for _, kind := range p.kinds() {
 		p.all.Add(1)
@@ -613,8 +510,6 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 	}
 }
 
-// loop sends one terminal probe after the observer saw the transaction end only if its latest
-// completed probe timed out. It keeps the kind's ordinary lock_timeout and is never retried.
 func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
 	lastTimedOut := false
 	for {
@@ -653,10 +548,6 @@ func (p *probes) failed(kind, trigger string, tx transactionKey, err error) prob
 	return probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: p.timeout(kind), Err: err.Error()}
 }
 
-// probe runs one probe of kind on conn: a READ COMMITTED transaction of its own whose lock_timeout
-// is the kind's, the read or write lock's statement timed from its send to its return, then a
-// rollback. A failed rollback is recorded with any statement failure. It returns whether the
-// statement timed out; an error other than the probe's own lock_timeout ends a loop.
 func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey, terminal bool) (bool, error) {
 	statement, _ := holderStatement(kind, p.relation)
 	timeout := p.timeout(kind)
@@ -704,8 +595,6 @@ func (p *probes) record(run probeRun) {
 	p.runs = append(p.runs, run)
 }
 
-// results waits for every probe and answers their results, each marked where an observation in its
-// span saw its backend wait.
 func (p *probes) results(polls []observation) []probeResult {
 	p.all.Wait()
 	results := make([]probeResult, len(p.runs))
@@ -719,9 +608,6 @@ func (p *probes) results(polls []observation) []probeResult {
 				}
 			}
 		}
-		// A terminal probe's wait or failure can belong to a later transaction, not the
-		// one whose end started it. Keep the measurement and its failing verdict, without
-		// assigning that lock wait to the earlier transaction.
 		if run.terminal && (results[i].ObservedWaiting || results[i].TimedOut || results[i].Err != "") {
 			results[i].Transaction = ""
 		}
@@ -729,7 +615,6 @@ func (p *probes) results(polls []observation) []probeResult {
 	return results
 }
 
-// watched is one child as its observer saw it.
 type watched struct {
 	child    childRun
 	polls    []observation
@@ -740,13 +625,6 @@ type watched struct {
 	observe  error
 }
 
-// watch runs one apply child on database under observation every pollInterval, until it exits
-// and once more after. An observation that reads the concurrent drop's target's ACCESS EXCLUSIVE
-// with the index live or of unknown state is followed at once by one more whole observation
-// (unconfirmedDropHold). With p it starts queued probes once a migration wait is observed and
-// probe loops through a granted lock on the probes' relation. Both watch and reducer use row-level
-// identity correlation to keep eligible cleanup locks on their transaction. With h it ends the
-// holders as policy says.
 func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) watched {
 	var w watched
 	observer, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_observer")
@@ -816,9 +694,6 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 			for i, row := range sample.Locks {
 				key := resolvedTransactionKey(row, txIDs[i], aliases, i)
 				present[key] = true
-				// A cleared key that neither its own observation's virtualxid lock target nor an
-				// earlier observation identifies stands for no transaction, so it starts no probes
-				// of its own; the reducer still judges its locks.
 				identified := !clearedTransaction(key.transaction)
 				if !row.Granted {
 					if w.waitAt.IsZero() {
@@ -873,19 +748,11 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	return w
 }
 
-// holderPatience is how long a releaseAtExit run keeps its holders before the holder watchdog
-// decides the migration waits with no bound: the production retry budget, one final attempt at the
-// largest known bound on relation (or the runner's), and overhead for holder diagnosis and
-// rollback. A watchdog release is recorded separately and never proves retry exhaustion.
 func holderPatience(statements []pgmigrate.StatementLock, relation string, runner, indexTimeout time.Duration) time.Duration {
 	bound := max(largestKnownBound(statements, relation, runner), pgmigrate.FirstLockTimeout, indexTimeout)
 	return pgmigrate.LockTimeoutRetryBudget + bound + 30*time.Second
 }
 
-// run makes one run of t's migration on a fresh file copy of the progressing schema: it installs
-// the lock audit, starts the holders, starts a fresh apply child under observation with its probes,
-// and, where the child exhausted its attempts under the holders, checks that no row and no schema
-// change survived, releases the holders and runs a fresh child on that same database.
 func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
 	result = runResult{Options: o}
 	label := o.label()
@@ -1001,9 +868,6 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 		fail("%v", err)
 	}
 	if result.Retried {
-		// The failed child recorded no version. A build must finish its CREATE INDEX. An existing
-		// drop target must survive the failure and disappear after restart; an initially absent
-		// target can still have called SQL that the holder blocked.
 		committed := slices.ContainsFunc(audit, func(a auditRow) bool {
 			return a.Version == int64(t.Migration.Version) && a.LockType == "relation"
 		})
@@ -1029,10 +893,6 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	return result
 }
 
-// retryEvidence is what a child that exhausted its attempts under a run's holders shows: the
-// migration, the relation held and by what, its attempts, the phases they timed out in, the
-// effective bound of each phase, the lock_timeout the runner's log names for each attempt, and the
-// child's exit.
 type retryEvidence struct {
 	Migration    string
 	Relation     string
@@ -1048,11 +908,6 @@ type retryEvidence struct {
 	Exit         int
 }
 
-// phaseBound is one effective bound the attempts waited under. In the first-lock, index-build
-// and concurrent-drop phases it is the runner's own lock_timeout for that invocation and phase,
-// which its log names. In the migration-SQL phase it is the typed reader's effective lock_timeout
-// of one of the migration's requests on the held relation's table: the runner's log names its own
-// Timeout there, which the migration's own SET LOCAL replaces.
 type phaseBound struct {
 	Phase  string
 	Known  bool
@@ -1068,7 +923,6 @@ func (b phaseBound) String() string {
 	return fmt.Sprintf("%s phase under lock_timeout %s (%s)", b.Phase, bound, b.Source)
 }
 
-// readRetry reads the retry evidence of child, the first child of a run under o's holders.
 func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 	attempts := child.migrationAttempts(t.Migration.Name)
 	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, Attempts: len(attempts), Exhausted: child.exhaustedAttempts(t.Migration.Name), Distinct: attempts, Phases: attemptPhases(attempts), Exit: child.Exit, Elapsed: child.Elapsed}
@@ -1118,8 +972,6 @@ func readRetry(t *target, o runOptions, child childRun) retryEvidence {
 	return e
 }
 
-// note is what the log says of the evidence. A first-lock phase alone says the migration's SQL
-// was never sent, so no failed attempt is claimed to have run it.
 func (e retryEvidence) note(label string) string {
 	bounds := make([]string, len(e.Bounds))
 	for i, b := range e.Bounds {
@@ -1145,10 +997,6 @@ func (e retryEvidence) note(label string) string {
 	return note
 }
 
-// restart checks what a child that exhausted its attempts left: no row of its version; for a
-// transactional migration, no schema change; for an existing concurrent-drop target, the original
-// index still present, possibly INVALID. It releases the holders and runs a fresh child on that
-// same database, neither copied nor reset, which must complete.
 func (c *checker) restart(ctx context.Context, t *target, result *runResult, control *pgx.Conn, before string, h *holders, polls *[]observation) {
 	label := result.Options.label()
 	failures := len(result.Failures)
@@ -1212,11 +1060,6 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 	result.Notes = append(result.Notes, fmt.Sprintf("%s: the failed child left no row of version %d and %s; once the holders were released, a fresh child on the same database completed", label, t.Migration.Version, left))
 }
 
-// checkApplied checks a run whose last child completed: one complete row of the migration's
-// version, recording what the runner records of it (pgmigrate.Record): the name and checksum of
-// its RecordedIdentity, the first identity a replaces line declares or else its own, and the
-// checksum of the text it applied, the file's own. For a concurrent drop, it requires the specific
-// target's absence by original OID and name. A concurrent build must leave no INVALID index.
 func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult, control *pgx.Conn) {
 	label := result.Options.label()
 	recorded := t.Migration.RecordedIdentity()
@@ -1257,7 +1100,6 @@ func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult
 	}
 }
 
-// auditObjects are the OIDs of the audit's own relations, which are never the migration's.
 func auditObjects(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) {
 	rows, err := conn.Query(ctx, `with audit as (select c.oid, c.reltoastrelid from pg_class c where c.oid = to_regclass($1::text))
 		select oid from audit
@@ -1277,8 +1119,6 @@ func auditObjects(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) 
 	return set, nil
 }
 
-// schemaFingerprint digests the database's own relations, columns, triggers, constraints, functions
-// and indexes, so a failed child's rollback can be checked to have left none of its changes.
 func schemaFingerprint(ctx context.Context, conn *pgx.Conn) (string, error) {
 	var digest string
 	err := conn.QueryRow(ctx, `select md5(coalesce(string_agg(part, ',' order by part), '')) from (

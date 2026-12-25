@@ -16,29 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// pollInterval is how often the observer reads the runner's backend's locks.
 const pollInterval = 10 * time.Millisecond
 
-// queryPrefixLength is how much of each backend's query the observer reads, enough to tell the
-// migration file's send from the runner's own statements.
 const queryPrefixLength = 256
 
-// observerSQL is the one statement each observation sends: on one connection of its own, in a
-// transaction of its own, with the simple protocol. It reads statement_timestamp() first and
-// clock_timestamp() last, which bracket the instant pg_locks and pg_stat_activity were read. It
-// materializes pg_locks once so the migration filter, lock list and waiting-probe check read one
-// snapshot of the lock table. It reads each backend of application that holds
-// store.MigrationLockKey (the runner's, never its lock watch's or holders' diagnosis, which connect
-// under the same name but never take the key), with its transaction's start and its query's; each
-// such backend's relation locks in this database, its transaction's virtualxid lock row with its
-// virtualxid target, which marks the transaction as open and preserves its live virtual transaction
-// id while commit cleanup clears virtualtransaction to <slot>/0, and every lock it waits for; and
-// which of probes, the probes' backends, wait for a lock (lockwaittest's predicate, read here for
-// each pid, since a command imports no test support). For the admitted concurrent-drop target
-// alone, its ACCESS EXCLUSIVE rows carry the index's catalog state as this statement's snapshot
-// read it, a snapshot taken before the statement reads pg_locks: a granted row read dead or absent
-// confirms its hold, and a live one can be a snapshot taken before the drop committed the index
-// dead (unconfirmedDropHold), never a reading to excuse by a later lookup.
 func observerSQL(application string, probes []int32, droppedOID uint32) string {
 	pids := "'{}'::int[]"
 	if len(probes) > 0 {
@@ -83,7 +64,6 @@ select statement_timestamp(),
 		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, targetState, pids)
 }
 
-// backendState is the runner's backend as one observation read it.
 type backendState struct {
 	PID        int32      `json:"pid"`
 	XactStart  *time.Time `json:"xact_start"`
@@ -100,26 +80,19 @@ const (
 	dropTargetAbsent dropTargetState = "absent"
 )
 
-// lockRow is one pg_locks row of the runner's backend.
 type lockRow struct {
-	PID         int32  `json:"pid"`
-	Transaction string `json:"transaction"`
-	// VirtualXID is the target of a virtualxid lock (pg_locks.virtualxid), empty on every other
-	// row: the backend's own granted ExclusiveLock on it keeps the virtual transaction's id after
-	// commit cleanup has cleared virtualtransaction to <slot>/0 (liveVirtualTransactions).
-	VirtualXID string     `json:"virtualxid"`
-	LockType   string     `json:"locktype"`
-	Relation   uint32     `json:"relation"`
-	Mode       string     `json:"mode"`
-	Granted    bool       `json:"granted"`
-	WaitStart  *time.Time `json:"waitstart"`
+	PID         int32      `json:"pid"`
+	Transaction string     `json:"transaction"`
+	VirtualXID  string     `json:"virtualxid"`
+	LockType    string     `json:"locktype"`
+	Relation    uint32     `json:"relation"`
+	Mode        string     `json:"mode"`
+	Granted     bool       `json:"granted"`
+	WaitStart   *time.Time `json:"waitstart"`
 
-	// The zero value is unknown, including captures made without a concurrent-drop target.
 	DropTargetState dropTargetState `json:"drop_target_state"`
 }
 
-// observation is one poll: the server's clock before and after its read, and what it read. Client
-// is the observer's own clock when the answer arrived, which orders the poll among the probes.
 type observation struct {
 	Start         time.Time      `json:"start"`
 	End           time.Time      `json:"end"`
@@ -129,7 +102,6 @@ type observation struct {
 	Client        time.Time      `json:"-"`
 }
 
-// decodeObservation reads an observation from the observer statement's five columns.
 func decodeObservation(start, end time.Time, backends, locks, probes []byte) (observation, error) {
 	o := observation{Start: start, End: end}
 	if err := json.Unmarshal(backends, &o.Backends); err != nil {
@@ -144,7 +116,6 @@ func decodeObservation(start, end time.Time, backends, locks, probes []byte) (ob
 	return o, nil
 }
 
-// observe sends one observation on conn.
 func observe(ctx context.Context, conn *pgx.Conn, application string, probes []int32, droppedOID uint32) (observation, error) {
 	var start, end time.Time
 	var backends, locks, waiting []byte
@@ -156,11 +127,6 @@ func observe(ctx context.Context, conn *pgx.Conn, application string, probes []i
 	return o, err
 }
 
-// unconfirmedDropHold says whether o read the admitted concurrent drop's exact target's ACCESS
-// EXCLUSIVE with the index live or of unknown state, a reading that confirms no hold: its
-// statement's snapshot can precede the drop's commit of the dead state that its pg_locks read
-// follows. The watch then sends one more whole observation at once, whose own snapshot can
-// confirm that same hold; it never reads the catalog in a statement of its own.
 func unconfirmedDropHold(o observation, droppedOID uint32) bool {
 	return droppedOID != 0 && slices.ContainsFunc(o.Locks, func(row lockRow) bool {
 		return row.LockType == "relation" && row.Relation == droppedOID && row.Mode == "AccessExclusiveLock" &&
@@ -168,8 +134,6 @@ func unconfirmedDropHold(o observation, droppedOID uint32) bool {
 	})
 }
 
-// auditTable, auditFunction, indexAuditFunction and dropAuditFunction are the objects auditSQL
-// creates in a scenario's database. They are the job's own, so their locks are never the migration's.
 const (
 	auditTable         = "dispatch_migration_locks_audit"
 	auditFunction      = "dispatch_migration_locks_audit"
@@ -177,23 +141,8 @@ const (
 	dropAuditFunction  = "dispatch_migration_locks_drop_audit"
 )
 
-// dropHoldAudit is the kind (auditRow.LockType) of a drop audit row: one lock that the admitted
-// concurrent drop's own backend held on its exact target at sql_drop. It records no version, so it
-// is never a commit audit row ("relation"), and a commit audit row is never one.
 const dropHoldAudit = "drop hold"
 
-// auditSQL installs the commit audit: a deferred constraint trigger on the version table whose
-// function, at the commit of each transaction that records a migration, copies that backend's own
-// relation locks from pg_locks, so a lock taken and released between two observations is still
-// read. With index set it installs the event-trigger audit of a concurrent index build too, whose
-// internal transactions record no version: at ddl_command_end of each CREATE INDEX it records the
-// index's table and name (pgmigratetest.auditMigrationLocks reads a build's target the same way).
-// With droppedOID, an admitted concurrent drop's existing target, it installs the drop audit: at
-// sql_drop, which fires inside the drop's last transaction, it records each lock the drop's own
-// backend holds on that exact index, with its pid and virtual transaction, as a dropHoldAudit row
-// (pgmigratetest.auditMigrationLocks reads a drop's own locks at sql_drop the same way). It runs in
-// the drop's transaction before its commit, so its time lies inside the hold the observations
-// measure.
 func auditSQL(index bool, droppedOID uint32) string {
 	sql := `create table ` + auditTable + ` (at timestamptz not null, pid int not null, transaction text not null,
 		xact_start timestamptz, version bigint, relation oid, mode text, granted boolean, locktype text, object text);
@@ -243,7 +192,6 @@ func auditSQL(index bool, droppedOID uint32) string {
 	return sql
 }
 
-// auditRow is one row the commit audit, the index audit or the drop audit recorded.
 type auditRow struct {
 	At          time.Time  `json:"at"`
 	PID         int32      `json:"pid"`
@@ -257,7 +205,6 @@ type auditRow struct {
 	Object      string     `json:"object"`
 }
 
-// readAudit reads what the audits recorded in a scenario's database.
 func readAudit(ctx context.Context, conn *pgx.Conn) ([]auditRow, error) {
 	rows, err := conn.Query(ctx, `select at, pid, transaction, xact_start, coalesce(version, 0), coalesce(relation, 0),
 		coalesce(mode, ''), coalesce(granted, false), coalesce(locktype, ''), coalesce(object, '')
@@ -272,8 +219,6 @@ func readAudit(ctx context.Context, conn *pgx.Conn) ([]auditRow, error) {
 	})
 }
 
-// reducedLock is one lock of one transaction as the reducer reads it, by its relation's OID (0
-// for a lock on no relation, such as a concurrent build's wait for a virtualxid).
 type reducedLock struct {
 	Relation    uint32
 	LockType    string
@@ -286,20 +231,9 @@ type reducedLock struct {
 	Hold        time.Duration
 	Source      string
 
-	// DropHoldConfirmed says this hold, the lock of this pid's one virtual transaction in this
-	// relation and mode, is confirmed: the drop audit recorded it granted (dropHoldAudit), or an
-	// observation saw it granted with the drop's target dead or absent in the statement that read
-	// it. A live or unknown observation of a confirmed non-cleared hold read a snapshot taken
-	// before the dead state committed. Drop-target cleanup rows keep their raw identity and
-	// must each qualify on their own. A waiting sample alone and the version commit audit
-	// confirm nothing. nameTransactions reads this flag only on the admitted drop's exact
-	// target's ACCESS EXCLUSIVE.
 	DropHoldConfirmed bool
 }
 
-// reducedTransaction is one transaction of the runner's backend, by its pid and virtual
-// transaction id, which a new attempt on a reused connection does not share: no two attempts'
-// durations are ever merged.
 type reducedTransaction struct {
 	PID         int32
 	Transaction string
@@ -316,21 +250,10 @@ type transactionKey struct {
 	transaction string
 }
 
-// clearedTransaction names no live local transaction. During transaction cleanup PostgreSQL
-// can clear the local xid before the last relation locks disappear.
 func clearedTransaction(tx string) bool {
 	return tx == "" || strings.HasSuffix(tx, "/0")
 }
 
-// liveVirtualTransactions maps each backend pid to its virtual transaction as one observation's
-// single pg_locks read names it on the backend's own granted virtualxid ExclusiveLock: that lock's
-// target (lockRow.VirtualXID). At commit, PostgreSQL clears the backend's local transaction id
-// (ProcArrayEndTransaction), from which point pg_locks reads every row of that backend with
-// virtualtransaction <slot>/0, before LockReleaseAll releases that lock
-// (VirtualXactLockTableCleanup); until then its target still names the transaction those rows
-// belong to. A pid is left out, ambiguous, where its granted virtualxid ExclusiveLock rows name
-// two non-cleared targets, or where any of its rows names a non-cleared virtual transaction other
-// than its target.
 func liveVirtualTransactions(locks []lockRow) map[int32]string {
 	var found map[int32]string
 	var ambiguous []int32
@@ -360,10 +283,6 @@ func liveVirtualTransactions(locks []lockRow) map[int32]string {
 	return found
 }
 
-// observedTransactionID is the virtual transaction row belongs to, read from row's own
-// observation (live, its liveVirtualTransactions): row's own virtualtransaction where that is not
-// cleared, else its backend's live virtual transaction where that is in the same backend slot as
-// row's <slot>/0, else row's raw cleared id, which keeps its raw track. It never changes row.
 func observedTransactionID(row lockRow, live map[int32]string) string {
 	slot, cleared := strings.CutSuffix(row.Transaction, "/0")
 	if !cleared || slot == "" {
@@ -380,8 +299,6 @@ func observedTransactionID(row lockRow, live map[int32]string) string {
 	return vxid
 }
 
-// transactionIDs is observedTransactionID of each of o's rows, by row index, read under one
-// liveVirtualTransactions of o's own locks.
 func (o observation) transactionIDs() []string {
 	if len(o.Locks) == 0 {
 		return nil
@@ -394,9 +311,6 @@ func (o observation) transactionIDs() []string {
 	return ids
 }
 
-// resolvedTransactionKey is the transaction row, at rowIndex of its observation, belongs to: its
-// alias from transactionIdentities.read where it has one, else its pid and txID, its
-// observation's transactionIDs entry.
 func resolvedTransactionKey(row lockRow, txID string, aliases map[int]transactionKey, rowIndex int) transactionKey {
 	if identity, ok := aliases[rowIndex]; ok {
 		return identity
@@ -412,23 +326,12 @@ type transactionIdentity struct {
 	ambiguous  bool
 }
 
-// transactionIdentities keeps only the preceding observation's identifiable transactions.
 type transactionIdentities map[int32]transactionIdentity
 
-// read returns aliases by row index for granted /0 cleanup locks the identified transaction
-// already held, never for relation ACCESS EXCLUSIVE or drop-target rows. It reads each row under
-// observedTransactionID first, so a <slot>/0 row that its own observation's virtualxid lock
-// target names is that transaction's row, as a non-cleared row is, and needs no alias. For a row
-// that stays cleared, the same pid's nonempty xact_start must continue without a gap and the
-// backend slot must match. A mixed sample's single real identity may continue the preceding one,
-// but a different identity or conflicting identities prevent aliases. Unmatched rows keep their
-// raw identity and evidence; observations are never rewritten.
 func (previous transactionIdentities) read(o observation) map[int]transactionKey {
 	return previous.readResolved(o, o.transactionIDs())
 }
 
-// readResolved is read with txIDs, o.transactionIDs(), already resolved, so a caller that needs
-// them for its own rows reads o's virtualxid lock targets once.
 func (previous transactionIdentities) readResolved(o observation, txIDs []string) map[int]transactionKey {
 	if len(o.Locks) == 0 {
 		clear(previous)
@@ -460,8 +363,6 @@ func (previous transactionIdentities) readResolved(o observation, txIDs []string
 			current[pid] = id
 		}
 	}
-	// Read all valid granted rows before the cleanup rows: pg_locks can mix the two identities
-	// while reading fast-path, virtualxid and main-table locks during transaction cleanup.
 	for i, row := range o.Locks {
 		id := current[row.PID]
 		if id.ambiguous || id.key.transaction == "" || !row.Granted || clearedTransaction(txIDs[i]) {
@@ -504,40 +405,6 @@ type lockKey struct {
 	mode     string
 }
 
-// reduceTimeline reads, from the observations of one run (in any order) and its audit rows, each
-// transaction of the runner's backend and each lock it waited for or held:
-//
-//   - a granted lock's grant lies after the latest observation of its transaction that did not see
-//     it granted, and after the migration file's send (the backend's query_start for the file's
-//     text), whichever is later; with neither, after its transaction's start. It lies no later than
-//     the end of the first observation that saw it granted, or the commit audit's read.
-//   - its hold's upper bound runs from that lower end to the end of the first observation that no
-//     longer saw its transaction: its commit or its rollback.
-//   - a lock the commit audit read that no observation saw, granted and released between two of
-//     them, is held from the lower end its transaction's observations give to its end, the same
-//     upper bound.
-//   - a request the observations saw waiting, and none saw granted because it was granted and
-//     committed between two of them, is granted by the commit audit's read: its bracket runs from
-//     the last observation that saw it waiting, and it keeps its wait.
-//   - a request that waited records pg_locks' waitstart and the end of the first observation that
-//     no longer saw it waiting.
-//   - a /0 cleanup row whose own observation reads its backend's granted virtualxid ExclusiveLock
-//     target, in the same backend slot and unambiguous (liveVirtualTransactions), is a row of that
-//     target's virtual transaction (observedTransactionID), in its tracks, its end and its drop
-//     confirmation alike; the observation itself is never rewritten.
-//   - granted /0 cleanup rows that stay cleared, for locks an identified transaction already held,
-//     continue it under transactionIdentities.read's continuous pid, backend slot and xact_start
-//     evidence, including mixed samples of its real identity and cleanup. Its end includes that
-//     cleanup; relation ACCESS EXCLUSIVE rows, drop-target rows, distinct real virtual
-//     transactions and unmatched cleared evidence stay separate.
-//   - a hold, one transaction's lock in one relation and mode, is confirmed (DropHoldConfirmed)
-//     by a drop audit row of that pid, virtual transaction, relation and mode, granted, or by an
-//     observation that saw it granted with the drop's target dead or absent. A drop audit row is
-//     neither a lock nor a commit: it adds no transaction, lock or grant, and no commit audit row
-//     confirms a hold. A cleared virtual transaction names no hold a drop audit row can confirm,
-//     and every drop-target sample on that raw track must qualify on its own.
-//
-// sqlPrefix is the migration file's text, whose send starts its statements.
 func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix string) []reducedTransaction {
 	polls := slices.Clone(observations)
 	slices.SortStableFunc(polls, func(a, b observation) int { return a.Start.Compare(b.Start) })
@@ -547,12 +414,8 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 		lastWaiting  int
 		waitSeenEnd  *time.Time
 
-		// sampledDead says an observation saw this lock granted with the drop's target dead or
-		// absent in the statement that read it.
 		sampledDead bool
 
-		// Drop-target cleanup rows keep their raw identity. Every sample in such a track
-		// must qualify on its own; one dead reading cannot excuse another.
 		unconfirmedClearedSample bool
 	}
 	type txTrack struct {
@@ -650,8 +513,6 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 			}
 		}
 	}
-	// endAfter is the end of the first observation after at that no longer saw tx, or of the last
-	// observation where none did.
 	endAfter := func(key transactionKey, at time.Time) (time.Time, bool) {
 		for i, p := range polls {
 			if !p.Start.After(at) {
@@ -711,9 +572,6 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 				r.End, r.EndObserved = endAfter(key, rows[0].At)
 			}
 		}
-		// lowerBefore is the grant bracket's lower end for a lock first seen granted at poll g
-		// (or, with g < 0, only by the audit): the latest observation of the transaction before
-		// g, and the file's send, whichever is later, else the transaction's start.
 		lowerBefore := func(g int, at time.Time) time.Time {
 			var lower time.Time
 			if tx != nil {
@@ -783,16 +641,6 @@ func reduceTimeline(observations []observation, audit []auditRow, sqlPrefix stri
 	return result
 }
 
-// nameTransactions names the reduced transactions' locks by the relations the rules read (an
-// index, toast table or owned sequence by its table), and leaves out what is not the migration's:
-// a relation the catalog does not hold (one this run made, which no old build holds), the job's own
-// audit objects (audit), and the runner's bookkeeping, its locks on its version table, though never
-// a mode the migration's own statements request there (requestsVersionTable), which stays the
-// migration's. Only the admitted concurrent drop's own final ACCESS EXCLUSIVE stays named by its
-// index, and only in a hold the reducer confirmed (reducedLock.DropHoldConfirmed): one that the
-// drop audit recorded by its pid and virtual transaction, or that one observation saw granted with
-// the index dead or absent. Every other hold of that lock, another transaction's beside it among
-// them, and all other locks keep their table attribution.
 func nameTransactions(run string, reduced []reducedTransaction, cat catalog, audit map[uint32]bool, requestsVersionTable map[string]bool, droppedOID uint32) []observedTransaction {
 	var named []observedTransaction
 	for _, r := range reduced {

@@ -1,3 +1,4 @@
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:70d7d4df5321e5d69ad66964146461162d1f313defc267d6b40b7388730cd49d
 -- 20261206113015_pull_request_window_facts_conflicting_head.up.sql — the head and base branch at
 -- which the merge window's read of GitHub answered a pull request CONFLICTING.
 --
@@ -22,12 +23,14 @@
 --
 -- The columns are nullable with no default and no check, so the ALTER writes only the catalog.
 -- It reads and rewrites no rows. The migration holds the table lock through commit.
--- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- The runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock.
 -- Every row holds null, which is what the release before this one leaves: it names its own
 -- columns of the table in every write, so it serves on this schema, and a rollback finds the
 -- columns unread. A pull request such a release reads leaves the record as this release last
 -- wrote it, and the window reads it only at that same head and base, so it is GitHub's own answer
 -- for that pair until a read of this release answers again.
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:6a9445f1bc4615358c6c61a3515191cda6af55e2e7239d7d8ad09d88f2dc40ca
+
 alter table pull_request_window_facts
     add column conflicting_head text,
     add column conflicting_base_ref text;

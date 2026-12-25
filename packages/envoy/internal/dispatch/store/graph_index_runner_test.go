@@ -9,15 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// graphStoreVersion is the migration that creates the node and tuple store. The next version is
-// this test's own migration.
 const (
 	graphStoreVersion = 20261109013400
 	graphIndexVersion = 20261109013401
 	graphIndexFile    = "20261109013401_graph_tuples_kind.up.sql"
 )
 
-// The concurrent index statement and the marker that selects its execution mode.
 const (
 	graphIndexBody        = "create index concurrently if not exists graph_tuples_kind on graph_tuples (kind);\n"
 	graphMarkedIndexSQL   = "-- pgmigrate:non-transactional\n" + graphIndexBody
@@ -25,11 +22,6 @@ const (
 	graphIndexMigrationID = "migrations/" + graphIndexFile
 )
 
-// appliedSession is what the session a marked migration was applied on held at the moment its
-// statement returned, read on that session itself through the runner's own hook
-// (Store.afterNonTransactionalStatement): its backend, whether it holds the runner's migration
-// key, its transaction status and txid_current_if_assigned(), null while it has no transaction
-// id.
 type appliedSession struct {
 	pid      uint32
 	holdsKey bool
@@ -37,12 +29,6 @@ type appliedSession struct {
 	assigned *string
 }
 
-// readAppliedSessions sets store's hook to record, on every marked migration the runner applies,
-// what the session that applied it holds, and answers where those records land. The status is
-// read before the statement the read itself sends, since that statement leaves the session as
-// it found it and says nothing on its own. Holding MigrationLockKey is what proves the session
-// read is the runner's applying session and not another connection of the pool: the runner
-// takes the key on that session before it applies anything and holds it until it closes it.
 func readAppliedSessions(store *Store) *[]appliedSession {
 	sessions := &[]appliedSession{}
 	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
@@ -52,7 +38,7 @@ func readAppliedSessions(store *Store) *[]appliedSession {
 			       exists (select 1 from pg_locks
 			               where locktype = 'advisory' and pid = pg_backend_pid() and granted
 			                 and objsubid = 1 and (classid::bigint << 32 | objid::bigint) = $1)`,
-			MigrationLockKey).Scan(&session.pid, &session.assigned, &session.holdsKey); err != nil {
+			migrationLockKey).Scan(&session.pid, &session.assigned, &session.holdsKey); err != nil {
 			return fmt.Errorf("read the session the statement was applied on: %w", err)
 		}
 		*sessions = append(*sessions, session)
@@ -61,20 +47,13 @@ func readAppliedSessions(store *Store) *[]appliedSession {
 	return sessions
 }
 
-// requireNoTransactionAround fails the test unless every marked migration the runner has applied
-// so far ran on its own session, the one holding the migration key, and left that session
-// holding no transaction when its statement returned - no transaction id assigned, and the
-// session idle - and unless there are exactly applications of them, one for each marked
-// statement this test has had the runner apply. The sessions are judged before they are
-// counted, so a runner that held a transaction open is named for that and not for what it then
-// failed to record.
 func requireNoTransactionAround(t *testing.T, what string, sessions []appliedSession, applications int) {
 	t.Helper()
 	for _, session := range sessions {
 		switch {
 		case !session.holdsKey:
 			t.Fatalf("%s: the session the hook read (backend %d) does not hold the migration key %d, so it is not the session the runner applied the statement on",
-				what, session.pid, MigrationLockKey)
+				what, session.pid, migrationLockKey)
 		case session.assigned != nil:
 			t.Fatalf("%s: txid_current_if_assigned() on the session that applied the statement (backend %d) is %s: the runner held a transaction open around the statement",
 				what, session.pid, *session.assigned)
@@ -89,11 +68,9 @@ func requireNoTransactionAround(t *testing.T, what string, sessions []appliedSes
 	}
 	session := sessions[applications-1]
 	t.Logf("%s: the session that applied the statement (backend %d, holding migration key %d) is idle and txid_current_if_assigned() is null: the runner held no transaction open around it",
-		what, session.pid, MigrationLockKey)
+		what, session.pid, migrationLockKey)
 }
 
-// graphTuplesIndexState is the index's oid and whether Postgres has it as valid; the oid is 0
-// when no index of that name exists.
 func graphTuplesIndexState(t *testing.T, store *Store) (oid uint32, valid bool) {
 	t.Helper()
 	if err := store.Pool.QueryRow(context.Background(), `
@@ -105,7 +82,6 @@ func graphTuplesIndexState(t *testing.T, store *Store) (oid uint32, valid bool) 
 	return oid, valid
 }
 
-// The runner builds a graph index outside a transaction, records it, and can repeat it safely.
 func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,8 +90,6 @@ func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 		t.Fatalf("schema version is %d, want the graph store's own %d", got, graphStoreVersion)
 	}
 
-	// Both tables come from the graph store's own migration, and each is a plain table: relkind
-	// r, neither a partitioned relation (p) nor a partition of one.
 	for _, table := range []string{"graph_nodes", "graph_tuples"} {
 		var relkind string
 		var partition bool
@@ -144,12 +118,6 @@ func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 		t.Fatalf("fill graph_tuples: %v", err)
 	}
 
-	// The build itself, through the store's own runner (store.migrate), which applies a marked
-	// migration on a connection of its own and outside any transaction
-	// (applyNonTransactionalMigration). The index does not exist until the runner runs, so the
-	// index read valid afterwards is the one the runner built. The runner closes that connection
-	// before migrate returns, so the session that applied the statement is read through the
-	// runner's own hook, the moment its statement returns.
 	set := migrationsThrough(t, graphStoreVersion)
 	set[graphIndexMigrationID] = &fstest.MapFile{Data: []byte(graphMarkedIndexSQL)}
 	if before, _ := graphTuplesIndexState(t, store); before != 0 {
@@ -174,10 +142,6 @@ func TestRunnerBuildsAndRepeatsAConcurrentGraphIndex(t *testing.T) {
 	}
 	t.Logf("the runner applied %s and recorded version %d; %s is oid %d and valid", graphIndexFile, graphIndexVersion, graphTuplesIndex, built)
 
-	// The same migration a second time, through the same runner. Its version row is taken off,
-	// so the runner reads it as pending and runs the statement again: IF NOT EXISTS makes that
-	// second run do nothing, and the index Postgres has is the one the first run built, still
-	// valid.
 	if tag, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = $1`, graphIndexVersion); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("take version %d off schema_migrations: %v rows, %v", graphIndexVersion, tag.RowsAffected(), err)
 	}

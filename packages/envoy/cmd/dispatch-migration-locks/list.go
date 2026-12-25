@@ -8,25 +8,16 @@ import (
 	"strings"
 )
 
-// everyPageTablesJSON is the committed list of the tables that every page of Dispatch's web shell
-// reads, each with its source. The browser suite's every-page row (packages/dispatch/e2e) holds the
-// tables the shell's every-page requests read to it, so the list may be conservative but never
-// short of them.
-//
 //go:embed every_page_tables.json
 var everyPageTablesJSON []byte
 
-// everyPageEntry is one relation of the list and why it is there.
 type everyPageEntry struct {
 	Relation string `json:"relation"`
 	Source   string `json:"source"`
 }
 
-// everyPageList is the list by relation name.
 type everyPageList map[string]everyPageEntry
 
-// readEveryPageList reads the list, refusing an entry without a relation or a source and a
-// relation listed twice, so every entry says why it is there once.
 func readEveryPageList(data []byte) (everyPageList, error) {
 	var file struct {
 		Relations []everyPageEntry `json:"relations"`

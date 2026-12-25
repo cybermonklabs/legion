@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// syntheticBase is the instant every synthetic timeline below counts from. These times are
-// SYNTHETIC: no server read them. Each row places a grant, a release and each observation exactly,
-// so a boundary no real run can place (a grant 8 ms before the first observation that sees it) is
-// judged by the same reducer the real observations are. The real observations are the captured
-// files of testdata/observations (provenance.md).
 var syntheticBase = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
 func at(ms float64) time.Time {
@@ -28,12 +23,10 @@ func atPointer(ms float64) *time.Time {
 	return &t
 }
 
-// syntheticPoll is an observation read between start and end (milliseconds after syntheticBase).
 func syntheticPoll(start, end float64, rows ...lockRow) observation {
 	return observation{Start: at(start), End: at(end), Locks: rows}
 }
 
-// open is the row that marks transaction tx of pid open: its own virtualxid, granted.
 func open(pid int32, tx string) lockRow {
 	return lockRow{PID: pid, Transaction: tx, LockType: "virtualxid", Mode: "ExclusiveLock", Granted: true}
 }
@@ -48,8 +41,6 @@ func waitingRow(pid int32, tx string, oid uint32, mode string, since float64) lo
 	return row
 }
 
-// everyTenMilliseconds are observations from first to last, 10 ms apart, each read in 1 ms, with
-// rows(start) as what each saw.
 func everyTenMilliseconds(first, last float64, rows func(start float64) []lockRow) []observation {
 	var polls []observation
 	for start := first; start <= last; start += 10 {
@@ -89,8 +80,6 @@ func transactionOf(t *testing.T, txs []reducedTransaction, tx string) reducedTra
 	return reducedTransaction{}
 }
 
-// readCaptured reads one captured observation: the line psql -X -At printed for the observer
-// statement, its five columns separated by |, decoded as the observer decodes its own.
 func readCaptured(t *testing.T, name string) observation {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "observations", name))
@@ -163,7 +152,6 @@ func TestTheHoldBracket(t *testing.T) {
 		if !lock.GrantAfter.Equal(at(0)) || !lock.GrantBy.Equal(at(11)) || lock.Hold != 21*time.Millisecond {
 			t.Errorf("bracket [%v, %v] hold %v; want the latest earlier observation that saw it absent (0 ms) to the first that saw it granted (11 ms), held 21 ms to the end", lock.GrantAfter.Sub(syntheticBase), lock.GrantBy.Sub(syntheticBase), lock.Hold)
 		}
-		// With no earlier observation, the file's send is the lower end.
 		first := []observation{syntheticPoll(10, 11, open(pid, "3/2"), relationRow(pid, "3/2", thingsOID, "AccessExclusiveLock", true)), syntheticPoll(20, 21)}
 		first[0].Backends = sent(3, 1)
 		lock = lockOf(t, reduceTimeline(first, nil, file), "3/2", thingsOID, "AccessExclusiveLock")
@@ -249,7 +237,6 @@ func TestTheHoldBracket(t *testing.T) {
 		if lock.Source != "commit audit" || !lock.GrantAfter.Equal(at(0)) || !lock.GrantBy.Equal(at(5)) || lock.Hold != 11*time.Millisecond {
 			t.Errorf("%s: bracket [%v, %v] hold %v; want the commit audit's lock, after the observation at 0 ms, by its read at 5 ms, held 11 ms to the end", lock.Source, lock.GrantAfter.Sub(syntheticBase), lock.GrantBy.Sub(syntheticBase), lock.Hold)
 		}
-		// A whole transaction between two observations is read from its audit row, from its start.
 		unseen := []observation{syntheticPoll(0, 1), syntheticPoll(10, 11)}
 		audit[0].Transaction, audit[0].XactStart = "3/2", atPointer(2)
 		lock = lockOf(t, reduceTimeline(unseen, audit, file), "3/2", thingsOID, "AccessExclusiveLock")
@@ -260,8 +247,6 @@ func TestTheHoldBracket(t *testing.T) {
 
 	t.Run("waiting_then_granted_and_committed_between_sparse_polls", func(t *testing.T) {
 		t.Parallel()
-		// Two observations saw the request waiting; it was granted, and its transaction committed,
-		// before the next, which came late, at 600 ms. Only the commit audit, at 15 ms, saw it granted.
 		polls := []observation{
 			syntheticPoll(0, 1, open(pid, "3/1"), waitingRow(pid, "3/1", thingsOID, "AccessExclusiveLock", -5)),
 			syntheticPoll(10, 11, open(pid, "3/1"), waitingRow(pid, "3/1", thingsOID, "AccessExclusiveLock", -5)),
@@ -288,8 +273,6 @@ func TestTheHoldBracket(t *testing.T) {
 
 	t.Run("505ms_first_granted_8ms_late", func(t *testing.T) {
 		t.Parallel()
-		// Granted at 0 ms and held 505 ms; the observation before the grant read at -2 ms, the
-		// first to see it granted at 8 ms, and the first after the commit at 506 ms.
 		polls := []observation{syntheticPoll(-2, -1, open(pid, "3/1"))}
 		polls = append(polls, everyTenMilliseconds(8, 498, func(float64) []lockRow {
 			return []lockRow{open(pid, "3/1"), relationRow(pid, "3/1", thingsOID, "AccessExclusiveLock", true)}
@@ -310,8 +293,6 @@ func TestTheHoldBracket(t *testing.T) {
 
 	t.Run("400ms_wait_200ms_hold", func(t *testing.T) {
 		t.Parallel()
-		// Waiting from -1 ms behind a reader holder released at 400.5 ms; granted then and held to
-		// the commit at 600.5 ms.
 		polls := everyTenMilliseconds(0, 610, func(start float64) []lockRow {
 			switch {
 			case start <= 400:
@@ -416,8 +397,6 @@ func TestTheHoldBracket(t *testing.T) {
 	})
 }
 
-// judgementOf judges reduced transactions on things (OID 16968), a kept table outside the
-// every-page list, under one ACCESS EXCLUSIVE request bounded at 500 ms.
 func judgementOf(reduced []reducedTransaction, probes []probeResult) judgement {
 	cat := catalog{byOID: map[uint32]relationInfo{thingsOID: {OID: thingsOID, Name: "things", Kind: "r"}}, byName: map[string]relationInfo{}}
 	return judgement{
@@ -524,8 +503,6 @@ func TestConcurrentDropStateCannotExcuseEarlierLockObservations(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// Deliberately unordered: the reducer must keep the association between each
-			// sample's lock and state while ordering the observations.
 			polls := []observation{syntheticPoll(100, 101)}
 			for i, state := range row.states {
 				lock := relationRow(7, "3/19", droppedOID, "AccessExclusiveLock", true)
@@ -617,8 +594,6 @@ func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
 		droppedOID: {OID: droppedOID, Name: "dropped_idx", Kind: "i", Parent: thingsOID},
 		otherOID:   {OID: otherOID, Name: "other_idx", Kind: "i", Parent: thingsOID},
 	}}
-	// read is what one observation read of pid 7's transaction tx: its ACCESS EXCLUSIVE on the
-	// target, granted or waiting, with the target's state as that statement read it.
 	read := func(tx string, state dropTargetState, granted bool) []lockRow {
 		lock := relationRow(7, tx, droppedOID, accessExclusive, granted)
 		if !granted {
@@ -627,7 +602,6 @@ func TestTheDropAuditConfirmsOnlyTheHoldItNames(t *testing.T) {
 		lock.DropTargetState = state
 		return []lockRow{open(7, tx), lock}
 	}
-	// timeline is one observation of each of reads, 10 ms apart, then one that sees none of them.
 	timeline := func(reads ...[]lockRow) []observation {
 		var polls []observation
 		for i, rows := range reads {
@@ -808,7 +782,6 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 	next.Backends = []backendState{{PID: pid, XactStart: atPointer(695)}}
 	polls := []observation{first, cleanup, lastCleanup, syntheticPoll(620, 621), next, syntheticPoll(710, 711)}
 
-	// The watch uses these same row-level aliases online; the reducer replays them below.
 	identities := transactionIdentities{}
 	identities.read(first)
 	for _, sample := range []observation{cleanup, lastCleanup} {
@@ -824,7 +797,6 @@ func TestClearedTransactionCleanupKeepsItsAttempt(t *testing.T) {
 			}
 		}
 	}
-	// Deliberately unordered, as in the captured-observation tests.
 	reduced := reduceTimeline([]observation{polls[5], polls[2], polls[0], polls[4], polls[1], polls[3]}, nil, file)
 	if len(reduced) != 3 {
 		t.Fatalf("want two real attempts and one unmatched cleanup track: %+v", reduced)
@@ -1165,9 +1137,6 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 	clock := func(nanosecond int) time.Time { return time.Date(2026, 12, 11, 16, 51, 37, nanosecond, time.UTC) }
 	xactStart := clock(660457000)
 	commitStart := clock(670000000)
-	// fixture is the drop's last transaction read once in commit cleanup, the read after it, which
-	// no longer sees the backend, and the audit rows: the drop audit's record of that transaction's
-	// hold and the version commit of the runner's next transaction.
 	fixture := func() ([]observation, []auditRow) {
 		dropped := relationRow(pid, "766/0", messagesBodyOID, "AccessExclusiveLock", true)
 		dropped.DropTargetState = dropTargetLive
@@ -1305,8 +1274,6 @@ func TestClearedDropTransactionResolvesFromVirtualXIDLockTag(t *testing.T) {
 
 	t.Run("reduce_timeline_follows_virtualxid_target_to_end", func(t *testing.T) {
 		t.Parallel()
-		// The commit audit alone records this transaction's lock; the read after it still sees the
-		// transaction through its virtualxid lock target, so the transaction ends with the next read.
 		audit := []auditRow{{At: at(5), PID: pid, Transaction: "766/23", XactStart: atPointer(2), Version: 1,
 			Relation: messagesOID, Mode: "ShareUpdateExclusiveLock", Granted: true, LockType: "relation"}}
 		polls := []observation{

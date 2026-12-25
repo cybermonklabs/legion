@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// linesWith answers the lines of output that begin with prefix.
 func linesWith(output, prefix string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(output, "\n") {

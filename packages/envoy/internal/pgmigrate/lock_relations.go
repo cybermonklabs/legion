@@ -52,6 +52,49 @@ func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (Relat
 	return result, nil
 }
 
+// rowOps are the operations a statement can perform on the rows of the relation it names.
+type rowOps int
+
+const (
+	insertsRows rowOps = 1 << iota
+	updatesRows
+	deletesRows
+	truncatesRows
+	dropsRows
+)
+
+// keyReference is one foreign key: the table that holds it, the table it references, its delete
+// and update actions (pg_constraint.confdeltype and confupdtype) and its columns on each side. A
+// key found only in pending SQL has no columns, and an empty column name is unknown.
+type keyReference struct {
+	from, to, onDelete, onUpdate string
+	fromColumns, toColumns       []string
+}
+
+func readKeyReferences(ctx context.Context, q Querier) ([]keyReference, error) {
+	// pg_catalog.unnest: a visible user overload such as public.unnest(int[]) would make an
+	// unqualified call over the smallint key arrays ambiguous.
+	rows, err := q.Query(ctx, `select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text,
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.conkey) with ordinality k(attnum, ord)
+				left join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord),
+			array(select coalesce(a.attname::text, '') from pg_catalog.unnest(c.confkey) with ordinality k(attnum, ord)
+				left join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum and not a.attisdropped order by k.ord)
+		from pg_constraint c where contype = 'f' order by 1, 2, conname`)
+	if err != nil {
+		return nil, fmt.Errorf("read foreign keys: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keyReference, error) {
+		var key keyReference
+		err := row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate, &key.fromColumns, &key.toColumns)
+		key.from, key.to = strings.TrimPrefix(key.from, "public."), strings.TrimPrefix(key.to, "public.")
+		return key, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read foreign keys: %w", err)
+	}
+	return keys, nil
+}
+
 type lockFunction struct {
 	id, name, kind, language, definition, body string
 	config                                     []string
@@ -60,7 +103,7 @@ type lockFunction struct {
 
 type localLockTrigger struct {
 	call   functionCall
-	events rowWrite
+	events rowOps
 }
 
 type effectVisit struct {
@@ -68,40 +111,33 @@ type effectVisit struct {
 	inactive bool
 }
 
-// relationVisit is one relation the walk is reaching by one operation, which the walk does not
-// reach again by that operation while the first reach lasts.
 type relationVisit struct {
-	name, mode string
-	write      rowWrite
-	children   childReach
-	moves      bool
-	// Only a root UPDATE can carry column precision. A recursive write of that same
-	// relation has unknown columns, and an inactive FK path must not hide an active one.
+	name, mode        string
+	write             rowOps
+	children          childReach
+	moves             bool
 	precise, inactive bool
 }
 
 type relationWalk struct {
-	r               *RelationResolver
-	ctx             context.Context
-	created         map[string]bool
-	functions       map[string][]lockFunction
-	triggers        map[string][]localLockTrigger
-	eventTriggers   []functionCall
-	indexes         map[string]string
-	views           map[string]*pg_query.Node
-	activeFunctions map[effectVisit]bool
-	activeRelations map[relationVisit]bool
-	defaults        map[string][]functionCall
-	keys            []foreignKey
-	keysRead        bool
-	fallbacks       map[effectVisit]bool
-	// These affect only RowEffects, never the potential relation inventory.
+	r                   *RelationResolver
+	ctx                 context.Context
+	created             map[string]bool
+	functions           map[string][]lockFunction
+	triggers            map[string][]localLockTrigger
+	eventTriggers       []functionCall
+	indexes             map[string]string
+	views               map[string]*pg_query.Node
+	activeFunctions     map[effectVisit]bool
+	activeRelations     map[relationVisit]bool
+	defaults            map[string][]functionCall
+	keys                []keyReference
+	keysRead            bool
+	fallbacks           map[effectVisit]bool
 	priorWrites         map[string]bool
 	rowEffectsInactive  bool
 	rowPrecisionUnknown bool
-	// Once settings can change name lookup, this catalog connection's unchanged path is
-	// not evidence for later statements. A known-safe setting cannot restore that evidence.
-	resolutionUnknown string
+	resolutionUnknown   string
 }
 
 func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
@@ -112,8 +148,6 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 	}
 }
 
-// relationSafeSetting lists settings known to leave name lookup and SQL text parsing
-// unchanged. synchronous_commit changes only WAL durability and commit waiting.
 func relationSafeSetting(name string) bool {
 	name = strings.ToLower(name)
 	return name == "lock_timeout" || name == "statement_timeout" || name == "synchronous_commit"
@@ -144,12 +178,9 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		return w.fallback(entry, bound, w.resolutionUnknown)
 	}
 	if s.tree.GetCreateEventTrigStmt() != nil {
-		// Defining an event trigger changes later DDL, but fires no event trigger itself.
 		w.rowPrecisionUnknown = true
 	}
 	if tag, ddl := statementDDLTag(s); ddl {
-		// The walk never executes DDL on its catalog connection. Later column/key/trigger
-		// facts can therefore be stale, including changes made by DDL event triggers.
 		w.rowPrecisionUnknown = true
 		if err := w.ddlEffects(tag, entry, bound); err != nil {
 			return err
@@ -187,8 +218,6 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 			entry.CreatedRelations = append(entry.CreatedRelations, name)
 		}
 	}
-	// Evaluate called code first conservatively. SQL does not promise an expression evaluation
-	// order; a function can change the bound before another expression requests a lock.
 	before := *bound
 	for _, call := range raw.calls {
 		if err := w.call(call, entry, bound); err != nil {
@@ -222,7 +251,6 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		w.views[relationName(view.GetView())] = view.GetQuery()
 	}
 	if trigger := s.tree.GetCreateTrigStmt(); trigger != nil {
-		// Register a newly defined trigger for later statements in this same migration.
 		w.triggers[relationName(trigger.GetRelation())] = append(w.triggers[relationName(trigger.GetRelation())], localLockTrigger{call: functionCall{name: names(trigger.GetFuncname()), argc: 0}, events: triggerEvents(int(trigger.GetEvents()))})
 	}
 	if trigger := s.tree.GetCreateEventTrigStmt(); trigger != nil {
@@ -235,7 +263,6 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 	if alter := s.tree.GetAlterTableStmt(); alter != nil {
 		from = relationName(alter.GetRelation())
 	}
-	// Keep the new defaults for later writes, without executing them during their definition.
 	if from != "" {
 		for _, call := range raw.calls {
 			if call.stored {
@@ -247,10 +274,10 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		}
 	}
 	if from != "" {
-		var added []foreignKey
+		var added []keyReference
 		walk(s.tree.ProtoReflect(), func(m protoreflect.Message) {
 			if constraint, ok := m.Interface().(*pg_query.Constraint); ok && constraint.GetPktable() != nil {
-				added = append(added, foreignKey{from: from, to: relationName(constraint.GetPktable()), onDelete: constraint.GetFkDelAction(), onUpdate: constraint.GetFkUpdAction()})
+				added = append(added, keyReference{from: from, to: relationName(constraint.GetPktable()), onDelete: constraint.GetFkDelAction(), onUpdate: constraint.GetFkUpdAction()})
 			}
 		})
 		if len(added) > 0 {
@@ -260,25 +287,11 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 			w.keys = append(w.keys, added...)
 		}
 	}
-	// Reuse the census's discovery for shapes not yet assigned a typed lock mode. Such a
-	// discovered request is unknown, never mislabeled as a plain read with a known bound.
-	if w.r.q != nil && len(raw.requests) == 0 && len(s.names.relations) > 0 {
-		tables, err := CensusTables(w.ctx, w.r.q, s.text)
-		if err != nil {
-			return err
-		}
-		for _, table := range tables {
-			unknown := unknownLockTimeout("unresolved lock mode in " + firstLine(s.text))
-			if err := w.relation(rawRelationRequest{name: table.Name, mode: "AccessExclusiveLock"}, entry, &unknown, table.Through); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 
-func triggerEvents(events int) rowWrite {
-	var result rowWrite
+func triggerEvents(events int) rowOps {
+	var result rowOps
 	if events&4 != 0 {
 		result |= insertsRows
 	}
@@ -337,7 +350,6 @@ func statementDDLTag(s statement) (string, bool) {
 		}
 		return "DROP " + strings.ReplaceAll(strings.TrimPrefix(s.tree.GetDropStmt().GetRemoveType().String(), "OBJECT_"), "_", " "), true
 	case "CreateEventTrigStmt":
-		// PostgreSQL does not fire event triggers on event-trigger definitions themselves.
 		return "", false
 	}
 	return "", strings.HasPrefix(s.node, "Create") || strings.HasPrefix(s.node, "Alter") || strings.HasPrefix(s.node, "Drop")
@@ -352,8 +364,6 @@ func (w *relationWalk) ddlEffects(tag string, entry *StatementLock, bound *Effec
 	if w.r.q == nil {
 		return nil
 	}
-	// Like the census, include sql_drop code conservatively when reading DDL. Include disabled
-	// definitions too: an earlier statement in this migration can enable one without applying it.
 	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
 		from pg_event_trigger e join pg_proc p on p.oid=e.evtfoid join pg_language l on l.oid=p.prolang join pg_namespace n on n.oid=p.pronamespace
 		where e.evtevent in ('ddl_command_start','ddl_command_end','sql_drop','table_rewrite') and ($1 = '' or e.evttags is null or $1=any(e.evttags)) order by e.oid`, tag)
@@ -426,7 +436,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 		name, partitionOf = strings.TrimPrefix(name, "public."), strings.TrimPrefix(partitionOf, "public.")
 	}
-	// Resolve UPDATE precision before this write enters the transaction's history.
 	columns, err := w.foreignKeyUpdateColumns(name, request.updatedColumns)
 	if err != nil {
 		return err
@@ -451,10 +460,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			entry.RowEffects.RowLocks = append(entry.RowEffects.RowLocks, name)
 		}
 	}
-	// An UPDATE of a partitioned table with its partitions may move a row from one partition to
-	// another, deleting and inserting it there, so the triggers of the table and of each
-	// partition it reaches may fire for DELETE and INSERT too. A leaf updated directly, ONLY the
-	// table, and ON CONFLICT DO UPDATE move no row; a MERGE's own write already holds both.
 	moves := request.moves || kind == "p" && request.children != noChildren && request.write&updatesRows != 0 && request.write&insertsRows == 0
 	key := relationVisit{name: name, mode: request.mode, write: request.write, children: request.children, moves: moves,
 		precise: len(request.updatedColumns) != 0, inactive: w.rowEffectsInactive}
@@ -479,13 +484,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 	}
 	if (request.write != 0 || request.rowLock) && (kind == "v" || kind == "m" || w.views[name] != nil) {
-		// Auto-updatable views reach their base table. For a more complicated view, keeping
-		// every dependency is conservative, including its INSTEAD OF trigger's possible path. A
-		// request the view's query reached through another of its relations (Through), a child
-		// through its parent among them, is reached again from that relation, by its own rule
-		// for the operation, never given an INSERT an ordinary parent keeps; the same relation
-		// read directly keeps the view's write. A parent whose children the query did not reach
-		// still routes into partitions.
 		dependencies := entry.Requests[firstDependency:]
 		for _, dependency := range dependencies {
 			if dependency.Relation == name || dependency.Through != "" && slices.ContainsFunc(dependencies, func(other RelationLockRequest) bool { return other.Relation == dependency.Through }) {
@@ -501,7 +499,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 	}
 	if request.write&(insertsRows|updatesRows) != 0 {
-		// Defaults created or changed earlier in this walk run when the table is written.
 		for _, call := range w.defaults[name] {
 			call.stored = false
 			if err := w.call(call, entry, bound); err != nil {
@@ -510,8 +507,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 	}
 	if request.write&(insertsRows|updatesRows) != 0 && w.r.q != nil && !w.created[name] {
-		// Read expressions, never evaluate them. The ordinary call path follows both catalog
-		// functions and replacement definitions from earlier statements in this walk.
 		rows, err := w.r.q.Query(w.ctx, `select pg_get_expr(adbin, adrelid) from pg_attrdef where adrelid = to_regclass($1) order by adnum`, name)
 		if err != nil {
 			return fmt.Errorf("read column defaults of %s: %w", name, err)
@@ -527,8 +522,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		}
 	}
 	if hasChildren && (request.children == allChildren || request.children == partitionChildren && kind == "p") {
-		// Each child is a relation of its own, with the operation's mode, bound and row effects,
-		// and a table, whatever index of its parent the statement named.
 		rows, err := w.r.q.Query(w.ctx, `select inhrelid::regclass::text from pg_inherits where inhparent = to_regclass($1) order by inhseqno, inhrelid`, name)
 		if err != nil {
 			return fmt.Errorf("read children of %s: %w", name, err)
@@ -543,8 +536,6 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			next.name, next.index, next.moves = child, false, moves
 			next.direct, next.updatedColumns = false, nil
 			if kind != "p" {
-				// An ordinary parent's children take none of the rows an INSERT, or MERGE's
-				// insert, gives the parent, and an INSERT alone does not reach them.
 				next.write &^= insertsRows
 				if next.write == 0 && request.write != 0 {
 					continue
@@ -555,8 +546,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 			}
 		}
 	}
-	if request.write&dropsTable != 0 && partitionOf != "" {
-		// Dropping a partition locks its partitioned parent, which it neither drops nor writes.
+	if request.write&dropsRows != 0 && partitionOf != "" {
 		if err := w.relation(rawRelationRequest{name: partitionOf, mode: "AccessExclusiveLock"}, entry, bound, name); err != nil {
 			return err
 		}
@@ -565,13 +555,11 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 		return nil
 	}
 	if w.rowPrecisionUnknown {
-		// A dependency may have reached DDL or a fallback since the precision check.
 		columns = nil
 	}
 	if err := w.foreignKeyEffects(name, request.write, columns, entry, bound); err != nil {
 		return err
 	}
-	// Foreign keys keep the operation's own actions; row movement changes only the triggers.
 	events := request.write
 	if moves {
 		events |= insertsRows | deletesRows
@@ -604,7 +592,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	return nil
 }
 
-func triggerMask(write rowWrite) int {
+func triggerMask(write rowOps) int {
 	var mask int
 	if write&insertsRows != 0 {
 		mask |= 4
@@ -653,8 +641,6 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 	if len(call.name) > 1 {
 		schema = &call.name[len(call.name)-2]
 	}
-	// Raw trees have no argument types. Follow every visible overload accepting this arity,
-	// including defaults and variadics, rather than guessing one from literal spelling.
 	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname,
 		case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
 		p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
@@ -697,8 +683,6 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 				if len(call.args) > 0 {
 					setting = call.args[0].GetAConst().GetSval().GetSval()
 				}
-				// A computed name, or any setting not known to leave name lookup and
-				// SQL text parsing unchanged, keeps later reads conservative.
 				if !relationSafeSetting(setting) {
 					w.resolutionUnknown = "call to " + f.name + " can change relation resolution"
 					if err := w.fallback(entry, bound, w.resolutionUnknown); err != nil {
@@ -711,11 +695,6 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 	return nil
 }
 
-// nextval handles only the catalog-resolved internal nextval_oid, not a namesake. The catalog
-// resolves its constant argument through to_regclass; no argument or SQL effect is evaluated.
-// Execution requests ROW EXCLUSIVE. A stored default instead binds an early regclass constant
-// under ACCESS SHARE; a late-bound text/computed argument takes no sequence lock at definition.
-// A later write replays stored calls as execution, retaining fallback for unresolved targets.
 func (w *relationWalk) nextval(call functionCall, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	sequence, early, ok := sequenceArgument(call.args)
 	switch {
@@ -737,8 +716,6 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 	}
 	w.activeFunctions[visit] = true
 	defer delete(w.activeFunctions, visit)
-	// Aggregate/window effects depend on support code, not an ordinary function body.
-	// Keep builtin implementations precise and user support code conservative.
 	if f.kind == "a" || f.kind == "w" {
 		if f.builtin {
 			return nil
@@ -757,8 +734,6 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 	}
 	if f.builtin && f.language != "sql" && f.language != "plpgsql" {
 		if f.language == "internal" {
-			// These catalog-resolved implementations execute SQL supplied as text. Its
-			// effects cannot be inferred by walking the argument's literal value.
 			switch f.body {
 			case "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
 				"ts_stat1", "ts_stat2", "tsquery_rewrite_query":
@@ -773,8 +748,6 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 		if f.body != "" {
 			return w.sqlBody(f.body, entry, bound, "function "+f.name)
 		}
-		// SQL-standard BEGIN ATOMIC bodies live in prosqlbody, not prosrc. Deparse the
-		// definition and walk its typed sql_body rather than treating empty prosrc as no-op.
 		statements, ok := parseStatements(f.definition)
 		if !ok || len(statements) != 1 {
 			return w.fallback(entry, bound, "unreadable SQL function "+f.name)
@@ -792,8 +765,6 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 }
 
 func (w *relationWalk) typedBody(body *pg_query.Node, entry *StatementLock, bound *EffectiveLockTimeout, source string) error {
-	// sql_body is a List of statement Nodes. A ReturnStmt holds an expression, which the
-	// ordinary typed walk can read as well. Keep the original function as diagnostic text.
 	if list := body.GetList(); list != nil {
 		for _, item := range list.GetItems() {
 			if err := w.typedBody(item, entry, bound, source); err != nil {
@@ -870,8 +841,7 @@ func (w *relationWalk) readForeignKeys() error {
 	if !w.keysRead {
 		w.keysRead = true
 		if w.r.q != nil {
-			// Read both actions with each key so cascading updates and deletes reach the child.
-			keys, err := foreignKeysWithColumns(w.ctx, w.r.q)
+			keys, err := readKeyReferences(w.ctx, w.r.q)
 			if err != nil {
 				return err
 			}
@@ -881,11 +851,6 @@ func (w *relationWalk) readForeignKeys() error {
 	return nil
 }
 
-// foreignKeyUpdateColumns admits column exclusion only while the catalog still describes a
-// plain table's UPDATE. Triggers/rules can rewrite keys, generated columns can depend on an
-// assigned column, and inheritance/partition movement can execute additional operations.
-// A prior write can make PostgreSQL recheck an unchanged FK (OLD.xmin is this transaction).
-// A new or renamed assignment column, or any earlier DDL, also keeps all FK paths conservative.
 func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([]string, error) {
 	if len(columns) == 0 || w.priorWrites[name] || w.rowPrecisionUnknown || w.rowEffectsInactive || w.r.q == nil || w.created[name] {
 		return nil, nil
@@ -893,7 +858,7 @@ func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([
 	if err := w.readForeignKeys(); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(w.keys, func(key foreignKey) bool { return key.from == name || key.to == name }) {
+	if !slices.ContainsFunc(w.keys, func(key keyReference) bool { return key.from == name || key.to == name }) {
 		return nil, nil
 	}
 	var precise bool
@@ -916,8 +881,6 @@ func (w *relationWalk) foreignKeyUpdateColumns(name string, columns []string) ([
 	return columns, nil
 }
 
-// foreignKeyColumnsChanged keeps unknown assignment or key identities active. In particular,
-// locally added keys with omitted column lists cannot be excluded using the old catalog.
 func foreignKeyColumnsChanged(columns, key []string) bool {
 	if len(columns) == 0 || len(key) == 0 {
 		return true
@@ -930,29 +893,26 @@ func foreignKeyColumnsChanged(columns, key []string) bool {
 	return false
 }
 
-func (w *relationWalk) foreignKeyEffects(name string, write rowWrite, columns []string, entry *StatementLock, bound *EffectiveLockTimeout) error {
+func (w *relationWalk) foreignKeyEffects(name string, write rowOps, columns []string, entry *StatementLock, bound *EffectiveLockTimeout) error {
 	if err := w.readForeignKeys(); err != nil {
 		return err
 	}
-	// Foreign-key checks and actions include partitions, never ordinary inheritance children.
 	for _, key := range w.keys {
-		if key.from == name && write&(insertsRows|updatesRows|dropsTable) != 0 {
+		if key.from == name && write&(insertsRows|updatesRows|dropsRows) != 0 {
 			mode := "RowShareLock"
-			if write&dropsTable != 0 {
+			if write&dropsRows != 0 {
 				mode = "AccessExclusiveLock"
 			}
 			inactive := write == updatesRows && !foreignKeyColumnsChanged(columns, key.fromColumns)
-			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsTable == 0, children: partitionChildren, inactive: inactive}, entry, bound, name); err != nil {
+			if err := w.relation(rawRelationRequest{name: key.to, mode: mode, rowLock: write&dropsRows == 0, children: partitionChildren, inactive: inactive}, entry, bound, name); err != nil {
 				return err
 			}
 		}
 		if key.to != name {
 			continue
 		}
-		// Each operation the write can do takes the key's own action for it: an UPDATE the
-		// key's ON UPDATE, a DELETE its ON DELETE, so a MERGE, which can do both, takes both.
 		for _, operation := range [...]struct {
-			write  rowWrite
+			write  rowOps
 			action string
 		}{{truncatesRows, ""}, {updatesRows, key.onUpdate}, {deletesRows, key.onDelete}} {
 			if write&operation.write == 0 {

@@ -10,48 +10,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
+func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	request := h.waitForRequest(0)
-	for index, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
-		h.verifyPass()
-		stopped := h.requireProofStop(request)
-		if stopped.VerifyStops != index+1 || stopped.VerifyStopped != before.Claim.Hash || stopped.Hash() != before.Hash() ||
-			stopped.VerifyRetryAt != readAt.Add(backoff).UnixMilli() {
-			t.Fatalf("stop %d did not preserve the snapshot and %s backoff: before %+v, after %+v", index+1, backoff, before, stopped)
-		}
-		h.requireProofRequestGone(request)
-		h.noSettlement(settlements, "after each stopped episode in the full cadence")
-		h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Millisecond))
-		if state, _, _ := h.record(); state.Claim != nil || state.VerifyStops != index+1 || len(h.requests()) != 0 {
-			t.Fatalf("stop %d started its successor before VerifyRetryAt: %+v", index+1, state)
-		}
-		if index < 4 {
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			next := h.waitForRequest(request.Revision)
-			if next.Episode <= request.Episode || next.ClaimID == request.ClaimID {
-				t.Fatalf("the successor reused its retired incarnation: old %+v, new %+v", request, next)
-			}
-			request = next
-		}
+	h.verifyPass()
+	stopped := h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Hour))
+	h.verifyPass()
+	h.noSettlement(settlements, "two hours after retiring an obsolete running-suite episode")
+	if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || len(h.requests()) != 0 {
+		t.Fatalf("the retired episode did not stay stopped: before %+v, after %+v, requests %+v", stopped, after, h.requests())
 	}
-	h.noSettlement(settlements, "past ninety minutes of retired running-suite episodes")
 	h.requireNoProofErrors()
-	if got := h.verifyRequestWrites(writes); got != 5 {
-		t.Fatalf("verify request puts = %d, want one for each of five episodes", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("verify request puts = %d, want the retired episode alone", got)
 	}
-	h.assertRunningSuiteReads(5, 5)
+	h.assertRunningSuiteReads(1, 1)
 }
 
 func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
@@ -62,7 +46,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	h.seedHead(gitHubRepository, 8, headSHA, "open", longAgo)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	h.github.setPull(gitHubRepository, 8, "open", headSHA)
-	// A SHA-wide list names only the obsolete pull. It must not decide either pull's fate.
 	h.github.mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"number":7,"state":"closed","head":{"sha":"` + headSHA + `"}}]`))
 	})
@@ -76,7 +59,7 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 		h.verifyPass()
 		h.requireProofHold(held)
 	}
-	h.noSettlement(obsoleteSettlements, "while the obsolete pull's episodes retire")
+	h.noSettlement(obsoleteSettlements, "after the obsolete pull's episode retired")
 	h.noSettlementAt(heldSettlements, "while the other pull at the same SHA remains current", gitHubOwner, gitHubName, "8")
 	if got := h.proofEpisodeErrors(held.Revision); got != 0 || h.proofEpisodeHolds(held.Revision) == 0 {
 		t.Fatalf("the current pull, which Dispatch holds, logged %d ten-minute ERRORs and %d held lines, want none and some:\n%s",
@@ -85,13 +68,13 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	if got := h.proofEpisodeErrors(obsolete.Revision); got != 0 {
 		t.Fatalf("the retired pull logged %d ERRORs:\n%s", got, h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(obsoleteWrites); got != 2 {
-		t.Fatalf("obsolete pull request puts = %d, want its first episode and five-minute successor", got)
+	if got := h.verifyRequestWrites(obsoleteWrites); got != 1 {
+		t.Fatalf("obsolete pull request puts = %d, want the retired episode alone", got)
 	}
 	if got := h.verifyRequestWrites(heldWrites); got != 1 {
 		t.Fatalf("current pull request puts = %d, want its one held request", got)
 	}
-	h.requireProofReads(14, 2)
+	h.requireProofReads(13, 1)
 	if got := h.github.countPath("/repos/" + gitHubRepository + "/pulls/8"); got != 1 {
 		t.Fatalf("current pull named reads = %d, want one", got)
 	}
@@ -100,8 +83,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	}
 }
 
-// A failure of currentness evidence never becomes a permanent failure of the whole verify
-// request. Failed attempts share the same per-process thirty-minute bound as usable answers.
 func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -146,8 +127,6 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 			for minute := 0; minute <= 31; minute++ {
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
-				// A 429's actual budget refusal must not hide an unbounded attempt map.
-				// Pass the recorded limit before the next pass; do not shorten a product wait.
 				if row.status == http.StatusTooManyRequests {
 					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
 						t.Fatalf("pass the answered rate limit: %v", err)
@@ -191,7 +170,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				h, settlements, writes := runningSuiteHarness(t)
 				h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 				request := h.waitForRequest(0)
-				// Mint before the limit, so this tests the installation gate as well as the App's.
 				if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
 					t.Fatalf("prime the real installation client: %v", err)
 				}
@@ -205,7 +183,9 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				}
 				h.reconciler.Verify(ctx)
 				h.requireProofHold(request)
-				h.advanceSummaryTo(h.ciClock.Now().Add(13 * time.Minute))
+				until := h.ciClock.Now().Add(13 * time.Minute)
+				h.noSettlement(settlements, "before the first verify timeout")
+				h.advanceSummaryTo(until)
 				h.noSettlement(settlements, "while a limit or cancellation prevents currentness evidence")
 				whole := 0
 				if afterWhole {
@@ -215,10 +195,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
-				// A whole read that ends under a limit has found the suite running and holds the
-				// answer: its hold starts the listener's count again at the look that finds it, so the
-				// ERROR comes ten minutes after that look rather than after the request. A read the
-				// limit stopped first, or a cancelled pass, writes no hold.
 				holds := 0
 				if afterWhole && gate != "cancellation" {
 					holds = 1
@@ -259,14 +235,12 @@ func TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) 
 	if h.proofEpisodeErrors(old.Revision) != 0 || h.proofEpisodeErrors(next.Revision) != 0 {
 		t.Fatalf("an ended or retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("request puts = %d, want the changed episode, its retired successor and the next unproved episode", got)
+	if got := h.verifyRequestWrites(writes); got != 2 {
+		t.Fatalf("request puts = %d, want one for each observed snapshot", got)
 	}
 	h.requireProofReads(2, 2)
 }
 
-// The deletion callback drives the listener to its actual timeout before returning. A mutant
-// that deletes before stopping must therefore reach giveUp's ERROR, not merely win a timing race.
 func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -292,8 +266,8 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 {
 		t.Fatalf("the retired episode logged an ERROR:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -387,8 +361,6 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	}
 	h.verifyPass()
 	h.requireProofReads(1, 1)
-	// A fresh process has no in-memory retirement. It reads once, finds the episode ended,
-	// then retries only its failed delete, without another read or another stop.
 	restarted := h.replica()
 	restarted.Open = h.reconciler.Open
 	restarted.Logger = h.reconciler.Logger
@@ -424,9 +396,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want := before
 	want.Claim = nil
 	want.Generation++
-	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, readAt.Add(5*time.Minute).UnixMilli()
-	// The whole read held its answer on the running suite before the retirement, and wrote that
-	// hold (cistore.Writer.MarkHeld), which the stop leaves as it is.
+	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, 0
 	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
@@ -437,8 +407,8 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	if h.proofEpisodeErrors(request.Revision) != 0 || !after.Checks["merge-window"].MergeWindow {
 		t.Fatalf("the marked record's retired episode logged an ERROR or lost the mark:\n%s", h.loopLogs.String())
 	}
-	if got := h.verifyRequestWrites(writes); got != 2 {
-		t.Fatalf("request puts = %d, want the retired episode and its unproved successor", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("request puts = %d, want the retired episode alone", got)
 	}
 	h.requireProofReads(1, 1)
 }
@@ -531,8 +501,8 @@ func TestARefreshOrTakeoverDuringCurrentnessReadStillRetiresTheEpisode(t *testin
 			if h.proofEpisodeErrors(request.Revision) != 0 {
 				t.Fatalf("the retired claim logged an ERROR:\n%s", h.loopLogs.String())
 			}
-			if got := h.verifyRequestWrites(writes); got != 2 {
-				t.Fatalf("request puts = %d, want the surviving episode and its unproved successor", got)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the retired episode alone", got)
 			}
 			h.requireProofReads(1, 1)
 		})
@@ -632,8 +602,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
 			t.Fatalf("move the listener to the recreated bucket: %v", err)
 		}
-		// Pad the recreated stream before the record, claim and verify request puts so the
-		// new bucket's live verify request lands at the exact revision the cached retry holds.
 		for seq := uint64(3); seq < old.Revision; seq++ {
 			if _, err := h.ci.Put("pad."+strconv.FormatUint(seq, 10), []byte("{}")); err != nil {
 				t.Fatalf("pad the recreated bucket before revision %d: %v", old.Revision, err)
@@ -710,7 +678,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	h.verifyPass()
 	assertNewBucketIntact("after the cached retry pass", 1)
 
-	// A further pass still listing the old stream's request changes nothing.
 	h.verifyPass()
 	assertNewBucketIntact("after a further pass", 2)
 
@@ -723,7 +690,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	}
 }
 
-// A TTL-old episode stays stopped, with no successor, past the earlier give-up and ERROR points.
 func TestATTLOldRunningSuiteRetirementStaysStopped(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

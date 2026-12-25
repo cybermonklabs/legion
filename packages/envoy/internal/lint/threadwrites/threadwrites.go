@@ -1,0 +1,184 @@
+package threadwrites
+
+import (
+	"go/ast"
+	"go/token"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+var Analyzer = newAnalyzer(Sites)
+
+func newAnalyzer(sites []string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "threadwrites",
+		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a bare call of queueCommentRow, a call of the method closeAskTx or createStoredMessage, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
+		Run:  func(pass *analysis.Pass) (any, error) { return nil, run(pass, sites) },
+	}
+}
+
+var Sites = []string{
+	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
+	"api/ask_transitions.go#answerTransition asks.Answered",
+	"api/ask_transitions.go#closeAsk closeAskTx",
+	"api/asks.go#openAsk insert asks",
+	"api/broadcasts.go#writeBroadcast insert messages",
+	"api/comment_create.go#queueCommentRow insert comments",
+	"api/comment_create.go#queueIssueComment queueCommentRow",
+	"api/comment_create.go#writeComment queueCommentRow",
+	"api/comment_delivery.go#answerCommentDelivery insert comments",
+	"api/message_delivery.go#insertSessionReply insert messages",
+	"api/messages.go#createStoredMessage insert messages",
+	"api/messages.go#postIssueMessage createStoredMessage",
+	"api/messages.go#sendAgentMessage createStoredMessage",
+	"api/reviews.go#openApprovalAsk insert asks",
+	"api/reviews.go#recordReview closeAskTx",
+	"api/system_message.go#postSystemMessage createStoredMessage",
+	"asks/settle.go#Queue set asks.answer",
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages",
+	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered",
+	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved",
+	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",
+	"cmd/dispatch-seed/write_items.go#writeAsks insert asks",
+	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
+	"cmd/dispatch-seed/write_items.go#writeMessages insert messages",
+	"docs/approval_carry.go#answerApprovalAsk asks.Answered",
+	"docs/ask_blocks.go#createAskBlock insert asks",
+	"docs/ask_blocks.go#restoreRetractedAsk asks.Restored",
+	"docs/ask_row.go#PlanAskResolution asks.Resolved",
+	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
+	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
+	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
+	"store/storetest/send_request_key_column.go#(package level) insert messages",
+}
+
+const (
+	dispatchDirectory = "internal/dispatch/"
+	seedDirectory     = "cmd/dispatch-seed/"
+	packageLevel      = "(package level)"
+)
+
+var (
+	threadInsert = regexp.MustCompile(`(?i)\binsert\s+into\s+(comments|messages|asks)\b`)
+	askAnswer    = regexp.MustCompile(`(?is)\bupdate\s+asks\s+set\b[^;]*?\banswer\s*=`)
+)
+
+var askCalls = []string{"Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts"}
+
+func run(pass *analysis.Pass, sites []string) error {
+	first := map[string]token.Pos{}
+	files := map[string]*ast.File{}
+	directory := ""
+	for _, file := range pass.Files {
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			continue
+		}
+		site, ok := report.SiteOf(pass, file.Package)
+		if !ok {
+			continue
+		}
+		name, ok := siteFile(site.Path)
+		if !ok {
+			continue
+		}
+		files[name] = file
+		directory = path.Dir(name)
+		for _, declaration := range file.Decls {
+			function := packageLevel
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				function = fn.Name.Name
+			}
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				for _, write := range writesAt(node) {
+					key := name + "#" + function + " " + write
+					if at, seen := first[key]; seen {
+						report.Reportf(pass, node.Pos(), "%s writes into a thread a second time (its first write is at line %d): one site names one write, so give each write a function of its own and each its entry in threadwrites.Sites",
+							key, pass.Fset.Position(at).Line)
+						continue
+					}
+					first[key] = node.Pos()
+					if !slices.Contains(sites, key) {
+						report.Reportf(pass, node.Pos(), "%s writes into a thread, and threadwrites.Sites does not list it: list it there, and give it a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go) that names the route reaching it and whether it dismisses the writer's thread",
+							key)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if directory == "" {
+		return nil
+	}
+	for _, entry := range sites {
+		file, write, _ := strings.Cut(entry, "#")
+		function, _, _ := strings.Cut(write, " ")
+		if strings.HasPrefix(write, packageLevel+" ") {
+			function = packageLevel
+		}
+		if path.Dir(file) != directory {
+			continue
+		}
+		if _, seen := first[entry]; seen {
+			continue
+		}
+		report.Absence(pass, astread.DeclarationOf(files[file], function), "%s is an entry of threadwrites.Sites and makes that write no more: take it off the list, and its rows off ownDismissInventory (internal/dispatch/api/own_dismiss_test.go)",
+			entry)
+	}
+	return nil
+}
+
+func siteFile(module string) (string, bool) {
+	if name, ok := strings.CutPrefix(module, dispatchDirectory); ok {
+		return name, true
+	}
+	if strings.HasPrefix(module, seedDirectory) {
+		return module, true
+	}
+	return "", false
+}
+
+func writesAt(node ast.Node) []string {
+	switch node := node.(type) {
+	case *ast.BasicLit:
+		if node.Kind != token.STRING {
+			return nil
+		}
+		statement, err := strconv.Unquote(node.Value)
+		if err != nil {
+			return nil
+		}
+		var writes []string
+		for _, match := range threadInsert.FindAllStringSubmatch(statement, -1) {
+			writes = append(writes, "insert "+strings.ToLower(match[1]))
+		}
+		if askAnswer.MatchString(statement) {
+			writes = append(writes, "set asks.answer")
+		}
+		return writes
+	case *ast.CallExpr:
+		switch called := node.Fun.(type) {
+		case *ast.Ident:
+			if called.Name == "queueCommentRow" {
+				return []string{called.Name}
+			}
+		case *ast.SelectorExpr:
+			switch name := called.Sel.Name; {
+			case name == "closeAskTx" || name == "createStoredMessage":
+				return []string{name}
+			case slices.Contains(askCalls, name):
+				if qualifier, ok := called.X.(*ast.Ident); ok && qualifier.Name == "asks" {
+					return []string{"asks." + name}
+				}
+			}
+		}
+	}
+	return nil
+}

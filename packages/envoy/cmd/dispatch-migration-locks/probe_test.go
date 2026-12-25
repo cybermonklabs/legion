@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// probeTable is the table the probe lifecycle's migrations lock.
 const probeTable = "create table control_probe (id bigint primary key, kind text);\ninsert into control_probe (id) select generate_series(1, 10);\n"
 
 // The probes' lifecycle, against the transactions of the real runner: queued probes start only
@@ -37,7 +36,6 @@ func TestProbeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the probes' base: %v\n%s", err, out.String())
 	}
-	// These subtests share a checker and template, so they stay sequential.
 	for i, row := range []struct {
 		name  string
 		sql   string
@@ -45,8 +43,6 @@ func TestProbeLifecycle(t *testing.T) {
 		check func(t *testing.T, got judged)
 	}{
 		{
-			// ACCESS EXCLUSIVE waits 200 ms behind the release's reader and writer, then is held
-			// 100 ms. The unheld run of the same migration waits for nothing.
 			name: "queued_once_a_wait_is_observed",
 			sql:  set500 + "alter table control_probe add column queued text;\nselect pg_sleep(0.1);\n",
 			runs: []controlRun{releasedAfterWait("control_probe", 200*time.Millisecond, holdRead, holdWrite), unheldRun("control_probe")},
@@ -76,7 +72,6 @@ func TestProbeLifecycle(t *testing.T) {
 			},
 		},
 		{
-			// SHARE, which blocks writers and no reader, is held 1 s to the commit.
 			name: "granted_repeated_until_commit",
 			sql:  set500 + "lock table control_probe in share mode;\nselect pg_sleep(1);\n",
 			runs: []controlRun{unheldRun("control_probe")},
@@ -100,9 +95,6 @@ func TestProbeLifecycle(t *testing.T) {
 			},
 		},
 		{
-			// SHARE is granted and held 700 ms; then ACCESS EXCLUSIVE waits behind the release's
-			// reader, held through every attempt, until its 500 ms run out and the attempt rolls
-			// back. A fresh child completes once the reader ends.
 			name: "granted_repeated_until_rollback",
 			sql:  set500 + "lock table control_probe in share mode;\nselect pg_sleep(0.7);\nlock table control_probe in access exclusive mode;\n",
 			runs: []controlRun{{kind: "holder", relation: "control_probe", holders: []string{holdRead}, policy: releaseAtExit}},
@@ -130,7 +122,6 @@ func TestProbeLifecycle(t *testing.T) {
 			},
 		},
 		{
-			// ACCESS EXCLUSIVE under 500 ms, held 2 s: it blocks readers and writers alike.
 			name: "probe_timeouts",
 			sql:  set500 + "alter table control_probe add column slept text;\nselect pg_sleep(2);\n",
 			runs: []controlRun{unheldRun("control_probe")},
@@ -144,8 +135,6 @@ func TestProbeLifecycle(t *testing.T) {
 				if len(writers) == 0 || !writers[0].TimedOut || writers[0].LockTimeout != 500*time.Millisecond || writers[0].Took < 500*time.Millisecond {
 					t.Errorf("the writer probes %+v; want the first to wait out its lock_timeout of 500 ms and time out", writers)
 				}
-				// The request's bound is 500 ms, so the reader's own deadline is 2 s: it waits past
-				// the writer's 500 ms and past the read bound, 1 s, where the lock is held longer.
 				readers := probesOf(r.Probes, tx.Transaction, holdRead, "granted")
 				if len(readers) == 0 || readers[0].LockTimeout != 2*time.Second || readers[0].Err != "" || readers[0].Took <= time.Second {
 					t.Errorf("the reader probes %+v; want the first under its own lock_timeout of 2 s, waiting past 1 s", readers)

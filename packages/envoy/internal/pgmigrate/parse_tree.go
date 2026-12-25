@@ -15,40 +15,22 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// errNotUTF8 is the error parseTree answers for a text that is not valid UTF-8, wherever the bad
-// byte is, a comment included: PostgreSQL refuses such a text too.
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
 
-// errParserPanicked is the error guardedParse answers when its parsing callback panics.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the firstLine of the first text whose SQL or PL/pgSQL parse panicked in this
-// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
-// instance back into its pool, where later parses on it answer wrong or trap again; so the runner
-// refuses every later text as a text that does not parse.
 var trappedLine atomic.Pointer[string]
 
-// parserTrappedError is the error guardedParse answers once a parsing panic is recorded in this
-// process (trappedLine): first is the firstLine of the text whose panic was recorded first.
 type parserTrappedError struct{ first string }
 
 func (e parserTrappedError) Error() string {
 	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", e.first)
 }
 
-// parseTree reads sql with Postgres's SQL parser into its typed parse tree. It calls go-pgquery's
-// Parse through guardedParse, which checks UTF-8, recovers a panic and shares trap state with
-// PL/pgSQL parsing. Parse itself refuses a bad byte in a literal, a quoted name or a dollar-quoted
-// body but accepts one in a comment; guardedParse refuses it anywhere in the text.
 func parseTree(sql string) (*pg_query.ParseResult, error) {
 	return guardedParse(sql, func() (*pg_query.ParseResult, error) { return pgquery.Parse(sql) })
 }
 
-// guardedParse guards the SQL and PL/pgSQL parsing entry points, not go-pgquery's Scan calls.
-// Once trappedLine records a panic, a later call answers parserTrappedError without calling parse.
-// Otherwise it refuses invalid UTF-8 with errNotUTF8 before calling parse. A panic in parse answers
-// the zero result and errParserPanicked and records the text's firstLine if no earlier panic was
-// recorded. parse includes all processing that must recover a panic as a parser failure.
 func guardedParse[T any](sql string, parse func() (T, error)) (result T, err error) {
 	if first := trappedLine.Load(); first != nil {
 		return result, parserTrappedError{first: *first}
@@ -67,9 +49,6 @@ func guardedParse[T any](sql string, parse func() (T, error)) (result T, err err
 	return parse()
 }
 
-// firstLine is the first line of sql that is neither blank nor, once its leading white space is
-// removed, a `--` comment, so that it names no marker line of a marked migration; or the first line
-// of sql where every line is blank or a comment. It is cut to at most 80 bytes on a rune boundary.
 func firstLine(sql string) string {
 	chosen, _, _ := strings.Cut(sql, "\n")
 	for rest := sql; ; {
@@ -94,9 +73,6 @@ func firstLine(sql string) string {
 	return chosen[:end]
 }
 
-// statementsOf checks the parser's statement locations and returns their nodes. ok is false for
-// a statement node with no member (a member these generated types do not declare lands in the
-// node's unknown bytes) and for a location below 0, above its end, or an end above len(sql).
 func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, bool) {
 	statements := make([]*pg_query.Node, len(tree.GetStmts()))
 	for i, s := range tree.GetStmts() {
@@ -113,11 +89,6 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, boo
 	return statements, true
 }
 
-// statement is one statement of a migration: the type of its parse node, the node's typed parse
-// tree, and the statement's own text, where the parser places it in the migration. node is the
-// name of the member's message descriptor, which is libpg_query's JSON key ("InsertStmt").
-// names and namesOK are treeNamesOf's answer for tree, which parseStatements reads once for the
-// statement lock readers.
 type statement struct {
 	node    string
 	tree    *pg_query.Node
@@ -126,11 +97,6 @@ type statement struct {
 	namesOK bool
 }
 
-// parsedStatementsOf reads the statements of a parsed tree, ok false where it gives an unreadable
-// tree. A statement's text is the bytes the parser gives it: from StmtLocation for StmtLen bytes,
-// where StmtLen 0 means to the end of the text; the comments and the space before the statement
-// are among them, and its semicolon is not. ok is false for a top-level node that nodeOf does not
-// read, and for a location below 0, above its end, or an end above len(sql).
 func parsedStatementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 	statements := make([]statement, len(tree.GetStmts()))
 	for i, s := range tree.GetStmts() {
@@ -148,9 +114,6 @@ func parsedStatementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bo
 	return statements, true
 }
 
-// parseStatements reads sql with Postgres's own parser into its statements, ok false where the
-// parser refuses the text, fails itself, or gives an unreadable tree. Any error from parseTree
-// answers nil, false. It reads each statement's treeNames once for the statement lock readers.
 func parseStatements(sql string) ([]statement, bool) {
 	tree, err := parseTree(sql)
 	if err != nil {
@@ -166,11 +129,6 @@ func parseStatements(sql string) ([]statement, bool) {
 	return statements, true
 }
 
-// nodeOf reads a node of the parse tree: the member's message descriptor name, which libpg_query's
-// JSON writes as the one key of an object ("A_Const"), and the member's message. ok is false for a
-// nil node and for a Node with no member: a NULL list element, or a member that these generated
-// types do not declare, which lands in the Node's unknown bytes. A Node with no member is a node
-// that cannot be read.
 func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 	if n == nil {
 		return "", nil, false
@@ -184,20 +142,11 @@ func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 	return string(inner.Descriptor().Name()), inner, true
 }
 
-// fieldList is one allow-list, for one use: the node kind it reads, by its message descriptor
-// name, and the fields it admits, by FieldDescriptor.JSONName(). It reads a node's fields, admits
-// false where the node is of another kind or sets a field outside the list, so that a field a
-// later libpg_query adds to the grammar is refused until someone reads it.
 type fieldList struct {
 	kind   string
 	fields []string
 }
 
-// admits says whether m, a parse node, sets only fields of the list. It is false for a nil or
-// invalid message, for a message whose descriptor name is not the list's kind, for a message that
-// sets a field whose JSONName() is not in the list, and for a message that carries unknown bytes:
-// a field a later libpg_query writes that these generated types do not declare lands there, and
-// ProtoReflect().Has, which reads only the fields the descriptor declares, never sees it.
 func (l *fieldList) admits(m protoreflect.Message) bool {
 	if m == nil || !m.IsValid() {
 		return false
@@ -217,15 +166,11 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 	return true
 }
 
-// The statement lock reader's field allow-lists, named by FieldDescriptor.JSONName().
 var (
 	updateFields    = &fieldList{kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}
 	setColumnFields = &fieldList{kind: "ResTarget", fields: []string{"name", "val", "location"}}
 )
 
-// names is a qualified name in the parse tree, as a list of String parts gives it: each part's
-// sval, folded or unquoted as the parser reads it, and "" for a part that is not a String (an
-// A_Star in a ColumnRef), so a name keeps its length. Its Sanitize quotes each part.
 func names(parts []*pg_query.Node) pgx.Identifier {
 	out := make(pgx.Identifier, len(parts))
 	for i, part := range parts {
@@ -234,59 +179,21 @@ func names(parts []*pg_query.Node) pgx.Identifier {
 	return out
 }
 
-// rangeVar is the name a RangeVar node gives a relation, each part as the parser gives it, folded
-// or unquoted.
 type rangeVar struct {
 	Catalogname string
 	Schemaname  string
 	Relname     string
 }
 
-// rangeVarOf reads a RangeVar node's three name parts, the zero rangeVar for nil. Equality stays
-// the equality of the three strings, never of the messages, which also hold a location.
 func rangeVarOf(r *pg_query.RangeVar) rangeVar {
 	return rangeVar{Catalogname: r.GetCatalogname(), Schemaname: r.GetSchemaname(), Relname: r.GetRelname()}
 }
 
-// walk visits m, and then each message under it: each set field of message kind, each element of a
-// list of messages, and so the member of each Node, which pg_query writes as a Node whose one set
-// oneof arm holds the member's message. A Node with no member has nothing under it, and its
-// siblings are still walked.
-func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
-	if m == nil || !m.IsValid() {
-		return
-	}
-	visit(m)
-	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		switch {
-		case fd.Kind() != protoreflect.MessageKind:
-		case fd.IsList():
-			list := v.List()
-			for i := range list.Len() {
-				walk(list.Get(i).Message(), visit)
-			}
-		default:
-			walk(v.Message(), visit)
-		}
-		return true
-	})
-}
-
-// treeNames are the relation names in a statement's whole parse tree, each once, and whether it
-// calls set_config.
 type treeNames struct {
 	relations []rangeVar
 	setConfig bool
 }
 
-// treeNamesOf reads the treeNames of a statement's parse node, ok false where the node cannot be
-// read. ok is also false where n itself or any message walk meets carries unknown bytes: a
-// relation or a function name in a field these generated types do not declare lands in unknown
-// bytes, which walk cannot range over. walk meets the fields of a node in an order the reflection
-// does not fix, so treeNamesOf sorts the relation names. Each RangeVar met by walk is a relation,
-// added once by its three strings. The last part of the Funcname of each FuncCall,
-// CreateFunctionStmt, CreateTrigStmt or CreateEventTrigStmt met at any depth, folded with
-// strings.ToLower, sets setConfig where it is set_config.
 func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 	_, m, ok := nodeOf(n)
 	if !ok || len(n.ProtoReflect().GetUnknown()) > 0 {
@@ -323,8 +230,6 @@ func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 	return found, true
 }
 
-// callsSetConfig says whether the last part of a function name, folded with strings.ToLower, is
-// set_config, "" for a part that is not a String reading as no call of it.
 func callsSetConfig(funcname []*pg_query.Node) bool {
 	if len(funcname) == 0 {
 		return false

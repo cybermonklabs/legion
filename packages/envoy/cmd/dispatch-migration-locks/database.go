@@ -19,13 +19,8 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// requiredMajor is the major version of PostgreSQL the check runs on: the major of Dispatch's
-// other CI jobs and of production's Cloud SQL.
 const requiredMajor = 18
 
-// server is the PostgreSQL server a check builds its databases on, through one administrative
-// connection to the database --database-url names. Every database it creates carries prefix,
-// which is this invocation's own, and it drops only those.
 type server struct {
 	mu      sync.Mutex
 	seq     atomic.Int64
@@ -36,8 +31,6 @@ type server struct {
 	created []string
 }
 
-// openServer connects to the server rawURL names and checks its major version. A failure never
-// prints the URL, which can carry a password.
 func openServer(ctx context.Context, rawURL string) (*server, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" {
@@ -65,16 +58,12 @@ func openServer(ctx context.Context, rawURL string) (*server, error) {
 	return &server{url: parsed, admin: admin, prefix: "dispatch_migration_locks_" + hex.EncodeToString(suffix[:]), version: version}, nil
 }
 
-// name is the name of one of this invocation's databases.
 func (s *server) name(part string) string { return s.prefix + "_" + part }
 
-// nextName names a database or apply child uniquely across every checker sharing this server.
 func (s *server) nextName(kind string) string {
 	return fmt.Sprintf("%s_%s%d", s.prefix, kind, s.seq.Add(1))
 }
 
-// databaseURL is the server's URL naming database, with each key=value of set added in place of
-// any pair of its key (application_name for a child's sessions).
 func (s *server) databaseURL(database string, set ...string) string {
 	u := *s.url
 	u.Path, u.RawPath = "/"+database, ""
@@ -99,10 +88,6 @@ func (s *server) databaseURL(database string, set ...string) string {
 	return u.String()
 }
 
-// create makes database name of this invocation as a copy of template's files, or of template0's,
-// the empty database, where template is "", and runs it without JIT, as production's database
-// does (WithoutJIT). A copy of the files writes no write-ahead log for its pages
-// (docs/testing.md, "A database a Go test creates").
 func (s *server) create(ctx context.Context, name, template string) error {
 	from := pgx.Identifier{"template0"}.Sanitize()
 	if template != "" {
@@ -144,8 +129,6 @@ func WithoutJIT(name string) string {
 	return "alter database " + pgx.Identifier{name}.Sanitize() + " set jit = off"
 }
 
-// drop ends the client sessions of database name, which must be this invocation's, and drops it,
-// trying again while a late session keeps it in use.
 func (s *server) drop(ctx context.Context, name string) error {
 	if !strings.HasPrefix(name, s.prefix+"_") {
 		return fmt.Errorf("refuse to drop %s, which is not one of this invocation's databases", name)
@@ -178,8 +161,6 @@ func (s *server) drop(ctx context.Context, name string) error {
 	return fmt.Errorf("drop %s: still in use after 20 attempts: %w", name, last)
 }
 
-// close drops every database this invocation made and still holds, then closes the connection.
-// It runs on a context of its own, so a cancelled check still drops what it made.
 func (s *server) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -198,7 +179,6 @@ func (s *server) close() error {
 	return errors.Join(errs...)
 }
 
-// connect opens one connection to database of this invocation.
 func (s *server) connect(ctx context.Context, database string, set ...string) (*pgx.Conn, error) {
 	rawURL := s.databaseURL(database, set...)
 	conn, err := pgx.Connect(ctx, rawURL)
