@@ -33,7 +33,7 @@ func printStacksPastTheBudget() {
 		}
 		stacks = make([]byte, 2*len(stacks))
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s). Inside m.Run, go test's alarm, which testwait.Run sets to fire by that end, would have panicked the binary first and named the running tests, so it is outside m.Run: a TestMain's setup before testwait.Run or its teardown after m.Run has not ended. Every goroutine's stack:\n\n%s\n",
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s). Where testwait.Run cut go test's alarm to fire by that end, a test inside the alarm would have panicked the binary first and been named, so the binary is outside the alarm: in a TestMain's setup before testwait.Run or its teardown after m.Run, or in m.Run's own work outside it, such as benchmarks or coverage writes. A binary with no TestMain, or one whose TestMain does not call testwait.Run, keeps the alarm rules_go set, counted from m.Run's start, which can come after this line. Every goroutine's stack shows where it runs:\n\n%s\n",
 		watchdogDelay, deadlineEndVariable, stacks)
 }
 

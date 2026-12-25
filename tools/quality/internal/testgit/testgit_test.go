@@ -2,10 +2,23 @@ package testgit
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
 func TestGuardKeepsTheDeadlinesOfTheRunAndClearsTheOtherGuardedVariables(t *testing.T) {
+	// Guard also unsets inherited guarded variables and sets the git fences, which t.Setenv does
+	// not restore.
+	environ := os.Environ()
+	t.Cleanup(func() {
+		os.Clearenv()
+		for _, entry := range environ {
+			key, value, _ := strings.Cut(entry, "=")
+			if err := os.Setenv(key, value); err != nil {
+				t.Errorf("restore %s: %v", key, err)
+			}
+		}
+	})
 	kept := map[string]string{
 		"LEGION_DEADLINE_END":       "1766246400",
 		"LEGION_ACTION_DEADLINE_MS": "1766246401000",
