@@ -25,22 +25,32 @@ type conversationUnreadQuery struct {
 	Filter string `query:"filter" enum:"all,open,closed" required:"true"`
 }
 
+func conversationActivityAtOrAfter(column string) string {
+	return `(` + column + ` > $2 or (` + column + ` = $2 and $4 = 0))`
+}
+
+func conversationTextActivityAtOrAfter(text string) string {
+	micro := `regexp_replace(` + text + `, '(\.\d{6})\d+', '\1')::timestamptz`
+	nanos := `coalesce(rpad(substring(` + text + ` from '\.\d{6}(\d{1,3})'), 3, '0')::int, 0)`
+	return `(` + micro + ` > $2 or (` + micro + ` = $2 and ` + nanos + ` >= $4))`
+}
+
 var conversationUnreadSQL = `
 select
  (select count(*) from comments root
   where root.issue_key = $1 and root.reply_to is null and root.ask_id is null
     and ($3 = 'all' or ($3 = 'closed') = (root.resolved or root.suggestion->>'accepted' is not null))
-    and (root.created_at >= $2 or exists (
+    and (` + conversationActivityAtOrAfter("root.created_at") + ` or exists (
       select 1 from comments reply
       where reply.issue_key = root.issue_key and reply.reply_to = root.id
-        and reply.ask_id is null and reply.created_at >= $2)))
+        and reply.ask_id is null and ` + conversationActivityAtOrAfter("reply.created_at") + `)))
  + (select count(*) from asks a
   where a.issue_key = $1
     and ($3 = 'all' or ($3 = 'open') = (` + asks.NodeStateOf("a") + ` = 'open'))
-    and (a.created_at >= $2
-      or regexp_replace(` + asks.NodeAnsweredAtTextOf("a") + `, '(\.\d{6})\d+', '\1')::timestamptz >= $2
-      or regexp_replace((` + asks.NodeResolutionOf("a") + `)->>'at', '(\.\d{6})\d+', '\1')::timestamptz >= $2
-      or exists (select 1 from comments c where c.ask_id = a.id and c.created_at >= $2)))`
+    and (` + conversationActivityAtOrAfter("a.created_at") + `
+      or ` + conversationTextActivityAtOrAfter(asks.NodeAnsweredAtTextOf("a")) + `
+      or ` + conversationTextActivityAtOrAfter(`(`+asks.NodeResolutionOf("a")+`)->>'at'`) + `
+      or exists (select 1 from comments c where c.ask_id = a.id and ` + conversationActivityAtOrAfter("c.created_at") + `)))`
 
 func (s *server) getConversationUnread(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
@@ -61,7 +71,7 @@ func (s *server) getConversationUnread(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	var count int
-	if err := s.deps.Store.Pool.QueryRow(ctx, conversationUnreadSQL, key, since, filter).Scan(&count); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, conversationUnreadSQL, key, since.Truncate(time.Microsecond), filter, since.Nanosecond()%1000).Scan(&count); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

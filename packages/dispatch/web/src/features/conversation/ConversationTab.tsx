@@ -65,7 +65,7 @@ import {
   compareConversationPositions,
   focusConversation,
   isUnread,
-  listedReplies,
+  listedRepliesSoFar,
   matchesFilter,
 } from "./conversation-model";
 import {
@@ -168,9 +168,9 @@ export const ConversationTab = memo(function ConversationTab({
   );
   const listed = useMemo(
     () =>
-      messages.data === undefined || !commentsComplete
+      messages.data === undefined
         ? undefined
-        : listedReplies(messages.data, commentRows),
+        : listedRepliesSoFar(messages.data, commentRows, commentsComplete),
     [commentRows, commentsComplete, messages.data]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");

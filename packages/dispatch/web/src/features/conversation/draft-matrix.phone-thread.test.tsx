@@ -8,6 +8,7 @@ import {
   BODY,
   commentA,
   commentB,
+  conversationComment,
   endAsAReload,
   everyTurnMounted,
   goneIn,
@@ -28,6 +29,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import type { Comment } from "../../api/types";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
@@ -65,10 +67,14 @@ async function listed(): Promise<void> {
   await everyTurnMounted();
 }
 
-async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
+async function openPhone(
+  stopped: boolean,
+  signedIn = false,
+  older: readonly Comment[] = []
+): Promise<Page> {
   const user = userEvent.setup();
   let queryClient = signedIn ? signedInAsReader(newQueryClient()) : newQueryClient();
-  const reads = stubLists({ comments: [commentA, commentB] });
+  const reads = stubLists({ comments: [commentA, commentB, ...older] });
   const createComment = spyOn(api, "createComment");
   if (stopped) {
     await stopSend(queryClient, THREAD_KEY, sentRequest(BODY, replyToA), [createComment]);
@@ -95,6 +101,7 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
           deleted_by: alice,
         },
         commentB,
+        ...older,
       ];
       await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
       await waitFor(() => expect(listTurn(commentA.id).textContent).toContain("Deleted by alice"));
@@ -364,6 +371,65 @@ for (const held of HELD) {
   test(`${HOST} · put away, then its comment is deleted · ${held}`, async () => {
     const page = await openPhone(held === "stopped", true);
     try {
+      const form = screen.getByRole("form", { name: "Comment composer" });
+      const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      });
+      await page.user.click(dockedField);
+      await page.user.paste(DOCKED_DRAFT);
+      const dialog = await holdInThreadA(page, held);
+      await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+      await back(page.user, dialog);
+      await page.deleteCommentA();
+      const deleted = { ...goneIn(form), docked: dockedField.value };
+      const discard = within(form).queryByRole("button", { name: "Discard my draft" });
+      if (discard !== null) await page.user.click(discard);
+      expect({
+        deleted,
+        discarded: {
+          ...goneIn(form),
+          docked: dockedField.value,
+          kept: inTheTab(BODY),
+          typed: inAField(BODY),
+        },
+      }).toEqual({
+        deleted: {
+          discard: true,
+          docked: DOCKED_DRAFT,
+          line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
+          pressReply: false,
+          use: false,
+        },
+        discarded: {
+          discard: false,
+          docked: DOCKED_DRAFT,
+          kept: false,
+          line: undefined,
+          pressReply: false,
+          typed: false,
+          use: false,
+        },
+      });
+    } finally {
+      page.restore();
+    }
+  });
+}
+
+const OLDER_THREADS = Array.from({ length: 24 }, (_, index) =>
+  conversationComment(
+    `older-${index}`,
+    `Older thread ${index}`,
+    `2026-09-19T00:${String(index).padStart(2, "0")}:00Z`,
+    alice
+  )
+);
+
+for (const held of HELD) {
+  test(`${HOST} · put away, then its comment is deleted while an older comment page is not loaded · ${held}`, async () => {
+    const page = await openPhone(held === "stopped", true, OLDER_THREADS);
+    try {
+      expect(screen.getByRole("button", { name: "Load older conversations" })).toBeTruthy();
       const form = screen.getByRole("form", { name: "Comment composer" });
       const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", {
         name: "Comment",
