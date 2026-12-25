@@ -207,7 +207,7 @@ func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Man
 			toolchain = f.Toolchain.Name
 		}
 		for _, req := range f.Require {
-			if !internal[req.Mod.Path] && semver.Compare(req.Mod.Version, requires[req.Mod.Path]) > 0 {
+			if semver.Compare(req.Mod.Version, requires[req.Mod.Path]) > 0 {
 				requires[req.Mod.Path] = req.Mod.Version
 			}
 		}
