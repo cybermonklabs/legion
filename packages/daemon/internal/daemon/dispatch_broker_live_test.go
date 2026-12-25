@@ -1646,7 +1646,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
-	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err

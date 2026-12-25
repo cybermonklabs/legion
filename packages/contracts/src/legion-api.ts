@@ -874,7 +874,6 @@ const legionCapabilityState = z.object({
 
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
-  blocker_merge_ends_wait: z.boolean().optional(),
 });
 
 const legionCacheView = z.object({

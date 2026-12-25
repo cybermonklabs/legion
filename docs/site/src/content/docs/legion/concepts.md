@@ -271,33 +271,7 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-By default, a `blocked_by` link holds an issue until its blocker is `done`.
-Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
-With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
-The turn uses the newest Dispatch reading of the blocker's status and links even if a later GitHub read fails.
-It reads blockers it has never checked first, then those it checked least recently.
-Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
-The daemon counts only merges since the blocker last left `done`, or since the blocker was created if it never reopened.
-If the daemon cannot read a pull request linked on the blocker, merges do not end the wait.
-
-- For a blocker with a plan, each planned delivery must have a recorded qualifying merge on its protected base.
-  An issue with several planned merges continues to hold this wait until all of them are recorded.
-
-- A blocker that Legion runs without a plan still holds the wait until `done`.
-  This includes a next change without its own plan: merges from the previous generation do not count for it.
-
-- If the blocker has no plan and Legion does not run it, at least one pull request must meet the merge conditions.
-  Dispatch must attribute or link the merged pull request to the blocker.
-  No pull request attributed or linked to the blocker can remain open, including one from a fork.
-
-With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
-This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
-The daemon checks the plan that was in force when the merge conditions held.
-If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
-If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
-A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
-The dependent gives back its slot under the usual started-issue rule.
-After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
+A `blocked_by` link holds an issue until its blocker is `done`.
 
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never

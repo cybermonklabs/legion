@@ -253,10 +253,6 @@
 ["TestAttestationModeIsChosenOncePerRun"]	300
 ["TestAttestationsSurvivePhaseClearsAndCarriedRuns"]	300
 ["TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun"]	300
-["TestBlockerMergeStoreFencesReadsAndAcceptances"]	300
-["TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment"]	300
-["TestBlockerMergeWaitsForTheNewGenerationPlan"]	300
-["TestBlockerMergeWindowChangesWhenABranchPullCloses"]	300
 ["TestBothIssueWritersRefuseNoPhaseAndGenerationOverflow"]	300
 ["TestBothKindsOfSettledHeadReadBackAsTheyWerePut"]	300
 ["TestBothLinesOfATaskHoldTheSameSteps"]	300
@@ -329,8 +325,6 @@
 ["TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason"]	300
 ["TestExpediteOutboxReportsWhetherItMovedARow"]	300
 ["TestFillNextChangeStartHeadGuardsTheStartMerge"]	300
-["TestForeignBlockerGenerationClearPreservesEarlierMergeWindow"]	300
-["TestForeignLegionBlockerNeedsAnObservedGeneration"]	300
 ["TestGatePublicationKeepsOnePendingRowPerIssue"]	300
 ["TestGateRoundTripsTheReviewsItRecords"]	300
 ["TestGatedStepsPublishAtBoot"]	300
@@ -606,9 +600,6 @@
 ["TestUnfinishedLanesNamesEachLaneWithARowLeft"]	300
 ["TestUnfinishedLanesPassOverAKindNoLaneHolds"]	300
 ["TestUnnamedIssuesAndNameIssueRepository"]	300
-["TestUnplannedBlockerMergeNoWindowWhenPullOpenThroughReopen"]	300
-["TestUnplannedBlockerMergeWaitsForOpenLinkedPull"]	300
-["TestUnplannedBlockerMergeWithDeletedFork"]	300
 ["TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey"]	300
 ["TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder"]	300
 ["TestWaitingLinePartAndKeyOnEveryEntry"]	300

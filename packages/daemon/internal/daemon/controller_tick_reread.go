@@ -28,7 +28,7 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
-	reads, mergeOrder, err := w.waitedOn(ctx)
+	reads, err := w.waitedOn(ctx)
 	if err != nil {
 		w.log.Warn("the controller tick's read of what this project waits on failed", "error", err)
 		return intake.ControllerTick{}
@@ -38,41 +38,13 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 	}
 	readings := make(map[string]intake.DispatchIssue)
 	observed := w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings)
-	var merges []record.BlockerMerge
-	if len(mergeOrder) != 0 {
-		byKey := make(map[string]int, len(observed))
-		for i := range observed {
-			byKey[observed[i].Key] = i
-		}
-		merges = w.readBlockerMerges(ctx, mergeOrder, reads.MergeReads, func(issue dispatch.Issue) {
-			i, present := byKey[issue.Key]
-			if present && observed[i].Seq >= issue.LastSeq {
-				return
-			}
-			status, ok := w.observedIssue(issue.Key, issue, readings)
-			if !ok {
-				return
-			}
-			if status.Status != "todo" {
-				delete(readings, issue.Key)
-			}
-			if present {
-				observed[i] = status
-			} else {
-				observed = append(observed, status)
-			}
-		})
-	}
 	observed = w.sourceTodoReadings(ctx, observed, readings)
-	return intake.ControllerTick{Observed: observed, BlockerMerges: merges}
+	return intake.ControllerTick{Observed: observed}
 }
 
-func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, mergeOrder []string, err error) {
+func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow(), w.blockerEvidence != nil)
-		if err == nil && len(reads.MergeReads) != 0 {
-			mergeOrder, err = w.recordStore.BlockerMergeReadOrder(ctx, tx, slices.Collect(maps.Keys(reads.MergeReads)))
-		}
+		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow())
 		return err
 	})
 	return
