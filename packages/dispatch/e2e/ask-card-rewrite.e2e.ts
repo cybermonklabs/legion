@@ -36,7 +36,7 @@ import {
   tester,
 } from "./ask-card";
 import type { FakeModelRule } from "./fake-model";
-import { setModelRules } from "./fake-model-helpers";
+import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
@@ -625,21 +625,42 @@ async function firstDraft(
   return seen;
 }
 
-// SLOW(>=2s): the stand-in writes the rewrite in pieces 400 ms apart, which the card draws as
+function pausedRewrite(text: string): FakeModelRule {
+  const rule = rewriteRule(text);
+  const firstLineAt = text.indexOf(FIRST_LINE);
+  if (firstLineAt < 0) throw new Error("the streamed rewrite has no first line");
+  return {
+    ...rule,
+    reply: { ...rule.reply, pauseAfter: firstLineAt + FIRST_LINE.length },
+  };
+}
+
+async function observePartialRewrite(page: Page, hand: Hand, askId: string, before: string) {
+  try {
+    await pressRewrite(page, hand, askId);
+    const first = await firstDraft(hand, askId, before);
+    expect(await releaseModelCalls()).toBe(1);
+    return first;
+  } catch (error) {
+    await resetFakeModel();
+    throw error;
+  }
+}
+
+// The stand-in sends the heading and holds the body until the card has drawn the preview.
 test("rewrite shows the model's words as it writes them, and the record keeps the agent's until it applies", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
   const original = (await askNow(seeded.askId)).question;
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  await setModelRules([pausedRewrite(await keptRewrite(seeded.askId))]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
     const before = await questionText(hand);
-    await pressRewrite(page, hand, seeded.askId);
-    const first = await firstDraft(hand, seeded.askId, before);
+    const first = await observePartialRewrite(page, hand, seeded.askId, before);
     expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
     expect(first.question).toBe(original);
     expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
@@ -659,12 +680,11 @@ test("streamed rewrite that is refused goes back to the agent's wording", async 
   const ask = await askNow(seeded.askId);
   const original = ask.question;
   await setModelRules([
-    rewriteRule(
+    pausedRewrite(
       rewriteText(
         original.replace(`\n${REF_LINE}`, "").replace(QUESTION, REWRITTEN),
         ask.options ?? []
-      ),
-      { chunkMs: PIECE_MS }
+      )
     ),
   ]);
   const alice = await asUser(browser, "alice");
@@ -672,8 +692,7 @@ test("streamed rewrite that is refused goes back to the agent's wording", async 
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
     const before = await questionText(hand);
-    await pressRewrite(page, hand, seeded.askId);
-    const first = await firstDraft(hand, seeded.askId, before);
+    const first = await observePartialRewrite(page, hand, seeded.askId, before);
     expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
     expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
     expect(drawnFirstLine(first.drawn)).not.toBe("");
