@@ -205,7 +205,7 @@ What the two processes share, and what each keeps to itself:
 
 - <a id="github-proxy-memory"></a>Each process keeps the GitHub proxy's memory to itself (`internal/dispatch/githubapi/cache.go`), so two processes can answer one read differently for a while.
   A process remembers up to `proxyAbsentRepositories` repositories with no installation, or a suspended one, each for `proxyAbsentWindow`, and answers each with the same `404` again without asking GitHub.
-  It keeps a `200` answer whose body fits in `proxyCacheBodyLimit` until it evicts it, or until a later answer of the same read replaces or removes it, unless that later answer is a `5xx`, a limit or no answer.
+  It keeps a `200` answer from GitHub whose body fits in `proxyCacheBodyLimit` until it evicts it, or until a later answer of the same read replaces or removes it, unless that later answer is a `5xx`, a limit or no answer.
   A kept answer is served only while it was validated at most `proxyStaleIfError` ago and no newer check-run read marked it stale.
 
 - Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
