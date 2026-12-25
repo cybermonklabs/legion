@@ -860,14 +860,14 @@ func (r *heldConfirmation) WriteConfirm(ctx context.Context, people auth.PeopleS
 }
 
 // refreshWait is a run of frames in the trace of a goroutine that waits on a refresh another
-// request started, each frame's function as the trace names it: Membership.Confirm joined to the
-// person's refresh in flight, in singleflight's Do, waiting on the WaitGroup that the refresh's
-// return releases. The goroutine that runs the refresh calls Confirm from Do too, but runs the
-// refresh from it rather than waiting.
+// request started, each frame's function as the trace names it: Membership.confirm, called from
+// Confirm, joined to the person's refresh in flight in singleflight's Do, waiting on the WaitGroup
+// that the refresh's return releases. The goroutine that runs the refresh calls Do from confirm too,
+// but runs the refresh from it rather than waiting.
 var refreshWait = []string{
 	"sync.(*WaitGroup).Wait",
 	"golang.org/x/sync/singleflight.(*Group).Do",
-	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).Confirm",
+	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
 }
 
 // waitsOnARefresh reports whether a goroutine that the goroutine whose id is parent started waits
