@@ -11,7 +11,7 @@ import (
 // ErrNoKeyStore is a `hold keygen` run whose Deps name no key store.
 var ErrNoKeyStore = errors.New("no key store: Deps.Keys is nil")
 
-// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams update|lower|census` and
+// Deps are what the held commands, `envoy-infra hold`, `envoy-infra streams` but its check, and
 // `envoy-infra buckets`, reach outside the process. RealDeps gives a real run's: the broker's
 // routes and the hub that HubFlags names. NewDeps composes the same from another key store, hub
 // reach and serving broker's read. A test, of this package or of infra/buckets, gives its own to
@@ -44,6 +44,25 @@ type Deps struct {
 	// update --barrier-capture` needs before it has the stream store what is published there. RealDeps
 	// sets none, since this build has no such read, so the capture is never added.
 	BarrierDeny func(ctx context.Context) error
+	// LaneDeny reads whether the static users of the hub h names and the auth services, each at
+	// authFloor or a later commit, refuse every client but a lane's own publisher each of lanes, and
+	// whether the applied accounts layout is the proven one, which an update given --lanes needs before
+	// it captures them. RealDeps sets none, since this build has no such read, so each lane stays
+	// uncaptured and owed.
+	LaneDeny func(ctx context.Context, h HubFlags, authFloor string, lanes []string) error
+}
+
+// ErrNoLaneDenyRead is an update given --lanes in a build with no read of the lanes' deny
+// (Deps.LaneDeny).
+var ErrNoLaneDenyRead = errors.New("this build has no read of the deployed auth services' deny of the lanes, so it captures none")
+
+func (d Deps) laneDeny(h HubFlags, authFloor string) func(context.Context, []string) error {
+	return func(ctx context.Context, lanes []string) error {
+		if d.LaneDeny == nil {
+			return ErrNoLaneDenyRead
+		}
+		return d.LaneDeny(ctx, h, authFloor, lanes)
+	}
 }
 
 func (d Deps) barrierDeny(ctx context.Context) error {

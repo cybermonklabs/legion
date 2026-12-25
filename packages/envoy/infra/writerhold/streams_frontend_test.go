@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// `envoy-infra streams update|lower|census` parse their flags as `envoy-infra hold` and `buckets` do
+// The held words of `envoy-infra streams` parse their flags as `envoy-infra hold` and `buckets` do
 // (flagerr.Parse): a flag value that holds an nkey seed is refused naming the flag, never the
 // value (infra/AGENTS.md: a seed is refused where it enters), and every line the words write names
 // the command that wrote it, `envoy-infra streams <word>`. The control is words that parse with
@@ -32,6 +32,9 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		full := append(append([]string{}, args...), commonArgs...)
 		full = append(full, "--nats", "nats://127.0.0.1:1", "--probe-token-file", "/dev/null")
+		if args[0] != "census" {
+			full = append(full, "--auth-floor", aFloor)
+		}
 		var stdout, stderr bytes.Buffer
 		code := StreamsCommand(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
@@ -61,16 +64,6 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 	user, head, tail := "user+"+rand.Text(), "head+"+rand.Text(), "tail+"+rand.Text()
 	const unreadable = ": connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)\n"
 	const padded = ": connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none\n"
-	unopened := Deps{
-		Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
-			t.Error("the run opened the broker's hold routes")
-			return nil, errors.New("no broker here")
-		},
-		Operator: func(context.Context, HubFlags) (*Operator, error) {
-			t.Error("the run opened the hub")
-			return nil, errors.New("no hub here")
-		},
-	}
 	for _, c := range []struct {
 		name, url, want string
 		secrets         []string
@@ -86,11 +79,11 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a reason",
 				"--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
 			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason",
-				"--probe-token-file", "/dev/null"}},
+				"--probe-token-file", "/dev/null", "--auth-floor", aFloor}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)
 			var stdout, stderr bytes.Buffer
-			code := word.run(context.Background(), args, &stdout, &stderr, unopened)
+			code := word.run(context.Background(), args, &stdout, &stderr, unopened(t))
 			if code != 1 || !strings.Contains(stderr.String(), word.program+c.want) {
 				t.Errorf("%s, %s = %d, want 1 and %q\n%s%s", c.name, word.program, code, word.program+c.want, stdout.String(), stderr.String())
 			}

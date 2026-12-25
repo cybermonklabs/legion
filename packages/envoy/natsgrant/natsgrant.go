@@ -1103,6 +1103,13 @@ func operatorHeld(stores []topology.Store) []string {
 			jsAPI + "STREAM.UPDATE." + stream,
 		})
 	}
+	for _, store := range stores {
+		// Only the topology service makes clickhouse-notifications.
+		store.Consumers = slices.DeleteFunc(slices.Clone(store.Consumers), func(consumer topology.Consumer) bool {
+			return consumer.Config.Durable == topology.ClickHouseNotificationsDurable
+		})
+		publish = union(publish, declaredConsumerCalls(store))
+	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)

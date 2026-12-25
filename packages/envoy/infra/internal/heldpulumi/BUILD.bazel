@@ -25,10 +25,7 @@ go_library(
 go_test(
     name = "heldpulumi_test",
     size = "small",  # keep
-    srcs = [
-        "export_test.go",
-        "heldpulumi_test.go",
-    ],
+    srcs = ["heldpulumi_test.go"],
     data = [":pulumi_cli_rows"],  # keep
     deadline = 60,  # keep
     embed = [":heldpulumi"],
