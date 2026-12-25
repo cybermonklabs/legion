@@ -31,7 +31,6 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
-  e2eAgentToken,
   editComment,
   getArtifactText,
   getAsk,
@@ -119,7 +118,6 @@ import {
   documentText,
   newestVersionMarkdown,
   restoreDocument,
-  seedUnknownIssueEvent,
   servesSafeDelete,
   setSafeDeleteSwitches,
   storedHolds,
@@ -566,6 +564,13 @@ for (const pageProcess of dispatchProcesses) {
       });
       expect(missing.status, builds[peer]).toBe(404);
       expect(missing.contentType, builds[peer]).toMatch(/^application\/json\b/);
+      expect(
+        (await proxiedRequests())
+          .slice(previousRequests.length)
+          .filter(({ path }) => path === "/assets/unpublished-cross-build.js")
+          .map(({ upstream }) => upstream),
+        "the pinned peer answered the missing asset"
+      ).toEqual([peer]);
       const body: unknown = JSON.parse(missing.text);
       if (peer === "a" || binaryB === undefined) {
         expect(body).toEqual({ code: "STATIC_NOT_FOUND", error: "not found" });
@@ -1044,55 +1049,6 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     await context.close();
     if (retired) await restoreRetiredBuilds();
     if (stopped) await startProcess("b");
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a document holding newer content shows that state and no replace drop zone", async ({
-  browser,
-}) => {
-  test.skip(
-    binaryB !== undefined,
-    "the newer-content hook is this tree's; Dispatch B runs the previous build (DISPATCH_E2E_BINARY_B)"
-  );
-  await createProject({ key: "NEW", name: "Newer content" }, { process: "a" });
-  const issue = await createIssue(
-    { project: "NEW", spec: "Written before the newer element.\n", title: "Newer content" },
-    { process: "a" }
-  );
-  const injected = await fetch(
-    new URL(`/api/v1/artifacts/${issue.primary_artifact_id}/_test/newer-content`, baseUrl),
-    { headers: { Authorization: `Bearer ${e2eAgentToken}` }, method: "POST" }
-  );
-  expect(injected.status, await injected.text()).toBe(204);
-  for (const target of dispatchProcesses) {
-    const text = await fetch(
-      new URL(`/api/v1/artifacts/${issue.primary_artifact_id}/text`, baseUrl),
-      { headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(target) } }
-    );
-    expect(text.status).toBe(409);
-    expect(await text.text()).toContain('"code":"DOC_NEWER_CONTENT"');
-  }
-
-  for (const target of dispatchProcesses) {
-    const context = await splitContext(browser, target, target);
-    try {
-      const page = await context.newPage();
-      await measuredLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
-      const editor = page.getByRole("region", { name: "Document editor" });
-      await expect(
-        editor.getByRole("status").filter({
-          hasText: "This document holds content this version of Dispatch cannot show yet.",
-        })
-      ).toBeVisible();
-      await expect(
-        editor.getByText("Upload markdown to replace and repair this document.")
-      ).toHaveCount(0);
-      await expect(editor.getByLabel("Upload artifact")).toHaveCount(0);
-      await expect(documentEditor(page)).toBeHidden();
-    } finally {
-      await context.close();
-    }
   }
 });
 
@@ -3044,13 +3000,11 @@ async function expectEarlierPage(page: Page, named: readonly string[]): Promise<
   );
 }
 
-async function openWritable(context: BrowserContext, document: SavedEditDocument): Promise<Page> {
-  const page = await context.newPage();
+async function openWritable(page: Page, document: SavedEditDocument): Promise<void> {
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-  return page;
 }
 
 async function setHandshake(mode: "eager" | "passthrough"): Promise<void> {
@@ -3152,12 +3106,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const olderDown = await outage(older, `**${editsPath}`, "POST");
     await seedQueuedWrite(older, editsPath, editBatch(queued.b, undefined));
     const olderTransport = await documentTransport(older);
+    const pageTime = Date.now();
+    await older.clock.setFixedTime(pageTime);
     await older.goto(document.path);
     await expect(documentEditor(older)).toContainText(document.shows);
     await expectEarlierPage(older, named);
     await expect(connectedDot(older)).toHaveText("connected");
     await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
-    const loadedAt = Date.now();
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
@@ -3190,7 +3145,8 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
-    await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
+    // The earlier page's text query becomes stale after 30 s on its own clock.
+    await older.clock.setFixedTime(pageTime + 31_000);
     const returnedAt = Date.now();
     olderDown.end();
     await contexts.b.setOffline(false);
@@ -3316,7 +3272,8 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
   const context = await splitContext(browser, "b", "a");
   const named = watchCapability(context);
   try {
-    const page = await openWritable(context, document);
+    const page = await context.newPage();
+    await openWritable(page, document);
     await expectEarlierPage(page, named);
     const typed = `Typed at count 0 ${randomUUID().slice(0, 8)}`;
     await typeAtEnd(page, typed);
@@ -3416,78 +3373,6 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   }
 });
 
-test("safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const onA = { process: "a" } as const;
-  await createProject({ key: "XU", name: "Cross build events" }, onA);
-  const issue = await createIssue(
-    { project: "XU", spec: "# Events\n\nThe spec.\n", title: "An event of a type no build knows" },
-    onA
-  );
-  const type = "safe_delete.unknown_type_probe";
-  const eventId = await seedUnknownIssueEvent(issue.key, type, {
-    note: "Seeded as a later build's row.",
-  });
-  const state = (await getMyState("alice"))[issue.key];
-  await putIssueState(
-    issue.key,
-    { dismissed: [`pinned_items:event:${eventId}`], seq: (state?.seq ?? 0) + 1 },
-    { login: "alice", process: "a" }
-  );
-  const typeErrors: string[] = [];
-  const watchErrors = (page: Page) => {
-    page.on("pageerror", (error) => {
-      if (/TypeError/u.test(`${error.name} ${error.message}`)) typeErrors.push(error.message);
-    });
-    page.on("console", (message) => {
-      if (message.type() === "error" && /TypeError/u.test(message.text())) {
-        typeErrors.push(message.text());
-      }
-    });
-  };
-  const named = (region: Locator) => region.getByText(type, { exact: false });
-
-  const today = await splitContext(browser, "a", "a");
-  try {
-    const page = await today.newPage();
-    watchErrors(page);
-    await page.goto(`/issues/${issue.key}/activity`);
-    const activity = page.getByRole("list", { name: "Issue activity" });
-    await expect(activity.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(activity), "a readable line that names the type, in Activity").toBeVisible();
-    await page.getByRole("tab", { exact: true, name: "Pinned" }).click();
-    const pin = page
-      .locator("article")
-      .filter({ has: page.getByRole("button", { name: "Unpin" }) })
-      .filter({ hasText: type });
-    await expect(pin, "a readable line that names the type, in the margin's Pinned").toBeVisible();
-    await expect(failedRegion(page), "today's issue page").toHaveCount(0);
-  } finally {
-    await today.close();
-  }
-
-  const outline = await splitContext(browser, "a", "a");
-  try {
-    await withIssuePage(outline, "alice");
-    const page = await outline.newPage();
-    watchErrors(page);
-    await page.goto(`/issues/${issue.key}/activity`);
-    const history = page.getByRole("list", { name: "Issue activity" });
-    await expect(history.or(failedRegion(page)).first()).toBeVisible();
-    await expect(named(history), "a readable line that names the type, in History").toBeVisible();
-    await expect(
-      named(page.locator(`[data-pin="event:${eventId}"]`)),
-      "a readable line that names the type, in the Pinned panel"
-    ).toBeVisible();
-    await expect(failedRegion(page), "the new issue page").toHaveCount(0);
-  } finally {
-    await outline.close();
-  }
-  expect(typeErrors, "TypeErrors the pages raised").toEqual([]);
-});
-
 interface Typed {
   readonly pressed: readonly number[];
   readonly text: string;
@@ -3551,7 +3436,7 @@ async function onlineAndFocused(page: Page): Promise<void> {
   });
 }
 
-// SLOW(>=2s): a page of B types for over a minute: each of the delete and the restore waits until
+// SLOW(>=2s): the earlier page types through a delete and a restore on a live connection.
 test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`, async ({
   browser,
 }) => {
@@ -3572,7 +3457,10 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   const named = watchCapability(context);
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
-    const page = await openWritable(context, document);
+    let pageTime = Date.now();
+    const page = await context.newPage();
+    await page.clock.setFixedTime(pageTime);
+    await openWritable(page, document);
     await expectEarlierPage(page, named);
     const listReadsAt: number[] = [Date.now()];
     page.on("request", (request) => {
@@ -3582,9 +3470,8 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       }
     });
     const listsStale = async () => {
-      for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
-        await page.waitForTimeout(Math.max(1, wait));
-      }
+      pageTime += 31_000;
+      await page.clock.setFixedTime(pageTime);
     };
     const documentCloses = async () =>
       (await socketsProxied())

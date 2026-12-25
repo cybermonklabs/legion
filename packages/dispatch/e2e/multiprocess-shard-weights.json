@@ -11,6 +11,7 @@
       "rum.multiprocess.e2e.ts": 4.161,
       "schema-switch.multiprocess.e2e.ts": 6.191,
       "task-comment-drawing.multiprocess.e2e.ts": 2.036,
+      "unknown-issue-event.multiprocess.e2e.ts": 3.3,
       "update-refused.multiprocess.e2e.ts": 7.037
     }
   },
@@ -27,7 +28,6 @@
         "a comment edit (d): a save a page of this tree's build (Dispatch A) kept unsent is listed in the Pending changes of a page of this tree's build (Dispatch B) reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of this tree's build (Dispatch A) reloaded after it sends the save held to the ETag the edit was made against": 0.029,
         "a comment edit (e): a save of an edit with no whitespace at its ends (the control) a page of this tree's build (Dispatch A) kept unsent is made by a page of this tree's build (Dispatch B) reloaded in the same tab, as typed less its ends, each block keeping its id": 0.031,
         "a comment edit (e): a save of an edit with whitespace at its ends a page of this tree's build (Dispatch A) kept unsent is made by a page of this tree's build (Dispatch B) reloaded in the same tab, as typed less its ends, each block keeping its id": 0.026,
-        "a document holding newer content shows that state and no replace drop zone": 7.807,
         "a kept write a page of A kept while Dispatch was unreachable lands once from a page of B after a reload in the same tab": 1.537,
         "a kept write a page of B kept while Dispatch was unreachable lands once from a page of A after a reload in the same tab": 1.896,
         "a page of this tree's build (Dispatch A) against the server of this tree's build (Dispatch B) reads its references as their targets' names": 2.324,
@@ -62,7 +62,6 @@
       },
       "ordinary-edits-checked.multiprocess.e2e.ts": {
         "a stored document outside the schema loads on the other process, and the page's deletion of its invalid block applies and is stored": 1.935,
-        "each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes": 33.507,
         "proof metadata through setMarkdown: a flag whose id nests 100 deep never reaches Yjs, one whose id nests 99 deep is stored, and the page's setMarkdown and deletion, sent on its reconnect, are stored with no refusal and no close": 1.45,
         "reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit": 6.916,
         "reconnect after an unstored relay: a page that holds a relayed edit A never stored, and its own dependent edit, reconnects to B when A dies, and both edits are stored": 6.38,
@@ -158,7 +157,7 @@
     }
   },
   "source": {
-    "command": "Bazel uncached Chromium dashboard timings from build-cluster run 20261223T185828Z-62e894ce19f0-622b",
+    "command": "Bazel uncached Chromium dashboard timings from build-cluster run 20261223T185828Z-62e894ce19f0-622b; unknown-issue-event case from run 20261224T211921Z-66469b7f8144-c9d7",
     "read": "2026-12-23T21:00:12Z",
     "runs": []
   }

@@ -27,8 +27,9 @@ var (
 type LiveWritePausePoint string
 
 const (
-	PauseAfterFirstAppend LiveWritePausePoint = "after-first-append"
-	PauseAfterCommit      LiveWritePausePoint = "after-commit"
+	PauseBeforeRoomPersistence LiveWritePausePoint = "before-room-persistence"
+	PauseAfterFirstAppend      LiveWritePausePoint = "after-first-append"
+	PauseAfterCommit           LiveWritePausePoint = "after-commit"
 )
 
 const (
@@ -285,7 +286,9 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	if point != PauseAfterFirstAppend && point != PauseAfterCommit {
+	switch point {
+	case PauseBeforeRoomPersistence, PauseAfterFirstAppend, PauseAfterCommit:
+	default:
 		return ErrLiveWritePausePoint
 	}
 	return armPause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseArmed)
@@ -488,9 +491,21 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 		return
 	}
 	h.mu.Lock()
+	pause := h.pauses[livePauseKey{artifactID, PauseBeforeRoomPersistence}]
+	if pause != nil && !pause.taken {
+		pause.taken = true
+		close(pause.parked)
+	}
 	until := h.holds[artifactID]
 	flushed := h.flushHolds[artifactID]
 	h.mu.Unlock()
+	if pause != nil {
+		select {
+		case <-pause.released:
+		case <-ctx.Done():
+			return
+		}
+	}
 	wait := time.Until(until)
 	if wait <= 0 {
 		return

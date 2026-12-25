@@ -64,7 +64,7 @@
     "x-test-hook": true
   },
   "put": {
-    "description": "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
+    "description": "Test hook: at before-room-persistence, park the document's browser updates until release. At after-first-append or after-commit, park the document's next live write.",
     "operationId": "putApiV2TestArtifactsByIdLiveWritePausesByPoint",
     "parameters": [
       {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ $# == 1 && $1 =~ ^--shard=[1-9][0-9]*/[1-9][0-9]*$ ]] || exit 2
+
 : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 : "${PGBIN:?the postgresql_server tool must supply PGBIN}"
@@ -15,4 +17,4 @@ export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
 exec bun run e2e:multiprocess:run -- \
-  --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" e2e/cross-build.multiprocess.e2e.ts
+  --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" "$1" e2e/cross-build.multiprocess.e2e.ts
