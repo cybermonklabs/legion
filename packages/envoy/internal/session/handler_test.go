@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	session "github.com/sjawhar/envoy/internal/session"
@@ -22,7 +23,7 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
 	client := session.GivenUpClient(t)
-	sessions := session.GivenUpRegistry(t, client)
+	sessions := session.GivenUpRegistry(t, client, session.WithSessionTTL(10*time.Second))
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
 	}
