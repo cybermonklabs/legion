@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { StoreResponseError, StoreUnavailableError } from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
-import { openModel, stageMarksCause, stageMarksMissingDetail, type TimeRange } from "./index";
+import { openModel, readFailureCause, stageMarksMissingDetail, type TimeRange } from "./index";
 
 const signal = () => new AbortController().signal;
 // Observations an hour apart, so the note's minute shows which one it names.
@@ -13,7 +13,7 @@ const [firstCut, secondCut, thirdCut] = [hour, 2 * hour, 3 * hour].map((observed
 })) as [TimeRange, TimeRange, TimeRange];
 // The store's answer to a read past its per-query memory limit.
 const memoryLimit = () => new StoreResponseError(500, 241);
-const outOfMemory = stageMarksCause(memoryLimit());
+const outOfMemory = readFailureCause(memoryLimit());
 const note = (project: string, since: number) =>
   stageMarksMissingDetail(project, since, outOfMemory);
 
@@ -220,16 +220,46 @@ test("the note says since when and why the stage marks of a project are missing"
   expect(note("OPS", Date.parse("2026-12-25T07:22:00Z"))).toBe(
     "Stage marks of OPS are missing since 25 Dec, 07:22 UTC: the store refused the read because it ran out of memory (ClickHouse 241)."
   );
-  expect(stageMarksCause(new StoreUnavailableError(new Error("reset")))).toBe(
+  expect(readFailureCause(new StoreUnavailableError(new Error("reset")))).toBe(
     "the store did not answer"
   );
-  expect(stageMarksCause(new StoreResponseError(500, 159))).toBe(
+  expect(readFailureCause(new StoreResponseError(500, 159))).toBe(
     "the store refused the read (ClickHouse 159)"
   );
-  expect(stageMarksCause(new StoreResponseError(403))).toBe(
+  expect(readFailureCause(new StoreResponseError(403))).toBe(
     "the store refused the read (HTTP 403)"
   );
-  expect(stageMarksCause(new Error("The activity store returned an invalid marker row."))).toBe(
+  expect(readFailureCause(new Error("The activity store returned an invalid marker row."))).toBe(
     "the store's answer could not be read"
   );
+  expect(readFailureCause(new Error("The activity store identity request failed."))).toBe(
+    "the read failed"
+  );
+});
+
+test("after the store stops answering, the other projects are marked missing without a read", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const read: string[] = [];
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *stageMarkers(_cut, project) {
+          read.push(project);
+          yield* [];
+          throw new StoreUnavailableError(new Error("connection reset"));
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect(read).toEqual(["DEMO"]);
+    const unanswered = (project: string) =>
+      stageMarksMissingDetail(project, hour, "the store did not answer");
+    expect(notes(model).sort()).toEqual([unanswered("DEMO"), unanswered("OPS")]);
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
 });
