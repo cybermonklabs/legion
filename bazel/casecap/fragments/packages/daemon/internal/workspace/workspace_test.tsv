@@ -110,7 +110,6 @@
 ["TestLockGitWorktreeRefusesItsEntryWhenItsGitdirCannotBeRead"]	300
 ["TestLockPathsReadEachCaptureOfAReport"]	300
 ["TestNextCodegraphStep"]	300
-["TestNoGitDirInVirtualWorkspace"]	300
 ["TestNoJJCommandReadsALegacyConfigurationTheTreePlanted"]	300
 ["TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy"]	300
 ["TestOriginTipsNameEveryBranchAndTagAtOrigin"]	300
@@ -183,7 +182,6 @@
 ["TestProvisionVirtualAgainOnAKeptVolume"]	300
 ["TestProvisionVirtualChecksOutIssueDiffOnly"]	300
 ["TestProvisionVirtualFallsBackWhenUnavailable"]	300
-["TestProvisionVirtualWritesNoFileForNewIssue"]	300
 ["TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace"]	300
 ["TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree"]	300
 ["TestProvisioningParsesUncoloredReadsUnderColorAlways"]	300

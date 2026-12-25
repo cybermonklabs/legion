@@ -18,8 +18,8 @@ import (
 	"syscall"
 )
 
-// Run runs Git in the workspace and returns its standard output unmodified.
-type Run func(context.Context, ...string) ([]byte, error)
+// Run gives Git stdin and returns its standard output unmodified.
+type Run func(ctx context.Context, stdin string, args ...string) ([]byte, error)
 
 // Changes reads the overlay's current record.
 type Changes func(context.Context) ([]Change, error)
@@ -31,11 +31,21 @@ type Change struct {
 	Redirect string
 }
 
+// UntrackedMode selects how Git reports untracked files. The zero value uses Git's configuration.
+type UntrackedMode string
+
+const (
+	UntrackedNormal UntrackedMode = "normal"
+	UntrackedAll    UntrackedMode = "all"
+	UntrackedNone   UntrackedMode = "no"
+)
+
 // Workspace identifies a linked worktree, its mounted base commit and the current guest.
 type Workspace struct {
 	Dir, GitDir, Base, BootID string
 	Git                       Run
 	Record                    Changes
+	Untracked                 UntrackedMode
 }
 
 const (
@@ -221,6 +231,9 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 	if err := validateWorkspace(w); err != nil {
 		return err
 	}
+	if w.Git == nil {
+		return fmt.Errorf("no Git runner to prepare the virtual index")
+	}
 	indexLock, err := lockIndex(w.GitDir)
 	if err != nil {
 		return err
@@ -243,8 +256,22 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	mode := w.Untracked
+	var config map[string]string
+	if mode == "" {
+		config, err = readConfig(ctx, w)
+		if err != nil {
+			return err
+		}
+		switch configured := UntrackedMode(config["status.showuntrackedfiles"]); configured {
+		case UntrackedAll, UntrackedNone:
+			mode = configured
+		default:
+			mode = UntrackedNormal
+		}
+	}
 	stale := seed || !state.matches(w, monitorToken(index.extension("FSMN"), len(index.entries))) ||
-		!matchesUntrackedIdentity(w.Dir, index.extension("UNTR"))
+		(mode != UntrackedNone && !matchesUntrackedCache(w.Dir, index.extension("UNTR"), mode))
 	if !stale {
 		changes := state.invalidations(record)
 		stale = !maps.Equal(changes.structure, state.Structure) || !changes.paths.containsAll(state.Observed)
@@ -256,10 +283,7 @@ func update(ctx context.Context, w Workspace, seed bool) error {
 		}
 		return nil
 	}
-	if w.Git == nil {
-		return fmt.Errorf("no Git runner to seed the virtual index")
-	}
-	state, extensions, err := seedCaches(ctx, w, index, record)
+	state, extensions, err := seedCaches(ctx, w, index, record, config, mode)
 	if err != nil {
 		return err
 	}

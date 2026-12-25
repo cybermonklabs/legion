@@ -72,8 +72,10 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 	if err := replaceCloneConfig(ctx, run, ws.Clone, [][2]string{{"extensions.worktreeConfig", "true"}}); err != nil {
 		return err
 	}
-	git := func(ctx context.Context, args ...string) ([]byte, error) {
-		result, err := RunChecked(ctx, run, append([]string{"git"}, args...), nil, ws.Dir)
+	git := func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		argv := append([]string{"git", "--git-dir=" + entry}, args...)
+		result, err := run.Run(ctx, Command{Argv: argv, Dir: entry, Stdin: stdin, Timeout: run.Timeout()})
+		result, err = checkedResult(argv, result, err)
 		return []byte(result.Stdout), err
 	}
 	legion, err := os.Executable()
@@ -86,7 +88,7 @@ func provisionVirtualGit(ctx context.Context, run Runner, ws Workspace, vws *vws
 		{"core.checkStat", "default"}, {"core.trustctime", "true"},
 		{"index.version", "2"},
 	} {
-		if _, err := git(ctx, "config", "--worktree", "--replace-all", setting[0], setting[1]); err != nil {
+		if _, err := git(ctx, "", "config", "--worktree", "--replace-all", setting[0], setting[1]); err != nil {
 			return err
 		}
 	}

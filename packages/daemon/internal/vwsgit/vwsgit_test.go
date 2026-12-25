@@ -38,9 +38,10 @@ func newFixture(t *testing.T, files map[string]string) *gitFixture {
 		env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "XDG_CONFIG_HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C"},
 		w:   Workspace{Dir: dir, GitDir: filepath.Join(dir, ".git"), BootID: "fixture-boot"},
 	}
-	f.w.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+	f.w.Git = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, f.git, args...)
 		cmd.Dir, cmd.Env = f.w.Dir, f.env
+		cmd.Stdin = strings.NewReader(stdin)
 		out, err := cmd.Output()
 		if err != nil {
 			var exit *exec.ExitError
@@ -71,7 +72,7 @@ func newFixture(t *testing.T, files map[string]string) *gitFixture {
 
 func (f *gitFixture) run(args ...string) string {
 	f.t.Helper()
-	out, err := f.w.Git(f.t.Context(), args...)
+	out, err := f.w.Git(f.t.Context(), "", args...)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func TestSeedAndPrepareFindSameStatEditWithoutFetchingOtherBlob(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.w.GitDir, "objects", oid[:2], oid[2:])); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.w.Git(t.Context(), "--no-lazy-fetch", "cat-file", "-e", oid); err == nil {
+	if _, err := f.w.Git(t.Context(), "", "--no-lazy-fetch", "cat-file", "-e", oid); err == nil {
 		t.Fatal("untouched blob still available")
 	}
 	trace := filepath.Join(t.TempDir(), "without-monitor")
@@ -427,6 +428,70 @@ func TestQueryRefusesStaleTokenAndRemovedUntrackedPathDisappears(t *testing.T) {
 	}
 	if got := f.run("status", "--porcelain"); got != "" {
 		t.Fatalf("status retained a removed untracked file: %q", got)
+	}
+}
+
+func TestSeedReadsAttributesFromTheIndex(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		".gitattributes":        ".gitignore text=auto\n",
+		"nested/.gitattributes": ".gitignore -text\n",
+		".gitignore":            "scratch\n",
+		"nested/.gitignore":     "*.ignored\n",
+		"nested/file":           "untouched\n",
+	})
+	remote := filepath.Join(t.TempDir(), "origin")
+	f.run("clone", "--bare", "--no-hardlinks", f.w.Dir, remote)
+	f.run("--git-dir="+remote, "config", "uploadpack.allowFilter", "true")
+	f.run("--git-dir="+remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+	f.run("remote", "add", "origin", "file://"+remote)
+	f.run("config", "remote.origin.promisor", "true")
+	f.run("config", "remote.origin.partialclonefilter", "blob:none")
+	want := make(paths)
+	for _, path := range []string{".gitattributes", ".gitignore", "nested/.gitattributes", "nested/.gitignore", "nested/file"} {
+		oid := strings.TrimSpace(f.run("rev-parse", "HEAD:"+path))
+		if path != "nested/file" {
+			want.add(oid)
+		}
+		if err := os.Remove(filepath.Join(f.w.GitDir, "objects", oid[:2], oid[2:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actualGit := f.w.Git
+	seedRoot := t.TempDir()
+	batches := 0
+	f.w.Git = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		checksFiles, readsIndex, fetch := false, false, false
+		for _, arg := range args {
+			checksFiles = checksFiles || arg == "check-attr"
+			readsIndex = readsIndex || arg == "--cached" || strings.HasPrefix(arg, "--source=")
+			fetch = fetch || arg == "fetch"
+		}
+		if checksFiles && !readsIndex {
+			return nil, fmt.Errorf("attribute lookup would read the mounted worktree")
+		}
+		if fetch {
+			batches++
+			ids := strings.Fields(stdin)
+			if len(ids) != len(want) {
+				t.Fatalf("metadata fetch wants %d objects, want %d", len(ids), len(want))
+			}
+			for _, id := range ids {
+				if !want.has(id) {
+					t.Fatalf("metadata fetch requested unrelated object %q", id)
+				}
+			}
+		}
+		return actualGit(ctx, stdin, append([]string{"--git-dir=" + f.w.GitDir, "--work-tree=" + seedRoot}, args...)...)
+	}
+	f.seed()
+	if batches != 1 {
+		t.Fatalf("seeding used %d metadata fetches, want one", batches)
+	}
+	f.w.Git = actualGit
+	f.monitor()
+	f.expectCleanStatusTrace()
+	if _, err := f.w.Git(t.Context(), "", "--no-lazy-fetch", "cat-file", "-e", "HEAD:nested/file"); err == nil {
+		t.Fatal("seeding fetched an unrelated file's blob")
 	}
 }
 

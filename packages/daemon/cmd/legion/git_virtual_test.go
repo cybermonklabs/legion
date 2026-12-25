@@ -275,3 +275,117 @@ func TestVirtualRoutingRejectsForeignCommonDirectory(t *testing.T) {
 		t.Fatalf("foreign repository left an index lock: %v", err)
 	}
 }
+
+func TestVirtualGitUsesRequestedUntrackedMode(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		globals []string
+		args    []string
+		config  string
+		all     bool
+	}{
+		{name: "all flag", args: []string{"--untracked-files=all"}, all: true},
+		{name: "short all flag", args: []string{"-suall"}, all: true},
+		{name: "no flag", args: []string{"-uno"}},
+		{name: "repository configuration", config: "all", all: true},
+		{name: "configured no", config: "no"},
+		{name: "command configuration", globals: []string{"-c", "status.showUntrackedFiles=all"}, all: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newVirtualGitFixture(t)
+			f.w.Record = func(context.Context) ([]vwsgit.Change, error) { return nil, nil }
+			for path, content := range map[string]string{
+				".gitattributes": ".gitignore text=auto\n",
+				".gitignore":     "*.ignored\n",
+				"one/sub/file":   "unchanged",
+				"two/sub/file":   "unchanged",
+			} {
+				name := filepath.Join(f.w.Dir, path)
+				if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.git("add", ".")
+			f.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "nested files")
+			f.w.Base = strings.TrimSpace(f.git("rev-parse", "HEAD"))
+			hook := filepath.Join(t.TempDir(), "monitor")
+			if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf '%s\\0' \"$2\"\nif [ -f \"$0.paths\" ]; then cat \"$0.paths\"; fi\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f.git("config", "core.fsmonitor", hook)
+			f.git("config", "core.fsmonitorHookVersion", "2")
+			f.git("config", "core.untrackedCache", "true")
+			f.git("config", "status.showUntrackedFiles", "normal")
+			reset := func() {
+				f.git("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "read-tree", "--empty")
+				f.git("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "read-tree", "HEAD")
+			}
+			reset()
+			runStatus := func(globals, options []string, want string) string {
+				t.Helper()
+				native := slices.Concat(globals, []string{"status", "--porcelain"}, options)
+				stock := f.git(append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, native...)...)
+				if stock != want {
+					t.Fatalf("stock Git control for %q = %q, want %q", native, stock, want)
+				}
+				trace := filepath.Join(t.TempDir(), "trace")
+				original := f.env
+				f.env = append(f.env, "GIT_TRACE2_PERF="+trace)
+				defer func() { f.env = original }()
+				real, args, err := f.route(native...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(t.Context(), real, args...)
+				cmd.Env = f.env
+				out, err := cmd.CombinedOutput()
+				if err != nil || string(out) != stock {
+					t.Fatalf("routed Git %q = %q, %v; stock = %q", native, out, err, stock)
+				}
+				data, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			if mode.all {
+				runStatus(nil, nil, "") // Start with a normal-mode cache.
+			}
+			if mode.config != "" {
+				f.git("config", "status.showUntrackedFiles", mode.config)
+			}
+			trace := runStatus(mode.globals, mode.args, "")
+			if mode.all && !strings.Contains(trace, "opendir:0") {
+				t.Error("all-mode status crawled directories outside its cache")
+			}
+			if !mode.all && strings.Contains(trace, "check-attr") {
+				t.Error("no-untracked status rebuilt a directory cache that Git does not read")
+			}
+			loose := filepath.Join(f.w.Dir, "scratch", "sub")
+			if err := os.MkdirAll(loose, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(loose, "new"), []byte("new\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hook+".paths", []byte("scratch\x00scratch/sub\x00scratch/sub/new\x00"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.w.Record = func(context.Context) ([]vwsgit.Change, error) {
+				return []vwsgit.Change{
+					{Path: "scratch", Kind: 4}, {Path: "scratch/sub", Kind: 4}, {Path: "scratch/sub/new", Kind: 1},
+				}, nil
+			}
+			if mode.all {
+				runStatus(mode.globals, mode.args, "?? scratch/sub/new\n")
+			} else {
+				runStatus(mode.globals, mode.args, "")
+			}
+			f.git("config", "status.showUntrackedFiles", "normal")
+			runStatus(nil, nil, "?? scratch/\n")
+		})
+	}
+}

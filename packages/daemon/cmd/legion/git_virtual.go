@@ -46,6 +46,9 @@ func routeVirtualGit(ctx context.Context, real string, args, env []string, sub i
 				return real, withoutVirtualGitCaches(args, sub), nil
 			}
 		default:
+			if args[sub] == "status" {
+				working.Untracked = statusUntrackedMode(args[sub+1:])
+			}
 			err = vwsgit.Prepare(ctx, working)
 			if nativeGitIndex(err) {
 				return real, withoutVirtualGitCaches(args, sub), nil
@@ -59,6 +62,59 @@ func routeVirtualGit(ctx context.Context, real string, args, env []string, sub i
 		real = workspace.VirtualGitBinary
 	}
 	return real, args, nil
+}
+
+func statusUntrackedMode(args []string) vwsgit.UntrackedMode {
+	var mode vwsgit.UntrackedMode
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		name, value, _ := strings.Cut(arg, "=")
+		switch {
+		case name == "--no-untracked-files":
+			mode = ""
+		case name == "--untracked-files":
+			mode = explicitUntrackedMode(value)
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--"):
+			short := arg[1:]
+			if i := strings.IndexByte(short, 'u'); i >= 0 && strings.Trim(short[:i], "sbvz") == "" {
+				mode = explicitUntrackedMode(short[i+1:])
+			}
+		}
+	}
+	return mode
+}
+
+func explicitUntrackedMode(value string) vwsgit.UntrackedMode {
+	switch mode := vwsgit.UntrackedMode(value); mode {
+	case "":
+		return vwsgit.UntrackedAll
+	case vwsgit.UntrackedAll, vwsgit.UntrackedNormal, vwsgit.UntrackedNone:
+		return mode
+	default:
+		return "" // Git diagnoses an invalid value.
+	}
+}
+
+func virtualGitConfigArgs(globals []string) []string {
+	var config []string
+	for i := 0; i < len(globals); i++ {
+		switch opt := globals[i]; opt {
+		case "-c", "--config-env":
+			if i+1 < len(globals) {
+				config = append(config, opt, globals[i+1])
+				i++
+			}
+		case "-C", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--shallow-file":
+			i++
+		default:
+			if strings.HasPrefix(opt, "--config-env=") {
+				config = append(config, opt)
+			}
+		}
+	}
+	return config
 }
 
 func nativeGitIndex(err error) bool {
@@ -140,9 +196,11 @@ func detectVirtualGit(ctx context.Context, git string, globals, env []string, op
 			return vwsgit.Workspace{}, false, fmt.Errorf("Git chose common directory %q for virtual workspace %q, whose clone uses %q", resolved, working.Dir, clone)
 		}
 	}
-	working.Git = func(ctx context.Context, args ...string) ([]byte, error) {
-		command := exec.CommandContext(ctx, git, args...)
-		command.Dir = working.Dir
+	configArgs := virtualGitConfigArgs(globals)
+	working.Git = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		command := exec.CommandContext(ctx, git, slices.Concat([]string{"--git-dir=" + working.GitDir}, configArgs, args)...)
+		command.Dir = working.GitDir
+		command.Stdin = strings.NewReader(stdin)
 		command.Env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 			name, _, _ := strings.Cut(entry, "=")
 			switch name {

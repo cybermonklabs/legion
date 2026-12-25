@@ -141,6 +141,8 @@ Jujutsu in a virtual workspace reads the overlay's change record directly.
 The launcher serves Watchman for ordinary checkout pods.
 
 Git uses an index seeded from the commit tree and a directory cache for untracked files.
+Seeding reads attributes from Git's index and fetches missing ignore and attribute blobs in one batch.
+`git status` uses the directory cache for its selected untracked-file mode and skips building a directory cache when untracked files are hidden.
 The file monitor invalidates paths and subtrees reported by vwsd, and the worker's Git wrapper rebuilds the caches when jj replaces the index or when the cached mount identity changes.
 Git checks the content of dirty paths and retrieves blobs when a command needs their bytes.
 If a command disables optional Git locks or uses a version 4 index, Git checks the worktree with its ordinary stat and content checks.

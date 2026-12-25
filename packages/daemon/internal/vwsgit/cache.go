@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,7 +28,7 @@ type lowerTree struct {
 	dirs  map[string][]string
 }
 
-func seedCaches(ctx context.Context, w Workspace, index gitIndex, record []Change) (*monitorState, []indexExtension, error) {
+func seedCaches(ctx context.Context, w Workspace, index gitIndex, record []Change, config map[string]string, mode UntrackedMode) (*monitorState, []indexExtension, error) {
 	tree, err := readTree(ctx, w)
 	if err != nil {
 		return nil, nil, err
@@ -62,15 +63,29 @@ func seedCaches(ctx context.Context, w Workspace, index gitIndex, record []Chang
 			dirty = append(dirty, n)
 		}
 	}
-	untracked, err := buildUntracked(ctx, w, tree, changes.paths)
+	extensions := []indexExtension{monitorExtension(state.Token, dirty)}
+	if mode == UntrackedNone {
+		return state, extensions, nil
+	}
+	if config == nil {
+		config, err = readConfig(ctx, w)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	untracked, err := buildUntracked(ctx, w, tree, changes.paths, config, mode)
 	if err != nil {
 		return nil, nil, err
 	}
-	return state, []indexExtension{monitorExtension(state.Token, dirty), {"UNTR", untracked}}, nil
+	return state, append(extensions, indexExtension{"UNTR", untracked}), nil
 }
 
 func gitInput(ctx context.Context, w Workspace, args ...string) ([]byte, error) {
-	return w.Git(ctx, append([]string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, args...)...)
+	return gitWithInput(ctx, w, "", args...)
+}
+
+func gitWithInput(ctx context.Context, w Workspace, stdin string, args ...string) ([]byte, error) {
+	return w.Git(ctx, stdin, append([]string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, args...)...)
 }
 
 func readTree(ctx context.Context, w Workspace) (lowerTree, error) {
@@ -138,15 +153,24 @@ func untrackedIdentity(dir string) string {
 	return "Location " + dir + ", system " + system + "\x00"
 }
 
-func matchesUntrackedIdentity(dir string, data []byte) bool {
+func untrackedFlags(mode UntrackedMode) uint32 {
+	if mode == UntrackedAll {
+		return 0
+	}
+	return 6 // DIR_SHOW_OTHER_DIRECTORIES | DIR_HIDE_EMPTY_DIRECTORIES
+}
+
+func matchesUntrackedCache(dir string, data []byte, mode UntrackedMode) bool {
 	ident := untrackedIdentity(dir)
 	prefix := append(appendGitVarint(nil, len(ident)), ident...)
-	const headerTail = 76 + 2*sha1.Size + len(ignoreFile) + 1
+	const flagsOffset = 72 // two serialized stat_data records
+	const headerTail = flagsOffset + 4 + 2*sha1.Size + len(ignoreFile) + 1
 	return len(data) > len(prefix)+headerTail && bytes.HasPrefix(data, prefix) &&
+		be.Uint32(data[len(prefix)+flagsOffset:]) == untrackedFlags(mode) &&
 		data[len(prefix)+headerTail] != 0
 }
 
-func buildUntracked(ctx context.Context, w Workspace, tree lowerTree, changes paths) ([]byte, error) {
+func buildUntracked(ctx context.Context, w Workspace, tree lowerTree, changes paths, config map[string]string, mode UntrackedMode) ([]byte, error) {
 	invalidDirs := make(paths)
 	for path := range changes {
 		if strings.HasSuffix(path, "/") {
@@ -164,11 +188,7 @@ func buildUntracked(ctx context.Context, w Workspace, tree lowerTree, changes pa
 		}
 	}
 	slices.Sort(candidates)
-	config, err := readConfig(ctx, w)
-	if err != nil {
-		return nil, err
-	}
-	ignores, err := directoryIgnoreHashes(ctx, w, tree, candidates, config)
+	ignores, err := directoryIgnoreHashes(ctx, w, tree, candidates, changes, config)
 	if err != nil {
 		return nil, err
 	}
@@ -185,11 +205,7 @@ func buildUntracked(ctx context.Context, w Workspace, tree lowerTree, changes pa
 	ident := untrackedIdentity(w.Dir)
 	body := append(appendGitVarint(nil, len(ident)), ident...)
 	body = append(body, make([]byte, 72)...)
-	flags := uint32(6)
-	if config["status.showuntrackedfiles"] == "all" {
-		flags = 0
-	}
-	body = be.AppendUint32(body, flags)
+	body = be.AppendUint32(body, untrackedFlags(mode))
 	body = append(body, info[:]...)
 	body = append(body, global[:]...)
 	body = append(append(body, ignoreFile...), 0)
@@ -271,42 +287,150 @@ func readConfig(ctx context.Context, w Workspace) (map[string]string, error) {
 	return config, nil
 }
 
-func directoryIgnoreHashes(ctx context.Context, w Workspace, tree lowerTree, candidates []string, config map[string]string) (map[string][sha1.Size]byte, error) {
+func directoryIgnoreHashes(ctx context.Context, w Workspace, tree lowerTree, candidates []string, changes paths, config map[string]string) (map[string][sha1.Size]byte, error) {
 	result := make(map[string][sha1.Size]byte)
-	for len(candidates) != 0 {
-		count, size := 0, 0
-		for count < len(candidates) && size < 24*1024 {
-			size += len(candidates[count]) + 1
-			count++
-		}
-		batch := candidates[:count]
-		candidates = candidates[count:]
-		attributes, err := ignoreAttributes(ctx, w, batch)
+	if len(candidates) == 0 {
+		return result, nil
+	}
+	if _, explicit := config["core.attributesfile"]; explicit {
+		name, err := configGitPath(ctx, w, "core.attributesfile")
 		if err != nil {
 			return nil, err
 		}
-		for _, path := range batch {
-			entry := tree.files[path]
-			convert, known := cleanConversion(attributes[path], config["core.autocrlf"])
-			if !known {
-				continue
-			}
-			if entry.matches && !convert {
-				result[path] = entry.oid
-				continue
-			}
-			content, err := gitInput(ctx, w, "cat-file", "blob", hex.EncodeToString(entry.oid[:]))
-			if err != nil {
-				continue
-			}
-			result[path] = ignoreHash(content)
+		if inWorktree(w.Dir, name) {
+			return result, nil
+		}
+	}
+	metadata := make(paths)
+	var backed []string
+	for _, path := range candidates {
+		if !collectAttributeBlobs(tree, changes, path, metadata) {
+			continue
+		}
+		backed = append(backed, path)
+		entry := tree.files[path]
+		metadata.add(hex.EncodeToString(entry.oid[:]))
+	}
+	if len(backed) == 0 {
+		return result, nil
+	}
+	if err := fetchMetadataBlobs(ctx, w, slices.Sorted(maps.Keys(metadata))); err != nil {
+		return nil, err
+	}
+	attributes, err := ignoreAttributes(ctx, w, backed)
+	if err != nil {
+		return nil, err
+	}
+	pending := make(map[string]string)
+	blobs := make(paths)
+	for _, path := range backed {
+		entry := tree.files[path]
+		convert, known := cleanConversion(attributes[path], config["core.autocrlf"])
+		if !known {
+			continue
+		}
+		if entry.matches && !convert {
+			result[path] = entry.oid
+			continue
+		}
+		oid := hex.EncodeToString(entry.oid[:])
+		pending[path] = oid
+		blobs.add(oid)
+	}
+	hashes, err := readIgnoreBlobs(ctx, w, slices.Sorted(maps.Keys(blobs)))
+	if err != nil {
+		return nil, err
+	}
+	for path, oid := range pending {
+		if hash, ok := hashes[oid]; ok {
+			result[path] = hash
 		}
 	}
 	return result, nil
 }
 
+func collectAttributeBlobs(tree lowerTree, changes paths, path string, metadata paths) bool {
+	folder, _ := splitPath(path)
+	for {
+		name := ".gitattributes"
+		if folder != "" {
+			name = folder + "/" + name
+		}
+		if changes.covers(name) {
+			return false
+		}
+		if entry, ok := tree.files[name]; ok && (entry.mode == 0o100644 || entry.mode == 0o100755) {
+			metadata.add(hex.EncodeToString(entry.oid[:]))
+		}
+		if folder == "" {
+			return true
+		}
+		folder, _ = splitPath(folder)
+	}
+}
+
+func fetchMetadataBlobs(ctx context.Context, w Workspace, ids []string) error {
+	out, err := gitWithInput(ctx, w, strings.Join(ids, "\n")+"\n", "--no-lazy-fetch", "cat-file", "--batch-check")
+	if err != nil {
+		return err
+	}
+	rows := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(rows) != len(ids) {
+		return fmt.Errorf("Git returned %d metadata object rows, want %d", len(rows), len(ids))
+	}
+	var missing []string
+	for i, row := range rows {
+		fields := strings.Fields(row)
+		switch {
+		case len(fields) == 2 && fields[0] == ids[i] && fields[1] == "missing":
+			missing = append(missing, ids[i])
+		case len(fields) == 3 && fields[0] == ids[i] && fields[1] == "blob":
+		default:
+			return fmt.Errorf("invalid Git metadata object row %q", row)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	_, err = gitWithInput(ctx, w, strings.Join(missing, "\n")+"\n", "-c", "fetch.negotiationAlgorithm=noop",
+		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc",
+		"--recurse-submodules=no", "--filter=blob:none", "--stdin", "--", "origin")
+	return err
+}
+
+func readIgnoreBlobs(ctx context.Context, w Workspace, ids []string) (map[string][sha1.Size]byte, error) {
+	result := make(map[string][sha1.Size]byte, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	out, err := gitWithInput(ctx, w, strings.Join(ids, "\n")+"\n", "--no-lazy-fetch", "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		line, body, ok := bytes.Cut(out, []byte{'\n'})
+		fields := bytes.Fields(line)
+		if !ok || len(fields) != 3 || string(fields[0]) != id || string(fields[1]) != "blob" {
+			return nil, fmt.Errorf("invalid Git ignore blob header for %s", id)
+		}
+		size, err := strconv.Atoi(string(fields[2]))
+		if err != nil || size < 0 || size >= len(body) || body[size] != '\n' {
+			return nil, fmt.Errorf("invalid Git ignore blob size for %s", id)
+		}
+		if size < 100*1024*1024 {
+			result[id] = ignoreHash(body[:size])
+		}
+		out = body[size+1:]
+	}
+	if len(out) != 0 {
+		return nil, fmt.Errorf("unexpected trailing data after Git ignore blobs")
+	}
+	return result, nil
+}
+
 func ignoreAttributes(ctx context.Context, w Workspace, paths []string) (map[string]map[string]string, error) {
-	out, err := gitInput(ctx, w, append([]string{"check-attr", "-z", "--all", "--"}, paths...)...)
+	out, err := gitWithInput(ctx, w, strings.Join(paths, "\x00")+"\x00",
+		"--no-lazy-fetch", "check-attr", "--cached", "-z", "--all", "--stdin")
 	if err != nil {
 		return nil, err
 	}
@@ -361,6 +485,30 @@ func cleanConversion(attrs map[string]string, autoCRLF string) (converts, known 
 	return false, false
 }
 
+func configGitPath(ctx context.Context, w Workspace, key string) (string, error) {
+	out, err := gitInput(ctx, w, "config", "--null", "--type=path", "--get", key)
+	if err != nil {
+		return "", err
+	}
+	fields, err := nulFields(out)
+	if err != nil || len(fields) != 1 {
+		return "", fmt.Errorf("invalid Git %s path", key)
+	}
+	name := fields[0]
+	if name != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(w.Dir, name)
+	}
+	return name, nil
+}
+
+func inWorktree(dir, path string) bool {
+	if path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
 func globalIgnoreHashes(ctx context.Context, w Workspace, config map[string]string) ([sha1.Size]byte, [sha1.Size]byte, error) {
 	var zero [sha1.Size]byte
 	out, err := gitInput(ctx, w, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
@@ -369,17 +517,12 @@ func globalIgnoreHashes(ctx context.Context, w Workspace, config map[string]stri
 	}
 	info := ignoreHashFile(strings.TrimSuffix(string(out), "\n"))
 	if _, explicit := config["core.excludesfile"]; explicit {
-		out, err := gitInput(ctx, w, "config", "--null", "--type=path", "--get", "core.excludesfile")
+		name, err := configGitPath(ctx, w, "core.excludesfile")
 		if err != nil {
 			return zero, zero, err
 		}
-		fields, err := nulFields(out)
-		if err != nil || len(fields) != 1 {
-			return zero, zero, fmt.Errorf("invalid Git core.excludesFile path")
-		}
-		name := fields[0]
-		if name != "" && !filepath.IsAbs(name) {
-			name = filepath.Join(w.Dir, name)
+		if inWorktree(w.Dir, name) {
+			return info, zero, nil
 		}
 		return info, ignoreHashFile(name), nil
 	}
@@ -387,7 +530,10 @@ func globalIgnoreHashes(ctx context.Context, w Workspace, config map[string]stri
 	if err == nil {
 		locations := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 		if len(locations) == 2 && filepath.Base(locations[0]) == "config" && filepath.Base(filepath.Dir(locations[0])) == "git" {
-			return info, ignoreHashFile(filepath.Join(filepath.Dir(locations[0]), "ignore")), nil
+			name := filepath.Join(filepath.Dir(locations[0]), "ignore")
+			if !inWorktree(w.Dir, name) {
+				return info, ignoreHashFile(name), nil
+			}
 		}
 	}
 	return info, zero, nil
