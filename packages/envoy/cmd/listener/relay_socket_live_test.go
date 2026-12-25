@@ -462,22 +462,40 @@ func (a *relayLiveAnswers) relay(next http.Handler) http.Handler {
 			return
 		}
 		a.mu.Lock()
-		defer a.mu.Unlock()
 		a.seen = append(a.seen, relayLiveAnswer{token: values.Get("token"), arrived: arrived, relayed: relayed, answer: answer})
-		close(a.changed)
-		a.changed = make(chan struct{})
+		a.mu.Unlock()
+		a.wake()
 	})
 }
 
-func (a *relayLiveAnswers) find(match func(relayLiveAnswer) bool) (relayLiveAnswer, bool, <-chan struct{}) {
+func (a *relayLiveAnswers) wake() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	close(a.changed)
+	a.changed = make(chan struct{})
+}
+
+func (a *relayLiveAnswers) find(match func(relayLiveAnswer) bool) (relayLiveAnswer, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, seen := range a.seen {
 		if match(seen) {
-			return seen, true, nil
+			return seen, true
 		}
 	}
-	return relayLiveAnswer{}, false, a.changed
+	return relayLiveAnswer{}, false
+}
+
+func (a *relayLiveAnswers) askedAfter(token string, at time.Time) ([]relayLiveAnswer, <-chan struct{}) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var asked []relayLiveAnswer
+	for _, seen := range a.seen {
+		if seen.token == token && seen.arrived.After(at) {
+			asked = append(asked, seen)
+		}
+	}
+	return asked, a.changed
 }
 
 func relayLiveEarliestExpiryClose(exp int64) time.Time {
@@ -661,6 +679,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 		select {
 		case err := <-keptClient.closed:
 			keptClosed <- closedAt{at: time.Now(), err: err}
+			rig.answers.wake()
 		case <-watching:
 		}
 	}()
@@ -679,50 +698,44 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
 		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
 	}
+	watched := time.NewTimer(min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second))
+	defer watched.Stop()
+	testwait.UntilChanged(t, "the listener to ask about "+relayLiveOtherPerson+"'s token twice after the revoke, or to close the socket", func() (int, bool, <-chan struct{}) {
+		asked, changed := rig.answers.askedAfter(keptToken.token, revoked)
+		return len(asked), len(asked) >= 2 || len(keptClosed) > 0, changed
+	})
 	var ended closedAt
-	var judged relayLiveAnswer
-	asked := false
-	giveUp := time.After(testwait.UntilGiveUp(t))
-watch:
-	for {
-		seen, ok, changed := rig.answers.find(func(seen relayLiveAnswer) bool {
-			return seen.token == keptToken.token && seen.arrived.After(revoked) && (!asked || seen.arrived.After(judged.relayed))
-		})
-		switch {
-		case ok && asked:
-			break watch
-		case ok:
-			judged, asked = seen, true
-			continue
-		}
-		select {
-		case ended = <-keptClosed:
-			break watch
-		case <-changed:
-		case <-giveUp:
-			t.Fatalf("gave up waiting for the listener to ask about %s's token again after the revoke (an answer asked for after the revoke relayed: %t)", relayLiveOtherPerson, asked)
-		}
-	}
-	if ended.err == nil {
+	select {
+	case ended = <-keptClosed:
+	case <-watched.C:
 		select {
 		case ended = <-keptClosed:
 		default:
 		}
 	}
-	if ended.err != nil {
-		expiring, ok, _ := rig.answers.find(func(seen relayLiveAnswer) bool {
-			return seen.token == keptToken.token && seen.answer.ExpiresAt > 0
-		})
-		after, judgedAfter, _ := rig.answers.find(func(seen relayLiveAnswer) bool {
-			return seen.token == keptToken.token && seen.arrived.After(revoked)
-		})
-		var frame *websocket.CloseError
-		if !ok || !errors.As(ended.err, &frame) || frame.Code != relaySocketCloseExpired || frame.Text != relaySocketReasonExpired ||
-			ended.at.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) ||
-			judgedAfter && !after.answer.Active && after.relayed.Before(time.Unix(expiring.answer.ExpiresAt, 0)) {
-			t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open; a close counts as its token's expiry only as %d %q no earlier than exp %d less oauthwire.ValidForSkew and one whole second of valid_for, and not after an answer asked for after the revoke that said the token was not active before exp (exp read: %t; first answer after the revoke read: %t, active: %t, relayed %s)",
-				relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, relaySocketCloseExpired, relaySocketReasonExpired, expiring.answer.ExpiresAt, ok, judgedAfter, after.answer.Active, after.relayed.UTC().Format("15:04:05.000"))
+	expiring, ok := rig.answers.find(func(seen relayLiveAnswer) bool {
+		return seen.token == keptToken.token && seen.answer.ExpiresAt > 0
+	})
+	if !ok {
+		t.Fatalf("no answer of the broker named an exp for %s's token", relayLiveOtherPerson)
+	}
+	exp := time.Unix(expiring.answer.ExpiresAt, 0)
+	asked, _ := rig.answers.askedAfter(keptToken.token, revoked)
+	for _, seen := range asked {
+		if !seen.answer.Active && seen.relayed.Before(exp) {
+			t.Fatalf("the broker answered %s's token, whose login stands, not active %s after the revoke and %s before its exp",
+				relayLiveOtherPerson, seen.relayed.Sub(revoked).Round(time.Millisecond), exp.Sub(seen.relayed).Round(time.Millisecond))
 		}
+	}
+	var frame *websocket.CloseError
+	switch {
+	case ended.err == nil:
+	case !errors.As(ended.err, &frame) || frame.Code != relaySocketCloseExpired || frame.Text != relaySocketReasonExpired:
+		t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open, or closed %d %q by its token's expiry",
+			relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, relaySocketCloseExpired, relaySocketReasonExpired)
+	case ended.at.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)):
+		t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), %s before its token's exp, want it open until that exp less oauthwire.ValidForSkew and one whole second of valid_for",
+			relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, exp.Sub(ended.at).Round(time.Millisecond))
 	}
 	rig.requireNoViolation(t)
 }
@@ -743,7 +756,7 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	removedAt := answers.Now()
 	closed := requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
-	expiring, ok, _ := rig.answers.find(func(seen relayLiveAnswer) bool { return seen.token == removedToken.token && seen.answer.ExpiresAt > 0 })
+	expiring, ok := rig.answers.find(func(seen relayLiveAnswer) bool { return seen.token == removedToken.token && seen.answer.ExpiresAt > 0 })
 	if !ok || closed.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) {
 		t.Fatalf("the socket closed %s before its token's expiry, before exp %d less oauthwire.ValidForSkew and one whole second of valid_for (exp read: %t), want it open until then",
 			removedToken.expires.Sub(closed).Round(time.Millisecond), expiring.answer.ExpiresAt, ok)
