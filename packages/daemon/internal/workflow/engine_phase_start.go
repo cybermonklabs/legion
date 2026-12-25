@@ -312,6 +312,15 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			if !ok {
 				continue
 			}
+			if lost == s.walk.Place {
+				refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, lost)
+				if err != nil {
+					return err
+				}
+				if refused {
+					continue
+				}
+			}
 			if refusal := stopRefusal(s); refusal != nil {
 				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)

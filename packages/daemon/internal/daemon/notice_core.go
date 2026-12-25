@@ -94,7 +94,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 	}
 	id := record.NoticeID(row.ID)
-	unpublishedController := job.target.Controller() && job.escalation.Kind == record.ArchitectEscalationNotice && row.FirstPublish == nil
+	unpublishedController := job.target.Controller() && (row.FirstPublish == nil || row.FirstPublish.PreparedOnly)
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		paused, err := r.projectPaused(ctx, tx)
 		if err != nil {
@@ -131,8 +131,8 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		var events []notice.Event
 		if retryUnsentController {
 			var held int64
-			err := tx.QueryRow(ctx, `select id from outbox where id = $1 and lease_token = $2 and first_publish is null for update`,
-				row.ID, row.LeaseToken).Scan(&held)
+			err := tx.QueryRow(ctx, `select id from outbox where id = $1 and lease_token = $2
+				and (first_publish is null or first_publish ? 'prepared_only') for update`, row.ID, row.LeaseToken).Scan(&held)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, record.ErrOutboxLeaseLost
 			}
@@ -270,13 +270,14 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			var o notice.Outcome
 			var cause error
 			if keep, ok := r.noticeKeepAt(run, f); ok {
-				o, cause = r.escalate(ctx, row, job.escalation, job.key, keep)
+				var attempted bool
+				o, attempted, cause = r.escalate(ctx, row, job.escalation, job.key, keep)
+				if unpublishedController && !attempted && cause != nil {
+					return cause
+				}
 			} else {
 				r.log.Info(noticeKeepUnder(job, f).Error(), "row", row.ID, "issue", row.Issue)
 				o = notice.Outcome{Kind: notice.Failed}
-			}
-			if unpublishedController && errors.Is(cause, wait.ErrWaiting) {
-				return cause
 			}
 			progress.operation = noticePublishResult(row.Issue, o, cause)
 			outcome = &o

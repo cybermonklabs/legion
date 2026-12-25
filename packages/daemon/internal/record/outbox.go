@@ -284,9 +284,10 @@ type OutboxRow struct {
 }
 
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
+	Message      string `json:"message"`
+	Payload      string `json:"payload"`
+	DedupeKey    string `json:"dedupe_key"`
+	PreparedOnly bool   `json:"prepared_only,omitempty"`
 }
 
 type PendingRoleNotice struct {

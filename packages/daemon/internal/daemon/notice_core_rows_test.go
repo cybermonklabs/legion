@@ -463,24 +463,32 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		r.run()
 		r.onItsIssue("LEGION-2", record.CoreObligationOwnerNotice, id)
 	})
-	t.Run("C1 a controller notice with no controller registered is written on its issue", func(t *testing.T) {
+	t.Run("C1 a controller notice waits for registration before it is published", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, false)
 		n := record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "The plan is held for its owner."}
 		id := r.queue("LEGION-2", n)
 		r.run()
-		r.onItsIssue("LEGION-2", "held", id)
-		if posts := r.dispatch.postsOn("LEGION-2"); !strings.Contains(posts[0], n.Reason) {
-			t.Fatalf("row %d's fallback post %q does not carry the original notice %q", id, posts[0], n.Reason)
+		r.after(noticeKeep + time.Minute)
+		r.notOnItsIssue("LEGION-2")
+		if _, owed := r.nextAt(id); !owed || len(r.listener.to(controllerRoleTopic)) != 0 {
+			t.Fatalf("the unregistered controller's row %d should still be owed without a publish", id)
+		}
+		registerProjectControllerAs(t, r.pool.Config().ConnString(), "legion", coreController)
+		r.listener.holds(legionController, coreController)
+		r.after(fault.BackoffMost + time.Second)
+		got := r.toldOnce(controllerRoleTopic, "held")
+		if copied, ok := got.payload.(record.Notice); !ok || copied.Reason != n.Reason {
+			t.Fatalf("the later controller received %+v, want the original notice %q", got, n.Reason)
 		}
 	})
 	t.Run("C2 a controller notice the registered controller does not take is written on its issue at the core's bound", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
-		r.listener.holds(string(claim.ControllerToken("legion")), "ses_other")
 		n := record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "The plan is held for its owner."}
 		id := r.queue("LEGION-2", n)
 		r.run()
+		r.toldOnce(controllerRoleTopic, "held")
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-2")
 		r.after(noticeLag)

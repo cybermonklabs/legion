@@ -24,7 +24,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, err
 	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, issue, task, why, named, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
@@ -37,12 +37,17 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, why, role string,
+func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
-	refusal := why + "; no agent starts for it until the deployment's `models` setting lists the model again, or the owner gives the step another role"
-	e.logOnCommit(ctx, "workflow: a step's start is refused: the deployment no longer lists its model", "issue", issue.Key,
-		"task", task, "role", role, "reason", refusal)
+	issue := s.issue
+	until := "the deployment's `models` setting lists the model again"
+	if s.walk.planRole(role) == nil {
+		until = "a version of the plan defines the role again"
+	}
+	refusal := why + "; no agent starts for it until " + until + ", or the owner gives the step another role"
+	e.logOnCommit(ctx, "workflow: a step's start is refused", "issue", issue.Key,
+		"task", s.walk.Task, "role", role, "reason", refusal)
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return nil
 	}
@@ -216,7 +221,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
-		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, s, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,

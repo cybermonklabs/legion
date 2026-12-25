@@ -70,15 +70,12 @@ func (d *issueOnlyNoticeBoard) PostComment(ctx context.Context, issue, body, key
 
 func TestControllerNoticeFallbackIsDistinctFromAnExplicitAlert(t *testing.T) {
 	t.Parallel()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
 	clock := time.Now().UTC()
-	now := func() time.Time { return clock }
 	board := &issueOnlyNoticeBoard{}
 	topic := &pubsubStandin{}
-	listener := &holderPublisher{}
-	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION",
-		log: quietLogger(), notices: listener, dispatch: board, alerts: alertRouteTo(t, &bytes.Buffer{}, topic),
-		now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
+	pool, records := runner.pool, runner.records
+	runner.dispatch, runner.alerts = board, alertRouteTo(t, &bytes.Buffer{}, topic)
 	const issue = "LEGION-1"
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION", record.ControllerNotice{
 		Kind: record.ProjectPausedNotice, Pause: &record.ProjectPause{ID: 1,
@@ -87,6 +84,14 @@ func TestControllerNoticeFallbackIsDistinctFromAnExplicitAlert(t *testing.T) {
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{
 		Kind: "held", Role: claim.RoleArchitect, Phase: phase.Implementing, Reason: "An issue needs attention.",
 	}, clock))
+	runNoticeRuntime(t, runner)
+	published := listener.publishes()
+	if len(published) != 2 {
+		t.Fatalf("the controller had two notices available to take, got %d publishes", len(published))
+	}
+	for _, p := range published {
+		applyNoticeRuntimeReport(t, runner, intake.NoticeReportExpired, legionController, p.DedupeKey)
+	}
 	for range 3 {
 		runNoticeRuntime(t, runner)
 		clock = clock.Add(time.Minute)
@@ -111,8 +116,8 @@ func TestControllerNoticeFallbackIsDistinctFromAnExplicitAlert(t *testing.T) {
 		alerts[0]["key"] != alertKey || !strings.Contains(alerts[0]["instructions"], reason) {
 		t.Fatalf("got %d alert attempts and accepted %+v; want only the explicit alert %s with its reason", attempts, alerts, alertKey)
 	}
-	if attempts, _ := listener.snapshot(); attempts != 0 {
-		t.Fatalf("fallback and the explicit alert made %d Envoy publish attempts; want none", attempts)
+	if attempts := listener.attemptedTopics(); len(attempts) != 2 {
+		t.Fatalf("the alert and the two expired deliveries made %d Envoy publish attempts, want the original two", len(attempts))
 	}
 	if posts, left := board.postsTo(issue), outboxRows(t, pool); posts != 1 || left != 0 {
 		t.Fatalf("after the explicit alert, got %d issue posts and %d rows left; want the original post and no rows", posts, left)

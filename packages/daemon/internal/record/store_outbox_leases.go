@@ -136,6 +136,15 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return stored, nil
 }
 
+func MarkControllerPublishAttempt(ctx context.Context, tx pgx.Tx, id int64, lease, key string) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'prepared_only'
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`, id, lease, key)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrOutboxLeaseLost
+	}
+	return err
+}
+
 func KeepPendingRoleNotice(ctx context.Context, tx pgx.Tx, id int64, lease, key string, pending PendingRoleNotice) error {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish =
 		case when first_publish ? 'notice_recorded' then first_publish else first_publish ||

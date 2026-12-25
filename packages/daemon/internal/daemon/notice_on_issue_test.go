@@ -31,6 +31,10 @@ func TestANoticeWrittenOnItsIssueStaysUnderDispatchsBlockLimit(t *testing.T) {
 		Escalation: strings.Repeat("a decision 𝄞 the planner cannot make alone. ", 1_200)}
 	body := noticeOnIssueText("LEGION-208", notice.ControllerTarget, long)
 	for i, block := range strings.Split(body, "\n\n") {
+		lines := strings.Split(block, "\n")
+		if strings.HasPrefix(lines[0], "```") && lines[len(lines)-1] == lines[0] {
+			block = strings.Join(lines[1:len(lines)-1], "\n")
+		}
 		if runes, units := len([]rune(block)), len(utf16.Encode([]rune(block))); runes > dispatchBlockLimit || units > dispatchBlockLimit {
 			t.Fatalf("block %d of the issue message holds %d code points and %d UTF-16 units, want each at most %d", i+1, runes, units, dispatchBlockLimit)
 		}
@@ -39,7 +43,7 @@ func TestANoticeWrittenOnItsIssueStaysUnderDispatchsBlockLimit(t *testing.T) {
 		t.Fatalf("the cut message does not state the notice's full length of %d UTF-16 units:\n%.300s", whole, body)
 	}
 	short := record.Notice{Kind: "held", Role: claim.RolePlanner, Reason: "the plan needs a person's decision"}
-	if got := noticeOnIssueText("LEGION-208", notice.ControllerTarget, short); !strings.HasSuffix(got, alertText(short)) || strings.Contains(got, "cut") {
+	if got := noticeOnIssueText("LEGION-208", notice.ControllerTarget, short); !strings.Contains(got, alertText(short)+"\n") || strings.Contains(got, "cut") {
 		t.Fatalf("a short notice's message = %q, want its words whole and nothing cut", got)
 	}
 }
@@ -65,7 +69,7 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 			if row.notice {
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", row.post, now))
 			} else {
-				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.ControllerNotice{
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.Notice{
 					Kind: "held", Role: claim.RoleArchitect, Phase: phase.Implementing, Reason: "A report nobody can take."}, now))
 			}
 			id := noticeRowID(t, pool)

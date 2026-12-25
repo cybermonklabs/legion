@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,11 +82,11 @@ func (r *outbox) carryNoticeOutage(ctx context.Context, tx pgx.Tx, issue string,
 		})
 }
 
-func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice, key string, keep time.Duration) (notice.Outcome, error) {
+func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.Notice, key string, keep time.Duration) (notice.Outcome, bool, error) {
 	role := claim.ControllerToken(r.project)
 	if err := r.controllerHolds(ctx, row, role); err != nil {
 		r.log.Info("outbox controller report has no live registered holder", "row", row.ID, "issue", row.Issue, "error", err)
-		return notice.Outcome{Kind: notice.Failed}, err
+		return notice.Outcome{Kind: notice.Failed}, false, err
 	}
 	class, ok := record.ControllerNoticeClass(n.Kind)
 	if !ok {
@@ -95,13 +96,14 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	encoded, err := json.Marshal(marked)
 	if err != nil {
 		r.log.Error("outbox notice to the controller not published: it does not encode", "row", row.ID, "issue", row.Issue, "error", err)
-		return notice.Outcome{Kind: notice.Failed}, err
+		return notice.Outcome{Kind: notice.Failed}, false, err
 	}
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		r.log.Warn("outbox notice to the controller not published: its record for the controller's read failed", "row", row.ID, "issue", row.Issue, "error", err)
-		return notice.Outcome{Kind: notice.Failed}, err
+		return notice.Outcome{Kind: notice.Failed}, false, err
 	}
-	delivery, err := r.publishKeptNotice(ctx, row, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key, keep, claim.RoleController)
+	delivery, attempted, err := r.publishRoleNotice(ctx, row, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue),
+		marked, key, notify.NoticeWindow{KeepFor: keep}, claim.RoleController)
 	outcome := noticeOutcome(delivery, err)
 	switch outcome.Kind {
 	case notice.Stored, notice.Held:
@@ -109,7 +111,7 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	default:
 		r.log.Info("outbox notice to the controller not taken", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "outcome", outcome.Kind, "why", outcome.Why, "error", err)
 	}
-	return outcome, err
+	return outcome, attempted, err
 }
 
 func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob) error {
@@ -132,7 +134,11 @@ func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job no
 		return nil
 	}
 	row.ID = cmp.Or(job.origin, row.ID)
-	return r.message(ctx, row, record.MessagePost{Body: noticeOnIssueText(row.Issue, job.target, job.escalation)})
+	if posted, err := r.messagePosted(ctx, row); err != nil || posted {
+		return err
+	}
+	body := noticeOnIssueText(row.Issue, job.target, job.escalation)
+	return r.postMessage(ctx, row, body+"\n\n"+record.MessageMarker(row.ID))
 }
 
 const noticeBlockUnits = 32_000
@@ -156,9 +162,9 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 	}
 	words := alertText(n)
 	prefix := string(n.Kind) + ": "
-	if len(prefix)+len(words) > noticeBlockUnits {
+	if len(prefix)+len(words) >= noticeBlockUnits {
 		units := noticeTextUnits(words)
-		room := noticeBlockUnits - noticeTextUnits(prefix)
+		room := noticeBlockUnits - noticeTextUnits(prefix) - 1
 		if units > room {
 			suffix := fmt.Sprintf("… (cut: the notice is %d UTF-16 units, over what one block of a Dispatch message holds)", units)
 			room -= noticeTextUnits(suffix)
@@ -174,8 +180,22 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 			}
 		}
 	}
-	return fmt.Sprintf("Architect of %s: read the notice below. The notice stays on this issue; Legion does not send it again.\n\nLegion could not give it to the %s of %s.\n\n%s: %s",
-		issue, recipient, issue, n.Kind, words)
+	return fmt.Sprintf("Architect of %s: read the notice below. The notice stays on this issue; Legion does not send it again.\n\nLegion could not give it to the %s of %s.\n\n%s",
+		issue, recipient, issue, quoteNotice(prefix+words))
+}
+
+func quoteNotice(text string) string {
+	width, run := 3, 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			width = max(width, run+1)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", width)
+	return fence + "\n" + text + "\n" + fence
 }
 
 func noticeAlertKey(id int64, createdAt time.Time) string {

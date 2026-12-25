@@ -223,7 +223,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	}
 }
 
-func TestAControllerNoticeWithNoControllerRegisteredIsWrittenOnItsIssue(t *testing.T) {
+func TestAControllerNoticeWaitsForTheControllerToRegister(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -234,7 +234,6 @@ func TestAControllerNoticeWithNoControllerRegisteredIsWrittenOnItsIssue(t *testi
 	clock := time.Now().UTC()
 	const issue = "LEGION-2"
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	id := noticeRowID(t, pool)
 	var logged syncBuffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion",
@@ -246,13 +245,12 @@ func TestAControllerNoticeWithNoControllerRegisteredIsWrittenOnItsIssue(t *testi
 	if got := listener.attemptedTopics(); len(got) != 0 {
 		t.Fatalf("attempted to publish to %v with no controller registered, want nothing", got)
 	}
-	posts := outputs.requireCount(t, issue, 1)
-	if !strings.Contains(posts[0], "held: ") || !strings.Contains(posts[0], `"role":"planner"`) ||
-		!strings.Contains(posts[0], `"phase":"planning"`) || !strings.HasSuffix(posts[0], record.MessageMarker(id)) {
-		t.Fatalf("Dispatch accepted %q; want the held notice of the planner in planning from row %d", posts, id)
+	outputs.requireCount(t, issue, 0)
+	if left := outboxRows(t, pool); left != 1 {
+		t.Fatalf("no registered controller: %d rows left, want the original notice to wait", left)
 	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("no registered controller: %d rows left after the issue post, want none", left)
+	if !strings.Contains(logged.String(), "waits for the project's controller to become eligible") {
+		t.Fatalf("no registered controller: expected a wait for an eligible controller, got:\n%s", logged.String())
 	}
 }
 

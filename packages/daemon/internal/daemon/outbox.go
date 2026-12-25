@@ -203,25 +203,35 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 }
 
 func (r *outbox) publishKeptNotice(ctx context.Context, row record.OutboxRow, topic, message string, payload any, key string, keep time.Duration, roles ...claim.Role) (notify.Delivery, error) {
-	return r.publishRoleNotice(ctx, row, topic, message, payload, key, notify.NoticeWindow{KeepFor: keep}, roles...)
+	delivery, _, err := r.publishRoleNotice(ctx, row, topic, message, payload, key, notify.NoticeWindow{KeepFor: keep}, roles...)
+	return delivery, err
 }
 
-func (r *outbox) publishRoleNotice(ctx context.Context, row record.OutboxRow, topic, message string, payload any, key string, window notify.NoticeWindow, roles ...claim.Role) (notify.Delivery, error) {
+func (r *outbox) publishRoleNotice(ctx context.Context, row record.OutboxRow, topic, message string, payload any, key string, window notify.NoticeWindow, roles ...claim.Role) (notify.Delivery, bool, error) {
 	if err := r.heldBack(ctx, topic, key); err != nil {
-		return notify.Delivery{}, err
+		return notify.Delivery{}, false, err
 	}
 	message, payload, key, err := r.firstPublish(ctx, row, message, payload, key)
 	if err != nil {
-		return notify.Delivery{}, err
+		return notify.Delivery{}, false, err
 	}
 	if before, sent := r.sentBefore(ctx, row); sent {
-		return notify.Delivery{Holder: before.holder, Kept: before.kept}, nil
+		return notify.Delivery{Holder: before.holder, Kept: before.kept}, true, nil
+	}
+	if row.Kind == record.OutboxKindControllerNotice && (row.FirstPublish == nil || row.FirstPublish.PreparedOnly) {
+		writing, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+		defer cancel()
+		if err := store.Transact(writing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.MarkControllerPublishAttempt(ctx, tx, row.ID, row.LeaseToken, key)
+		}); err != nil {
+			return notify.Delivery{}, false, fmt.Errorf("mark the controller publish attempt of row %d: %w", row.ID, err)
+		}
 	}
 	delivery, err := r.notices.PublishKeptNotice(ctx, topic, message, payload, key, window)
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, message, delivery.Holder, delivery.Kept, payload, key, roles)
 	}
-	return delivery, err
+	return delivery, true, err
 }
 
 func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message string, payload any, dedupeKey string) (string, any, string, error) {
@@ -235,7 +245,8 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
-	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
+	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey,
+		PreparedOnly: row.Kind == record.OutboxKindControllerNotice}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -1807,21 +1818,28 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
+func (r *outbox) messagePosted(ctx context.Context, row record.OutboxRow) (bool, error) {
 	if r.dispatch == nil {
-		return errors.New("dispatch message executor has no Dispatch client")
+		return false, errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
-		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
+		return false, fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
 	for _, post := range posts {
 		if strings.Contains(post.Body, marker) {
 			r.logger().Info("outbox notice found posted already, so it is not posted again",
 				"row", row.ID, "issue", row.Issue, "event", post.Event)
-			return nil
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
+	if posted, err := r.messagePosted(ctx, row); err != nil || posted {
+		return err
 	}
 	if payload.Artifact != nil {
 		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
@@ -1832,15 +1850,25 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
 		}
 	}
+	err := r.postMessage(ctx, row, payload.Posted(row.ID))
+	var refusal *dispatch.Error
+	if dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
+		// An ordinary comment gets another marker read after a key conflict.
+		return errors.New(err.Error())
+	}
+	return err
+}
+
+func (r *outbox) postMessage(ctx context.Context, row record.OutboxRow, body string) error {
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
+	err := r.dispatch.PostComment(ctx, row.Issue, body, key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-			return fmt.Errorf("post Dispatch comment for %s under %s: %v", row.Issue, key, err)
+			return fmt.Errorf("post Dispatch comment for %s under %s: %w", row.Issue, key, err)
 		}
 	}
 	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
@@ -2200,7 +2228,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 				if !now().Before(bound) {
 					return deliveryAnswer{}, wait.Until(bound, "the project release ask reached its bound")
 				}
-				delivery, err := r.publishRoleNotice(ctx, row, notify.RoleTopicPrefix+role, message, message, key,
+				delivery, _, err := r.publishRoleNotice(ctx, row, notify.RoleTopicPrefix+role, message, message, key,
 					notify.NoticeWindow{TakeBefore: bound}, payload.Role)
 				if errors.Is(err, notify.ErrNoHolder) {
 					r.log.Info("outbox update ask of the running project release waits: no live session holds the role yet", fields...)

@@ -377,12 +377,13 @@ func TestAFallbackNoticeCopiesALiveControllerLinkWithoutAMentionIntent(t *testin
 	var direct struct {
 		ID       string `json:"id"`
 		Mentions []struct {
-			Target string `json:"target"`
+			Target    string `json:"target"`
+			SessionID string `json:"session_id"`
 		} `json:"mentions"`
 	}
 	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments",
 		map[string]string{"body": link, "delivery": "btw"}, &direct)
-	if len(direct.Mentions) != 1 || direct.Mentions[0].Target != "session:"+session {
+	if len(direct.Mentions) != 1 || direct.Mentions[0].Target != "session:"+session || direct.Mentions[0].SessionID != session {
 		t.Fatalf("the ordinary comment did not resolve the live controller: %+v", direct.Mentions)
 	}
 	ctx := t.Context()
