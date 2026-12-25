@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -499,7 +499,7 @@
+@@ -545,7 +545,7 @@
        liveEnabled(c),
-       if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+       if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k, c)), fate' = fate }
        else if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }
--      else if (not(activated(c))) all { clients' = clients.set(c, startRead(k)), fate' = fate }
-+      else if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+-      else if (not(activated(c))) all { clients' = clients.set(c, startRead(k, c)), fate' = fate }
++      else if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k, c)), fate' = fate }
+       else if (pred(c, q) == k.mseq and startsAgain(c, q)) all { clients' = clients.set(c, startAgain(rest, c)), fate' = fate }
        else if (pred(c, q) == k.mseq) all { clients' = clients.set(c, handle(rest, c, q)), fate' = outcome(fate, c, q) }
-       else all { clients' = clients.set(c, startRead(k)), fate' = fate },
-       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout,
+       else all { clients' = clients.set(c, startRead(k, c)), fate' = fate },
