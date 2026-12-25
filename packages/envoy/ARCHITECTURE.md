@@ -42,6 +42,21 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery: its wire contracts, its presence records and its session positions; Invariants holds their import and write rules.
 
+- `nativeclient`: the public native Go session library.
+  Its `Machine` takes inputs and emits effects without I/O; `Session` runs those effects on each context's NATS connection and calls the host for durable handling.
+  A host may call `UnfollowInEachContext` from `Handle`, so the recovery's required `ReportGap` may run during that `Handle`; no other `Handle` or `ReportGap` of the context overlaps.
+  That overlap holds only when the call runs on the `ctx` that `Handle` was given or one derived from it: with any other `ctx` the recovery waits for that `Handle`, which waits for the call.
+  `ContextIsNew` and the other host methods keep their independent contracts.
+  `modelreplay/nativeclient` drives the same machine with the delivery-promise model's traces.
+
+- `natsdial` bounds connection attempts across DNS, addresses and the NATS handshake on the caller's clock.
+  `publish` stores the daemon's state and agent-input publications under stable publication ids; `nativeclient` uses its `SessionSender` after reserving a session's sender budget.
+  Publishers on one connection share subject-local ordering and immutable permission-error snapshots, because a NATS permission error identifies a subject, not a publication.
+  The first publisher owns the connection's error handler; external handlers are installed before construction, and every publish to an actively managed subject goes through the coordinator.
+  A bounded Flush/PONG frontier before the first call and after an uncertain call separates earlier errors from the next call without waiting for the asynchronous callbacks to run.
+  A publisher sets no closed handler and leaves the shared registry when its connection closes, because the connection's owner may replace that handler or close without it running.
+  A native session ends its link at any reconnect of its connection, a forced one included, because its subscriptions missed what the server sent while it was away; it dials again and reads a new tail before any frame.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
@@ -204,12 +219,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  The one exception is the publisher-source table (`native.PublisherSourceAllowed`), which compares the prefix of a copy's stored `Envoy-Origin-Subject` as written, not a topic, since an old and a project form of one topic can fall on different lanes.
+  Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
 
 - The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role receipt request, the role lease read, the token answer's fields and the role service's chain request and answer) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.

@@ -1,0 +1,181 @@
+package nativeclient_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// copyChain is the copies from first to last, each the stored predecessor of the next, and pred
+// the first one's.
+func copyChain(first, last, pred uint64) []stored {
+	var out []stored
+	for seq := first; seq <= last; seq++ {
+		out = append(out, roleCopy(seq, pred))
+		pred = seq
+	}
+	return out
+}
+
+// seqRange is the sequences from first to last.
+func seqRange(first, last uint64) []uint64 {
+	var out []uint64
+	for seq := first; seq <= last; seq++ {
+		out = append(out, seq)
+	}
+	return out
+}
+
+// copyLines is the host's line of each copy from first to last.
+func copyLines(first, last uint64) []string {
+	var out []string
+	for seq := first; seq <= last; seq++ {
+		out = append(out, fmt.Sprintf("copy %d", seq))
+	}
+	return out
+}
+
+// go-v-role-pages case 4 at the machine: NewMachine refuses a role buffer smaller than its page
+// bound plus its reserve, in frames or in bytes, a byte bound below the largest role service frame
+// or above native.JSONSequenceMax, and a frame bound above native.StoredReadPageMaxItems; it takes
+// the defaults, a buffer that holds a page beside its reserve exactly, and a buffer whose reserve
+// is the rest of it. Catches: a machine that starts with a buffer a page and its reserve can
+// overflow, or with a bound that no request can carry.
+func TestNewMachineRefusesARoleBufferThatCannotHoldAPageBesideItsReserve(t *testing.T) {
+	t.Parallel()
+	config := func(b nativeclient.RoleBuffer) nativeclient.Config {
+		return nativeclient.Config{
+			Session: session,
+			Contexts: []nativeclient.ContextConfig{{ID: contextID(t, "scope-o"), Scope: "scope-o", Projects: []string{"INFRA"},
+				Roles: []nativeclient.HeldRole{heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {}})}}},
+			RoleBuffer:   b,
+			NewRequestID: func() string { return "00000000000000000000000000000001" },
+			NewChangeID:  func() (string, error) { return drawnChange(1), nil },
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		b    nativeclient.RoleBuffer
+		want string
+	}{
+		{"a buffer of fewer frames than the page and the reserve", nativeclient.RoleBuffer{Frames: 119, PageFrames: 100, ReserveFrames: 20}, "smaller than its page bound"},
+		{"a buffer of fewer bytes than the page and the reserve", nativeclient.RoleBuffer{Bytes: 3<<20 - 1, PageBytes: 2 << 20, ReserveBytes: 1 << 20}, "smaller than its page bound"},
+		{"a buffer of fewer frames than the default page", nativeclient.RoleBuffer{Frames: 99}, "smaller than its page bound"},
+		{"a byte bound below the largest role service frame", nativeclient.RoleBuffer{PageBytes: native.RoleServiceFrameMaxBytes - 1}, "byte bound"},
+		{"a byte bound above JSONSequenceMax", nativeclient.RoleBuffer{Bytes: native.JSONSequenceMax + 1, PageBytes: native.JSONSequenceMax + 1}, "byte bound"},
+		{"a frame bound above a stored read's page", nativeclient.RoleBuffer{PageFrames: native.StoredReadPageMaxItems + 1}, "frame bound"},
+		{"a negative reserve", nativeclient.RoleBuffer{ReserveFrames: -1}, "negative"},
+	} {
+		if _, err := nativeclient.NewMachine(config(tc.b)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: NewMachine error %v, want one that says %q", tc.name, err, tc.want)
+		}
+	}
+	for name, b := range map[string]nativeclient.RoleBuffer{
+		"the defaults":                     {},
+		"a page beside its reserve":        {Frames: 120, Bytes: 3 << 20, PageFrames: 100, PageBytes: 2 << 20, ReserveFrames: 20, ReserveBytes: 1 << 20},
+		"a reserve that is the rest of it": {Frames: 120, PageFrames: 100, PageBytes: native.RoleServiceFrameMaxBytes},
+	} {
+		if _, err := nativeclient.NewMachine(config(b)); err != nil {
+			t.Errorf("NewMachine refused %s: %v", name, err)
+		}
+	}
+}
+
+// servePage answers role read read as the role service does: the catch-up frame of each stored
+// item above its position, each chained to the one before, up to its frame bound; then the live
+// role frame of each of live, which the service stores as the page is read; then its answer with
+// the rig's read gaps at or below its last frame. It carries out what follows, and returns every
+// effect in order and the page's sequences.
+func (r *roleRig) servePage(read nativeclient.SendRoleCatchup, live ...stored) ([]nativeclient.Effect, []uint64) {
+	r.t.Helper()
+	last := read.Request.Position
+	var out []nativeclient.Effect
+	var seqs []uint64
+	for _, item := range r.items {
+		if item.seq <= read.Request.Position {
+			continue
+		}
+		if len(seqs) == read.Request.MaxFrames {
+			break
+		}
+		out = append(out, r.live(r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.Request, LastSequence: last}, item))...)
+		last = item.seq
+		seqs = append(seqs, item.seq)
+	}
+	r.items = append(r.items, live...)
+	for _, item := range live {
+		out = append(out, r.live(r.liveRole(item))...)
+	}
+	var gaps []native.FrameGap
+	for _, g := range r.readGaps {
+		highest := g.CoveredSeq
+		if g.Form == native.GapFormRange {
+			highest = g.Through
+		}
+		if *highest <= last {
+			gaps = append(gaps, g)
+		}
+	}
+	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, LastSeq: last, Gaps: gaps}, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	answer, err := native.DecodeRoleCatchupAnswer(text, read.Request)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return r.run(append(out, r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer})...)), seqs
+}
+
+// go-v-role-pages case 1 at the machine: at position 10, below 250 stored copies with the retention
+// descriptor (110, 130] between the first page and the second, a frame bound of 100, a live buffer
+// of 120 frames and a reserve of 20, the service sends one live copy above the tail 280 as each of
+// the first two pages is read and 25 as the third is. The machine asks from 10, 110 and 230, each
+// page's last_seq, then from 300, its released head once the live frames that waited on the third
+// page were released after it; the reserve discards 7 live frames, and the fourth page brings them.
+// The start is a hold, whose read asks once more, from 307, and ends on that page, which brings no
+// frame. Each request carries both bounds, and the host gets every copy once in stored order with
+// the retention gap before 131. Catches: a machine that releases a page before its answer, lets a
+// live frame displace a page's frame or restarts the read when one is discarded, or ends the read
+// at the tail it started from.
+func TestARoleBacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10, func(cfg *nativeclient.Config) {
+		cfg.RoleBuffer = nativeclient.RoleBuffer{Frames: 120, PageFrames: 100, ReserveFrames: 20}
+	})
+	r.items = append(copyChain(11, 110, 10), copyChain(131, 280, 130)...)
+	r.readGaps = []native.FrameGap{rangeGap(110, 130)}
+	r.holdReads = true
+	live := map[int][]stored{1: copyChain(281, 281, 280), 2: copyChain(282, 282, 281), 3: copyChain(283, 307, 282)}
+	effects := r.connect()
+	var positions []uint64
+	var pages [][]uint64
+	for n := 1; len(positions) < 6; n++ {
+		reads := all[nativeclient.SendRoleCatchup](effects)
+		if len(reads) != 1 {
+			break
+		}
+		if reads[0].Request.MaxFrames != 100 || reads[0].Request.MaxBytes != nativeclient.DefaultRolePageBytes {
+			t.Fatalf("role read %+v, want the frame bound 100 and the byte bound %d", reads[0].Request, nativeclient.DefaultRolePageBytes)
+		}
+		positions = append(positions, reads[0].Request.Position)
+		var seqs []uint64
+		effects, seqs = r.servePage(reads[0], live[n]...)
+		pages = append(pages, seqs)
+	}
+	if !slices.Equal(positions, []uint64{10, 110, 230, 300, 307}) {
+		t.Fatalf("the role reads asked from %v, want 10, 110, 230, 300 and 307", positions)
+	}
+	if v := r.roleView(); v.Reading || v.Passed != 307 {
+		t.Fatalf("role view %+v, want the read ended with its stored order passed through 307", v)
+	}
+	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
+	if !slices.Equal(pages[3], seqRange(301, 307)) || len(pages[4]) != 0 {
+		t.Fatalf("the fourth page held %v and the fifth %v, want the discarded live frames 301 to 307, then no frame", pages[3], pages[4])
+	}
+}

@@ -330,6 +330,38 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "stamped_binaries",
+    size = "small",
+    src = ".github/scripts/stamped_binaries.py",
+    args = ["$(rootpaths :go_rule_records_tree)"],
+    data = [
+        ":go_rule_records_tree",
+        ":tree",
+    ],
+    tools = [
+        "git",
+        "go",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "stamped_binaries_test",
+    size = "small",
+    src = ".github/scripts/stamped-binaries.test.sh",
+    data = [
+        ".github/scripts/stamped_binaries.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+    ],
+)
+
+# keep
 workspace_gazelle_test(
     name = "gazelle_test",
     size = "small",
@@ -469,6 +501,11 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "go_rule_records_tree",
+    kind = "go_rules",
+)
 
 workspace_sources(
     name = "go_sleeps_tree",

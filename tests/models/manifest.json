@@ -405,7 +405,8 @@
         { "name": "repositoryWithheldGapSeen", "kind": "witness" },
         { "name": "quietFollowAfterTakeoverSeen", "kind": "witness" },
         { "name": "mergedViewSeen", "kind": "witness" },
-        { "name": "tracesDecode", "kind": "hold", "go_test": "traces" }
+        { "name": "tracesDecode", "kind": "hold", "go_test": "traces" },
+        { "name": "clientMachineFollows", "kind": "hold", "go_test": "client-replay" }
       ],
       "go_tests": [
         {
@@ -413,6 +414,12 @@
           "module": "packages/envoy",
           "package": "./modelreplay/deliverypromise",
           "run": "^TestEachOutcomeTraceDecodes$"
+        },
+        {
+          "name": "client-replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/nativeclient",
+          "run": "^(TestTheClientMachineFollowsTheDeliveryPromiseModelDeliveredTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelRetentionTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelStoreLossTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelContextRetiredTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelRepositoryWithheldTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelRestartTrace|TestTheClientMachineFollowsTheDeliveryPromiseModelForcedRestartTrace)$"
         }
       ],
       "faults": [

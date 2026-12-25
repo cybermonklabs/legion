@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func ValidHistoryCursor(cursor string) bool {
-	return len(cursor) > 0 && len(cursor) <= contracts.AgentStreamHistoryCursorBytes && utf8.ValidString(cursor)
-}
-
 func ValidHistoryPage(frame Frame, sessionID string) bool {
 	if len(frame) == 0 || len(frame) > 1<<20 || !utf8.Valid(frame) {
 		return false
@@ -77,7 +73,7 @@ func (cursor *historyCursor) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		return err
 	}
 	value := token.String()
-	if !ValidHistoryCursor(value) {
+	if !contracts.ValidHistoryCursor(value) {
 		return errHistoryCursor
 	}
 	*cursor = historyCursor(value)

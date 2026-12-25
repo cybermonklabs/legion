@@ -20,13 +20,17 @@ go_library(
         "header.go",
         "json.go",
         "lane_message_id.go",
+        "leaseread.go",
         "position.go",
         "presence.go",
+        "publishersource.go",
         "receipt.go",
         "records.go",
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "rolereceiptrequest.go",
+        "roles_generated.go",
         "scopepermits.go",
         "sizes.go",
         "subjects.go",
@@ -57,8 +61,11 @@ go_test(
         "merge_state_subject_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
+        "publisher_source_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
+        "role_lease_read_vectors_test.go",
+        "role_receipt_request_vectors_test.go",
         "scope_permits_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
@@ -82,9 +89,12 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
@@ -119,6 +129,7 @@ filegroup(
         "frames_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
+        "roles_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

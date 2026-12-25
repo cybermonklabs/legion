@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -151,7 +152,7 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 		call.As, call.Frame = as, string(frame)
 	case "history":
 		before := soleValue(query["before"])
-		if !agentstream.ValidHistoryCursor(before) {
+		if !contracts.ValidHistoryCursor(before) {
 			writeInvalidHistoryCursor(w, r)
 			return
 		}

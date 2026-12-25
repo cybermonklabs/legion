@@ -16,6 +16,10 @@ Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark 
 
 The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
 
+Each also declares its package's `go_rule_records` (bazel/go/go_rule_records.bzl): its go_binary
+and go_library rules as Bazel evaluated them, which //:stamped_binaries reads from
+//:go_rule_records_tree.
+
 Every package calls all_files(), through these rules or in its BUILD file. A consumer
 that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -88,6 +92,7 @@ load(
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+load("//bazel/go:go_rule_records.bzl", "go_rule_records")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -229,6 +234,10 @@ def all_files(include_sleep_rule = True):
         _go_tree_srcs(
             name = "go_tree_srcs",
             visibility = ["//visibility:public"],
+        )
+        go_rule_records(
+            name = "go_rule_records",
+            visibility = ["//:__pkg__"],
         )
         _vet_package_inputs()
     if not native.existing_rule("go_sleeps"):

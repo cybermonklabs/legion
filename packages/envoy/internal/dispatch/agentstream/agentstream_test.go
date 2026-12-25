@@ -235,7 +235,7 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			var input struct{ TurnID string }
-			if err := json.Unmarshal(row.Value, &input); err != nil || !agentstream.ValidTurnID(input.TurnID) {
+			if err := json.Unmarshal(row.Value, &input); err != nil || !contracts.ValidTurnID(input.TurnID) {
 				t.Fatalf("decode turn ID in fixture %q: %v", row.Value, err)
 			}
 			checkInterruptRoundTrip(t, source, sub, sessionID, input.TurnID, row.Value)

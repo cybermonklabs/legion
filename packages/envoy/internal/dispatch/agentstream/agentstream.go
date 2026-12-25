@@ -35,10 +35,6 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 
 var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
 
-func ValidTurnID(turnID string) bool {
-	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
-}
-
 type StopOutcome string
 
 const (

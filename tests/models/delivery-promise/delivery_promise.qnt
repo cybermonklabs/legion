@@ -377,7 +377,7 @@ module promise {
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register" and not(heldInWindow(w)))
+    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => not(heldInWindow(w)))
       else COPY_ORDER.foldl([], (acc, c) =>
         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
     val out = appendItems(ws)
@@ -415,11 +415,12 @@ module promise {
   def actPoint(c: str): int =
     val k = client(c)
     val marks = items.indices().filter(a => items[a].ctx == c)
-    val regMark = marks.fold(0, (m, a) => if (items[a].kind == "register" and items[a].src == k.reg) max2(m, a + 1) else m)
+    val regMark = marks.fold(NEVER, (m, a) =>
+      if (items[a].kind == "register" and items[a].src == k.reg and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
     val done = marks.fold(NEVER, (m, a) =>
       if (items[a].kind == "rebuild_complete" and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
-    if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else if (regMark == 0) NEVER else regMark)
-    else if (regMark > k.restoredThrough) regMark
+    if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else regMark)
+    else if (regMark < NEVER) regMark
     else done
 
   def activated(c: str): bool = client(c).sid == mailbox.sid and client(c).rseq >= actPoint(c)
@@ -450,7 +451,7 @@ module promise {
     {
       ...k,
       rseq: q,
-      mseq: if (e.ctx == c) q else k.mseq,
+      mseq: if (e.ctx == c) max2(k.mseq, q) else k.mseq,
       srcSeq: if (e.kind == "copy") max2(k.srcSeq, e.src) else k.srcSeq,
     }
 

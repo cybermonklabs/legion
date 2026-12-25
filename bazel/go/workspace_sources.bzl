@@ -4,6 +4,7 @@ _LOCAL_GROUPS = {
     "all": ["all_files"],
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
+    "go_rules": ["go_rule_records"],
     "go_validation": ["go_tree_srcs"],
     "imports": ["go_import_files"],
     "migrations": ["envoy_migration_up_sql"],

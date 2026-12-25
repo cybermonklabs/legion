@@ -228,6 +228,23 @@ func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
 }
 
+// RoleSessionSubject is a session context's request of verb to the role service,
+// envoy.roles.v1.<verb>.session.<sid>.<ctx>: a role receipt, and a lease read, whose subject
+// envoy.roles.v1.read.<kind>.<caller> has the kind session and the caller <sid>.<ctx>. It refuses a
+// verb outside roleSessionVerbs, and a session id or context id every context subject's builder
+// refuses (underContext). The TypeScript twin is roleSessionSubject in
+// packages/contracts/src/envoy-native-roles.ts.
+func RoleSessionSubject(verb RoleSessionVerb, sid, ctx string) (string, error) {
+	if !slices.Contains(roleSessionVerbs, verb) {
+		return "", fmt.Errorf("native: %q is not a verb of a session's role request", verb)
+	}
+	subject, err := underContext(RoleServicePrefix+string(verb)+".session.", sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return bounded(subject)
+}
+
 func CopyFenceSubject(partition uint64) string {
 	return CopyFencePrefix + strconv.FormatUint(partition, 10)
 }

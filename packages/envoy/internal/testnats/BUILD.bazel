@@ -245,6 +245,7 @@ go_test(
         "proxy_drop_test.go",
         "proxy_relayed_test.go",
         "proxy_subjects_test.go",
+        "proxy_test.go",
     ],
     data = [],  # keep
     embed = [":testnats"],

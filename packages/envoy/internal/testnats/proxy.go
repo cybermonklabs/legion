@@ -270,6 +270,22 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	return w
 }
 
+// WithholdServerMessage holds back, from the call on, each message the server sends a client
+// through the proxy on subject (any subject for "") whose message contains contains (an HMSG's
+// headers and payload together), so the client does not receive it, as a network that delays that
+// one message would: every other message the server sends, a later one on the same subject among
+// them, crosses unchanged and in order, and so does everything the client sends. Held says when
+// the first is held back and Release sends each on, after whatever the proxy had already queued
+// for its client. A test uses it to lose a message the server delivers, for as long as it chooses
+// or, never releasing it, for good.
+func (p *Proxy) WithholdServerMessage(subject, contains string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -292,6 +308,9 @@ type Withheld struct {
 	mu       sync.Mutex
 	released bool
 	ops      []withheldOp
+	// first is the first publish held back, from its control line to its payload's CRLF, which
+	// Request reads; Release keeps it.
+	first []byte
 }
 
 type withheldOp struct {
@@ -300,6 +319,29 @@ type withheldOp struct {
 }
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
+
+// Request is the reply subject and the message (an HPUB's headers and payload together) of the
+// first publish the Withhold held back: the request a test has answered while the server never
+// receives it, since the client waits for its answer on that reply subject, and an answer published
+// there ends the client's wait. Both are empty until Held is closed, and the reply subject is
+// empty for a publish that names none. A Withhold of server messages (WithholdServerMessage,
+// WithholdPublishAck) holds no client's publish, and its Request is empty.
+func (w *Withheld) Request() (reply string, message []byte) {
+	w.mu.Lock()
+	op := w.first
+	w.mu.Unlock()
+	end := bytes.IndexByte(op, '\n') + 1
+	if end == 0 {
+		return "", nil
+	}
+	line := op[:end]
+	_, replyAt, _, err := messageLine(line)
+	if err != nil {
+		return "", nil
+	}
+	reply = string(line[replyAt[0]:replyAt[1]])
+	return reply, bytes.Clone(op[end : len(op)-len("\r\n")])
+}
 
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
@@ -332,6 +374,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	case <-w.held:
 	default:
 		close(w.held)
+		w.first = op
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
 	return true

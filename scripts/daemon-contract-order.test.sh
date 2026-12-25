@@ -143,7 +143,7 @@ else
 fi
 
 readonly adapter=bazel/go/contract-order-status.sh
-readonly key=STABLE_DAEMON_CONTRACT_ORDER
+readonly key=STABLE_DAEMON_CONTRACT_ORDER commit_key=STABLE_LEGION_COMMIT
 
 fixture() {
   mkdir -p "$1/bazel/go" "$1/scripts"
@@ -160,14 +160,14 @@ run_adapter() {
 refused() {
   if [[ $status == 0 ]]; then
     fail 'expected a failure'
-  elif [[ $output == *"$key"* ]]; then
-    fail "expected no ${key} line"
+  elif [[ $output == *"$key"* || $output == *"$commit_key"* ]]; then
+    fail "expected no ${key} line and no ${commit_key} line"
   else
     echo "ok ${case_name}"
   fi
 }
 
-case_name='the adapter in a clone prints its key and the stamp the script prints there, then a fixed host and user'
+case_name="the adapter in a clone prints its key and the stamp the script prints there, the clone's HEAD, then a fixed host and user"
 readonly full="${temporary_dir}/full"
 git clone -q --no-local "$origin" "$full"
 fixture "$full"
@@ -176,24 +176,25 @@ if [[ $status != 0 || $output != v1:* ]]; then
   fail 'expected the script to print a v1: stamp'
 else
   stamp=$output
+  head=$(git -C "$full" rev-parse HEAD)
   run_adapter "$full"
-  expect "${key} ${stamp}" 'BUILD_HOST ci' 'BUILD_USER ci'
+  expect "${key} ${stamp}" "${commit_key} ${head}" 'BUILD_HOST ci' 'BUILD_USER ci'
 fi
 
-case_name='the adapter outside a git checkout fails and prints no line of its key'
+case_name='the adapter outside a git checkout fails and prints no line of either key'
 readonly no_checkout="${temporary_dir}/no-checkout"
 fixture "$no_checkout"
 run_adapter "$no_checkout"
 refused
 
-case_name="the adapter in a clone that lacks main's ref fails and prints no line of its key"
+case_name="the adapter in a clone that lacks main's ref fails and prints no line of either key"
 readonly no_main="${temporary_dir}/no-main"
 git clone -q --no-local --single-branch --branch feature "$origin" "$no_main"
 fixture "$no_main"
 run_adapter "$no_main"
 refused
 
-case_name='the adapter in a shallow clone fails and prints no line of its key'
+case_name='the adapter in a shallow clone fails and prints no line of either key'
 readonly shallow="${temporary_dir}/shallow"
 git clone -q --no-local --depth=1 "$origin" "$shallow"
 fixture "$shallow"

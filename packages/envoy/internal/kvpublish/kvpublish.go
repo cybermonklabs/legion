@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
@@ -21,12 +23,12 @@ const (
 
 const defaultTimeout = 5 * time.Second
 
-func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value})
+func Put(ctx context.Context, clk clock.Timeouts, conn *nats.Conn, subject string, value []byte) (uint64, error) {
+	return publish(ctx, clk, conn, &nats.Msg{Subject: subject, Data: value})
 }
 
 func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
+	return publish(ctx, clock.Real(), conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
 func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint64) error {
@@ -35,7 +37,7 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	}
 	header := expectedAt(revision)
 	header.Set(operationHeader, deleteOperation)
-	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header})
+	_, err := publish(ctx, clock.Real(), conn, &nats.Msg{Subject: subject, Header: header})
 	return err
 }
 
@@ -43,10 +45,10 @@ func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }
 
-func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
+func publish(ctx context.Context, clk clock.Timeouts, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
+		ctx, cancel = clk.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
 	before := conn.LastError()

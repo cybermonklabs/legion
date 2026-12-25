@@ -9,29 +9,38 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestRoleReceiptAnswerVectors(t *testing.T) {
+type receiptAnswerVector struct {
+	Name    string `json:"name"`
+	Answer  string `json:"answer"`
+	Context *struct {
+		ReceiptSeq      uint64 `json:"receipt_seq"`
+		ProjectPosition uint64 `json:"project_position"`
+	} `json:"context"`
+	Decoded *struct {
+		Outcome      string `json:"outcome"`
+		ReceiptSeq   uint64 `json:"receipt_seq"`
+		Position     uint64 `json:"position"`
+		RetryAfterMs uint64 `json:"retry_after_ms"`
+		Reason       string `json:"reason"`
+	} `json:"decoded"`
+	Hold          string      `json:"hold"`
+	UnknownReason bool        `json:"unknown_reason"`
+	Refused       bool        `json:"refused"`
+	Splice        *byteSplice `json:"splice"`
+}
+
+func readReceiptAnswerVectors(t *testing.T) []receiptAnswerVector {
+	t.Helper()
 	var vectors struct {
-		Answers []struct {
-			Name    string `json:"name"`
-			Answer  string `json:"answer"`
-			Context *struct {
-				ReceiptSeq      uint64 `json:"receipt_seq"`
-				ProjectPosition uint64 `json:"project_position"`
-			} `json:"context"`
-			Decoded *struct {
-				Outcome      string `json:"outcome"`
-				ReceiptSeq   uint64 `json:"receipt_seq"`
-				Position     uint64 `json:"position"`
-				RetryAfterMs uint64 `json:"retry_after_ms"`
-				Reason       string `json:"reason"`
-			} `json:"decoded"`
-			Refused bool        `json:"refused"`
-			Splice  *byteSplice `json:"splice"`
-		} `json:"answers"`
+		Answers []receiptAnswerVector `json:"answers"`
 	}
 	readVectors(t, "receipts", &vectors)
-	atLeast(t, "answers", len(vectors.Answers), 27)
-	for _, vector := range vectors.Answers {
+	atLeast(t, "answers", len(vectors.Answers), 44)
+	return vectors.Answers
+}
+
+func TestRoleReceiptAnswerVectors(t *testing.T) {
+	for _, vector := range readReceiptAnswerVectors(t) {
 		t.Run(vector.Name, func(t *testing.T) {
 			answer, err := native.DecodeRoleReceiptAnswer(spliced(vector.Answer, vector.Splice))
 			if vector.Refused {
@@ -53,6 +62,19 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 			if answer != want {
 				t.Fatalf("answer = %+v, want %+v", answer, want)
 			}
+			hold := ""
+			if answer.Outcome == native.ReceiptOutcomeRefused {
+				hold = "keeps"
+				if native.ReceiptRefusalEndsHold(answer.Reason) {
+					hold = "ends"
+				}
+			}
+			if vector.Hold != hold {
+				t.Fatalf("the vector's hold is %q, and ReceiptRefusalEndsHold(%q) makes it %q", vector.Hold, answer.Reason, hold)
+			}
+			if vector.UnknownReason {
+				return
+			}
 			encoded, err := native.EncodeRoleReceiptAnswer(answer)
 			if err != nil || string(encoded) != vector.Answer {
 				t.Fatalf("encoded %s (%v), want %s", encoded, err, vector.Answer)
@@ -71,6 +93,26 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEncodeRoleReceiptAnswerRefusesAnUnknownReason(t *testing.T) {
+	unknown := 0
+	for _, vector := range readReceiptAnswerVectors(t) {
+		if !vector.UnknownReason {
+			continue
+		}
+		unknown++
+		answer, err := native.DecodeRoleReceiptAnswer([]byte(vector.Answer))
+		if err != nil || answer.Outcome != native.ReceiptOutcomeRefused {
+			t.Fatalf("%s: decoded %+v (%v), want a refusal", vector.Name, answer, err)
+		}
+		if encoded, err := native.EncodeRoleReceiptAnswer(answer); err == nil || encoded != nil {
+			t.Fatalf("%s: encoded %s, want the reason %q refused", vector.Name, encoded, answer.Reason)
+		}
+	}
+	if unknown == 0 {
+		t.Fatal("no vector holds a reason the encoder does not know")
 	}
 }
 

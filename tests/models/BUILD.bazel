@@ -26,6 +26,7 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
     "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/nativeclient:manifest_directory",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
@@ -43,6 +44,7 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
+    "//packages/envoy/modelreplay/nativeclient:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
 ]
 
@@ -133,6 +135,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/nativeclient:__pkg__",
     ],
 )
 
