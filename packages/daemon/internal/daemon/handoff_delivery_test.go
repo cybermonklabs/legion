@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,18 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			var session string
 			live, handedOff, receipts := false, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+					mu.Lock()
+					defer mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					if live {
+						_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": session, "holder_state": notify.StateLive, "capabilities": []string{}})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"no holder for the role","reason":"unclaimed"}`))
+					return
+				}
 				var request listenerwire.PublishRequest
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
 					http.Error(w, "invalid publish", http.StatusBadRequest)
@@ -156,12 +169,12 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if handedOff != 0 || receipts != 1 || len(publishes) != 3 {
 				t.Fatalf("publishes=%d hand-offs=%d live receipts=%d, want 3 attempts, no hand-off and one receipt", len(publishes), handedOff, receipts)
 			}
-			for _, sent := range publishes {
+			for i, sent := range publishes {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
 				}
-				if sent.DedupeKey != waitingKey {
-					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, waitingKey)
+				if want := record.AfterRefusals(waitingKey, i); sent.DedupeKey != want {
+					t.Errorf("publish %d carried dedupe key %q, want %q, the waiting row's after the %d refusals before it", i, sent.DedupeKey, want, i)
 				}
 			}
 		})

@@ -1,0 +1,44 @@
+-- 20261222215111_refusal_keys.up.sql — a message the Envoy listener refused goes out again under a
+-- key no earlier attempt of it sent.
+--
+-- outbox.refusals counts the attempts of the row the listener refused, or gave a session other
+-- than the one the row was for (record.Store.NoteOutboxRefusal, which the outbox's publish path
+-- calls on the listener's refusal and its held role messages on such a take), and
+-- answer_questions.forward_refusals counts the refused forwards of a question the answer loop hands
+-- to its running agent (store.Store.NoteForwardRefusal). The key of an attempt names the count
+-- after the message's own key (record.AfterRefusals), so an attempt after a refusal never repeats a
+-- key a refused attempt sent: the role service the listener hands the daemon's sends to answers a
+-- publication id with the outcome it recorded for that id for 72 hours, a refusal included. A
+-- re-held copy of a notice is inserted with the count of the attempt whose forward failed, so it
+-- goes out under that attempt's key. Each count is an integer, 0 on every row the tables hold now:
+-- no release before this one counts a refusal, and every row it queued goes out under the key it
+-- had.
+--
+-- The release before this one names each column of outbox and of answer_questions it reads and
+-- writes (record's outboxColumns and its statements, store's questionColumns and its statements),
+-- so it neither reads nor writes these, and an insert of it takes their default. It sends a row's
+-- kept first publish (outbox.first_publish) under the key that first publish names, and a row with
+-- a count kept its first publish under a key with that count, so the way back drops the first
+-- publish of each row with a count: under the release before such a row composes its message again
+-- and goes out under its key with no count, the key it sent before its first refusal. One such
+-- row goes out twice: an attempt under its counted key that the listener took, whose finish did
+-- not commit, goes out once more under the key with no count.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It deletes no row: the drops take each count with them. The drops and the
+-- delete of this migration's row go together: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and with the
+-- row deleted store.apply runs this file again at the roll-forward, which adds the columns again, 0
+-- on every row.
+--
+-- begin;
+-- update outbox set first_publish = null where refusals > 0;
+-- alter table outbox drop column if exists refusals;
+-- alter table answer_questions drop column if exists forward_refusals;
+-- delete from schema_version where version = 20261222215111;
+-- commit;
+alter table outbox add column refusals integer not null default 0;
+alter table answer_questions add column forward_refusals integer not null default 0;

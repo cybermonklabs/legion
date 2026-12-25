@@ -133,7 +133,7 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			if got := messages[0]["key"]; got != "legion/LEGION/"+key {
 				t.Errorf("the alert topic's message has the key %v, want legion/LEGION/%s: the row's id and created_at", got, key)
 			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
+			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
 				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			lines := alertLines(t, &logged)
@@ -182,7 +182,7 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Fatalf("published to %v, want a rebuilt project's alert to reach no controller", got)
 			}
-			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
+			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
 				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			lines := alertLines(t, &logged)
@@ -255,8 +255,8 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 				if tc.notice.Reason != "" && payload["reason"] != tc.notice.Reason {
 					t.Fatalf("published reason %q, want the stored reason %q", payload["reason"], tc.notice.Reason)
 				}
-				if _, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, published[0].DedupeKey, time.Now()); err != nil || !found {
-					t.Fatalf("the read-back of row %d is found %t, %v; want the published notice recorded", id, found, err)
+				if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || !found || kept.Key != published[0].DedupeKey {
+					t.Fatalf("the read-back of row %d is found %t under %q, %v; want the published notice recorded under %s", id, found, kept.Key, err, published[0].DedupeKey)
 				}
 				if lines := alertLines(t, &logged); len(lines) != 0 {
 					t.Fatalf("logged the alert lines %v for a %s, want none", lines, tc.class)

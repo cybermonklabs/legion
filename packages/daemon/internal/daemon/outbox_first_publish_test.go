@@ -385,39 +385,67 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 	}
 }
 
-func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
+func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.RoleMessage{Role: "legion-legion-legion-1-implementer", Body: "CI settled at head"}, time.Now()))
-	locked, err := pool.BeginTx(pg.WithoutWriteBound(ctx), pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = locked.Rollback(context.Background()) })
-	if _, err := locked.Exec(ctx, "select 1 from outbox where id = $1 for update", row.ID); err != nil {
-		t.Fatal(err)
-	}
-	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
-	done := make(chan error, 1)
-	began := time.Now()
-	go func() {
-		done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head", record.OutboxKey(row.ID))
-	}()
-	bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the publish answered %v while its first publish could not be kept, want its write bound's deadline", err)
-		}
-		if waited := time.Since(began); waited > bound {
-			t.Fatalf("the publish let go after %s, want within %s", waited, bound)
-		}
-	case <-time.After(bound):
-		t.Fatalf("the publish still waits on the store after %s, past its bound", bound)
-	}
-	if sent := publisher.publishes(); len(sent) != 0 {
-		t.Fatalf("the publish sent %+v, want nothing: its first publish was never kept", sent)
+	refused := fmt.Errorf("publish the message: listener returned 404 Not Found: %w", notify.ErrPublishRefused)
+	for _, tc := range []struct {
+		name   string
+		kept   bool
+		answer error
+		want   []error
+		sent   int
+	}{
+		{name: "the keep of its first publish", want: []error{context.DeadlineExceeded}},
+		{name: "the count of its refusal, its first publish kept", kept: true, answer: refused,
+			want: []error{notify.ErrPublishRefused, context.DeadlineExceeded}, sent: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.RoleMessage{Role: "legion-legion-legion-1-implementer", Body: "CI settled at head"}, time.Now()))
+			if tc.kept {
+				first := record.FirstPublish{Message: "CI settled", Payload: `"CI settled at head"`, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, first, nil)
+					return err
+				}); err != nil {
+					t.Fatalf("keep the row's first publish: %v", err)
+				}
+				row.FirstPublish = &first
+			}
+			locked, err := pool.BeginTx(pg.WithoutWriteBound(ctx), pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = locked.Rollback(context.Background()) })
+			if _, err := locked.Exec(ctx, "select 1 from outbox where id = $1 for update", row.ID); err != nil {
+				t.Fatal(err)
+			}
+			publisher := &outboxPublisher{err: tc.answer}
+			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
+			done := make(chan error, 1)
+			began := time.Now()
+			go func() {
+				done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+			}()
+			bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
+			select {
+			case err := <-done:
+				for _, want := range tc.want {
+					if !errors.Is(err, want) {
+						t.Fatalf("the publish answered %v while another transaction held its row, want %v", err, tc.want)
+					}
+				}
+				if waited := time.Since(began); waited > bound {
+					t.Fatalf("the publish let go after %s, want within %s", waited, bound)
+				}
+			case <-time.After(bound):
+				t.Fatalf("the publish still waits on the store after %s, past its bound", bound)
+			}
+			if sent := publisher.publishes(); len(sent) != tc.sent {
+				t.Fatalf("the publish sent %+v, want %d attempts", sent, tc.sent)
+			}
+		})
 	}
 }

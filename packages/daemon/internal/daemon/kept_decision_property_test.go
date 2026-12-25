@@ -2852,7 +2852,7 @@ func keptRowOfDelivery(id string) int64 {
 }
 
 func keptRowOfKey(key string) int64 {
-	row, _, ok := record.ParseOutboxKey(key)
+	row, _, _, ok := record.ParseOutboxKey(key)
 	if !ok {
 		return 0
 	}
