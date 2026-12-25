@@ -29,11 +29,12 @@ import (
 // the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
 // which the server takes as a term and which writes one give_up line and no term line. Each line
 // names the durable's logical name, the stream sequence, the subject's family and the delivery
-// count. A CONSUMER.INFO of a missing consumer writes one envoy.jetstream_api_error line, found by
-// its caller, since the start's own lookups of the durables it creates answer 10014 too. Every
-// line carries the daemon's stamp, the line numbers run from 1 with no gap, and a mark after the
-// last of them names the number before it. On fresh names, where the consumer the server holds
-// has a fresh name of its own, an acknowledgement's line names the logical name, not that one.
+// count. A CONSUMER.INFO of a missing consumer writes one envoy.jetstream_api_error line, and no
+// other line of that kind is written while it runs: a line names no consumer, and the start's own
+// lookups of the durables it creates answer 10014 too. Every line carries the daemon's stamp, its
+// lifetime start among it, the line numbers run from 1 with no gap, and a mark after the last of
+// them names the number before it. On fresh names, where the consumer the server holds has a
+// fresh name of its own, an acknowledgement's line names the logical name, not that one.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
@@ -143,8 +144,15 @@ func answerLinesOnFixedNames(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, github, run)
 
 	const missing = "legion-go-CAPTURE-missing"
+	before := len(lines.Entries(t))
 	if _, err := consumers.consumerInfo(testwait.Context(t), missing); err == nil {
 		t.Fatalf("the info of %s, which the stream does not hold, answered no error", missing)
+	}
+	var apiErrors []map[string]any
+	for _, entry := range lines.Entries(t)[before:] {
+		if entry["event"] == "envoy.jetstream_api_error" {
+			apiErrors = append(apiErrors, entry)
+		}
 	}
 	stop()
 
@@ -173,16 +181,10 @@ func answerLinesOnFixedNames(t *testing.T) {
 	})
 
 	var got []answer
-	var apiErrors []map[string]any
 	for _, entry := range events {
-		switch entry["event"] {
-		case "envoy.durable_ack":
+		if entry["event"] == "envoy.durable_ack" {
 			got = append(got, answer{durable: fmt.Sprint(entry["durable"]), family: fmt.Sprint(entry["subject_family"]), outcome: fmt.Sprint(entry["outcome"]),
 				seq: uint64(entry["stream_seq"].(float64)), delivered: uint64(entry["delivery_count"].(float64))})
-		case "envoy.jetstream_api_error":
-			if entry["caller"] == "fixedNaming.info" {
-				apiErrors = append(apiErrors, entry)
-			}
 		}
 	}
 	order := func(a, b answer) int {
@@ -193,12 +195,13 @@ func answerLinesOnFixedNames(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the intake wrote the answer lines %+v, want %+v: one line for each acknowledgement, nak and give-up, and no term line", got, want)
 	}
-	if len(apiErrors) != 1 || apiErrors[0]["family"] != "CONSUMER.INFO" || apiErrors[0]["code"] != float64(10014) {
-		t.Errorf("the info of %s wrote the API error lines %v, want one of family CONSUMER.INFO, code 10014 and caller fixedNaming.info", missing, apiErrors)
+	if len(apiErrors) != 1 || apiErrors[0]["family"] != "CONSUMER.INFO" || apiErrors[0]["code"] != float64(10014) || apiErrors[0]["caller"] != "fixedNaming.info" {
+		t.Errorf("while it ran, the info of %s wrote the API error lines %v, want one of family CONSUMER.INFO, code 10014 and caller fixedNaming.info", missing, apiErrors)
 	}
 
 	hex := regexp.MustCompile(`^[0-9a-f]{32}$`)
-	lifetime, started := events[0]["lifetime_id"], events[0]["lifetime_start"]
+	lifetime := events[0]["lifetime_id"]
+	started, _ := events[0]["lifetime_start"].(string)
 	numbers := make([]int, 0, len(events))
 	for _, entry := range events {
 		if entry["program"] != "daemon" || entry["replica"] != "CAPTURE" || entry["severity"] != "INFO" || entry["message"] != entry["event"] ||

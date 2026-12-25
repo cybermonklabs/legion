@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,7 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const testHeldLinesEnv = "LEGION_APP_TEST_HELD_LINES"
+const (
+	testHeldLinesEnv = "LEGION_APP_TEST_HELD_LINES"
+	testOneLineEnv   = "LEGION_APP_TEST_ONE_LINE"
+)
 
 func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T) {
 	t.Parallel()
@@ -142,6 +146,33 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 	}
 }
 
+func TestAStartsLinesCarryTheDaemonProgramAndTheConfiguredProject(t *testing.T) {
+	t.Parallel()
+	const project = "STAMP"
+	config := filepath.Join(t.TempDir(), "legion.yaml")
+	body := fmt.Sprintf("project: %s\nport: 13370\npostgres_dsn: postgres://127.0.0.1:1/legion\nstate_dir: %s\n", project, testtmp.Dir(t, control.SocketName))
+	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(testwait.Context(t), legiondBesideALegion(t), "start", "--config", config)
+	command.Env = append(os.Environ(), "XDG_STATE_HOME="+t.TempDir(), testOneLineEnv+"=1")
+	var logs testlog.Buffer
+	command.Stderr = &logs
+	if err := command.Run(); err != nil {
+		t.Fatalf("legiond start: %v: %s", err, logs.String())
+	}
+	var written []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["event"] == "envoy.jetstream_api_error" && entry["caller"] == standInLineCaller {
+			written = append(written, entry)
+		}
+	}
+	if len(written) != 1 || written[0]["program"] != "daemon" || written[0]["replica"] != project {
+		t.Fatalf("legiond start wrote the stand-in's lines %v, want one of program daemon and replica %s: %s", written, project, logs.String())
+	}
+}
+
 func legiondBesideALegion(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -184,10 +215,7 @@ const (
 	standInStop       = 3 * time.Second
 	standInStopBegins = "legion daemon stand-in's stop begins at "
 	signalArrived     = "legiond start's stop window took a signal that arrived at "
-	// startReturned is read on legiond's own clock, as the stop's begin and the signal are: a
-	// test process starved of CPU can see the exit late, and its own clock would put a stop that
-	// ended in time past its window.
-	startReturned = "legiond start returned at "
+	startReturned     = "legiond start returned at "
 )
 
 func startWithItsLinesHeld(window string) int {
@@ -238,4 +266,14 @@ func startWithItsLinesHeld(window string) int {
 	stop()
 	runtime.KeepAlive(read)
 	return code
+}
+
+const standInLineCaller = "standInLine"
+
+func startWritingOneLine() int {
+	runDaemon = func(context.Context, config.Config, *slog.Logger, net.Listener, string, string, func()) error {
+		eventline.APIErrorCode(standInLineCaller, "CONSUMER.INFO", 10014)
+		return nil
+	}
+	return Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 }
