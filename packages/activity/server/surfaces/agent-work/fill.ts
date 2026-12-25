@@ -4,7 +4,12 @@ import { belongingPeriods } from "../../model/session-spans";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { type AgentWorkSession, agentWorkQuarterMs, sessionKey } from "./source";
+import {
+  type AgentWorkSession,
+  agentWorkQuarterMs,
+  readAgentWorkQuarterKeys,
+  sessionKey,
+} from "./source";
 import {
   type AgentWorkPartData,
   completeCut,
@@ -75,14 +80,9 @@ function coveredParts(db: Database) {
     .all();
 }
 
-/** Returns the available bounds and uncovered ranges for a stamped fill. */
-export function readAgentWorkFillCoverage(db: Database, generation: string, window: Window) {
-  const fill = savedFill(db);
-  if (fill?.generation !== generation) return null;
-  const covered = coveredParts(db);
+function uncoveredRanges(covered: readonly Part[], { from: start, to }: Window) {
   const gaps: Window[] = [];
-  let from = Math.max(window.from, fill.from);
-  const to = Math.min(window.to, fill.to);
+  let from = start;
   for (const part of covered) {
     if (part.to <= from) continue;
     if (part.from >= to) break;
@@ -90,6 +90,18 @@ export function readAgentWorkFillCoverage(db: Database, generation: string, wind
     from = Math.max(from, part.to);
   }
   if (from < to) gaps.push({ from, to });
+  return gaps;
+}
+
+/** Returns the available bounds and uncovered ranges for a stamped fill. */
+export function readAgentWorkFillCoverage(db: Database, generation: string, window: Window) {
+  const fill = savedFill(db);
+  if (fill?.generation !== generation) return null;
+  const covered = coveredParts(db);
+  const gaps = uncoveredRanges(covered, {
+    from: Math.max(window.from, fill.from),
+    to: Math.min(window.to, fill.to),
+  });
   const bounds = { from: covered[0]?.from ?? fill.to, to: covered.at(-1)?.to ?? fill.to };
   return { bounds, gaps };
 }
@@ -130,6 +142,7 @@ async function observeRevisions(
   oldSessions: Sessions,
   added: AgentWorkSession[],
   removed: AgentWorkSession[],
+  sourceParts: readonly Part[],
   covered: Map<number, Part>,
   signal: AbortSignal
 ) {
@@ -218,14 +231,26 @@ async function observeRevisions(
         UNION SELECT host, session_id FROM agent_work_activity
         WHERE bucket_at >= ?1 AND bucket_at < ?2 AND kind = 'compaction'`)
         .all(previous.from, cut.from);
-      const candidates = retired.flatMap(({ host, session }) => {
-        const pair = sessions.get(sessionKey(host, session));
-        return pair ? [pair] : [];
-      });
+      const candidates = indexKeys(
+        retired.flatMap(({ host, session }) => {
+          const pair = sessions.get(sessionKey(host, session));
+          return pair ? [pair] : [];
+        })
+      );
+      const retiredWindow = { from: previous.from, to: cut.from };
+      if (uncoveredRanges(sourceParts, retiredWindow).length > 0) {
+        for await (const pair of readAgentWorkQuarterKeys(
+          store,
+          { ...revisionCut, ...retiredWindow, observedAt: previous.observedAt },
+          [...sessions.values()],
+          signal
+        ))
+          candidates.set(sessionKey(...pair), pair);
+      }
       for await (const { host, sessionId, earliestAt } of readAgentWorkExpiredReplays(
         store,
         revisionCut,
-        candidates,
+        [...candidates.values()],
         previous.from,
         signal
       )) {
@@ -297,6 +322,7 @@ export async function prepareAgentWorkFill(
         old,
         added,
         removed,
+        sourceParts,
         covered,
         prepareSignal
       )

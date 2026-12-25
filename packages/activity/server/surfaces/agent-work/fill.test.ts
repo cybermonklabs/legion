@@ -139,6 +139,15 @@ function commandStore({
           firstAt: firstDelivery + 1,
           lastAt: firstDelivery + 1,
         });
+    } else if (sql.includes("min(retained.at) AS earliestAt")) {
+      const retained = replayTimes.find(inRange);
+      if (
+        withMessagesAndLaunch &&
+        selected(sessionId) &&
+        retained !== undefined &&
+        replayTimes.some((at) => Number(params.archivedFrom) <= at && at < Number(params.from))
+      )
+        yield decode({ host, sessionId, earliestAt: retained + 1 });
     } else if (sql.includes("minOrNull(changedAt)") && sql.includes("AS partAt")) {
       if (duringObservation(reviseAt) && selected(resetSession))
         yield decode({
@@ -268,6 +277,50 @@ test("keeps the newest UTC hour within budget and resumes older hours after rest
     clock.mockRestore();
   }
 });
+
+test.each([false, true])(
+  "reclassifies a retained replay when its original expires (covered=%s)",
+  async (covered) => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const probes: { from: unknown; to: unknown; observedAt: unknown }[] = [];
+    const fixture = commandStore({
+      withMessagesAndLaunch: true,
+      spend() {
+        if (!covered) now += 41_000;
+      },
+    });
+    const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+      if (sql.includes("SELECT DISTINCT host, session_id AS sessionId FROM transcripts.messages"))
+        probes.push({ from: params.from, to: params.to, observedAt: params.observedAt });
+      yield* fixture(sql, params, decode, readSignal, seconds);
+    };
+    const model = registerSurfaces([agentWork, timeline], store).openWriter(":memory:");
+    try {
+      await model.refresh(sources, cut, signal);
+      expect(surfacePreparation(model.db, "agent-work")?.completeFrom).toBe(
+        covered ? null : newest
+      );
+      expect(model.db.query("SELECT count(*) AS n FROM agent_work_deliveries").get()).toEqual({
+        n: covered ? 1 : 0,
+      });
+      expect((await summary(model, newest, to)).totals.messages).toBe(0);
+
+      probes.length = 0;
+      await model.refresh(sources, { ...cut, from: newest }, signal);
+      expect(await summary(model, newest, to)).toMatchObject({
+        totals: { messages: 1 },
+        availability: { window: "complete", uncertain: [] },
+      });
+      expect(probes.filter(({ from }) => Number(from) < newest)).toEqual(
+        covered ? [] : [{ from: older, to: newest, observedAt: to }]
+      );
+    } finally {
+      model.close();
+      clock.mockRestore();
+    }
+  }
+);
 
 test("withholds a wider saved checkpoint until its hours are read again", async () => {
   const registry = registerSurfaces([agentWork, timeline], commandStore());
