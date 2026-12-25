@@ -383,7 +383,6 @@ type olderRegistrationClaimReader struct {
 	ServingGeneration  uint64                    `json:"servingGeneration,omitempty"`
 	PluginContract     int                       `json:"pluginContract"`
 	UpdateRound        string                    `json:"updateRound,omitempty"`
-	UpdateHead         string                    `json:"updateHead,omitempty"`
 	UpdateReasons      string                    `json:"updateReasons,omitempty"`
 	UpdateState        api.UpdateState           `json:"updateState,omitempty"`
 	LastTurnStart      *time.Time                `json:"lastTurnStart,omitempty"`
