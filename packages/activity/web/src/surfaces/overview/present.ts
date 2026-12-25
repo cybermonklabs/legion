@@ -1,37 +1,19 @@
 import type {
-  Checkin,
   CheckinChange,
   PullHold,
 } from "../../../../server/surfaces/overview/checkin/contract";
-import type { Coverage, Receipt } from "../../../../shared/contract";
+import type { Coverage } from "../../../../shared/contract";
 import type { ChangeLink } from "../change-effect/link";
-
-/**
- * The time through which the check-in lists are true: the earlier of the event cutoff and the
- * receipt cutoff. When the latest refresh failed, the read model is older than the reader's clock,
- * so the page says that later changes are missing instead of letting an empty list read as none.
- */
-export function listsThrough(
-  checkin: Pick<Checkin, "asOf" | "observedAt">,
-  receipt: Pick<Receipt, "refreshError">
-) {
-  const event = Date.parse(checkin.asOf);
-  const received = Date.parse(checkin.observedAt);
-  return {
-    at: event <= received ? checkin.asOf : checkin.observedAt,
-    refreshFailed: receipt.refreshError !== null,
-  };
-}
 
 type HostRead = { host: string; through: string | null };
 
 /**
- * The hosts whose agent records stop before the cutoff. A host read through a time inside the
- * window, or not read at all, can hide work in the window and comes first; a host whose records
- * end before the window started is listed apart, since it may have stopped running.
+ * The hosts whose agent records stop before the cutoff. A host read through a time at or after
+ * the checkpoint, or not read at all, can hide work that the lists start from and comes first; a
+ * host whose records end before the checkpoint is listed apart, since it may have stopped running.
  */
-export function laggingHosts(coverage: readonly Coverage[], from: string, cutoff: string) {
-  const start = Date.parse(from);
+export function laggingHosts(coverage: readonly Coverage[], checkpoint: string, cutoff: string) {
+  const start = Date.parse(checkpoint);
   const end = Date.parse(cutoff);
   const recent: HostRead[] = [];
   const older: HostRead[] = [];

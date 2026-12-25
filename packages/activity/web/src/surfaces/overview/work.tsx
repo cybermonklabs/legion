@@ -3,7 +3,7 @@ import { lazy, Suspense } from "react";
 import { type Work, workPageSchema } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
-import { Card, formatCount, NoRows, Timestamp } from "./layout";
+import { Card, Claimed, formatCount, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
 import { formatUtc, formatUtcDate } from "./present";
 
@@ -11,7 +11,9 @@ const CompletionsPlot = lazy(() => import("./completions"));
 
 const percent = new Intl.NumberFormat("en-GB", { style: "percent", maximumFractionDigits: 1 });
 
-type Validation = NonNullable<Work["forecast"]["validation"]>;
+type Forecast = NonNullable<Work["forecast"]>;
+type Counts = NonNullable<Work["counts"]>;
+type Validation = NonNullable<Forecast["validation"]>;
 type WorkRow = Work["issues"]["rows"][number];
 
 function coverageText({ coverage, covered, sample }: Validation) {
@@ -20,7 +22,7 @@ function coverageText({ coverage, covered, sample }: Validation) {
     : `${percent.format(coverage)} in range: ${formatCount(covered)} of ${formatCount(sample)} test issues with an ended range`;
 }
 
-export function forecastSummary(forecast: Work["forecast"], counts: Work["counts"]) {
+export function forecastSummary(forecast: Forecast, counts: Counts) {
   const work = `${formatCount(counts.open)} open · ${formatCount(counts.blocked)} blocked`;
   if (forecast.status === "unavailable") return { value: "No reliable date", detail: work };
   return {
@@ -35,7 +37,7 @@ export function rangeText(range: NonNullable<WorkRow["range"]>) {
   return from === to ? from : `${from} – ${to}`;
 }
 
-function ForecastDetail({ forecast }: { forecast: Work["forecast"] }) {
+function ForecastDetail({ forecast }: { forecast: Forecast }) {
   const { validation } = forecast;
   return (
     <div className="overview-section-note overview-muted">
@@ -151,6 +153,7 @@ function WorkIssue({
   );
 }
 
+/** The Open work and completion cards. Each figure shows what its claim allows. */
 export function WorkCards({
   work,
   receipt,
@@ -162,103 +165,112 @@ export function WorkCards({
   observedAt: string | null;
   reload: () => void;
 }) {
-  const points = work.history?.points;
+  const { claims } = work;
   const coverage =
-    work.forecast.status === "available" ? coverageText(work.forecast.validation) : null;
+    work.forecast?.status === "available" ? coverageText(work.forecast.validation) : null;
   return (
     <div className="overview-stack">
       <Card
         id="open-work"
         title="Open work"
-        aside={
-          <span className="overview-meta">
-            As of <Timestamp at={work.asOf} />
-          </span>
-        }
+        aside={<ReadThrough figure="workThrough" claim={claims.workThrough} />}
       >
-        <ForecastDetail forecast={work.forecast} />
-        {work.prerequisiteChain.length > 0 && (
-          <div className="overview-section-note">
-            <h3 className="overview-item-title">One recorded prerequisite chain</h3>
-            <p className="overview-muted">Read from the work that waits to the work it needs.</p>
-            <ol className="overview-actions">
-              {work.prerequisiteChain.map(({ key, href }, i) => (
-                <li key={key}>
-                  {i > 0 && <span aria-hidden="true">→ </span>}
-                  <a href={href}>{key}</a>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
-        {work.counts.unknown > 0 && (
-          <p className="overview-section-note overview-muted">
-            State unknown for {work.counts.unknown} issues.
-          </p>
-        )}
-        <PagedRows
-          queryKey={[
-            "overview-work",
-            receipt.generation,
-            receipt.scope,
-            receipt.window,
-            observedAt,
-          ]}
-          first={work.issues}
-          empty={work.counts.unknown ? "No issues known to be open" : "No open issues"}
-          reload={reload}
-          render={(issue) => (
-            <WorkIssue key={issue.key} issue={issue} asOf={work.asOf} coverage={coverage} />
+        <Claimed block quiet figure="forecast" claim={claims.forecast} value={work.forecast}>
+          {(forecast) => <ForecastDetail forecast={forecast} />}
+        </Claimed>
+        <Claimed block figure="counts" claim={claims.counts} value={work.counts}>
+          {(counts) => (
+            <>
+              {work.prerequisiteChain.length > 0 && (
+                <div className="overview-section-note">
+                  <h3 className="overview-item-title">One recorded prerequisite chain</h3>
+                  <p className="overview-muted">
+                    Read from the work that waits to the work it needs.
+                  </p>
+                  <ol className="overview-actions">
+                    {work.prerequisiteChain.map(({ key, href }, i) => (
+                      <li key={key}>
+                        {i > 0 && <span aria-hidden="true">→ </span>}
+                        <a href={href}>{key}</a>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              {counts.unknown > 0 && (
+                <p className="overview-section-note overview-muted">
+                  State unknown for {counts.unknown} issues.
+                </p>
+              )}
+              <PagedRows
+                queryKey={[
+                  "overview-work",
+                  receipt.generation,
+                  receipt.scope,
+                  receipt.window,
+                  observedAt,
+                ]}
+                first={work.issues}
+                empty={counts.unknown ? "No issues known to be open" : "No open issues"}
+                reload={reload}
+                render={(issue) => (
+                  <WorkIssue key={issue.key} issue={issue} asOf={work.asOf} coverage={coverage} />
+                )}
+                read={async (cursor, signal) =>
+                  (
+                    await readOverviewPage(
+                      "/api/overview/work/page",
+                      workPageSchema,
+                      receipt,
+                      {
+                        cursor,
+                        generation: receipt.generation,
+                        ...(observedAt ? { observedAt } : {}),
+                      },
+                      signal
+                    )
+                  ).issues
+                }
+              />
+            </>
           )}
-          read={async (cursor, signal) =>
-            (
-              await readOverviewPage(
-                "/api/overview/work/page",
-                workPageSchema,
-                receipt,
-                { cursor, generation: receipt.generation, ...(observedAt ? { observedAt } : {}) },
-                signal
-              )
-            ).issues
-          }
-        />
+        </Claimed>
       </Card>
-      <CompletionsChart points={points ?? []} />
+      <Card title="Scope and completions">
+        <Claimed block figure="series" claim={claims.series} value={work.history?.points}>
+          {(points) => <CompletionsChart points={points} />}
+        </Claimed>
+      </Card>
     </div>
   );
 }
 
 function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
   const latest = points.at(-1);
+  if (!latest) return <NoRows label="No completion history for this selection" />;
   return (
-    <Card title="Scope and completions">
-      {latest ? (
-        <>
-          <p className="overview-section-note overview-muted">
-            {latest.done} done · {latest.total} in scope at the end of the window.
-            {latest.unknown > 0 && ` State unknown for ${latest.unknown}.`}
-          </p>
-          <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
-            <CompletionsPlot
-              points={points}
-              label={`Recorded issue states across the window, ending with ${latest.done} known done of ${latest.total}.`}
-            />
-          </Suspense>
-          <details className="overview-muted">
-            <summary>Read chart values</summary>
-            <ul>
-              {points.map(({ at, total, done, unknown }) => (
-                <li key={at}>
-                  {formatUtc(at)}: {done} done of {total}
-                  {unknown > 0 && ` · ${unknown} unknown`}
-                </li>
-              ))}
-            </ul>
-          </details>
-        </>
-      ) : (
-        <NoRows label="No completion history for this selection" />
-      )}
-    </Card>
+    <>
+      <p className="overview-section-note overview-muted">
+        {latest.done} done · {latest.total} in scope at the end of the window.
+        {latest.unknown > 0 && ` State unknown for ${latest.unknown}.`}
+      </p>
+      <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
+        <CompletionsPlot
+          points={points}
+          label={`Recorded issue states across the window, ending with ${latest.done} known done of ${latest.total}.`}
+        />
+      </Suspense>
+      <details className="overview-muted">
+        <summary>Read chart values</summary>
+        <ul>
+          {points.map(({ at, total, done, unknown }) => (
+            <li key={at}>
+              {formatUtc(at)}: {done} done of {total}
+              {unknown > 0 && ` · ${unknown} unknown`}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </>
   );
 }

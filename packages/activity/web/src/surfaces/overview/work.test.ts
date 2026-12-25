@@ -18,7 +18,7 @@ const scored = {
   coverage: 0.75,
   abstained: 0,
   censored: 0,
-} satisfies NonNullable<Work["forecast"]["validation"]>;
+} satisfies NonNullable<NonNullable<Work["forecast"]>["validation"]>;
 const counts = {
   total: 9,
   open: 7,

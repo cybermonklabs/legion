@@ -1,14 +1,68 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useState } from "react";
+import type { Coverage } from "../../../../shared/contract";
 import { checkpointFromInput, formatUtc } from "./present";
 
 const number = new Intl.NumberFormat("en-GB");
-export const formatCount = (value: number | null) =>
-  value === null ? "Unknown" : number.format(value);
+export const formatCount = (value: number) => number.format(value);
 
 export function Timestamp({ at }: { at: string }) {
   return <time dateTime={at}>{formatUtc(at)}</time>;
+}
+
+/**
+ * One Overview figure as the server's claim for it allows. An unknown claim shows "Unknown" and
+ * its reason, and nothing of the figure. A partial one shows the figure with its gap beside it. A
+ * complete one shows the figure alone. A `quiet` figure is one that another figure of its block
+ * already states: it shows nothing for an unknown claim and no gap for a partial one.
+ */
+export function Claimed<T>({
+  figure,
+  claim,
+  value,
+  quiet = false,
+  block = false,
+  children,
+}: {
+  figure: string;
+  claim: Coverage;
+  value: T | null | undefined;
+  quiet?: boolean;
+  block?: boolean;
+  children: (value: T) => ReactNode;
+}) {
+  const Element = block ? "div" : "span";
+  if (claim.state === "unknown" || value === null || value === undefined)
+    return quiet ? null : (
+      <Element data-figure={figure} data-claim="unknown">
+        Unknown
+        {claim.detail && <span className="overview-muted"> · {claim.detail}</span>}
+      </Element>
+    );
+  return (
+    <Element data-figure={figure} data-claim={claim.state} data-quiet={quiet || undefined}>
+      {children(value)}
+      {!quiet && claim.state === "partial" && claim.detail && (
+        <span className="overview-muted"> · {claim.detail}</span>
+      )}
+    </Element>
+  );
+}
+
+/** The one line of a block that says through when its lists are read. */
+export function ReadThrough({ figure, claim }: { figure: string; claim: Coverage }) {
+  return (
+    <p className="overview-muted">
+      <Claimed figure={figure} claim={claim} value={claim.through}>
+        {(at) => (
+          <>
+            Read through <Timestamp at={at} />.
+          </>
+        )}
+      </Claimed>
+    </p>
+  );
 }
 
 export function Card({
@@ -65,7 +119,7 @@ export function Kpi({
 
 export function NoRows({ label, message }: { label: string; message?: string }) {
   return (
-    <div className="overview-section-note">
+    <div className="overview-section-note" data-empty="">
       <EmptyState label={label} message={message ?? label} />
     </div>
   );

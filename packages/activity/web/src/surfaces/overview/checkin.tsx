@@ -12,9 +12,9 @@ import {
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
 import { LoadError } from "../../receipt";
 import { changeEffectHref } from "../change-effect/link";
-import { Card, CheckpointControl, formatCount, NoRows, Timestamp } from "./layout";
+import { Card, CheckpointControl, Claimed, formatCount, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
-import { changeLabel, changeLink, holdView, laggingHosts, listsThrough } from "./present";
+import { changeLabel, changeLink, holdView, laggingHosts } from "./present";
 
 type CheckinPage = z.infer<typeof checkinPageSchema>;
 type SectionPage<S extends CheckinSection> = Extract<CheckinPage, { section: S }>["page"];
@@ -97,7 +97,15 @@ function MergedRow({ row, selection }: { row: CheckinMerged; selection: Selectio
   );
 }
 
-function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) {
+function OpenPullRow({
+  row,
+  cutoff,
+  searched,
+}: {
+  row: CheckinOpenPull;
+  cutoff: string;
+  searched: boolean;
+}) {
   const view = row.hold && holdView(row.hold, cutoff);
   return (
     <li className="overview-item" data-open-pull={`${row.repository}#${row.number}`}>
@@ -121,37 +129,16 @@ function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) 
             </a>
           </span>
         </p>
-      ) : (
+      ) : searched ? (
         <p className="overview-muted" data-hold="none">
           No recorded reason
         </p>
+      ) : (
+        <p className="overview-muted" data-hold="unknown">
+          Reason not known
+        </p>
       )}
     </li>
-  );
-}
-
-function ListsThrough({
-  through,
-  pullsReady,
-  subject,
-}: {
-  through: ReturnType<typeof listsThrough>;
-  pullsReady: boolean;
-  subject: "issues" | "pulls";
-}) {
-  if (!pullsReady && subject === "pulls")
-    return (
-      <p className="overview-muted" data-lists-through="">
-        The pull request source has no data for this generation, so this list is empty.
-      </p>
-    );
-  return (
-    <p className="overview-muted" data-lists-through={through.at}>
-      {pullsReady ? "True through " : "Issue changes are true through "}
-      <Timestamp at={through.at} />.{!pullsReady && " Pull request data is not ready."}
-      {through.refreshFailed &&
-        " The latest data refresh failed, so changes after that time are not shown."}
-    </p>
   );
 }
 
@@ -172,14 +159,14 @@ function HostLine({ host, through }: { host: string; through: string | null }) {
 
 function LaggingHosts({
   coverage,
-  from,
+  checkpoint,
   cutoff,
 }: {
   coverage: readonly Coverage[];
-  from: string;
+  checkpoint: string;
   cutoff: string;
 }) {
-  const { recent, older } = laggingHosts(coverage, from, cutoff);
+  const { recent, older } = laggingHosts(coverage, checkpoint, cutoff);
   if (recent.length + older.length === 0) return null;
   return (
     <div className="overview-muted overview-lagging" data-lagging-hosts={recent.length}>
@@ -191,7 +178,7 @@ function LaggingHosts({
       {older.length > 0 && (
         <details data-older-hosts={older.length}>
           <summary>
-            {formatCount(older.length)} more hosts have no agent records since before the window
+            {formatCount(older.length)} more hosts have no agent records since before the checkpoint
           </summary>
           <ul>
             {older.map(({ host, through }) => (
@@ -205,9 +192,10 @@ function LaggingHosts({
 }
 
 /**
- * The Since check-in panel. It names each host whose agent records stop before the cutoff, because
- * work done there after that time is not shown. An experiment selection has no issue records, so
- * for one the panel says so and shows only those hosts.
+ * The Since check-in panel. Each figure shows what its claim allows. It names each host whose agent
+ * records stop before the cutoff, because work done there after that time is not shown. An
+ * experiment selection has no issue records, so for one the panel says so and shows only those
+ * hosts.
  */
 export function CheckinCard({
   checkin,
@@ -240,22 +228,25 @@ export function CheckinCard({
         )}
       </Card>
     );
+  const { checkpoint, counts, pullCounts, claims } = checkin;
+  const hosts = (
+    <Claimed block figure="hosts" claim={claims.hosts} value={checkin.coverage}>
+      {(coverage) => (
+        <LaggingHosts coverage={coverage} checkpoint={checkpoint.at} cutoff={checkin.asOf} />
+      )}
+    </Claimed>
+  );
   if (receipt.scope.kind === "experiments")
     return (
       <Card id="check-in" title="Since check-in">
         <p className="overview-section-note overview-muted" data-checkin="experiments">
-          This selection is a set of experiments. Experiments have no issue records, so this panel
-          shows no issue changes, merges or open pull requests.
+          <Claimed figure="records" claim={claims.records} value={counts}>
+            {() => null}
+          </Claimed>
         </p>
-        <LaggingHosts
-          coverage={checkin.coverage}
-          from={receipt.window.from}
-          cutoff={checkin.asOf}
-        />
+        {hosts}
       </Card>
     );
-  const { checkpoint, counts, pullCounts } = checkin;
-  const through = listsThrough(checkin, receipt);
   const query = { ...(since ? { since } : {}), ...(observedAt ? { observedAt } : {}) };
   const scopeKey = ["overview-checkin", receipt.generation, receipt.scope, receipt.window, query];
   const reader =
@@ -292,141 +283,164 @@ export function CheckinCard({
       }
     >
       <div className="overview-section-note overview-muted">
-        <Timestamp at={checkpoint.at} />
-        {checkpoint.kind === "comment" && checkpoint.comment ? (
-          <>
-            {" "}
-            ·{" "}
-            <a className="text-link" href={checkpoint.comment.href}>
-              Your last comment in this scope
-            </a>
-            . A comment does not show what you read.
-          </>
-        ) : checkpoint.kind === "window_start" ? (
-          " · Start of the window. No checkpoint comment in the available history."
-        ) : (
-          " · Selected checkpoint."
-        )}
+        <Claimed figure="checkpoint" claim={claims.checkpoint} value={checkpoint}>
+          {(point) => (
+            <>
+              <Timestamp at={point.at} />
+              {point.kind === "comment" && point.comment ? (
+                <>
+                  {" "}
+                  ·{" "}
+                  <a className="text-link" href={point.comment.href}>
+                    Your last comment in this scope
+                  </a>
+                  . A comment does not show what you read.
+                </>
+              ) : point.kind === "window_start" ? (
+                " · Start of the window. No checkpoint comment in the available history."
+              ) : (
+                " · Selected checkpoint."
+              )}
+            </>
+          )}
+        </Claimed>
       </div>
       <section className="overview-subsection" aria-labelledby="done-heading">
         <h3 id="done-heading" className="overview-item-title">
           Done:{" "}
-          {pullCounts
-            ? `${formatCount(pullCounts.merged)} pull requests merged`
-            : "pull request data not ready"}
-          {counts && `, ${formatCount(counts.finished)} issues done`}
+          <Claimed figure="merged" claim={claims.merged} value={pullCounts}>
+            {({ merged }) => `${formatCount(merged)} pull requests merged`}
+          </Claimed>
+          ,{" "}
+          <Claimed figure="finished" claim={claims.finished} value={counts}>
+            {({ finished }) => `${formatCount(finished)} issues done`}
+          </Claimed>
         </h3>
-        <ListsThrough through={through} pullsReady={pullCounts !== null} subject="issues" />
-        <LaggingHosts
-          coverage={checkin.coverage}
-          from={receipt.window.from}
-          cutoff={checkin.asOf}
-        />
-        <PagedRows
-          {...rows("merged", checkin.merged)}
-          empty="No merge recorded after this checkpoint"
-          render={(row) => (
-            <MergedRow key={`${row.repository}#${row.number}`} row={row} selection={selection} />
-          )}
-        />
-        {counts && (
-          <PagedRows
-            {...rows("finished", checkin.finished)}
-            empty="No issue recorded as done after this checkpoint"
-            render={(change) => <ChangeRow key={change.id} change={change} selection={selection} />}
-          />
-        )}
-      </section>
-      <section className="overview-subsection" aria-labelledby="open-pulls-heading">
-        <h3 id="open-pulls-heading" className="overview-item-title">
-          Not merged:{" "}
-          {pullCounts
-            ? `${formatCount(pullCounts.open)} open pull requests`
-            : "pull request data not ready"}
-        </h3>
-        <ListsThrough through={through} pullsReady={pullCounts !== null} subject="pulls" />
-        <p className="overview-muted">
-          Each row quotes one record that holds the pull request, or says that none is recorded.
-        </p>
-        <PagedRows
-          {...rows("openPulls", checkin.openPulls)}
-          empty="No open pull request recorded in this selection"
-          render={(row) => (
-            <OpenPullRow
-              key={`${row.repository}#${row.number}`}
-              row={row}
-              cutoff={checkin.observedAt}
+        <ReadThrough figure="doneThrough" claim={claims.doneThrough} />
+        {hosts}
+        <Claimed block quiet figure="merged" claim={claims.merged} value={checkin.merged}>
+          {(first) => (
+            <PagedRows
+              {...rows("merged", first)}
+              empty="No merge recorded after this checkpoint"
+              render={(row) => (
+                <MergedRow
+                  key={`${row.repository}#${row.number}`}
+                  row={row}
+                  selection={selection}
+                />
+              )}
             />
           )}
-        />
-      </section>
-      {counts ? (
-        <Tabs key={JSON.stringify(scopeKey)} defaultValue="changes">
-          <TabList aria-label="Check-in records">
-            <Tab value="changes">Changes {formatCount(counts.changes)}</Tab>
-            <Tab value="decisions">Decisions in comments {formatCount(counts.decisions)}</Tab>
-            <Tab value="summaries">Earlier summaries</Tab>
-          </TabList>
-          <TabPanel value="changes">
+        </Claimed>
+        <Claimed block quiet figure="finished" claim={claims.finished} value={checkin.finished}>
+          {(first) => (
             <PagedRows
-              {...rows("changes", checkin.changes)}
-              empty="No changes recorded after this checkpoint"
+              {...rows("finished", first)}
+              empty="No issue recorded as done after this checkpoint"
               render={(change) => (
                 <ChangeRow key={change.id} change={change} selection={selection} />
               )}
             />
-          </TabPanel>
-          <TabPanel value="decisions">
-            <p className="overview-section-note overview-muted">
-              These requests appear in comments. This list does not say whether anyone answered
-              them.
-            </p>
-            <PagedRows
-              {...rows("decisions", checkin.decisions)}
-              empty="No decision requests found in these comments"
-              render={(row) => (
-                <li className="overview-item" key={row.id} data-comment-decision={row.id}>
-                  <p className="overview-item-title">
-                    {row.issueKey} · <Timestamp at={row.at} />
-                  </p>
-                  <ul className="overview-source-text">
-                    {row.requests.map((request) => (
-                      <li key={request}>{request}</li>
-                    ))}
-                  </ul>
-                  <div className="overview-actions">
-                    <a href={row.href}>Read source comment</a>
-                  </div>
-                </li>
-              )}
-            />
-          </TabPanel>
-          <TabPanel value="summaries">
-            <PagedRows
-              {...rows("summaries", checkin.summaries)}
-              empty="No earlier summary recorded"
-              render={(row) => (
-                <li className="overview-item" key={row.id}>
-                  <details>
-                    <summary>
+          )}
+        </Claimed>
+      </section>
+      <section className="overview-subsection" aria-labelledby="open-pulls-heading">
+        <h3 id="open-pulls-heading" className="overview-item-title">
+          Not merged:{" "}
+          <Claimed figure="openPulls" claim={claims.openPulls} value={pullCounts}>
+            {({ open }) => `${formatCount(open)} open pull requests`}
+          </Claimed>
+        </h3>
+        <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
+        <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.openPulls}>
+          {(first) => (
+            <>
+              <p className="overview-muted">
+                Each row quotes one record that holds the pull request, or says that none is
+                recorded.
+              </p>
+              <PagedRows
+                {...rows("openPulls", first)}
+                empty="No open pull request recorded in this selection"
+                render={(row) => (
+                  <OpenPullRow
+                    key={`${row.repository}#${row.number}`}
+                    row={row}
+                    cutoff={checkin.observedAt}
+                    searched={claims.openPulls.state === "complete"}
+                  />
+                )}
+              />
+            </>
+          )}
+        </Claimed>
+      </section>
+      <ReadThrough figure="recordsThrough" claim={claims.recordsThrough} />
+      <Claimed block figure="records" claim={claims.records} value={counts}>
+        {(known) => (
+          <Tabs key={JSON.stringify(scopeKey)} defaultValue="changes">
+            <TabList aria-label="Check-in records">
+              <Tab value="changes">Changes {formatCount(known.changes)}</Tab>
+              <Tab value="decisions">Decisions in comments {formatCount(known.decisions)}</Tab>
+              <Tab value="summaries">Earlier summaries</Tab>
+            </TabList>
+            <TabPanel value="changes">
+              <PagedRows
+                {...rows("changes", checkin.changes)}
+                empty="No changes recorded after this checkpoint"
+                render={(change) => (
+                  <ChangeRow key={change.id} change={change} selection={selection} />
+                )}
+              />
+            </TabPanel>
+            <TabPanel value="decisions">
+              <p className="overview-section-note overview-muted">
+                These requests appear in comments. This list does not say whether anyone answered
+                them.
+              </p>
+              <PagedRows
+                {...rows("decisions", checkin.decisions)}
+                empty="No decision requests found in these comments"
+                render={(row) => (
+                  <li className="overview-item" key={row.id} data-comment-decision={row.id}>
+                    <p className="overview-item-title">
                       {row.issueKey} · <Timestamp at={row.at} />
-                    </summary>
-                    <p className="overview-source-text">{row.text}</p>
+                    </p>
+                    <ul className="overview-source-text">
+                      {row.requests.map((request) => (
+                        <li key={request}>{request}</li>
+                      ))}
+                    </ul>
                     <div className="overview-actions">
-                      <a href={row.href}>Source comment</a>
+                      <a href={row.href}>Read source comment</a>
                     </div>
-                  </details>
-                </li>
-              )}
-            />
-          </TabPanel>
-        </Tabs>
-      ) : (
-        <NoRows
-          label="Check-in data unavailable"
-          message="The service has not saved the source data for this generation."
-        />
-      )}
+                  </li>
+                )}
+              />
+            </TabPanel>
+            <TabPanel value="summaries">
+              <PagedRows
+                {...rows("summaries", checkin.summaries)}
+                empty="No earlier summary recorded"
+                render={(row) => (
+                  <li className="overview-item" key={row.id}>
+                    <details>
+                      <summary>
+                        {row.issueKey} · <Timestamp at={row.at} />
+                      </summary>
+                      <p className="overview-source-text">{row.text}</p>
+                      <div className="overview-actions">
+                        <a href={row.href}>Source comment</a>
+                      </div>
+                    </details>
+                  </li>
+                )}
+              />
+            </TabPanel>
+          </Tabs>
+        )}
+      </Claimed>
     </Card>
   );
 }

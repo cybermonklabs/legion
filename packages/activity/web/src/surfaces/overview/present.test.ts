@@ -7,14 +7,7 @@ import type {
 import { type Selection, selectionFrom } from "../../../../shared/contract";
 import { readEffectRoute } from "../change-effect/form";
 import { changeEffectHref } from "../change-effect/link";
-import {
-  changeLink,
-  checkpointFromInput,
-  holdSources,
-  holdView,
-  laggingHosts,
-  listsThrough,
-} from "./present";
+import { changeLink, checkpointFromInput, holdSources, holdView, laggingHosts } from "./present";
 
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1", "DEMO-2"] },
@@ -104,22 +97,7 @@ test("a hold row takes its reason, source, time, age and link from one record, a
   });
 });
 
-test("the check-in lists say the earlier cutoff they are true through, and that a failed refresh hides later changes", () => {
-  const lastGood = "2026-12-25T07:21:29.000Z";
-  const later = "2026-12-25T08:00:00.000Z";
-  expect(listsThrough({ asOf: lastGood, observedAt: later }, { refreshError: null })).toEqual({
-    at: lastGood,
-    refreshFailed: false,
-  });
-  expect(
-    listsThrough(
-      { asOf: later, observedAt: lastGood },
-      { refreshError: "The activity data refresh failed." }
-    )
-  ).toEqual({ at: lastGood, refreshFailed: true });
-});
-
-test("a host whose agent records stop inside the window comes first, one that stopped before the window is listed apart, and a host read to the cutoff is not listed", () => {
+test("a host whose agent records stop after the checkpoint comes first, one that stopped before the checkpoint is listed apart, and a host read to the cutoff is not listed", () => {
   const from = "2026-12-24T09:00:00.000Z";
   const cutoff = "2026-12-25T09:00:00.000Z";
   const row = (host: string | null, through: string | null, source = "transcripts") => ({
