@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -247,4 +250,40 @@ func TestTheControllerLaunchCarriesNoDispatchToken(t *testing.T) {
 		}
 		wantNoDispatchToken(t, "the controller's launch into its replaced pod", lastStart(t, g, controllerToken))
 	})
+}
+
+func TestTheControllerIsToldTheDispatchVariablesTheBrokerProofRunsItsCommandWith(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	dispatchBroker("")(&opts)
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("testdata", "golden", "pod-with-dispatch-broker.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden brokerLaunch
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatal(err)
+	}
+	want := dispatchVariables(golden.Env)
+	if len(want) == 0 {
+		t.Fatalf("%s names no DISPATCH_ or AGENT_SECRETS_ variable", path)
+	}
+	if told := dispatchVariables(envOf(workerOf(t, r, controllerSpec(t)))); !maps.Equal(told, want) {
+		t.Fatalf("the controller's process is told %v, want %v, the variables of %s", told, want, path)
+	}
+}
+
+func dispatchVariables(env map[string]string) map[string]string {
+	kept := map[string]string{}
+	for name, value := range env {
+		if strings.HasPrefix(name, "DISPATCH_") || strings.HasPrefix(name, "AGENT_SECRETS_") {
+			kept[name] = value
+		}
+	}
+	return kept
 }
