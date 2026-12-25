@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
@@ -138,25 +139,14 @@ go_test_part(
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements, with
+# DISPATCH_COVERAGE_SCALE_URL set (DISPATCH_COVERAGE_SCALES and COVERAGE_SCALE_SERVE as the
+# test's doc comment says).
 # keep
-go_test_part(
-    name = "embedqueue_measurements_test",
+go_test_by_hand(
+    name = "embedqueue_measurements",
     of = "embedqueue_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
-    env_inherit = [
-        "COVERAGE_SCALE_SERVE",
-        "DISPATCH_COVERAGE_SCALES",
-        "DISPATCH_COVERAGE_SCALE_URL",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    tests = MEASUREMENTS,
 )
 
 # Files the tests of other packages read, each named in the data of that test.

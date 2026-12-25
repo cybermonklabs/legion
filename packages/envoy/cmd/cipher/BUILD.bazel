@@ -479,6 +479,11 @@ go_test(
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     shared_inner = True,  # keep
+    # The airlock's git tests run git, and the run form's help gives a command that runs jq.
+    tools = [
+        "git",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",

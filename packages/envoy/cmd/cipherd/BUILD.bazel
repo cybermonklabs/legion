@@ -286,6 +286,8 @@ go_test(
     services = ["postgres"],  # keep
     shards = 8,  # keep
     tags = ["cpu:2"],  # keep
+    # proxy_chain_test.go reads lib/ca-policy.jq with jq.
+    tools = ["jq"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",

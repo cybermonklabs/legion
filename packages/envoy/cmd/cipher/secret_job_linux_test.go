@@ -175,7 +175,7 @@ func TestPromptJobFastForegroundDoesNotRestopOrExposeValue(t *testing.T) {
 			s := newPromptShell(t)
 			s.start(false, false)
 			s.send("\x1a")
-			for ; processState(t, s.pid) != "T"; time.Sleep(time.Millisecond) {
+			for ; !stoppedState(processState(t, s.pid)); time.Sleep(time.Millisecond) {
 				if waitsGaveUp(t) {
 					t.Fatal("prompt did not stop")
 				}

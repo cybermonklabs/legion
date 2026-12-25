@@ -212,9 +212,15 @@ func (r *renewalRig) holdProcess(pid int) (release func()) {
 		if !ok {
 			r.t.Fatalf("process %d ended before it stopped", pid)
 		}
-		return fields[0] == "T"
+		return stoppedState(fields[0])
 	})
 	return release
+}
+
+// stoppedState reports whether a /proc/<pid>/stat state shows a stopped process: T, or t where a
+// ptrace tracer, such as strace over the test, holds the stopped process in a tracing stop.
+func stoppedState(state string) bool {
+	return state == "T" || state == "t"
 }
 
 func (r *renewalRig) waitRenewed(from time.Time) {

@@ -66,7 +66,6 @@
 ["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300
 ["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300
 ["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300
-["TestInsertCostQuantiles"]	300
 ["TestKeptForgetsTheIssuesUsedLongestAgo"]	300
 ["TestNoQueueOrParkedHourEntersTheWorkTime"]	300
 ["TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson"]	300
@@ -79,7 +78,6 @@
 ["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300
 ["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300
 ["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300
-["TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains"]	300
 ["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300
 ["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300
 ["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300
