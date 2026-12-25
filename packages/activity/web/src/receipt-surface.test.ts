@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { type Receipt, receiptSchema } from "../../shared/contract";
-import { CoverageNotice, surfaceDataText } from "./receipt";
+import { registerDom } from "../test/dom";
+
+// React DOM checks for a document when it loads, and `bun test` shares modules between files, so
+// the coverage notice (which loads React DOM through the design system) loads after the DOM.
+const { render } = await registerDom("http://activity.test/timeline");
+const { CoverageNotice, surfaceDataText } = await import("./receipt");
 
 const receipt = (surfaceData?: Receipt["surfaceData"]): Receipt =>
   receiptSchema.parse({
@@ -17,8 +21,12 @@ const receipt = (surfaceData?: Receipt["surfaceData"]): Receipt =>
     refreshError: null,
     ...(surfaceData && { surfaceData }),
   });
-const html = (value: Receipt) =>
-  renderToStaticMarkup(createElement(CoverageNotice, { receipt: value }));
+const html = (value: Receipt) => {
+  const view = render(createElement(CoverageNotice, { receipt: value }));
+  const markup = view.container.innerHTML;
+  view.unmount();
+  return markup;
+};
 
 test("an older surface page says from when its data is and why, in place of the publish time", () => {
   const older = receipt({
@@ -30,7 +38,7 @@ test("an older surface page says from when its data is and why, in place of the 
     age: "This page's data is from 25 Dec, 08:24 UTC: its refresh took longer than 60 s.",
     loading: null,
   });
-  expect(html(older)).toContain("This page&#x27;s data is from 25 Dec, 08:24 UTC");
+  expect(html(older)).toContain("This page's data is from 25 Dec, 08:24 UTC");
   expect(html(older)).not.toContain("Data published");
   expect(html(receipt())).toContain("Data published");
 });
