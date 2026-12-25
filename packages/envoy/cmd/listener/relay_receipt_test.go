@@ -596,13 +596,19 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
 
+// A near-limit role message goes out whole and is left unanswered, so the relay pauses on it; its
+// pause probe sends it again under a repository gap mark it now owes, which leaves the frame no
+// room, so the probe's copy goes out as its notice, under a reply subject of its own. The session
+// answers one of the two copies done, and the probe's settlement acknowledges the message: a done
+// to the whole copy completes it and sends the role receipt to its sender. Control: a done to the
+// notice refuses the message and sends none.
 func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *testing.T) {
 	t.Parallel()
 	const (
-		sentAgain = "a done for the whole frame sent again after its notice sends the receipt"
+		toWhole   = "a done to the whole copy after its probe's notice sends the receipt"
 		forNotice = "control: a done for the notice sends none"
 	)
-	for i, name := range []string{sentAgain, forNotice} {
+	for i, name := range []string{toWhole, forNotice} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			row := string(rune('a' + i))
@@ -618,14 +624,18 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			seq := storeOwed(t, rig, holder, message.item, message.header)
 			whole := session.receive(t, 1)[0]
 			message.requireWholeFitsAndMarkedDoesNot(t, whole)
-			notice := resendUnderFrame(t, rig, session, whole, seq, true)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+			expireReceiptWait(t, fake)
+			backoff := fake.Now().Add(relayPauseFirst)
+			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+			oweRepositoryGap(rig.relays, holder)
+			fake.Set(backoff)
+			notice := session.receive(t, 1)[0]
 			requireNoticeOf(t, notice, seq)
-			answered := notice
-			if name == sentAgain {
-				answered = resendUnderFrame(t, rig, session, whole, seq, false)
-				requireFrames(t, []relayedFrame{answered}, message.item)
+			answered := whole
+			if name == forNotice {
+				answered = notice
 			}
-			fake.Advance(time.Second)
 			session.reply(answered, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, seq)
 			if name != forNotice {

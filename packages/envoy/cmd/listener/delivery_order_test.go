@@ -910,7 +910,7 @@ const (
 	orderWorkers   = 4
 )
 
-func checkOrderScope(t *testing.T, scope orderScope) {
+func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 	t.Helper()
 	workers := min(runtime.GOMAXPROCS(0), orderWorkers)
 	runs := make(chan []orderSequence, workers)
@@ -954,6 +954,9 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 	close(runs)
 	wg.Wait()
 	t.Logf("%d orders of %d layouts; %d fail, in %d groups", len(seen), len(layouts), run.failed, len(run.groups))
+	if len(seen) < floor {
+		t.Errorf("the walk made %d orders, want at least %d", len(seen), floor)
+	}
 	causes := make([]string, 0, len(run.groups))
 	for cause := range run.groups {
 		causes = append(causes, cause)
@@ -981,15 +984,16 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 // frames; the presence observer can find the message removed; and each order ends at the relay's
 // end. The relay's own functions count each order in process, with no NATS, and after every step
 // each count, gauge and acknowledgement matches the oracle. A failure names the step, the series,
-// the oracle's value and the relay's, and the shortest order of each cause. The tests of two copies
-// under one or two frames and of three copies walk fewer of their orders under the race detector or
-// -short, to keep each case inside its time cap, and CI walks only those cut scopes. Run the full
-// scopes with go test -count=1 -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without -race
-// or -short, which takes minutes.
+// the oracle's value and the relay's, and the shortest order of each cause; a walk that makes fewer
+// orders than its test's floor fails too, and each floor holds for both scopes below. The tests of
+// two copies under one or two frames and of three copies walk fewer of their orders under the race
+// detector or -short, to keep each case inside its time cap, and CI walks only those cut scopes.
+// Run the full scopes with go test -count=1 -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener,
+// without -race or -short, which takes minutes.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
-		withholdings: orderWithheldAnswers, roles: []bool{true, false}})
+		withholdings: orderWithheldAnswers, roles: []bool{true, false}}, 16_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
@@ -1001,7 +1005,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *test
 	if raceEnabled || testing.Short() {
 		scope.extras, scope.breaks, scope.forgets = 1, 1, []orderEventKind{orderRestartAtFloor}
 	}
-	checkOrderScope(t, scope)
+	checkOrderScope(t, scope, 16_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
@@ -1013,7 +1017,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *tes
 	if raceEnabled || testing.Short() {
 		scope.firstHandling, scope.breaks, scope.features, scope.forgets = false, 1, orderRemoving, []orderEventKind{orderRestartAtFloor}
 	}
-	checkOrderScope(t, scope)
+	checkOrderScope(t, scope, 10_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
@@ -1022,7 +1026,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *tes
 func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 2, firstHandling: true, hostless: true, extras: 2, breaks: 2,
-		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}})
+		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}}, 21_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as three copies
@@ -1035,7 +1039,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t 
 	if raceEnabled || testing.Short() {
 		scope.layout = []orderCopy{{frame: 0, notice: true}, {frame: 1, notice: true}, {frame: 2, notice: true}}
 	}
-	checkOrderScope(t, scope)
+	checkOrderScope(t, scope, 9_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as three copies
@@ -1046,7 +1050,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes(t *t
 	if raceEnabled || testing.Short() {
 		scope.layout, scope.features, scope.forgets = []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}, 0, []orderEventKind{orderRestartAtFloor}
 	}
-	checkOrderScope(t, scope)
+	checkOrderScope(t, scope, 8_000)
 }
 
 // As TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes, with each whole copy
@@ -1057,5 +1061,5 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 	if raceEnabled || testing.Short() {
 		scope.layout, scope.features, scope.forgets = []orderCopy{{frame: 0, notice: true}, {frame: 0}, {frame: 1}}, 0, []orderEventKind{orderRestartAtFloor}
 	}
-	checkOrderScope(t, scope)
+	checkOrderScope(t, scope, 5_000)
 }
