@@ -307,27 +307,33 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	return nil
 }
 
-func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) error {
+func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
-		return fmt.Errorf("migration %s is no baseline", baseline.Name)
+		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)
 	}
 	covers := baseline.Baseline.Covers
 	versions, names, checksums, applied := make([]int64, len(covers)), make([]string, len(covers)), make([]string, len(covers)), make([]string, len(covers))
+	recorded := make([]int, 0, len(covers)+1)
 	for i, c := range covers {
 		versions[i], names[i], checksums[i], applied[i] = int64(c.Version), c.Identity.Name, c.Identity.Checksum, c.Applied
+		recorded = append(recorded, c.Version)
 	}
 	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[])"
 	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied); err != nil {
-		return fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
+		return nil, fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
 	}
 	for _, m := range migrations {
 		if m.Baseline != nil && m.Version < baseline.Version {
 			if err := Record(ctx, q, table, m); err != nil {
-				return err
+				return nil, err
 			}
+			recorded = append(recorded, m.Version)
 		}
 	}
-	return Record(ctx, q, table, baseline)
+	if err := Record(ctx, q, table, baseline); err != nil {
+		return nil, err
+	}
+	return append(recorded, baseline.Version), nil
 }
 
 func UnrecordedCovers(ctx context.Context, q versionTable, table string, baseline Migration) ([]int, error) {

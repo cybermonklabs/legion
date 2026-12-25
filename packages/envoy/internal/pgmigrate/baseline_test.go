@@ -409,7 +409,8 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	newest := set[len(set)-1]
-	if err := RecordBaseline(ctx, conn, table, set, newest); err != nil {
+	recorded, err := RecordBaseline(ctx, conn, table, set, newest)
+	if err != nil {
 		t.Fatalf("RecordBaseline: %v", err)
 	}
 	rows, err := ReadRecorded(ctx, conn, table)
@@ -425,6 +426,13 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("rows = %+v\nwant %+v", rows, want)
+	}
+	wantVersions := make([]int, len(want))
+	for i, row := range want {
+		wantVersions[i] = row.Version
+	}
+	if !reflect.DeepEqual(recorded, wantVersions) {
+		t.Errorf("RecordBaseline answered %v, want the versions it recorded, %v", recorded, wantVersions)
 	}
 	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || len(missing) != 0 {
 		t.Errorf("UnrecordedCovers = %v, %v; want none", missing, err)

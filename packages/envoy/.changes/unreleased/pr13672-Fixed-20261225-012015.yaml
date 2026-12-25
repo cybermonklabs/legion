@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    `dispatch-migrate` prints only the versions its own run recorded. It used to print every
+    version that appeared in `schema_migrations` while it ran, so each of several processes that
+    migrated one database at once printed every version, including those another process applied.
+    The broker's migration runner now runs each migration transaction at read committed: where
+    the database's `default_transaction_isolation` was `repeatable read`, a runner that waited on
+    the migration lock did not see what another runner had just applied, and applied it again
+    (`relation ... already exists`, SQLSTATE 42P07).
+time: 2026-12-25T01:20:15Z
+custom:
+    Issue: pr13672

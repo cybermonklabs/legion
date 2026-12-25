@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -163,6 +164,47 @@ func TestMigrationsDirRefusesInvalidSetBeforeApplying(t *testing.T) {
 		t.Fatalf("run = %d, stdout = %q, stderr = %q; want refusal naming unexpected.txt", code, stdout.String(), stderr.String())
 	}
 	requireNoVersionTable(t, database)
+}
+
+// Processes that migrate one empty database at once each print only the versions they applied:
+// between them they print every version once, however the migration lock orders them.
+func TestConcurrentRunsPrintEachAppliedVersionOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	versions := []string{"1", "2", "3"}
+	for _, version := range versions {
+		name := "000" + version + "_concurrent.up.sql"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("create table concurrent_"+version+" (id integer);"), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	const rounds, processes = 6, 4
+	for round := range rounds {
+		dsn := storetest.Empty(t)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var stdout, stderr [processes]bytes.Buffer
+		var codes [processes]int
+		for i := range processes {
+			wg.Go(func() {
+				<-start
+				codes[i] = run(t.Context(), []string{"--database-url", dsn, "--migrations-dir", dir}, &stdout[i], &stderr[i])
+			})
+		}
+		close(start)
+		wg.Wait()
+		var printed []string
+		for i := range processes {
+			if codes[i] != 0 || stderr[i].Len() != 0 {
+				t.Errorf("round %d, process %d: run = %d, stderr %q; want 0 with empty stderr", round, i, codes[i], stderr[i].String())
+			}
+			printed = append(printed, strings.Fields(stdout[i].String())...)
+		}
+		slices.Sort(printed)
+		if !slices.Equal(printed, versions) {
+			t.Errorf("round %d: the processes printed %v in all, want each of %v once", round, printed, versions)
+		}
+	}
 }
 
 func checkMigrationRun(t *testing.T, database *store.Store, args []string, wantRecorded, wantPrinted []int) {
