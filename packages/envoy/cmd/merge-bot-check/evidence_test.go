@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -183,8 +184,11 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
-			if sub == "staging" {
+			switch sub {
+			case "staging":
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+			case "required-set":
+				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {

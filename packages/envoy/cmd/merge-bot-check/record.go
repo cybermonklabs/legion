@@ -44,24 +44,9 @@ type job struct {
 type ruleset struct {
 	ID           int64         `json:"id"`
 	Enforcement  string        `json:"enforcement,omitempty"`
+	UpdatedAt    *time.Time    `json:"updated_at,omitempty"`
 	BypassActors []bypassActor `json:"bypass_actors"`
-	Rules        []struct {
-		Type       string `json:"type"`
-		Parameters struct {
-			RequiredChecks               []requiredCheck `json:"required_status_checks"`
-			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
-			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
-			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
-			RequireCodeOwnerReview       *bool           `json:"require_code_owner_review,omitempty"`
-			MaxBuild                     *int            `json:"max_entries_to_build"`
-			MaxMerge                     *int            `json:"max_entries_to_merge"`
-			GroupingStrategy             *string         `json:"grouping_strategy"`
-			MergeMethod                  *string         `json:"merge_method"`
-			MinMerge                     *int            `json:"min_entries_to_merge"`
-			MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
-		} `json:"parameters"`
-	} `json:"rules"`
+	Rules        []rulesetEntry `json:"rules"`
 }
 
 type bypassActor struct {
@@ -90,11 +75,15 @@ type branchRule struct {
 }
 
 type requiredSetRecord struct {
-	Repo           string            `json:"repo"`
-	Ruleset        ruleset           `json:"ruleset"`
-	MainRules      *[]branchRule     `json:"main_rules"`
-	MainProtection *branchProtection `json:"main_protection"`
-	CIWorkflow     workflowFile      `json:"ci_workflow"`
+	Repo            string            `json:"repo"`
+	Profile         string            `json:"profile"`
+	Ruleset         ruleset           `json:"ruleset"`
+	Before          json.RawMessage   `json:"before"`
+	BeforeTaken     *time.Time        `json:"before_taken,omitempty"`
+	RollbackStarted *time.Time        `json:"rollback_started,omitempty"`
+	MainRules       *[]branchRule     `json:"main_rules"`
+	MainProtection  *branchProtection `json:"main_protection"`
+	CIWorkflow      workflowFile      `json:"ci_workflow"`
 }
 
 type branchProtection struct {

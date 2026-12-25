@@ -210,7 +210,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"lacks-ci", "stage-d-b", withoutCheck("ci"), 1, "ruleset lacks required check ci"},
 		{"ci-other-app", "cutover", checkFrom("ci", new(legionAppID)), 1, "ruleset accepts ci from App 5341240, not App 15368"},
 		{"ci-any-app", "cutover", checkFrom("ci", nil), 1, "ruleset accepts ci from any App, not only App 15368"},
-		{"known-private-names", "cutover", withCheck("private-names", githubActionsAppID), 0, ""},
+		{"private-names-is-extra", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
@@ -243,8 +243,8 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-push", "cutover", withCI("on: [pull_request, push]" + ciJobs), 1, ".github/workflows/ci.yaml has a push trigger"},
 		{"old-pr-title-required", "cutover", withCheck("pr-title", githubActionsAppID), 1, "ruleset has extra required check pr-title"},
-		{"known-merge-bot", "cutover", withCheck("merge-bot", legionAppID), 0, ""},
-		{"merge-bot-other-app", "cutover", withCheck("merge-bot", githubActionsAppID), 1, "merge-bot from App 15368"},
+		{"merge-bot-is-extra-under-cutover-rollback", "cutover", withCheck("merge-bot", legionAppID), 1, "ruleset has extra required check merge-bot"},
+		{"merge-bot-other-app", "profile-cutover", withCheck("merge-bot", githubActionsAppID), 1, "merge-bot from App 15368"},
 		{"dispatch-verification-other-app-with-review", "cutover", withCheck("Dispatch verification", githubActionsAppID), 1, "Dispatch verification from App 15368"},
 		{"ci-merge-group", "cutover", withCI("on: [pull_request, merge_group]" + ciJobs), 1, "has a merge_group trigger"},
 		{"ci-unsupported-event", "cutover", withCI("on: [pull_request, workflow_dispatch]" + ciJobs), 1, "has a workflow_dispatch trigger"},
@@ -297,27 +297,26 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		fault      string
 	}{
 		{"ci is required", workflow, nil, 0, ""},
-		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
-			withCheck("private-names", 15368)(r)
-			withCheck("Dispatch verification", 5341305)(r)
-		}, 0, ""},
-		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
-		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
+		{"Dispatch verification from its own App", workflow, withCheck("Dispatch verification", 5341305), 0, ""},
+		{"private-names is not in any profile", workflow, withCheck("private-names", 15368), 1, "extra required check private-names"},
+		{"merge-bot beside ci is not cutover-rollback's set", workflow, withCheck("merge-bot", legionAppID), 1, "extra required check merge-bot"},
+		{"unreadable YAML", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
+		{"unreadable jobs", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			r.Before = rulesetJSON(r.Ruleset)
 			withCheck("Dispatch verification", 5341305)(r)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
-		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
-		{"merge bot from any App", workflow, checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
-		{"merge bot is optional", workflow, withoutCheck("merge-bot"), 0, ""},
 		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
 		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
 		{"staging status is not a pull request check", workflow, withCheck("legion/full-suite", legionAppID), 1, "extra required check legion/full-suite"},
 		{"no required ci", workflow, func(r *requiredSetRecord) {
 			withoutCheck("ci")(r)
+			withCheck("Dispatch verification", 5341305)(r)
 		}, 1, "lacks required check ci"},
 		{"ci not required on main", workflow, func(r *requiredSetRecord) {
 			(*r.MainRules)[0].Parameters.RequiredChecks = nil
 		}, 1, "main lacks required check ci"},
+		{"no ci job", stagingOn + "jobs:\n  other: {runs-on: ubuntu-24.04}\n", nil, 1, "has no job ci"},
 		{"missing pull request", strings.Replace(workflow, "  pull_request:\n", "", 1), nil, 1, "has no pull_request trigger"},
 		{"missing staging push", strings.Replace(workflow, stagingPush, "", 1), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"old queue trigger", strings.Replace(workflow, "  pull_request:\n", "  pull_request:\n  merge_group:\n", 1), nil, 1, "has a merge_group trigger"},
@@ -327,7 +326,6 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			withCI(tc.text)(&r)
-			withCheck("merge-bot", legionAppID)(&r)
 			if tc.edit != nil {
 				tc.edit(&r)
 			}
@@ -578,19 +576,16 @@ func TestRequiredSetRefusesEveryPullRequestFilter(t *testing.T) {
 	}
 }
 
-func TestRequiredSetReplaysSplitWorkflow(t *testing.T) {
+func TestRequiredSetRefusesTheSplitLayout(t *testing.T) {
+	t.Parallel()
 	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 	withoutCheck("ci")(&r)
 	withCheck("ci-ok", githubActionsAppID)(&r)
 	withCheck("pr-title", githubActionsAppID)(&r)
 	withCheck("merge-bot", legionAppID)(&r)
-	const jobs = "\njobs:\n  ci-ok: {runs-on: ubuntu-24.04}\n  pr-title: {runs-on: ubuntu-24.04}\n"
-	withCI("on: merge_group" + jobs)(&r)
+	withCI("on: merge_group\njobs:\n  ci-ok: {runs-on: ubuntu-24.04}\n  pr-title: {runs-on: ubuntu-24.04}\n")(&r)
 	code, text := runRequiredSet(t, r, nil)
-	checkResult(t, fixtureCase{"split layout", 0, ""}, code, text)
-	withCI("on: pull_request" + jobs)(&r)
-	code, text = runRequiredSet(t, r, nil)
-	checkResult(t, fixtureCase{"missing split trigger", 1, "has no merge_group trigger"}, code, text)
+	checkResult(t, fixtureCase{"split layout", 1, "ruleset has extra required check ci-ok"}, code, text)
 }
 
 func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
@@ -697,7 +692,11 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			defer server.Close()
 			record := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			before := filepath.Join(t.TempDir(), "before.json")
+			if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code := run(t.Context(), []string{"required-set", "--repo", "acme/widgets", "--github-api", server.URL, "--profile", fixture.Profile, "--before", before, "--record", record}, &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
 			}
@@ -717,6 +716,10 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 			if recorded.MainRules == nil || len(*recorded.MainRules) != len(*fixture.MainRules) {
 				t.Fatalf("record lost main's rules: %+v", recorded.MainRules)
+			}
+			var wantBefore, gotBefore bytes.Buffer
+			if recorded.Profile != fixture.Profile || json.Compact(&wantBefore, fixture.Before) != nil || json.Compact(&gotBefore, recorded.Before) != nil || wantBefore.String() != gotBefore.String() {
+				t.Fatalf("record lost its profile or --before record: %q %s", recorded.Profile, recorded.Before)
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(data, &fields); err != nil {

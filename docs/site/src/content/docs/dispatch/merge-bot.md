@@ -654,7 +654,8 @@ while the rules GitHub applies to the default branch, as the merge window's last
 `/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
 hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
-A successful `required-set` check for a ruleset requiring only `ci` does not meet this landing
+A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
+does not meet this landing
 guard. Drain is not held, so it still clears standing successes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
@@ -955,10 +956,16 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
-  Actions (App 15368). It also accepts `private-names` from that App,
-  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
-  requires `ci-ok`, `pr-title` and `merge-bot`.
+- `required-set --profile <profile> --before <record>` checks ruleset 12331919 and the rules
+  GitHub applies to `main` against one profile. `cutover` requires `merge-bot` from App 5341240
+  alone, with `ci.yaml`'s push trigger for `automation/merge-bot/**`. `trigger-removed` requires
+  the same, with no push trigger. `cutover-rollback` requires the pull-request job `ci` from
+  GitHub Actions (App 15368) alone, with the trigger. `cutover-rollback-unwritten` requires the
+  same, and the ruleset must equal the `--before` record, which must have been taken
+  (`--before-taken`) no later than the rollback started (`--rollback-started`). Each profile may
+  also require `Dispatch verification` from App 5341305; any other check fails. `--before` is
+  the ruleset's JSON taken before the write, and each rule and each of its parameters must equal
+  it, except the required checks that the profile judges.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
@@ -966,10 +973,12 @@ retains the collected evidence, including an unsuccessful check.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
   The check also requires that the ruleset's bypass list hold exactly one entry, the repository
-  Admin role in bypass mode `always`. It checks for linear history and squash-only merges, no
+  Admin role in bypass mode `always`. It checks for `deletion`, `non_fast_forward` and linear
+  history rules, squash-only merges, no approval of the last push, no
   strict up-to-date policy, no `merge_queue` or `workflows` rule, and no required status checks
   from classic branch protection. It verifies `ci.yaml` on `main` by its Git blob hash. The
-  workflow must trigger on pull requests and on pushes to `automation/merge-bot/**` alone, and
+  workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
+  pushes to `automation/merge-bot/**` alone, and
   `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
   run only when it lists
   `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
@@ -981,7 +990,7 @@ retains the collected evidence, including an unsuccessful check.
   or `reopened`, or, for the job that skips drafts, `ready_for_review`. `ci` must run for every
   pull request into `main`, so the check refuses any `branches`, `branches-ignore`, `paths` or
   `paths-ignore` filter on the `pull_request` trigger, whatever its value, without reading its
-  patterns. A recorded split workflow must have `merge_group`.
+  patterns.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
   GitHub Actions staging push.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of

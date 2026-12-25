@@ -1,5 +1,6 @@
 {
   "repo": "acme/widgets",
+  "profile": "cutover-rollback",
   "ruleset": {
     "id": 12331919,
     "bypass_actors": [
@@ -10,6 +11,12 @@
       }
     ],
     "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
       {
         "type": "required_status_checks",
         "parameters": {
@@ -28,15 +35,75 @@
       {
         "type": "pull_request",
         "parameters": {
-          "allowed_merge_methods": [
-            "squash"
-          ],
+          "required_approving_review_count": 0,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
           "require_code_owner_review": true,
-          "required_approving_review_count": 0
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
         }
       }
     ],
-    "enforcement": "active"
+    "enforcement": "active",
+    "updated_at": "2026-12-24T19:13:50.926Z"
+  },
+  "before": {
+    "id": 12331919,
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci",
+              "integration_id": 15368
+            }
+          ],
+          "strict_required_status_checks_policy": false
+        }
+      },
+      {
+        "type": "required_linear_history"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 0,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
+          "require_code_owner_review": true,
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
+        }
+      }
+    ],
+    "enforcement": "active",
+    "updated_at": "2026-12-24T19:13:50.926Z"
   },
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",

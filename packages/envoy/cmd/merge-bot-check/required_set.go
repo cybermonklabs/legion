@@ -5,13 +5,17 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -31,22 +35,120 @@ type cutoverCheck struct {
 	required bool
 }
 
-var cutoverChecks = map[string]cutoverCheck{
-	mergebot.CIOKCheck:                   {app: githubActionsAppID, required: true},
-	"pr-title":                           {app: githubActionsAppID, required: true},
-	checknames.MergeBotCheck:             {app: legionAppID, required: true},
-	checknames.DispatchVerificationCheck: {app: dispatchAppID},
+type requiredSetProfile struct {
+	checks    map[string]cutoverCheck
+	trigger   bool
+	unwritten bool
 }
 
-var pullRequestCutoverChecks = map[string]cutoverCheck{
-	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	mergebot.PrivateNamesCheck:           {app: githubActionsAppID},
-	checknames.MergeBotCheck:             {app: legionAppID},
-	checknames.DispatchVerificationCheck: {app: dispatchAppID},
+var (
+	mergeBotRequired = map[string]cutoverCheck{
+		checknames.MergeBotCheck:             {app: legionAppID, required: true},
+		checknames.DispatchVerificationCheck: {app: dispatchAppID},
+	}
+	ciRequired = map[string]cutoverCheck{
+		mergebot.CICheck:                     {app: githubActionsAppID, required: true},
+		checknames.DispatchVerificationCheck: {app: dispatchAppID},
+	}
+	requiredSetProfiles = map[string]requiredSetProfile{
+		"cutover":                    {checks: mergeBotRequired, trigger: true},
+		"trigger-removed":            {checks: mergeBotRequired},
+		"cutover-rollback":           {checks: ciRequired, trigger: true},
+		"cutover-rollback-unwritten": {checks: ciRequired, trigger: true, unwritten: true},
+	}
+)
+
+func requiredSetProfileNames() string {
+	return strings.Join(slices.Sorted(maps.Keys(requiredSetProfiles)), ", ")
+}
+
+type rulesetEntry struct {
+	Type       string         `json:"type"`
+	Parameters ruleParameters `json:"parameters"`
+}
+
+type ruleParameters struct {
+	RequiredChecks               []requiredCheck `json:"required_status_checks"`
+	StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
+	AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
+	RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
+	RequireCodeOwnerReview       *bool           `json:"require_code_owner_review"`
+	RequireLastPushApproval      *bool           `json:"require_last_push_approval"`
+	MaxBuild                     *int            `json:"max_entries_to_build"`
+	MaxMerge                     *int            `json:"max_entries_to_merge"`
+	GroupingStrategy             *string         `json:"grouping_strategy"`
+	MergeMethod                  *string         `json:"merge_method"`
+	MinMerge                     *int            `json:"min_entries_to_merge"`
+	MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
+	CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
+	read                         map[string]json.RawMessage
+}
+
+type plainRuleParameters ruleParameters
+
+func (p *ruleParameters) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, (*plainRuleParameters)(p)); err != nil {
+		return err
+	}
+	return json.Unmarshal(b, &p.read)
+}
+
+func (p ruleParameters) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(plainRuleParameters(p))
+	if err != nil {
+		return nil, err
+	}
+	var typed map[string]json.RawMessage
+	if err := json.Unmarshal(b, &typed); err != nil {
+		return nil, err
+	}
+	fields := maps.Clone(p.read)
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	for key, value := range typed {
+		if _, read := fields[key]; read || string(value) != "null" {
+			fields[key] = value
+		}
+	}
+	return json.Marshal(fields)
+}
+
+func (p ruleParameters) values() map[string]any {
+	b, err := json.Marshal(p)
+	var values map[string]any
+	if err == nil {
+		err = json.Unmarshal(b, &values)
+	}
+	if err != nil {
+		panic(err)
+	}
+	maps.DeleteFunc(values, func(_ string, value any) bool { return value == nil })
+	return values
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
-	r.Repo = o.repo
+	r.Repo, r.Profile = o.repo, o.profile
+	before, err := os.ReadFile(o.before)
+	if err != nil {
+		return fmt.Errorf("--before: %w", err)
+	}
+	if !json.Valid(before) {
+		return fmt.Errorf("--before %s is not JSON", o.before)
+	}
+	r.Before = before
+	for _, at := range []struct {
+		value string
+		dst   **time.Time
+	}{{o.beforeTaken, &r.BeforeTaken}, {o.rollbackStarted, &r.RollbackStarted}} {
+		if at.value != "" {
+			t, err := time.Parse(time.RFC3339, at.value)
+			if err != nil {
+				return err
+			}
+			*at.dst = &t
+		}
+	}
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset); err != nil {
 		return err
 	}
@@ -126,6 +228,11 @@ func requiredContexts(rules ruleset) ([]string, error) {
 
 func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	var out result
+	profile, known := requiredSetProfiles[r.Profile]
+	if !known {
+		out.unread("the record names the profile %q, not one of %s", r.Profile, requiredSetProfileNames())
+		return out
+	}
 	contexts, err := requiredContexts(r.Ruleset)
 	if err != nil {
 		out.unread("%v", err)
@@ -145,30 +252,13 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 			rulesetChecks = append(rulesetChecks, rule.Parameters.RequiredChecks...)
 		}
 	}
-	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
-	var triggers []string
-	var triggerConfig map[string]*yaml.Node
-	if workflowErr == nil {
-		triggers, triggerConfig, workflowErr = workflowTriggers(top)
-	}
-	var jobs mapping
-	if workflowErr == nil {
-		jobs, workflowErr = workflowJobs(top)
-	}
-	hasCIJob := jobs.values[mergebot.CICheck] != nil
-	var want map[string]cutoverCheck
-	if workflowErr == nil {
-		want = cutoverChecks
-		if hasCIJob {
-			want = pullRequestCutoverChecks
-		}
-	}
-	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, want)
-	mainRequiresVerification := checkMainRules(&out, r.MainRules, want)
+	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, profile.checks)
+	mainRequiresVerification := checkMainRules(&out, r.MainRules, profile.checks)
 	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
-	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
+	checkBefore(&out, r, profile)
+	out.summary = append(out.summary, "profile: "+r.Profile, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {
 	case strings.TrimSpace(r.CIWorkflow.Text) == "":
@@ -181,21 +271,118 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.fail("the record's %s text has git blob hash %s, not its sha %s", ciWorkflowPath, blob, r.CIWorkflow.SHA)
 		return out
 	}
+	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
+	var triggers []string
+	var triggerConfig map[string]*yaml.Node
+	if workflowErr == nil {
+		triggers, triggerConfig, workflowErr = workflowTriggers(top)
+	}
+	var jobs mapping
+	if workflowErr == nil {
+		jobs, workflowErr = workflowJobs(top)
+	}
 	if workflowErr != nil {
 		out.unread("%s: %v", ciWorkflowPath, workflowErr)
 		return out
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	if hasCIJob {
-		checkPullRequestWorkflow(&out, jobs, triggers, triggerConfig)
-	} else if !slices.Contains(triggers, "merge_group") {
-		out.fail("%s has no merge_group trigger for the recorded split workflow", ciWorkflowPath)
-	}
+	checkPullRequestWorkflow(&out, jobs, triggers, triggerConfig, r.Profile, profile.trigger)
 	return out
 }
 
+func checkBefore(out *result, r *requiredSetRecord, profile requiredSetProfile) {
+	if len(r.Before) == 0 || string(r.Before) == "null" {
+		out.unread("the record holds no --before record of ruleset %d", cutoverRulesetID)
+		return
+	}
+	var before ruleset
+	if err := json.Unmarshal(r.Before, &before); err != nil {
+		out.unread("the --before record is not a ruleset: %v", err)
+		return
+	}
+	switch {
+	case before.ID != cutoverRulesetID:
+		out.fail("the --before record holds ruleset %d, not %d", before.ID, cutoverRulesetID)
+		return
+	case len(before.Rules) == 0:
+		out.unread("the --before record of ruleset %d enumerated no rules", cutoverRulesetID)
+		return
+	}
+	now, was := rulesByType(r.Ruleset), rulesByType(before)
+	for _, kind := range unionKeys(now, was) {
+		if len(now[kind]) != len(was[kind]) {
+			out.fail("ruleset %d has %d %s rules, and the --before record has %d", cutoverRulesetID, len(now[kind]), kind, len(was[kind]))
+			continue
+		}
+		for i := range now[kind] {
+			current, recorded := now[kind][i].Parameters.values(), was[kind][i].Parameters.values()
+			if kind == "required_status_checks" && !profile.unwritten {
+				delete(current, "required_status_checks")
+				delete(recorded, "required_status_checks")
+			}
+			for _, key := range unionKeys(current, recorded) {
+				if !reflect.DeepEqual(current[key], recorded[key]) {
+					out.fail("ruleset %d's %s rule has %s %s, and the --before record has %s; the profile %s changes %s", cutoverRulesetID, kind, key, jsonValue(current[key]), jsonValue(recorded[key]), r.Profile, intendedChange(profile))
+				}
+			}
+		}
+	}
+	if !profile.unwritten {
+		return
+	}
+	switch {
+	case r.Ruleset.UpdatedAt == nil || before.UpdatedAt == nil:
+		out.unread("ruleset %d's updated_at is unread, now or in the --before record, so a write after the record cannot be ruled out", cutoverRulesetID)
+	case r.Ruleset.UpdatedAt.After(*before.UpdatedAt):
+		out.fail("ruleset %d was written at %s, after the --before record's %s, so it is not the ruleset of a rollback that wrote nothing", cutoverRulesetID, r.Ruleset.UpdatedAt.Format(time.RFC3339), before.UpdatedAt.Format(time.RFC3339))
+	}
+	switch {
+	case r.BeforeTaken == nil || r.RollbackStarted == nil:
+		out.unread("the record holds no time the --before record was taken or the rollback started")
+	case r.BeforeTaken.After(*r.RollbackStarted):
+		out.fail("the --before record was taken at %s, after the rollback started at %s, so it is not the record of the cutover's start", r.BeforeTaken.Format(time.RFC3339), r.RollbackStarted.Format(time.RFC3339))
+	}
+}
+
+func rulesByType(rules ruleset) map[string][]rulesetEntry {
+	byType := map[string][]rulesetEntry{}
+	for _, rule := range rules.Rules {
+		byType[rule.Type] = append(byType[rule.Type], rule)
+	}
+	return byType
+}
+
+func unionKeys[V any](a, b map[string]V) []string {
+	keys := slices.Collect(maps.Keys(a))
+	for key := range b {
+		if _, found := a[key]; !found {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func intendedChange(profile requiredSetProfile) string {
+	if profile.unwritten {
+		return "nothing"
+	}
+	return "only the required checks"
+}
+
+func jsonValue(value any) string {
+	if value == nil {
+		return "none"
+	}
+	b, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(b)
+}
+
 func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool) {
-	linear, pullRequest := false, false
+	linear, pullRequest, deletion, nonFastForward := false, false, false, false
 	var reviews *int
 	for _, rule := range rules.Rules {
 		switch rule.Type {
@@ -210,6 +397,10 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 			}
 		case "required_linear_history":
 			linear = true
+		case "deletion":
+			deletion = true
+		case "non_fast_forward":
+			nonFastForward = true
 		case "pull_request":
 			pullRequest = true
 			reviews = rule.Parameters.RequiredApprovingReviewCount
@@ -218,6 +409,12 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 				out.unread("ruleset %d's pull_request rule records no require_code_owner_review", rules.ID)
 			case !*codeOwnerReview:
 				out.fail("ruleset %d's pull_request rule requires require_code_owner_review to be true", rules.ID)
+			}
+			switch lastPush := rule.Parameters.RequireLastPushApproval; {
+			case lastPush == nil:
+				out.unread("ruleset %d's pull_request rule records no require_last_push_approval", rules.ID)
+			case *lastPush:
+				out.fail("ruleset %d's pull_request rule requires an approval of the last push, which the cutover keeps off", rules.ID)
 			}
 			if len(rule.Parameters.AllowedMergeMethods) == 0 {
 				out.unread("ruleset %d's pull_request rule records no allowed_merge_methods", rules.ID)
@@ -231,6 +428,12 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 	}
 	if !linear {
 		out.fail("ruleset %d has no required_linear_history rule", rules.ID)
+	}
+	if !deletion {
+		out.fail("ruleset %d has no deletion rule, so main can be deleted", rules.ID)
+	}
+	if !nonFastForward {
+		out.fail("ruleset %d has no non_fast_forward rule, so main can be force-pushed", rules.ID)
 	}
 	switch {
 	case !pullRequest:
@@ -347,14 +550,15 @@ func workflowJobs(top mapping) (mapping, error) {
 
 const stagingBranches = "automation/merge-bot/**"
 
-func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, triggerConfig map[string]*yaml.Node) {
-	var hasPullRequest, hasStagingPush bool
+func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, triggerConfig map[string]*yaml.Node, profile string, wantStagingPush bool) {
+	var hasPullRequest, hasPush, hasStagingPush bool
 	for _, event := range triggers {
 		switch event {
 		case "pull_request":
 			hasPullRequest = true
 		case "push":
 			var alone bool
+			hasPush = true
 			hasStagingPush, alone = stagingPushFilter(triggerConfig["push"])
 			if !alone {
 				out.fail("%s has a push trigger other than branches: ['%s'] alone", ciWorkflowPath, stagingBranches)
@@ -366,8 +570,14 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, trig
 	if !hasPullRequest {
 		out.fail("%s has no pull_request trigger", ciWorkflowPath)
 	}
-	if !hasStagingPush {
+	switch {
+	case wantStagingPush && !hasStagingPush:
 		out.fail("%s has no push trigger for %s, so no merge bot staging push starts its run", ciWorkflowPath, stagingBranches)
+	case !wantStagingPush && hasPush:
+		out.fail("%s has a push trigger, but under the profile %s it has none", ciWorkflowPath, profile)
+	}
+	if jobs.values[mergebot.CICheck] == nil {
+		out.fail("%s has no job %s", ciWorkflowPath, mergebot.CICheck)
 	}
 	for _, key := range jobs.keys {
 		job := key.Value

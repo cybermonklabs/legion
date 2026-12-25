@@ -83,6 +83,7 @@ go_test(
         "main_test.go",
         "native_invocation_test.go",
         "private_names_test.go",
+        "required_set_profile_test.go",
         "required_set_test.go",
         "scratch_repository_test.go",
         "staging_test.go",

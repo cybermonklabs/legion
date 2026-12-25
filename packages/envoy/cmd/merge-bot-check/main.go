@@ -32,6 +32,10 @@ type options struct {
 	jobMinutesFile                                                       string
 	mainRef                                                              string
 	sourceManifest                                                       string
+	profile                                                              string
+	before                                                               string
+	beforeTaken                                                          string
+	rollbackStarted                                                      string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -79,16 +83,17 @@ const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|w
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", `Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main. Also checks main's classic branch protection and the jobs and triggers of ci.yaml on main.
-When ci is the only pull-request job, the active ruleset must require ci from GitHub Actions (App 15368). It may also require private-names from that App or merge-bot from App 5341240. A recorded split workflow instead requires ci-ok and pr-title from App 15368 and merge-bot from App 5341240. Either layout may require Dispatch verification from App 5341305. Unlisted checks and checks with a wrong or missing App fail.
+	newSubcommand("required-set", `Checks ruleset 12331919 and the rules GitHub applies to main against one --profile, and compares the ruleset with the --before record of it, taken before the write. Also checks main's classic branch protection and the jobs and triggers of ci.yaml on main.
+The profile names the required checks and ci.yaml's staging push trigger. cutover: merge-bot from App 5341240 alone, with the push trigger for automation/merge-bot/**. trigger-removed: the same checks, with no push trigger. cutover-rollback: ci from GitHub Actions (App 15368) alone, with the push trigger. cutover-rollback-unwritten: as cutover-rollback, and the ruleset equals the --before record. Every profile may also require Dispatch verification from App 5341305. Any other check, Legion verification and private-names among them, and a check with a wrong or missing App fail, in the ruleset and in main's rules.
+The --before record is GitHub's ruleset JSON (gh api repos/OWNER/REPO/rulesets/12331919). Each rule and each of its parameters must equal the record's, every parameter of the pull_request rule included, except the list of required checks, which the profile judges. Under cutover-rollback-unwritten that list must equal the record's too, GitHub's updated_at for the ruleset must not be later than the record's, and the record must have been taken (--before-taken) no later than the rollback started (--rollback-started). An unreadable record, or an unread time or updated_at, is UNKNOWN.
 The ruleset must require one approving review with or without Dispatch verification, or zero approving reviews with Dispatch verification. With zero approving reviews, both the ruleset and the rules GitHub applies to main must require Dispatch verification from App 5341305.
-The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone. The pull_request rule must set require_code_owner_review to true even when it requires zero approving reviews. A missing pull_request rule or an explicit false fails. A record without the policy, the merge methods, the review count or the code-owner review setting is UNKNOWN.
+The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, deletion, non_fast_forward and required_linear_history rules, and a pull_request rule whose allowed_merge_methods is squash alone. The pull_request rule must set require_code_owner_review to true even when it requires zero approving reviews, and require_last_push_approval to false. A missing pull_request rule or an explicit false code-owner review fails. A record without the policy, the merge methods, the review count, the code-owner review setting or the last-push setting is UNKNOWN.
 The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type RepositoryRole, actor_id 5) in bypass_mode always; an empty list or a second entry fails, as does any other actor type, id or mode (pull_request among them), and a null or missing list is UNKNOWN.
 main's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.
 main's classic branch protection must require no status check; a 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
-The pull-request workflow must trigger on pull_request and on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter: the merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job; main-cache, ci-ok and any other job fail. ci waits for no job and runs on every staging push and every pull request that is not a draft, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft it must be main's job: the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into main, so the trigger takes no branch or path filter: branches, branches-ignore, paths or paths-ignore fails with any value, an empty list included. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger. A recorded split workflow must have a merge_group trigger.
+The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter: the merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails. GitHub lists a skipped job in a run and the bot judges a staging run only when it lists ci alone, so ci is the one job; a workflow with no ci job fails, as do main-cache, ci-ok and any other job. ci waits for no job and runs on every staging push and every pull request that is not a draft, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft it must be main's job: the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into main, so the trigger takes no branch or path filter: branches, branches-ignore, paths or paths-ignore fails with any value, an empty list included. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. A record with another file or ref, or text whose Git blob hash is not its sha, fails. A live read whose text and sha differ is UNKNOWN, as is an unreadable workflow.
-Evidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.`,
+Evidence: the GitHub ruleset, the --before record, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON. A recorded input names its own profile, --before record and times.`,
 		collectRequiredSet, checkRequiredSet),
 	newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of .github/workflows/ci.yaml at its expected SHA. This does not read the deployment's legion/full-suite status.
 The run and its ci-ok job, or its sole ci job, must pass. The actor and triggering actor must be the bot user of App 5341240.
@@ -155,6 +160,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
 	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
 	switch command.name {
+	case "required-set":
+		fs.StringVar(&o.profile, "profile", "", "the rules main must hold: "+requiredSetProfileNames())
+		fs.StringVar(&o.before, "before", "", "the record of ruleset 12331919 taken before the write, as gh api repos/OWNER/REPO/rulesets/12331919 prints it")
+		fs.StringVar(&o.beforeTaken, "before-taken", "", "cutover-rollback-unwritten: when the --before record was taken, RFC 3339")
+		fs.StringVar(&o.rollbackStarted, "rollback-started", "", "cutover-rollback-unwritten: when the rollback started, RFC 3339")
 	case "staging":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
@@ -224,7 +234,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "--source-manifest applies to a live run, not to --from-file: the record contains its own source manifest")
 		return 2
 	}
+	if command.name == "required-set" && o.fromFile != "" && (o.profile != "" || o.before != "" || o.beforeTaken != "" || o.rollbackStarted != "") {
+		_, _ = fmt.Fprintln(stderr, "--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own")
+		return 2
+	}
 	if o.fromFile == "" {
+		if command.name == "required-set" {
+			profile, known := requiredSetProfiles[o.profile]
+			switch {
+			case !known:
+				_, _ = fmt.Fprintln(stderr, "--profile must be one of "+requiredSetProfileNames())
+				return 2
+			case o.before == "":
+				_, _ = fmt.Fprintln(stderr, "--before must name the record of ruleset 12331919 taken before the write")
+				return 2
+			}
+			for _, at := range []struct{ name, value string }{{"before-taken", o.beforeTaken}, {"rollback-started", o.rollbackStarted}} {
+				if _, err := time.Parse(time.RFC3339, at.value); (profile.unwritten || at.value != "") && err != nil {
+					_, _ = fmt.Fprintf(stderr, "--%s must be an RFC 3339 time; cutover-rollback-unwritten requires it\n", at.name)
+					return 2
+				}
+			}
+		}
 		if command.name == "cause" {
 			if o.run <= 0 || o.attempt <= 0 {
 				_, _ = fmt.Fprintln(stderr, "cause requires --run and a positive --attempt")
