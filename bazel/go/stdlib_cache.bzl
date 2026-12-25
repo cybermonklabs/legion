@@ -7,7 +7,11 @@ the same key gives the same bytes in any exec root or output base, so a rebuild 
 change the keys of the tests that read them.
 """
 
-def _script(mnemonic, setup, body):
+_ENTER = """cd "$tmp"
+export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
+"""
+
+def _script(mnemonic, setup, body, enter = _ENTER):
     return """set -euo pipefail
 goroot=$1
 out=$PWD/$2
@@ -19,9 +23,7 @@ while IFS= read -r file; do
         *) printf '""" + mnemonic + """: SDK input is outside %s: %s\\n' "$goroot" "$file" >&2; exit 1 ;;
     esac
 done < "$files" | (cd "$goroot" && xargs -0 -r cp -L --reflink=auto --parents -t "$tmp/sdk")
-cd "$tmp"
-export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
-""" + body + """find "$out" -type f -name '*-a' -exec sed -i 's/.\\{20\\}$/                   0/' {} +
+""" + enter + body + """find "$out" -type f -name '*-a' -exec sed -i 's/.\\{20\\}$/                   0/' {} +
 rm -f -- "$out/trim.txt"
 """
 
@@ -33,6 +35,13 @@ trap 'rm -rf -- "$tmp"' EXIT
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
+""", enter = """# Go's package index also keys on source modification times.
+find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
+cd "$tmp"
+# Give the compiler a stable path to this action's private SDK. Go and its
+# child tools inherit the directory descriptor regardless of their working directories.
+exec 9< "$tmp/sdk"
+export HOME="$tmp" GOROOT=/proc/self/fd/9 GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
 """)
 
 _CGO_BUILD = _script("GoCgoStdlibCache", """zig_out=$PWD/$3
