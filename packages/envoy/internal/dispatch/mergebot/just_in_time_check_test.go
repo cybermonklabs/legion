@@ -408,8 +408,13 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 				}
 				return
 			}
-			if change == "head" && g.check("head-3") != "failure" {
-				t.Fatalf("success stands on the tested but unmerged head: %q", g.check("head-3"))
+			if change == "head" {
+				if !a.StackCall || a.Action != mergebot.MergeSuccessPosted || !a.ConfirmedAt.IsZero() || a.FailurePlan.Reason != "" {
+					t.Fatalf("a different top head without a recorded push must leave the stack in doubt: %+v", a)
+				}
+				if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "success" {
+					t.Fatalf("the in-doubt stack must keep its successes: head-2 %q, head-3 %q", lower, top)
+				}
 			}
 			if !discarded(t, r) || slices.Contains(g.merges(), "merge #4 head-4") {
 				t.Fatalf("lost reply did not stop the group: calls=%v staging=%+v", g.calls, r.first(t))
