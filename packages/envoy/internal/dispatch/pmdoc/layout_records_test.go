@@ -105,10 +105,18 @@ func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
 	if _, last := layout.QuestionBlocksIn(markdown, 0, 0); last != -1 {
 		t.Errorf("QuestionBlocksIn scans an unmeasured layout's blocks from no recorded state (scanned to %d)", last)
 	}
+	// The server's read of a block needs no record, and reads as the whole parse; each read-back
+	// verdict that takes a block's share from the records takes the whole path.
 	whole, wholeErr := ParseRendering(markdown)
-	parsed, parseErr := layout.ParseBlocks(markdown, []int{2})
-	if wholeErr != nil || parseErr != nil || readDifference(document(whole.Children[2]), document(parsed...), skip{}) != "" {
-		t.Errorf("ParseBlocks of an unmeasured layout answers %v (%v); the whole parse's block %v (%v)", parsed, parseErr, whole.Children[2], wholeErr)
+	read, stands, readErr := readTouchedBlock(markdown, layout, 2)
+	if wholeErr != nil || readErr != nil || stands || readDifference(document(whole.Children[2]), document(read...), skip{}) != "" {
+		t.Errorf("the server's read of block 2 of an unmeasured layout answers %v (%v), its records saying it reads at its place: %v; want the whole parse's block %v (%v), and no record", read, readErr, stands, whole.Children[2], wholeErr)
+	}
+	if _, cause := layout.StoredVerdictFromBlocks(layout, doc, doc); cause != "unmeasured blocks" {
+		t.Errorf("the stored verdict of an unmeasured layout answers the cause %q; want the whole judgment of its unmeasured blocks", cause)
+	}
+	if layout.WriteReadsBackFromBlocks(doc, doc, changedRuns(len(doc.Children), []int{2})) {
+		t.Error("the write verdict of an unmeasured layout decides from its blocks")
 	}
 
 	// A splice of a layout whose records are not measured answers one whose records are not
@@ -215,13 +223,14 @@ func oneBlock(t testing.TB, markdown string) *Node {
 	return doc.Children[0]
 }
 
-// TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse holds ParseBlocks of a measured layout
-// to the whole parse on the blocks whose bytes read as no node: a document of empty paragraphs
-// only, whose whole parse reads one empty paragraph and gives it to the first block, and a
-// paragraph holding only a line feed, which the render writes as one and the whole parse reads
-// as nothing beside other blocks. Each block is read on the layout's own path, never the whole
-// parse's.
-func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
+// TestBlocksThatHoldNoBlockReadAsTheWholeParse holds the server's read of each block of a measured
+// layout to the whole parse on the blocks whose bytes read as no node: a document of empty
+// paragraphs only, whose whole parse reads one empty paragraph from no byte, which no block's
+// bytes read as, and a paragraph holding only a line feed, which the render writes as one and the
+// whole parse reads as nothing beside other blocks. Each block is read on the server's own path,
+// never the whole parse's, and the stored verdict from the blocks takes the whole path or answers
+// the whole judgment, which refuses a document no block of which is written at its end.
+func TestBlocksThatHoldNoBlockReadAsTheWholeParse(t *testing.T) {
 	t.Parallel()
 	headed, err := Parse("# A heading\n\nA paragraph.\n")
 	if err != nil {
@@ -243,21 +252,26 @@ func TestParseBlocksReadsBlocksThatHoldNoBlockAsTheWholeParse(t *testing.T) {
 			t.Fatalf("%s: %v", row.name, err)
 		}
 		measureLayout(t, markdown, layout, row.doc)
-		if !layout.measuredBlocks || layout.wholeParseRefuses() {
-			t.Fatalf("UNKNOWN: %s (%q) is parsed whole, so the row tests nothing of the blocks' own reads", row.name, markdown)
+		groups, err := renderingBlocks(markdown, layout)
+		if err != nil {
+			t.Fatal(err)
 		}
 		for index := range layout.ends {
-			got, err := layout.ParseBlocks(markdown, []int{index})
+			got, stands, err := readTouchedBlock(markdown, layout, index)
+			if !stands {
+				t.Fatalf("UNKNOWN: %s (%q): the layout's records say block %d does not read at its place, so the row tests nothing of the blocks' own reads", row.name, markdown, index)
+			}
 			if err != nil {
-				t.Fatalf("%s: ParseBlocks of block %d: %v", row.name, index, err)
+				t.Fatalf("%s: the server's read of block %d: %v", row.name, index, err)
 			}
-			want, err := wholeParseTouchedBlocks(markdown, layout, []int{index})
-			if err != nil {
-				t.Fatal(err)
+			if !document(got...).Equal(document(groups[index]...)) {
+				t.Errorf("%s (%q): the server's read of block %d answers %d nodes %v, the whole parse %d nodes %v", row.name, markdown, index, len(got), got, len(groups[index]), groups[index])
 			}
-			if !document(got...).Equal(document(want...)) {
-				t.Errorf("%s (%q): ParseBlocks of block %d answers %d nodes %v, the whole parse %d nodes %v", row.name, markdown, index, len(got), got, len(want), want)
-			}
+		}
+		whole, wholeErr := RefuseMisreadStored(row.doc, markdown, row.doc, markdown)
+		verdict, cause := layout.StoredVerdictFromBlocks(layout, row.doc, row.doc)
+		if cause == "" && (wholeErr != nil || whole.Refusal != nil || verdict.Refusal != nil || verdict.Block != whole.Block || !slices.Equal(verdict.Excused, whole.Excused)) {
+			t.Errorf("%s (%q): the stored verdict from the blocks answers %+v; the whole judgment %+v (%v)", row.name, markdown, verdict, whole, wholeErr)
 		}
 	}
 }

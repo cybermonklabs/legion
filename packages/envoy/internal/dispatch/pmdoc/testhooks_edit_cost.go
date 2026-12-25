@@ -17,8 +17,8 @@ import (
 // are the per-block primitives an agent edit runs in place of the whole-document computations,
 // which the package's tests reach by reflection alone. The contract those methods answer, and the
 // name of each, is the doc comment of blockPrimitives in edit_cost_probe_test.go.
-// A missing method means the probe provides no primitive of that name, so the same test file
-// can also run in the edit-cost Job's comparison checkout.
+// The comparison checkout holds no BlockPrimitivesForTest, which leaves its tests to the whole
+// computations; a probe that lacks a method a test reads fails that test.
 //
 // It is a method of *Layout, called on a zero one, and reads nothing of that layout.
 func (*Layout) BlockPrimitivesForTest() any {
@@ -235,9 +235,33 @@ func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragmen
 	return found
 }
 
-// ParseTouchedBlocks parses touched blocks from the rendering layout was recorded with.
-func (editCostPrimitives) ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
-	return layout.ParseBlocks(markdown, touched)
+// ReadTouchedBlock is the server's read of top-level block index of the rendering layout was
+// recorded with (readTouchedBlock).
+func (editCostPrimitives) ReadTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool, error) {
+	return readTouchedBlock(markdown, layout, index)
+}
+
+// readTouchedBlock is the server's read of top-level block index of markdown, the rendering
+// layout was recorded with: that block's bytes read at its place with the layout's footnote
+// labels standing in, as MeasureBlocks, the totals and the version's blocks call
+// readRenderingBlock, and the read's refusal. It also answers whether the layout's records say
+// those bytes read there as the whole parse reads them: every block of the layout reads at its
+// place (measuredBlocks), no two labels its blocks define fold to one key (folded), and the
+// block's own measured record holds a read that refused nothing (blockReadsBack).
+func readTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool, error) {
+	own := markdown[layout.start(index):layout.ends[index]]
+	nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, layout.footnoteKeys()))
+	stands := layout.measuredBlocks && !layout.folded && layout.BlocksMeasured() &&
+		layout.recorded().blocks[index].flags&blockReadsBack != 0
+	return nodes, stands, measure.read
+}
+
+// StoredVerdictCause is the cause Layout.StoredVerdictFromBlocks gives an edit of doc, the
+// document layout was recorded with, that leaves it as it stands: the whole judgment's cause, or
+// "" where the blocks decide the verdict.
+func (editCostPrimitives) StoredVerdictCause(layout *Layout, doc *Node) string {
+	_, cause := layout.StoredVerdictFromBlocks(layout, doc, doc)
+	return cause
 }
 
 // ParseRenderingFragment parses one block's bytes, front matter recognised only where

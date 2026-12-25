@@ -1087,44 +1087,48 @@ func withListSpread(list *Node, spread bool) *Node {
 	return out
 }
 
-// TestTouchedBlockParseEqualsTheWholeParse checks that each block's bytes parsed at its
-// position give the nodes the whole ParseRendering reads from them, alone, with every block, and
-// after each single-block change; AgreeWithReadBack and staleSpreads over the touched blocks give the
+// TestTouchedBlockParseEqualsTheWholeParse checks that the server's read of each block's bytes at
+// its position (the probe's ReadTouchedBlock) gives the nodes the whole ParseRendering reads from
+// them wherever the layout's records say the block reads at its place, and that wherever they do
+// not, or the whole parse refuses, the server's read-back verdict or the agent edit's splice takes
+// the whole path (serverWholePath): every block, each alone, and the touched blocks after each
+// single-block change. AgreeWithReadBack and staleSpreads over the touched blocks give the
 // whole ones for every list block of the corpus, loose and tight; and the layout's summed weight,
 // node count and padding give the whole parse's, and MeasureDocument's DocumentSize, before and
 // after each change, including front-matter, verbatim-text, padding and weight cases.
 func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	parse := primitive(t, probe, "ParseTouchedBlocks", wholeParseTouchedBlocks)
+	read := primitive(t, probe, "ReadTouchedBlock", wholeReadTouchedBlock)
+	stored := primitive(t, probe, "StoredVerdictCause", wholeStoredVerdictCause)
+	agentSplice := primitive(t, probe, "AgentSplice", wholeAgentSplice)
 	agree := primitive(t, probe, "AgreeWithReadBack", wholeAgreeWithReadBack)
 	stale := primitive(t, probe, "StaleSpreads", wholeStaleSpreads)
 	measure := primitive(t, probe, "LayoutMeasure", wholeLayoutMeasure)
-	parses := func(t *testing.T, name string, r editCostRendering, touched []int) {
+	parses := func(t *testing.T, name string, r editCostRendering, doc *Node, touched []int) {
 		t.Helper()
 		groups, wholeErr := renderingBlocks(r.markdown, r.layout)
-		got, err := parse(r.markdown, r.layout, touched)
-		if wholeErr != nil {
-			if !sameRefusal(err, wholeErr) {
-				t.Errorf("%s: the touched blocks %v parse: %v; the whole parse refuses: %v", name, touched, err, wholeErr)
-			}
-			return
-		}
-		if err != nil {
-			t.Errorf("%s: the touched blocks %v parse: %v; the whole parse reads them", name, touched, err)
-			return
-		}
-		var want []*Node
 		for _, index := range touched {
-			want = append(want, groups[index]...)
-		}
-		if len(got) != len(want) {
-			t.Errorf("%s: the touched blocks %v parse as %d nodes; the whole parse reads %d from them", name, touched, len(got), len(want))
-			return
-		}
-		for index := range got {
-			if !got[index].Equal(want[index]) {
-				t.Errorf("%s: node %d of the touched blocks %v parses as\n%s\nthe whole parse reads\n%s", name, index, touched, readerDump(got[index]), readerDump(want[index]))
+			got, stands, err := read(r.markdown, r.layout, index)
+			if wholeErr != nil || !stands {
+				if cause := serverWholePath(stored, agentSplice, r, doc); cause == "" {
+					t.Errorf("%s: block %d: the whole parse refuses (%v) or the layout's records say the block does not read at its place (reads there: %v), and the server's verdicts decide the document from its blocks", name, index, wholeErr, stands)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: block %d: the server's read refuses it (%v); the whole parse reads it", name, index, err)
+				continue
+			}
+			want := groups[index]
+			if len(got) != len(want) {
+				t.Errorf("%s: block %d reads as %d nodes; the whole parse reads %d from it", name, index, len(got), len(want))
+				continue
+			}
+			for node := range got {
+				if !got[node].Equal(want[node]) {
+					t.Errorf("%s: node %d of block %d reads as\n%s\nthe whole parse reads\n%s", name, node, index, readerDump(got[node]), readerDump(want[node]))
+				}
 			}
 		}
 	}
@@ -1156,9 +1160,9 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	checkDocument := func(t *testing.T, name string, doc *Node, mint func() string) (lists int) {
 		t.Helper()
 		r := renderingOf(t, doc)
-		parses(t, name, r, indexes(len(r.layout.ends)))
+		parses(t, name, r, doc, indexes(len(r.layout.ends)))
 		for index := range len(r.layout.ends) {
-			parses(t, fmt.Sprintf("%s block %d alone", name, index), r, []int{index})
+			parses(t, fmt.Sprintf("%s block %d alone", name, index), r, doc, []int{index})
 		}
 		measures(t, name, r)
 		for _, change := range editCostChanges(t, doc, mint) {
@@ -1166,7 +1170,7 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 			if !ok {
 				continue
 			}
-			parses(t, name+": "+change.name, next, touchedBlocks(change))
+			parses(t, name+": "+change.name, next, change.next, touchedBlocks(change))
 			measures(t, name+": "+change.name, next)
 		}
 		for index, block := range doc.Children {
@@ -3695,14 +3699,17 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 // reads it after a paragraph, and with it on as front matter; and every block of every corpus
 // shape but the first, parsed with it off, reads as that block of the whole ParseRendering, apart
 // from a block that calls a footnote label, which reads as a call only beside its definition: that
-// block is parsed through Layout.ParseBlocks, which reads it with front matter off and the
-// layout's labels, and equals that block of the whole ParseRendering too.
+// block is read as the server reads it (the probe's ReadTouchedBlock), with front matter off and
+// the layout's labels, and equals that block of the whole ParseRendering too wherever the
+// layout's records say it reads at its place; wherever they do not, the server's read-back
+// verdict or the agent edit's splice takes the whole path (serverWholePath).
 func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
 	fragment := headPrimitive[func(markdown string, frontMatter bool) (*Node, error)](t, probe, "ParseRenderingFragment")
-	parseBlocks := headPrimitive[func(markdown string, layout *Layout, touched []int) ([]*Node, error)](t, probe, "ParseTouchedBlocks")
-	verbatim := headPrimitive[func(block *Node, first bool) string](t, probe, "VerbatimTextCause")
+	read := headPrimitive[func(markdown string, layout *Layout, index int) ([]*Node, bool, error)](t, probe, "ReadTouchedBlock")
+	stored := headPrimitive[func(layout *Layout, doc *Node) string](t, probe, "StoredVerdictCause")
+	agentSplice := headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)](t, probe, "AgentSplice")
 	delimited := "---\nx\n---\n"
 	off, err := fragment(delimited, false)
 	if err != nil {
@@ -3730,33 +3737,31 @@ func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: the whole parse of its rendering: %v", shape.name, err)
 		}
-		// A document holding verbatim text is one ParseBlocks reads whole (no block reads as its
-		// own bytes there), so its label-calling blocks are counted apart.
-		holdsVerbatim := false
-		for index, block := range asWritten(shape.tree).Children {
-			holdsVerbatim = holdsVerbatim || verbatim(block, index == 0) != ""
-		}
 		for index := 1; index < len(r.layout.ends); index++ {
 			if callsALabel(groups[index]) {
 				// A call reads as a call only beside the definition it names, which the block's
-				// bytes alone do not hold: ParseBlocks gives the block the layout's labels.
-				got, err := parseBlocks(r.markdown, r.layout, []int{index})
+				// bytes alone do not hold: the server reads the block with the layout's labels.
+				calls++
+				got, stands, err := read(r.markdown, r.layout, index)
+				if !stands {
+					if cause := serverWholePath(stored, agentSplice, r, shape.tree); cause == "" {
+						t.Errorf("%s: the layout's records say block %d does not read at its place, and the server's verdicts decide the document from its blocks", shape.name, index)
+					}
+					wholeCalls++
+					continue
+				}
 				if err != nil {
-					t.Errorf("%s: block %d through the layout's parse: %v", shape.name, index, err)
+					t.Errorf("%s: block %d through the server's read: %v", shape.name, index, err)
 					continue
 				}
 				if len(got) != len(groups[index]) {
-					t.Errorf("%s: block %d through the layout's parse reads %d nodes; the whole parse reads %d", shape.name, index, len(got), len(groups[index]))
+					t.Errorf("%s: block %d through the server's read reads %d nodes; the whole parse reads %d", shape.name, index, len(got), len(groups[index]))
 					continue
 				}
 				for node := range got {
 					if !got[node].Equal(groups[index][node]) {
-						t.Errorf("%s: node %d of block %d through the layout's parse reads as\n%s\nthe whole parse reads it as\n%s", shape.name, node, index, readerDump(got[node]), readerDump(groups[index][node]))
+						t.Errorf("%s: node %d of block %d through the server's read reads as\n%s\nthe whole parse reads it as\n%s", shape.name, node, index, readerDump(got[node]), readerDump(groups[index][node]))
 					}
-				}
-				calls++
-				if holdsVerbatim {
-					wholeCalls++
 				}
 				continue
 			}
@@ -3775,7 +3780,7 @@ func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	}
 	t.Logf("shapes: %d", shapes)
 	t.Logf("blocks parsed apart from each document's first, by the fragment parse: %d", blocks)
-	t.Logf("blocks calling a label their document defines, by the layout's parse: %d (of them in a document holding verbatim text, which it reads whole: %d)", calls, wholeCalls)
+	t.Logf("blocks calling a label their document defines, by the server's read: %d (of them where the layout's records say the block does not read at its place, which the server takes whole: %d)", calls, wholeCalls)
 }
 
 // callsALabel reports whether nodes, a block of the whole parse, hold a footnote call, which the
@@ -4189,8 +4194,9 @@ func verbatimLeak(field verbatimField, value string) string {
 // TestEveryVerbatimWriterIsFlagged checks the verbatim-writer inventory: every node type,
 // mark type, attribute and text field of the schema has one row, flagged with the rule the layout
 // flags its block by or held with the reason the renderer's own syntax holds a probe in; it fails
-// on a field with no row, on a field that leaks with no flagged row, and on a held row whose
-// probe leaks, and each flagged row's rule is held to the flag the layout writes. Under the
+// on a field with no row, on a field that leaks with no flagged row, on a held row whose
+// probe leaks, and on a held row whose probe makes the flag mark a block it does not mark
+// holding no probe, and each flagged row's rule is held to the flag the layout writes. Under the
 // narrowed rule each flagged row's leaking probe makes an agent edit of
 // the paragraph after its block decline with the cause `verbatim text`, and where the writer has a
 // probe that reads back (verbatimReadBackProbes) that probe's edit splices. The flag is a
@@ -4235,6 +4241,12 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 				}
 			}
 			if !flags {
+				if !row.flagged && ok {
+					_, plain, holds := verbatimHolder(field.owner)
+					if got := cause(block, false); got != "" && (!holds || cause(plain, false) == "") {
+						t.Errorf("%s holding %q is held (%s), and the block holding it is flagged %q, which the block holding no probe is not", field, value, row.reason, got)
+					}
+				}
 				continue
 			}
 			if !ok {

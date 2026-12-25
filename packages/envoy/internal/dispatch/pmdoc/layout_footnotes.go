@@ -157,8 +157,8 @@ func (l *Layout) SourceLabels() []string {
 }
 
 // FootnoteLabels is every footnote label the document l was recorded with defines, in document
-// order, as FootnoteDefinitionLabels gives them: what a block's own parse reads its calls against
-// (ParseBlocks), kept from the render that wrote each block that defines one, so no definition
+// order, as FootnoteDefinitionLabels gives them: what a block's own parse reads its calls
+// against, kept from the render that wrote each block that defines one, so no definition
 // block is read again. A document that defines none answers none.
 func (l *Layout) FootnoteLabels() []string {
 	if l == nil || len(l.labels) == 0 {

@@ -1,13 +1,15 @@
 package pmdoc
 
-// The refusals of ParseRendering, classed: Layout.ParseBlocks detects wherever the whole parse of
-// a rendering refuses, from the blocks' records and the touched blocks' own reads, and then
-// answers the whole parse's own refusal. A refusal at a block's place is seen by that block's
-// record or read; one summed over blocks, the padding of their tables, by the records' sum; one
-// that reads another block, two labels that fold to one key, by the layout's folded labels.
+// The refusals of ParseRendering, classed, and the server's answer to each: wherever the whole
+// parse of a rendering refuses, the server's read-back verdicts or the agent edit's splice take
+// the whole path for the document (serverWholePath), and its write verdict answers the whole one.
+// A refusal at a block's place is seen by that block's own read, which the layout's record of it
+// keeps (blockReadsBack); one summed over blocks, the padding of their tables, by the records'
+// sum; one that reads another block, two labels that fold to one key, by the layout's folded
+// labels.
 //
-// This file is head only: it names Layout.ParseBlocks and the layout's records, which only the
-// head holds, so the edit-cost Job copies it onto no base tree (its copySkipped list).
+// This file is head only: it names the server's block read and the layout's records, which only
+// the head holds, so the edit-cost Job copies it onto no base tree (its copySkipped list).
 
 import (
 	"errors"
@@ -57,18 +59,24 @@ func readingRefusals() []readingRefusal {
 
 // TestEveryReadingRefusalIsClassed holds each reachable refusal of the table: its fixture's
 // rendering is refused by ParseRendering with the named refusal, and wherever ParseRendering
-// refuses a document holding it - the fixture between two corpus paragraphs, touched itself or
-// as the untouched neighbour of the touched block - Layout.ParseBlocks detects it and answers the
-// whole parse's refusal (sameRefusal). The defensive rows are held at their own entry points: a
-// tree past 1,000 levels at Validate; the element limit and the node guard stay off on the
-// read-back, which reads a paragraph past the growth guard whole.
+// refuses a document holding it - the fixture between two corpus paragraphs - the server answers
+// it: the fixture's own read at its place refuses with the whole parse's class and the layout's
+// records do not say the block reads there; the read-back verdict of an edit of the fixture
+// itself or of an untouched neighbour of it does not say the document reads back; the server
+// takes the whole path for the document (serverWholePath); and the write verdict of an edit that
+// replaces the fixture answers the whole one, and runs the whole check where the fixture's padding
+// passes the read-back's budget, since that refuses the read-back of the document before the
+// edit. Beside them, two tables whose padding passes that budget only together, which no block's
+// read can see, and the edits that take one of them away and put it back. The defensive rows are
+// held at their own entry points: a tree past 1,000 levels at Validate; the element limit and the
+// node guard stay off on the read-back, which reads a paragraph past the growth guard whole.
 func TestEveryReadingRefusalIsClassed(t *testing.T) {
 	t.Parallel()
 	for _, row := range readingRefusals() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			doc := document(paragraphOf(textOf("An intro paragraph.")), readingRefusalFixture(row.markdown), paragraphOf(textOf("A last paragraph.")))
-			markdown, _, layout, err := RenderWithLayout(doc)
+			markdown, offsets, layout, err := RenderWithLayout(doc)
 			if err != nil {
 				t.Fatalf("the fixture does not render: %v", err)
 			}
@@ -79,13 +87,87 @@ func TestEveryReadingRefusalIsClassed(t *testing.T) {
 			if row.is != nil && !row.is(err) {
 				t.Fatalf("the whole parse refuses the fixture with %v, which is not the refusal %s", err, row.name)
 			}
+			measureLayout(t, markdown, layout, doc)
+			r := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
+			if _, stands, readErr := readTouchedBlock(markdown, layout, 1); stands || readErr == nil || RefusalClass(readErr) != RefusalClass(err) {
+				t.Errorf("the server's read of the fixture answers %v, and the layout's records say it reads at its place: %v; want the whole parse's class %q (%v)", readErr, stands, RefusalClass(err), err)
+			}
+			if cause := headWholePath(r, doc); cause == "" {
+				t.Errorf("the server's verdicts decide the document from its blocks; the whole parse refuses with %v", err)
+			}
 			for _, touched := range [][]int{{1}, {0}, {2}, {0, 2}} {
-				if _, got := layout.ParseBlocks(markdown, touched); !sameRefusal(got, err) {
-					t.Errorf("ParseBlocks of the blocks %v answers %v; the whole parse refuses with %v", touched, got, err)
+				if readsBack, decided := layout.ReadsBackFromBlocks(doc, doc, changedRuns(len(doc.Children), touched)); readsBack {
+					t.Errorf("the read-back verdict of an edit of the blocks %v says the document reads back (decided %v); the whole parse refuses with %v", touched, decided, err)
 				}
+			}
+			replaced := document(doc.Children[0], paragraph("A replacement paragraph."), doc.Children[2])
+			runs := changedRuns(len(doc.Children), []int{1})
+			got, wantVerdict := layout.RefuseMisreadWrite(doc, replaced, runs), RefuseMisreadWrite(doc, replaced)
+			if !sameRefusal(got, wantVerdict) {
+				t.Errorf("the write verdict of the fixture replaced answers %v; the whole verdict %v", got, wantVerdict)
+			}
+			if errors.Is(err, ErrTablePadding) && layout.WriteReadsBackFromBlocks(doc, replaced, runs) {
+				t.Errorf("the write verdict of the fixture replaced decides from the blocks; the padding of the document before it passes the read-back's budget (%v)", err)
 			}
 		})
 	}
+
+	t.Run("summed: two tables' padding past the read-back budget together", func(t *testing.T) {
+		t.Parallel()
+		header := make([][2]int, 1001)
+		for index := range header {
+			header[index] = [2]int{1, 1}
+		}
+		// 60 one-cell rows under a header of 1,001 cells pad 60,000 cells: one table reads back,
+		// and two pass the read-back budget's 100,000.
+		rows := [][][2]int{header}
+		for range 60 {
+			rows = append(rows, [][2]int{{1, 1}})
+		}
+		lone := document(spanTable(rows...), paragraph("A paragraph."))
+		doc := document(spanTable(rows...), spanTable(rows...))
+		r := renderingOf(t, doc)
+		if _, err := ParseRendering(r.markdown); !errors.Is(err, ErrTablePadding) {
+			t.Fatalf("the whole parse of the two tables answers %v; want the padding refusal", err)
+		}
+		for index := range doc.Children {
+			if _, stands, err := readTouchedBlock(r.markdown, r.layout, index); !stands || err != nil {
+				t.Errorf("the server's read of table %d answers %v, and the layout's records say it reads at its place: %v; want it read, as each table reads back alone", index, err, stands)
+			}
+		}
+		alone := renderingOf(t, lone)
+		groups, err := renderingBlocks(alone.markdown, alone.layout)
+		if err != nil {
+			t.Fatalf("the whole parse of one table beside a paragraph refuses: %v", err)
+		}
+		if got, stands, err := readTouchedBlock(alone.markdown, alone.layout, 0); !stands || err != nil || !document(got...).Equal(document(groups[0]...)) {
+			t.Errorf("the server's read of one table beside a paragraph answers %d nodes (%v), its records saying it reads at its place: %v; the whole parse reads %d", len(got), err, stands, len(groups[0]))
+		}
+		if cause := headWholePath(r, doc); cause == "" {
+			t.Error("the server's verdicts decide the two tables from their blocks; the whole parse refuses their summed padding")
+		}
+		if readsBack, _ := r.layout.ReadsBackFromBlocks(doc, doc, changedRuns(2, []int{1})); readsBack {
+			t.Error("the read-back verdict of an edit of table 1 says the two tables read back")
+		}
+		for _, write := range []struct {
+			name          string
+			before, after *Node
+			refused       bool
+		}{
+			{"table 1 replaced by a paragraph", doc, lone, true},
+			{"the paragraph replaced by table 1", lone, doc, true},
+		} {
+			before := renderingOf(t, write.before)
+			runs := changedRuns(2, []int{1})
+			if before.layout.WriteReadsBackFromBlocks(write.before, write.after, runs) {
+				t.Errorf("%s: the write verdict decides from the blocks; the tables before or after the edit pad past the read-back's budget together", write.name)
+			}
+			got, want := before.layout.RefuseMisreadWrite(write.before, write.after, runs), RefuseMisreadWrite(write.before, write.after)
+			if !sameRefusal(got, want) || (got != nil) != write.refused {
+				t.Errorf("%s: the write verdict answers %v; the whole verdict %v (refused: %v)", write.name, got, want, write.refused)
+			}
+		}
+	})
 
 	t.Run("defensive: a node past 1,000 levels at Validate", func(t *testing.T) {
 		t.Parallel()
@@ -209,14 +291,16 @@ func fuzzSeed(markdown string, touched byte) []byte {
 	return append(seed, touched)
 }
 
-// FuzzParseBlocksDetectsEveryRefusal holds the detection over documents a fuzzer writes, both
-// ways: the input decodes into a document (fuzzDocument), which Validate accepts or the input is
-// skipped; wherever ParseRendering refuses its rendering, ParseBlocks of the touched blocks
-// detects a refusal and answers the whole parse's, and wherever it accepts, ParseBlocks accepts
-// too and answers the whole parse's nodes for those blocks. The layout's records are measured
-// first, as an agent edit's are (MeasureBlocks): an unmeasured layout parses whole. Its seeds are
-// the table's reachable fixtures that fit in one value, each asserted first to give a refusal.
-func FuzzParseBlocksDetectsEveryRefusal(f *testing.F) {
+// FuzzBlockReadsDetectEveryRefusal holds the server's block reads to the whole parse over
+// documents a fuzzer writes, both ways: the input decodes into a document (fuzzDocument), which
+// Validate accepts or the input is skipped; wherever ParseRendering refuses its rendering, the
+// server takes the whole path for the document (serverWholePath), and wherever it accepts, each
+// touched block the layout's records say reads at its place reads as the whole parse's nodes for
+// it, and the server takes the whole path wherever they do not; and where the layout records two
+// labels that fold to one key, the agent edit of the touched blocks declines. The layout's records
+// are measured first, as an agent edit's are (MeasureBlocks). Its seeds are the table's reachable
+// fixtures that fit in one value, each asserted first to give a refusal.
+func FuzzBlockReadsDetectEveryRefusal(f *testing.F) {
 	for _, row := range readingRefusals() {
 		if len(row.markdown) > 61 {
 			continue
@@ -229,7 +313,7 @@ func FuzzParseBlocksDetectsEveryRefusal(f *testing.F) {
 		if doc.Validate() != nil {
 			t.Skip()
 		}
-		markdown, _, layout, err := RenderWithLayout(doc)
+		markdown, offsets, layout, err := RenderWithLayout(doc)
 		if err != nil {
 			t.Skip()
 		}
@@ -238,23 +322,36 @@ func FuzzParseBlocksDetectsEveryRefusal(f *testing.F) {
 		if len(touched) == 0 {
 			touched = []int{len(layout.ends) - 1}
 		}
+		r := editCostRendering{markdown: markdown, offsets: offsets, layout: layout}
 		_, want := ParseRendering(markdown)
-		got, gotErr := layout.ParseBlocks(markdown, touched)
-		if want != nil {
-			if !sameRefusal(gotErr, want) {
-				t.Fatalf("ParseBlocks of blocks %v answers %v; the whole parse refuses with %v, of the rendering\n%q", touched, gotErr, want, markdown)
-			}
-			return
-		}
-		if gotErr != nil {
-			t.Fatalf("ParseBlocks of blocks %v refuses with %v; the whole parse accepts the rendering\n%q", touched, gotErr, markdown)
-		}
-		wantNodes, wholeErr := wholeParseTouchedBlocks(markdown, layout, touched)
-		if wholeErr != nil {
+		groups, wholeErr := renderingBlocks(markdown, layout)
+		if want == nil && wholeErr != nil {
 			t.Fatalf("the whole parse grouped by block refuses with %v where ParseRendering accepts the rendering\n%q", wholeErr, markdown)
 		}
-		if !document(got...).Equal(document(wantNodes...)) {
-			t.Fatalf("ParseBlocks of blocks %v answers\n%s\nthe whole parse\n%s\nof the rendering\n%q", touched, readerDump(document(got...)), readerDump(document(wantNodes...)), markdown)
+		if layout.folded {
+			if _, _, _, ok, _, _ := layout.AgentSplice(markdown, offsets, changedRuns(len(layout.ends), touched), blocksOf(doc)); ok {
+				t.Fatalf("the layout records two labels that fold to one key, and the agent edit of blocks %v splices, of the rendering\n%q", touched, markdown)
+			}
+		}
+		for _, index := range touched {
+			got, stands, err := readTouchedBlock(markdown, layout, index)
+			if want != nil || !stands {
+				if cause := headWholePath(r, doc); cause == "" {
+					t.Fatalf("block %d: the whole parse refuses (%v) or the layout's records say the block does not read at its place (reads there: %v), and the server's verdicts decide the document from its blocks, of the rendering\n%q", index, want, stands, markdown)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("the server's read of block %d refuses with %v; the whole parse accepts the rendering\n%q", index, err, markdown)
+			}
+			if !document(got...).Equal(document(groups[index]...)) {
+				t.Fatalf("the server's read of block %d answers\n%s\nthe whole parse\n%s\nof the rendering\n%q", index, readerDump(document(got...)), readerDump(document(groups[index]...)), markdown)
+			}
 		}
 	})
+}
+
+// headWholePath is serverWholePath over this tree's own verdicts.
+func headWholePath(r editCostRendering, doc *Node) string {
+	return serverWholePath(editCostPrimitives{}.StoredVerdictCause, editCostPrimitives{}.AgentSplice, r, doc)
 }

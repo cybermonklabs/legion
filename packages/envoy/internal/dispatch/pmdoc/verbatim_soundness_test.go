@@ -19,23 +19,26 @@ import (
 type narrowedSoundness struct {
 	narrowed    func(tree *Node) ([]int, bool, error)
 	cause       func(block *Node, first bool) string
-	parseBlocks func(markdown string, layout *Layout, touched []int) ([]*Node, error)
 	measure     func(markdown string, layout *Layout) (int, int, int, DocumentSize)
 	agentSplice func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)
 	// documents, marked and edits count the documents held, those the narrowed flag marks a
 	// block of, and the edits of their blocks made; spliced and declined the agent edits of each
-	// answer; detected the whole parses refused that ParseBlocks answered with their refusal.
+	// answer; detected the whole parses refused that the server takes the whole path for.
 	documents, marked, edits, spliced, declined, detected int
 }
 
-// sound holds the narrowed rule's answer for tree to the whole document's: where the flag marks
-// no block, folds no label and the whole ParseRendering of the rendering succeeds, every block's
-// parse at its place (ParseTouchedBlocks) is that whole parse, each block the writer rule marks
-// reads back at its place as written, and the layout's measure is MeasureDocument's; where the
-// whole parse refuses, ParseBlocks answers its refusal; and for an edit of each block, an agent
-// edit's splice and the room's equal the whole render where they splice, and the agent's declines
-// with the cause `verbatim text` where a block is marked, and with the footnote-label cause
-// where the labels fold. It answers the marked blocks, and false where tree does not render.
+// sound holds the narrowed rule's answer for tree to the whole document's. Each block is read as
+// the server reads it (readTouchedBlock), and wherever the layout's records say a block does not
+// read at its place, the server takes the whole path (serverWholePath). Where the flag marks no
+// block, no two labels the whole rendering defines fold to one key (wholeLabelsFold) and the whole
+// ParseRendering of the rendering succeeds, every other block's read is what that whole parse
+// reads from its bytes, each block the writer rule marks reads back at its place as written, and
+// the layout's measure is MeasureDocument's. Where the whole parse refuses, the server takes the
+// whole path, and where a block's own read refuses, one of them refuses with the whole parse's
+// class. For an edit of each block, an agent edit's splice and the room's equal the whole render
+// where they splice, and the agent's declines with the cause `verbatim text` where a block is
+// marked, and with the footnote-label cause where the labels fold. It answers the marked blocks,
+// and false where tree does not render.
 func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int, bool) {
 	t.Helper()
 	r, err := renderingOfTree(tree)
@@ -43,7 +46,7 @@ func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int,
 		return nil, false
 	}
 	s.documents++
-	marks, folded, err := s.narrowed(tree)
+	marks, _, err := s.narrowed(tree)
 	if err != nil {
 		t.Errorf("%s: the narrowed flag answered the refusal %v of a document that renders", name, err)
 		return nil, false
@@ -51,32 +54,46 @@ func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int,
 	if len(marks) > 0 {
 		s.marked++
 	}
-	all := make([]int, len(r.layout.ends))
-	for index := range all {
-		all[index] = index
+	folded := wholeLabelsFold(r.markdown)
+	_, wholeErr := ParseRendering(r.markdown)
+	groups, _ := renderingBlocks(r.markdown, r.layout)
+	wholePath := headWholePath(r, tree)
+	reads := make([][]*Node, len(r.layout.ends))
+	stands := make([]bool, len(r.layout.ends))
+	refused, sameClass := false, false
+	for index := range r.layout.ends {
+		var readErr error
+		reads[index], stands[index], readErr = readTouchedBlock(r.markdown, r.layout, index)
+		if readErr != nil {
+			refused = true
+			sameClass = sameClass || RefusalClass(readErr) == RefusalClass(wholeErr)
+		}
 	}
-	whole, wholeErr := ParseRendering(r.markdown)
-	nodes, parseErr := s.parseBlocks(r.markdown, r.layout, all)
 	switch {
 	case wholeErr != nil:
-		if !sameRefusal(parseErr, wholeErr) {
-			t.Errorf("%s: the whole parse refuses with %v, and ParseBlocks answers %v", name, wholeErr, parseErr)
+		if wholePath == "" {
+			t.Errorf("%s: the whole parse refuses with %v, and the server's verdicts decide the document from its blocks", name, wholeErr)
+		}
+		if refused && !sameClass {
+			t.Errorf("%s: the whole parse refuses with %v (%q), and no block's own read refuses with that class", name, wholeErr, RefusalClass(wholeErr))
 		}
 		s.detected++
-	case parseErr != nil:
-		t.Errorf("%s: the whole parse reads the rendering, and ParseBlocks refuses it: %v", name, parseErr)
+	case slices.Contains(stands, false) && wholePath == "":
+		t.Errorf("%s: the whole parse reads the rendering, the layout's records say a block does not read at its place (%v), and the server's verdicts decide the document from its blocks", name, stands)
 	case len(marks) == 0 && !folded:
-		if difference := readDifference(whole, document(nodes...), skip{}); difference != "" {
-			t.Errorf("%s: the blocks read at their places differ from the whole parse (%s) in\n%s", name, difference, r.markdown)
-		}
-		for index, block := range asWritten(tree).Children {
-			if s.cause(block, index == 0) == "" {
+		for index := range r.layout.ends {
+			if !stands[index] {
 				continue
 			}
-			read, err := s.parseBlocks(r.markdown, r.layout, []int{index})
-			if err != nil {
-				t.Errorf("%s: the marked block %d does not read at its place: %v", name, index, err)
-			} else if difference := readDifference(document(block), document(read...), skip{}); difference != "" {
+			if difference := readDifference(document(groups[index]...), document(reads[index]...), skip{}); difference != "" {
+				t.Errorf("%s: block %d read at its place differs from the whole parse (%s) in\n%s", name, index, difference, r.markdown)
+			}
+		}
+		for index, block := range asWritten(tree).Children {
+			if s.cause(block, index == 0) == "" || !stands[index] {
+				continue
+			}
+			if difference := readDifference(document(block), document(reads[index]...), skip{}); difference != "" {
 				t.Errorf("%s: the narrowed rule admits block %d, which does not read back at its place (%s) in\n%s", name, index, difference, r.markdown)
 			}
 		}
@@ -142,6 +159,21 @@ func (s *narrowedSoundness) splice(t *testing.T, name string, r editCostRenderin
 	return ok, why
 }
 
+// wholeLabelsFold reports whether the footnote definitions of markdown, a whole rendering read as
+// goldmark reads its source (sourceLabelsAt), define two labels spelled apart that fold to one key
+// (FootnoteLabelKey). It reads the whole rendering, never a layout's own record of its labels.
+func wholeLabelsFold(markdown string) bool {
+	spellings := map[string]string{}
+	for _, label := range sourceLabelsAt(markdown, true) {
+		key := FootnoteLabelKey(label)
+		if spelling, seen := spellings[key]; seen && spelling != label {
+			return true
+		}
+		spellings[key] = label
+	}
+	return false
+}
+
 // renderingOfTree is tree's whole render, its layout's records measured, or the render's refusal.
 func renderingOfTree(tree *Node) (editCostRendering, error) {
 	markdown, offsets, layout, err := RenderWithLayout(tree)
@@ -162,15 +194,15 @@ func renderingOfTree(tree *Node) (editCostRendering, error) {
 // the labels a block's parse defines; the block before an edited, inserted or deleted block,
 // whose flag reads its new follower, through the agent's splice and the room's; a marked
 // paragraph past the growth guard, which reads back on the read-back budget; and a document whose
-// whole parse refuses with no block marked, which ParseBlocks detects. It posts the documents,
-// the probes that spliced and declined, and the pairs that decline only with their follower.
+// whole parse refuses with no block marked, which the server takes the whole path for though the
+// other block reads alone. It posts the documents, the probes that spliced and declined, and the
+// pairs that decline only with their follower.
 func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
 	s := &narrowedSoundness{
 		narrowed:    headPrimitive[func(tree *Node) ([]int, bool, error)](t, probe, "NarrowedVerbatimBlocks"),
 		cause:       headPrimitive[func(block *Node, first bool) string](t, probe, "VerbatimTextCause"),
-		parseBlocks: headPrimitive[func(markdown string, layout *Layout, touched []int) ([]*Node, error)](t, probe, "ParseTouchedBlocks"),
 		measure:     headPrimitive[func(markdown string, layout *Layout) (int, int, int, DocumentSize)](t, probe, "LayoutMeasure"),
 		agentSplice: headPrimitive[func(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int)](t, probe, "AgentSplice"),
 	}
@@ -275,7 +307,7 @@ func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 
 	// An unmarked paragraph that renders `[**x**]: /u`, a link reference definition the whole
 	// parse refuses, beside a paragraph whose mid-line `<i>x</i>` reads back: no block is marked,
-	// and ParseBlocks of the other paragraph detects the whole parse's refusal.
+	// the other paragraph reads alone, and the server takes the whole path for the document.
 	reference := document(paragraphOf(textOf("["), textOf("x", Mark{Type: "strong"}), textOf("]: /u")),
 		paragraphOf(textOf("Before "), narrowedHTML("<i>"), textOf("x"), narrowedHTML("</i>"), textOf(" after.")))
 	if r, err := renderingOfTree(reference); err != nil || !strings.HasPrefix(r.markdown, "[**x**]: /u") {
@@ -285,8 +317,11 @@ func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 		if wantErr == nil {
 			t.Errorf("the whole parse reads %q; want it refused as a link reference definition", r.markdown)
 		}
-		if _, err := s.parseBlocks(r.markdown, r.layout, []int{1}); !sameRefusal(err, wantErr) {
-			t.Errorf("ParseBlocks of the other paragraph answers %v; the whole parse %v", err, wantErr)
+		if _, _, err := readTouchedBlock(r.markdown, r.layout, 1); err != nil {
+			t.Errorf("the server's read of the other paragraph refuses with %v; want it read, as it reads alone", err)
+		}
+		if cause := headWholePath(r, reference); cause == "" {
+			t.Errorf("the server's verdicts decide the document from its blocks; the whole parse refuses with %v", wantErr)
 		}
 		s.sound(t, "a link reference definition beside a marked paragraph", reference)
 	}

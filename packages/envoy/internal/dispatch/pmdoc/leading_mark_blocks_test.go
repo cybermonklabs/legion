@@ -88,8 +88,10 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 	}
 	measureLayout(t, previous, from, before)
 	measureLayout(t, markdown, now, after)
-	if !from.measuredBlocks || !now.measuredBlocks || from.wholeParseRefuses() || now.wholeParseRefuses() {
-		t.Fatal("ordinary content marks require a whole parse")
+	fromCause := headWholePath(editCostRendering{markdown: previous, offsets: offsets, layout: from}, before)
+	nowCause := headWholePath(editCostRendering{markdown: markdown, layout: now}, after)
+	if !from.measuredBlocks || !now.measuredBlocks || fromCause != "" || nowCause != "" {
+		t.Fatalf("ordinary content marks require a whole parse: the server takes the whole path before the edit with %q and after it with %q", fromCause, nowCause)
 	}
 	_, _, _, size := now.Measure(markdown)
 	if want := MeasureDocument(markdown); size != want {
@@ -100,9 +102,9 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index := range after.Children {
-		nodes, err := now.ParseBlocks(markdown, []int{index})
-		if err != nil || len(nodes) != 1 || !nodes[0].Equal(back.Children[index]) || !fingerprint(nodes[0], false).equal(fingerprint(after.Children[index], true), false) {
-			t.Fatalf("block %d differs from its whole read: %v", index, err)
+		nodes, stands, err := readTouchedBlock(markdown, now, index)
+		if err != nil || !stands || len(nodes) != 1 || !nodes[0].Equal(back.Children[index]) || !fingerprint(nodes[0], false).equal(fingerprint(after.Children[index], true), false) {
+			t.Fatalf("block %d differs from its whole read (its records say it reads at its place: %v): %v", index, stands, err)
 		}
 	}
 	runs := []BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockChanged, Blocks: 1}}

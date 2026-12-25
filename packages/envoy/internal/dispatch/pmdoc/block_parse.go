@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
@@ -64,8 +63,7 @@ func blockReadingBudget() *WriteBudget {
 // Bytes that hold no block - an empty paragraph, which the render writes as nothing, or a
 // paragraph holding only a line feed, which it writes as one - read as no node, as they read in
 // the whole document's parse: the empty paragraph a parse gives a source with no block
-// (parseMarkdown) is the whole document's, which ParseBlocks gives its first block where no block
-// of it reads as a node.
+// (parseMarkdown) is the whole document's, read from no block's bytes.
 func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
 	if markdown == "" {
 		return nil, blockMeasure{counted: true}
@@ -184,8 +182,8 @@ func nodesBefore(nodes []*Node, starts []int, boundary int) []*Node {
 // It is read with no stand-in definition, since the caller names no label: a call of a label
 // the block's own bytes do not define reads as the text it is, where the whole document's parse
 // reads it as a reference to a definition another block holds. A write reads its blocks with
-// the labels the layout keeps (Layout.ParseBlocks), which gives each of them the reading the
-// whole document gives it.
+// the labels the layout keeps (blockStandIns), which gives each of them the reading the whole
+// document gives it.
 func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 	nodes, measure := readRenderingBlock(markdown, frontMatter, "")
 	if measure.read != nil {
@@ -197,104 +195,6 @@ func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 	}
 	ensureBlockIDs(doc, mintBlockID)
 	return doc, nil
-}
-
-// ParseBlocks is the top-level nodes the blocks touched of markdown, the rendering l was
-// recorded with, read as the whole document's ParseRendering reads them: each block's bytes
-// parsed at that block's position with the document's footnote labels (readRenderingBlock), in
-// the order of touched, which is ascending. No untouched block is parsed.
-//
-// The error is the refusal of the whole parse of markdown, which ParseBlocks returns by running
-// that parse wherever it would refuse (wholeParseRefuses): where a block's own record holds a
-// refused read, where the padding of its blocks' tables passes a read-back's budget together,
-// where two of its blocks' labels fold to one key, and where a touched block refuses at its
-// place. So the refusal is the whole parse's own, its stage, line and running totals with it, and
-// a detection that fires where the whole parse succeeds costs that parse and answers its nodes.
-//
-// A document no block of which reads as its own bytes alone is parsed whole too
-// (measuredBlocks): one holding a block of text the renderer writes as it stands that does not
-// read back at its place (blockVerbatimText) - an unterminated `<!--` takes the blocks after it
-// into its HTML block, a front-matter node holding `- one` joins the list after it - and one
-// whose first block opens front matter its own bytes leave open. So is one whose records are not
-// measured (MeasureBlocks), which say nothing yet of where its whole parse refuses.
-func (l *Layout) ParseBlocks(markdown string, touched []int) ([]*Node, error) {
-	if l == nil || len(l.ends) == 0 {
-		return nil, fmt.Errorf("%w: the layout records no block", ErrSchema)
-	}
-	if !l.measuredBlocks || !l.BlocksMeasured() || l.wholeParseRefuses() {
-		return parseRenderingWhole(markdown, l, touched)
-	}
-	keys := l.footnoteKeys()
-	var nodes []*Node
-	for _, index := range touched {
-		if index < 0 || index >= len(l.ends) {
-			return nil, fmt.Errorf("%w: block %d of %d", ErrSchema, index, len(l.ends))
-		}
-		bytes := markdown[l.start(index):l.ends[index]]
-		read, measure := readRenderingBlock(bytes, index == 0, blockStandIns(bytes, keys))
-		if measure.read != nil {
-			return parseRenderingWhole(markdown, l, touched)
-		}
-		if index == 0 && len(read) == 0 && (markdown == "" || l.readsNoNode()) {
-			// A document no block of which reads as a node - one the render wrote nothing for,
-			// or one of empty paragraphs and paragraphs holding only a line feed - reads as the one
-			// empty paragraph a parse gives a document with no block (parseMarkdown), and that
-			// is its first block's, as the whole parse groups it (renderingGroups).
-			read = []*Node{{Type: "paragraph"}}
-		}
-		nodes = append(nodes, read...)
-	}
-	return nodes, nil
-}
-
-// readsNoNode reports whether no block of l reads as a node at its place: every record's count
-// of the nodes its bytes read as (blockRecord.c) is 0.
-func (l *Layout) readsNoNode() bool {
-	for _, record := range l.recorded().blocks {
-		if record.c != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// wholeParseRefuses reports whether the blocks' records say the whole parse of l's rendering
-// may refuse, which is where ParseBlocks runs that parse for its refusal: a block whose own read
-// at its place refused (no blockReadsBack, a padding refusal among them), a sum of the cells the
-// blocks' tables pad past a read-back's budget, which the whole parse charges as one running
-// total, or two labels its blocks' parses define that fold to one key (folded), where each block
-// can read alone while the whole parse resolves a call otherwise or refuses it. Each record's
-// padding saturates (saturatedCount) and the sum is taken in int64, so no count wraps small.
-func (l *Layout) wholeParseRefuses() bool {
-	if l.folded {
-		return true
-	}
-	var padding int64
-	for _, record := range l.recorded().blocks {
-		if record.flags&blockReadsBack == 0 {
-			return true
-		}
-		padding += int64(record.padding)
-	}
-	return padding > maxSpanCells
-}
-
-// parseRenderingWhole is ParseBlocks of a document no block of which reads as its own bytes
-// alone, or whose whole parse may refuse: the whole markdown parsed, and the touched blocks'
-// nodes of that parse, or that parse's refusal.
-func parseRenderingWhole(markdown string, l *Layout, touched []int) ([]*Node, error) {
-	groups, _, err := renderingGroups(markdown, l)
-	if err != nil {
-		return nil, err
-	}
-	var nodes []*Node
-	for _, index := range touched {
-		if index < 0 || index >= len(groups) {
-			return nil, fmt.Errorf("%w: block %d of %d", ErrSchema, index, len(groups))
-		}
-		nodes = append(nodes, groups[index]...)
-	}
-	return nodes, nil
 }
 
 // renderingGroups is the whole parse of markdown, the rendering l was recorded with, as

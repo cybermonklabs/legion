@@ -346,7 +346,7 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 
 // AgreeWithReadBackFromBlocks is Layout.AgreeWithReadBack where the blocks decide it, and whether
 // they do. It runs no whole read-back: decided is false only for a document holding text the
-// renderer writes as it stands, where no block reads as its own bytes alone (Layout.ParseBlocks)
+// renderer writes as it stands, where no block reads as its own bytes alone (measuredBlocks)
 // and Layout.AgreeWithReadBack answers from the whole document, which a caller holding only the
 // blocks first to last does on a whole read of its own.
 //

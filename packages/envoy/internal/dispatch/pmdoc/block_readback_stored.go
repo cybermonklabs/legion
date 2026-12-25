@@ -129,7 +129,9 @@ func (l *Layout) WithStampedStoredIDs(markdown string, before *Node, indexes []i
 // renders, logs or constructs a refusal. A nonempty cause asks the caller to run the unchanged
 // whole judgment, with whole trees, for a refusal candidate or an existing whole-path guard.
 // before and after need hold only the blocks an edit read; carried records prove unchanged
-// stale spreads even when their nodes remain unfilled stand-ins.
+// stale spreads even when their nodes remain unfilled stand-ins. Where the blocks read as no
+// nodes, the whole parse adds an empty paragraph no block's record holds; only the whole
+// judgment can pair it or refuse it at the document's end.
 func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (StoredVerdict, string) {
 	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() || from != nil && len(from.stampedStored) > 0 {
 		return l.storedVerdictFromTotals(from, before, after)
@@ -308,6 +310,8 @@ func (l *Layout) totalsStored() (stored []blockStored, beside bool, cause string
 		return nil, false, "spans past budget"
 	case totals.NotReadingBack != 0:
 		return nil, false, "refused block"
+	case totals.Reads == 0:
+		return nil, false, "unaligned blocks"
 	case totals.Unaligned != 0 && totals.Reads == totals.Written:
 		return nil, false, "balanced read counts"
 	case totals.Unaligned != 0:
@@ -364,6 +368,9 @@ func (l *Layout) storedGuard() string {
 	}
 	if padding > int64(maxSpanCells) {
 		return "spans past budget"
+	}
+	if reads == 0 {
+		return "unaligned blocks"
 	}
 	if unaligned && reads == written {
 		return "balanced read counts"

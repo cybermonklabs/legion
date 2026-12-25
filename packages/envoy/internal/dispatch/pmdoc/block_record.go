@@ -108,7 +108,7 @@ func (l *Layout) BlocksMeasured() bool {
 
 // MeasureBlocks measures what the bytes of each top-level block of markdown, the rendering l was
 // recorded with, measure (blockRecords), once for l and every copy of it: until then every read
-// that takes a block's share from the layout - Measure, TasksRecorded, ParseBlocks, the
+// that takes a block's share from the layout - Measure, TasksRecorded, the
 // read-backs, the stored verdict, the mention and question scans, the approval readers and the
 // staged elements of a sparse document's stand-ins - answers as it answers for a layout that
 // records no block. A layout already measured reads nothing.

@@ -25,7 +25,6 @@ import (
 func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	parse := headPrimitive[func(string, *Layout, []int) ([]*Node, error)](t, probe, "ParseTouchedBlocks")
 	verdict := headPrimitive[func(*Node, *Layout, *Node, []BlockRun) error](t, probe, "MisreadVerdict")
 	token := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, []int, []*Node) (string, error)](t, probe, "StreamedToken")
 	s := &narrowedSoundness{
@@ -76,14 +75,26 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 		for index := range got.layout.ends {
 			selections = append(selections, []int{index})
 		}
+		wholePath, normalWholePath := headWholePath(got, original), headWholePath(want, normalized)
+		if wholePath != normalWholePath {
+			t.Fatalf("the server takes the whole path for the original with %q and for the normalized block with %q", wholePath, normalWholePath)
+		}
 		for _, touched := range selections {
-			nodes, err := parse(got.markdown, got.layout, touched)
-			expected, expectedErr := wholeParseTouchedBlocks(got.markdown, got.layout, touched)
-			assertRefusal(t, fmt.Sprintf("blocks %v", touched), err, expectedErr)
-			normalNodes, normalErr := parse(want.markdown, want.layout, touched)
-			assertRefusal(t, fmt.Sprintf("normalized blocks %v", touched), normalErr, expectedErr)
-			if err == nil {
-				assertNodes(t, "block-local and whole parse", nodes, expected)
+			for _, index := range touched {
+				nodes, stands, err := readTouchedBlock(got.markdown, got.layout, index)
+				normalNodes, normalStands, normalErr := readTouchedBlock(want.markdown, want.layout, index)
+				assertRefusal(t, fmt.Sprintf("original and normalized block %d", index), err, normalErr)
+				if stands != normalStands {
+					t.Fatalf("block %d: the layout's records say it reads at its place in the original %v, in the normalized %v", index, stands, normalStands)
+				}
+				if wholeErr != nil || !stands {
+					if wholePath == "" {
+						t.Fatalf("block %d: the whole parse refuses (%v) or the layout's records say it does not read at its place (reads there: %v), and the server's verdicts decide the document from its blocks", index, wholeErr, stands)
+					}
+					continue
+				}
+				assertRefusal(t, fmt.Sprintf("block %d", index), err, nil)
+				assertNodes(t, "block-local and whole parse", nodes, groups[index])
 				assertNodes(t, "original and normalized block parses", nodes, normalNodes)
 			}
 			parses++
@@ -100,15 +111,27 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 			}
 			if next := got.layout.followerOf(writer); next >= 0 {
 				value := got.markdown[got.layout.start(next):got.layout.ends[next]]
-				alone, _, _, err := readBlockAtItsPlace(value, false, blockStandIns(value, got.layout.footnoteKeys()))
+				standIns := blockStandIns(value, got.layout.footnoteKeys())
+				alone, measure := readRenderingBlock(value, false, standIns)
+				err := measure.read
+				expected, _, _, expectedErr := readBlockAtItsPlace(value, false, standIns)
+				assertRefusal(t, "server and independent original follower", err, expectedErr)
+				if expectedErr == nil {
+					assertNodes(t, "server and independent original follower", alone, expected)
+				}
 				normalValue := want.markdown[want.layout.start(next):want.layout.ends[next]]
-				normalAlone, _, _, normalErr := readBlockAtItsPlace(normalValue, false, blockStandIns(normalValue, want.layout.footnoteKeys()))
+				normalStandIns := blockStandIns(normalValue, want.layout.footnoteKeys())
+				normalAlone, normalMeasure := readRenderingBlock(normalValue, false, normalStandIns)
+				normalErr := normalMeasure.read
+				normalExpected, _, _, normalExpectedErr := readBlockAtItsPlace(normalValue, false, normalStandIns)
+				assertRefusal(t, "server and independent normalized follower", normalErr, normalExpectedErr)
+				if normalExpectedErr == nil {
+					assertNodes(t, "server and independent normalized follower", normalAlone, normalExpected)
+				}
 				assertRefusal(t, "original and normalized follower", err, normalErr)
 				if err == nil {
 					assertNodes(t, "original and normalized follower", alone, normalAlone)
 				}
-				// A standalone refusal has its own source coordinates. Production block reads
-				// were compared with the whole parse, including its exact error text, above.
 				if wholeErr == nil {
 					assertRefusal(t, "follower in a readable document", err, nil)
 					assertNodes(t, "follower alone and whole parse", alone, groups[next])

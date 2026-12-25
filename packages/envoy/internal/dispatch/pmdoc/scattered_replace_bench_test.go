@@ -128,9 +128,31 @@ func replaceScattered(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocu
 	return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, want, want.Node()) })
 }
 
+// keptItemWriter is one writer TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems holds, a
+// subtest of its own: the write writer gives for a replacement of runs runs, t failing where the
+// write cannot be set up.
+type keptItemWriter struct {
+	name   string
+	writer func(t testing.TB, runs int) scatteredWrite
+}
+
+// keptItemWriters holds UpdateDocument alone here because the edit-cost Job runs this file at the
+// child base, which has no other writer; scattered_replace_blocks_bench_test.go, which the Job
+// runs only at the head, appends the head's block writers.
+var keptItemWriters = []keptItemWriter{
+	{name: "UpdateDocument", writer: func(testing.TB, int) scatteredWrite { return replaceScattered }},
+}
+
+// TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems holds each writer of keptItemWriters to
+// replacingEveryOtherBlockKeepsItems, one subtest each.
 func TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems(t *testing.T) {
 	t.Parallel()
-	replacingEveryOtherBlockKeepsItems(t, func(int) scatteredWrite { return replaceScattered })
+	for _, kept := range keptItemWriters {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			replacingEveryOtherBlockKeepsItems(t, func(runs int) scatteredWrite { return kept.writer(t, runs) })
+		})
+	}
 }
 
 // replacingEveryOtherBlockKeepsItems checks the write writer gives for a replacement of every

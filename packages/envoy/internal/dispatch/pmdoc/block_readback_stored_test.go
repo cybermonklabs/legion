@@ -192,7 +192,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 			verdict, cause := layout.StoredVerdictFromBlocks(from, sparseBefore, sparseAfter)
 			if cause != "" {
 				switch cause {
-				case "unmeasured blocks", "doc attributes", "folded labels", "spans past budget", "refused block", "refusal candidate":
+				case "unmeasured blocks", "doc attributes", "folded labels", "spans past budget", "refused block", "refusal candidate", "unaligned blocks":
 					causes[cause]++
 				default:
 					t.Fatalf("%s %s: unauthorized guard %q", name, label, cause)
@@ -289,6 +289,47 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 	removed := shallowCopy(far)
 	removed.Children = slices.Clone(far.Children[:len(far.Children)-1])
 	check(t, "regime becomes aligned", far, removed, nil)
+	// Documents made only of blocks whose bytes read as no node: where no block is written, the
+	// rendering reads back as the one empty paragraph a parse gives a source with no block, which
+	// the whole judgment refuses at the document's end; a paragraph holding a line feed is written
+	// and reads back as nothing. Each is judged as it stands and as an edit of its first block
+	// leaves it.
+	lineFeed := func() *Node { return paragraphOf(textOf("\n")) }
+	headed := parsedTree(t, "# A heading\n\nA paragraph.\n")
+	for _, shape := range []struct {
+		name   string
+		blocks func() []*Node
+	}{
+		{"two empty paragraphs", func() []*Node { return []*Node{paragraphOf(), paragraphOf()} }},
+		{"three empty paragraphs", func() []*Node { return []*Node{paragraphOf(), paragraphOf(), paragraphOf()} }},
+		{"an empty paragraph and one holding a line feed", func() []*Node { return []*Node{paragraphOf(), lineFeed()} }},
+		{"a paragraph holding a line feed and an empty paragraph", func() []*Node { return []*Node{lineFeed(), paragraphOf()} }},
+		{"two paragraphs holding a line feed", func() []*Node { return []*Node{lineFeed(), lineFeed()} }},
+		{"an empty paragraph, one holding a line feed and an empty paragraph", func() []*Node { return []*Node{paragraphOf(), lineFeed(), paragraphOf()} }},
+		{"a paragraph holding a line feed alone", func() []*Node { return []*Node{lineFeed()} }},
+		{"a paragraph holding a line feed, a heading and a paragraph", func() []*Node {
+			return append([]*Node{lineFeed()}, cloneNode(headed.Children[0]), cloneNode(headed.Children[1]))
+		}},
+	} {
+		doc := identified(document(shape.blocks()...))
+		check(t, "no-node blocks "+shape.name, doc, doc, nil)
+		measured := renderingOf(t, doc)
+		totals, recorded := measured.layout.DocumentTotals()
+		if !recorded {
+			t.Fatalf("%s: the measured layout holds no totals", shape.name)
+		}
+		if totals.Reads == 0 {
+			_, copy := totalsCopy(t, shape.name, doc, totals, blockChange{})
+			if _, cause := copy.StoredVerdictFromBlocks(copy, doc, doc); cause != "unaligned blocks" {
+				t.Fatalf("%s: the totals count no read node, and the stored verdict answers %q; want the whole alignment", shape.name, cause)
+			}
+		}
+		worded := identified(document(append([]*Node{paragraphOf(textOf("Words."))}, shape.blocks()[1:]...)...))
+		emptied := newBlockChanger(worded, "changed", "first block emptied").replace(shape.blocks()[0]).done()
+		check(t, "no-node blocks "+shape.name+", first block made so", worded, emptied.next, emptied.runs)
+		filled := newBlockChanger(doc, "changed", "first block worded").replace(paragraphOf(textOf("Words."))).done()
+		check(t, "no-node blocks "+shape.name+", first block worded", doc, filled.next, filled.runs)
+	}
 	if decided == 0 || excused == 0 {
 		t.Fatalf("no decided judgments or stale differences: decided=%d excused=%d", decided, excused)
 	}

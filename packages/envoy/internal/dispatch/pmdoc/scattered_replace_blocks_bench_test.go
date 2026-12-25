@@ -96,26 +96,20 @@ func TestEachScatteredWriterWritesTheReplacement(t *testing.T) {
 	}
 }
 
-// TestUpdateDocumentBlocksReplacingEveryOtherBlockKeepsTheKeptBlocksItems asks of
-// UpdateDocumentBlocks, and of the benchmarks' control writer, what
-// TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems asks of UpdateDocument. The kept blocks of
-// the replacement carry the ids of the blocks they keep, as UpdateDocumentBlocks' caller
-// guarantees.
-func TestUpdateDocumentBlocksReplacingEveryOtherBlockKeepsTheKeptBlocksItems(t *testing.T) {
-	t.Parallel()
-	for name, writer := range scatteredWriters {
-		if name == "UpdateDocument" {
-			continue
+// The block writers' kept blocks carry the ids of the blocks they keep, as UpdateDocumentBlocks'
+// caller guarantees, so their subtests set those ids on the replacement before each write.
+func init() {
+	keptIDsFirst := func(writer func(runs int) scatteredWrite) func(testing.TB, int) scatteredWrite {
+		return func(t testing.TB, runs int) scatteredWrite {
+			write := writer(runs)
+			return func(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
+				scatteredKeptIDs(t, fragment, want)
+				return write(doc, fragment, want)
+			}
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			replacingEveryOtherBlockKeepsItems(t, func(runs int) scatteredWrite {
-				write := writer(runs)
-				return func(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
-					scatteredKeptIDs(t, fragment, want)
-					return write(doc, fragment, want)
-				}
-			})
-		})
 	}
+	keptItemWriters = append(keptItemWriters,
+		keptItemWriter{name: "UpdateDocumentBlocks", writer: keptIDsFirst(replaceScatteredBlocks)},
+		keptItemWriter{name: "UpdateDocumentBlocks after a walk", writer: keptIDsFirst(replaceScatteredBlocksWalkingPerBlock)},
+	)
 }

@@ -18,7 +18,8 @@ import (
 // blockPrimitives is the edit-cost probe for the per-block operations an agent edit runs.
 // Tests discover (*Layout).BlockPrimitivesForTest and its exported methods by reflection so
 // they compile in the edit-cost Job's comparison checkout without those implementation symbols.
-// A missing probe or method leaves that primitive unavailable.
+// A tree with no probe leaves each primitive to its whole stand-in; a probe that lacks a method
+// fails the test that reads it.
 //
 // BlockPrimitivesForTest is a method of *Layout of type
 // func() any, called on a zero Layout, and the value it answers has these methods, each taking and
@@ -82,13 +83,19 @@ import (
 //     doc with mark written over the text r covers, which is the tree the document doc was read
 //     from reads back as after MarkRange writes that mark over r, block ids included, with
 //     MarkRange's own refusals for the same inputs.
-//   - The touched-block parse. ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error):
-//     the bytes of each top-level block at the ascending indexes touched of markdown, the
-//     rendering layout was recorded with, parsed at its position (the first block as the
-//     document's start, every other with front matter off) with the document's footnote labels
-//     as stand-in definitions: in order, the top-level nodes ParseRendering of the whole markdown
-//     reads from those blocks' bytes (renderingBlocks), block ids aside; the error is the whole
-//     parse's refusal.
+//   - The touched-block read. ReadTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool, error):
+//     the server's read of the bytes of top-level block index of markdown, the rendering layout
+//     was recorded with, at its position (the first block as the document's start, every other
+//     with front matter off) with the document's footnote labels as stand-in definitions, and the
+//     read's refusal; and whether the layout's records say those bytes read there as the whole
+//     parse reads them. Where they say so and the whole parse reads the document, the nodes are
+//     those ParseRendering of the whole markdown reads from the block's bytes (renderingBlocks),
+//     block ids aside. StoredVerdictCause(layout *Layout, doc *Node) string: the cause the stored
+//     read-back verdict from the blocks gives an edit of doc, the document layout was recorded
+//     with, that leaves it as it stands, which runs the whole judgment, or "" where the blocks
+//     decide the verdict; where the records do not say a block reads at its place, or the whole
+//     parse refuses, that verdict or the agent edit's splice takes the whole path
+//     (serverWholePath).
 //     AgreeWithReadBack(before *Node, layout *Layout, doc *Node, first, last int, halves bool) *Node:
 //     pmdoc.AgreeWithReadBack(before, doc, first, last, halves), from the touched blocks first to
 //     last and the layout of before's whole render for the untouched ones.
@@ -212,7 +219,10 @@ func editCostProbe(t testing.TB) blockPrimitives {
 }
 
 // primitive returns the probe's method name, of standIn's type, or the whole computation standIn
-// when the method is unavailable. The same parity test can therefore run in either checkout.
+// where the tree has no probe, as the edit-cost Job's comparison checkout has none. The same
+// parity test can therefore run in either checkout. A probe that lacks the method fails the
+// test, as headPrimitive does: a renamed method would otherwise compare the whole computation
+// with itself.
 func primitive[F any](t testing.TB, p blockPrimitives, name string, standIn F) F {
 	t.Helper()
 	if !p.probe.IsValid() {
@@ -220,8 +230,7 @@ func primitive[F any](t testing.TB, p blockPrimitives, name string, standIn F) F
 	}
 	method := p.probe.MethodByName(name)
 	if !method.IsValid() {
-		t.Logf("probe: no method %s; the whole computation stands in for it", name)
-		return standIn
+		t.Fatalf("missing probe method %s: BlockPrimitivesForTest answers %v, which has no method %s (%v)", name, p.probe.Type(), name, reflect.TypeOf(standIn))
 	}
 	if want := reflect.TypeOf(standIn); method.Type() != want {
 		t.Fatalf("probe method %s is %v; the contract's is %v", name, method.Type(), want)
@@ -533,26 +542,42 @@ func wholeMarkTreeRange(tree *Node, r Range, mark Mark) (*Node, error) {
 	return marked.Node(), nil
 }
 
-func wholeParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
+func wholeReadTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool, error) {
 	groups, err := renderingBlocks(markdown, layout)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	var blocks []*Node
-	for _, index := range touched {
-		if index < 0 || index >= len(groups) {
-			return nil, fmt.Errorf("touched index %d of %d blocks", index, len(groups))
-		}
-		blocks = append(blocks, groups[index]...)
+	if index < 0 || index >= len(groups) {
+		return nil, true, fmt.Errorf("block %d of %d blocks", index, len(groups))
 	}
-	return blocks, nil
+	return groups[index], true, nil
+}
+
+// wholeStoredVerdictCause stands in for a tree that judges every stored version whole.
+func wholeStoredVerdictCause(*Layout, *Node) string {
+	return "the whole judgment"
+}
+
+// serverWholePath is the cause the server takes the whole path with for an edit of doc, the
+// document r renders: the stored read-back verdict's (StoredVerdictCause), or, where that verdict
+// decides from the blocks, the agent edit's decline before it splices, which a document whose
+// labels fold takes; "" where neither takes it.
+func serverWholePath(stored func(*Layout, *Node) string, agentSplice func(string, []BlockOffset, *Layout, []BlockRun, func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int), r editCostRendering, doc *Node) string {
+	if cause := stored(r.layout, doc); cause != "" {
+		return cause
+	}
+	keep := []BlockRun{{Edit: BlockKept, Blocks: len(r.layout.ends)}}
+	if _, _, _, ok, why, _ := agentSplice(r.markdown, r.offsets, r.layout, keep, func(index int) (*Node, error) { return doc.Children[index], nil }); !ok {
+		return why
+	}
+	return ""
 }
 
 // renderingBlocks is the whole parse of markdown, the rendering layout was recorded with, as
 // ParseRendering reads it (the read-back's budget), its top-level nodes grouped by the layout's
 // block whose bytes each starts in: the nodes each block's bytes read as in the whole document. A
-// node that starts at no byte (the empty paragraph of a document with no blocks) is the first
-// block's.
+// node that starts at no byte, the empty paragraph a parse gives a document whose bytes hold no
+// block, is read from no block's bytes and stands in no group.
 func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	var starts []int
 	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
@@ -567,6 +592,9 @@ func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 		return groups, nil
 	}
 	for index, child := range tree.Children {
+		if starts[index] < 0 {
+			continue
+		}
 		block := 0
 		for block < len(layout.ends)-1 && starts[index] > int(layout.ends[block]) {
 			block++
