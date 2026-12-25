@@ -162,6 +162,9 @@ func (w siblingWorker) canRepair(held record.RoleRun) bool {
 
 func (w siblingWorker) hasDelivery(ctx context.Context, tx pgx.Tx, store record.Store, held record.RoleRun) (bool, error) {
 	c := held.Claim
+	if c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
+		return false, nil
+	}
 	if c != nil && c.Tree == w.issue.Tree && slices.Contains(supervise.LiveStates(), c.State) {
 		return true, nil
 	}

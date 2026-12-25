@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -95,12 +96,14 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 		blocker = "LEGION-90"
 	)
 	for _, tc := range []struct {
-		name        string
-		declaration time.Duration
+		name         string
+		declaration  time.Duration
+		blockerFirst bool
 	}{
 		{name: "standing-only"},
 		{name: "declared-before-release", declaration: time.Minute},
 		{name: "declared-after-release", declaration: 3 * time.Minute},
+		{name: "blocker-clears-before-news", declaration: time.Minute, blockerFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,14 +157,18 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 			declareSlotTestWait(t, pool, admission, waiter, "b", now)
 			assertRowHolders(t, pool, filler)
 
-			if tc.declaration != 0 {
-				now = fixedNow.Add(5 * time.Minute)
+			endAWait := func() {
+				t.Helper()
 				result := pwApply(t, pool, admission, "api", "wait-news:a", intake.WaitNews{
 					Issue: waiter, Claim: taskA, Session: pnSession(t, pool, taskA), ID: "wait-a",
 				})
 				if result.Refusal != nil || !result.WaitEnded {
 					t.Fatalf("news did not end task a's wait: %+v", result)
 				}
+			}
+			if tc.declaration != 0 && !tc.blockerFirst {
+				now = fixedNow.Add(5 * time.Minute)
+				endAWait()
 				assertRowHolders(t, pool, filler)
 			}
 
@@ -175,8 +182,38 @@ func TestAPartialDeclaredWaitDoesNotBypassTheCapAfterABlockerEnds(t *testing.T) 
 			dispatchEvent(t, pool, admission, "blocker-done", blocker, "done")
 			assertRowHolders(t, pool, filler)
 			assertWaitsOnce(t, pool, waiter)
+			if tc.blockerFirst {
+				now = fixedNow.Add(6*time.Minute + 30*time.Second)
+				result := pwApply(t, pool, admission, "api", "wait-news:b", intake.WaitNews{
+					Issue: waiter, Claim: taskB, Session: pnSession(t, pool, taskB), ID: "wait-b",
+				})
+				if result.Refusal != nil || !result.WaitEnded {
+					t.Fatalf("news did not end task b's wait: %+v", result)
+				}
+				assertRowHolders(t, pool, filler)
+				now = fixedNow.Add(7 * time.Minute)
+				applyOwnersCall(t, pool, admission, "stop-task-b", intake.TaskStopped{
+					Issue: waiter, Task: "b", By: architectClaim(t, waiter), Generation: 1,
+				})
+				assertRowHolders(t, pool, filler)
+				entry := spEntry(spLine(t, pool), waiter)
+				if entry == nil || entry.WaitingOn != ciWait || len(entry.Waits) != 0 {
+					t.Fatalf("the issue after task b stops waits as %+v, want only the declared wait", entry)
+				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					runs, err := records.WaitingRuns(t.Context(), tx, testProject)
+					if err != nil || len(runs) != 1 || runs[0].Claim != taskA || runs[0].Wait == nil || runs[0].Wait.ID != "wait-a" {
+						t.Fatalf("standing waits after task b stops = %+v (error %v), want task a's original wait only", runs, err)
+					}
+				})
 
-			now = fixedNow.Add(7 * time.Minute)
+				now = fixedNow.Add(8 * time.Minute)
+				endAWait()
+				assertRowHolders(t, pool, filler)
+				assertWaitsOnce(t, pool, waiter)
+			}
+
+			now = fixedNow.Add(9 * time.Minute)
 			dispatchEvent(t, pool, admission, "filler-done", filler, "done")
 			assertRowHolders(t, pool, waiter)
 		})
@@ -286,6 +323,76 @@ func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskHasNoRetry(t *testing.T) {
 			declareSlotTestWait(t, pool, admission, waiter, "a", now)
 			tick(t, pool, admission, "after-task-a-waits")
 			assertRowHolders(t, pool, tc.wantHolder)
+		})
+	}
+}
+
+func TestADeclaredWaitReturnsTheSlotWhenTheOtherTaskIsSuspendedWithPendingWork(t *testing.T) {
+	t.Parallel()
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
+		t.Run(string(by), func(t *testing.T) {
+			t.Parallel()
+			const waiter, filler = "LEGION-51", "LEGION-60"
+			const role, generation, entry = claim.RoleImplementer, 1, 1
+			ctx := t.Context()
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			records := record.NewStore()
+			seedStarted(t, pool, waiter, phase.Implementing, nil)
+			first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			active := record.PlanTask{State: record.TaskRunning, Place: first}
+			seedTwoTasks(t, pool, waiter, waiter, generation, active, active)
+			taskA, taskB := agentToken(t, waiter, "implementer"), agentToken(t, waiter, "implementer-2")
+			var runB record.Run
+			inTx(t, pool, func(tx pgx.Tx) {
+				startStepRun(t, tx, records, waiter, generation, "a", first, taskA, record.RunEntry{Entry: entry}, fixedNow)
+				startStepRun(t, tx, records, waiter, generation, "b", first, taskB, record.RunEntry{Entry: entry}, fixedNow)
+				var found bool
+				var err error
+				runB, found, err = records.RunOfClaim(ctx, tx, waiter, generation, taskB)
+				if err != nil || !found || runB.Mark != record.RunOpen || runB.Ref.Task().String() != "b" {
+					t.Fatalf("task b's run = %+v (found %t, error %v), want its open run", runB, found, err)
+				}
+			})
+			putWorkerClaimAs(t, pool, "legion", waiter, waiter, taskA, role, generation, supervise.StateIdle, "")
+			claims, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer claims.Close()
+			held := supervise.Claim{Token: taskB, Project: "legion", Tree: waiter, Issue: waiter, Role: role,
+				Generation: generation, ServingGeneration: generation, TreeEpoch: 1, Session: "ses_worker_b",
+				State: supervise.StateSuspended, SuspendedBy: by}
+			pending := supervise.Delivery{ID: "outbox:11", Task: "Build the gadget.", Role: role, Phase: phase.Implementing,
+				Generation: generation, Entry: entry, PlanTask: "b", Branch: runB.Branch, QueuedAt: fixedNow}
+			if err := claims.PutClaimAndDelivery(ctx, held, pending); err != nil {
+				t.Fatalf("store task b's held claim and delivery: %v", err)
+			}
+			seedMirror(t, pool, waiter, "in_progress")
+			seedWaiting(t, pool, filler, "B")
+			seedMirror(t, pool, filler, "todo")
+			assertRowHolders(t, pool, waiter)
+
+			before := issue(t, pool, waiter)
+			if !slices.ContainsFunc(before.Running, func(step record.RunningStep) bool { return step.Task == "b" && !step.Held }) {
+				t.Fatalf("task b has no open plan step: %+v", before.Running)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				worker, err := records.RoleRun(ctx, tx, taskB, before, role)
+				if err != nil || worker.Claim == nil || worker.Claim.State != supervise.StateSuspended || worker.Claim.SuspendedBy != by {
+					t.Fatalf("task b's mapped claim = %+v (error %v), want a claim suspended by %s", worker.Claim, err, by)
+				}
+				saved := worker.Claim.Pending
+				if saved == nil || !saved.ConfirmedAt.IsZero() || !worker.Claim.PendingHasText || saved.ID != pending.ID ||
+					saved.Generation != pending.Generation || saved.Role != pending.Role || saved.Phase != pending.Phase ||
+					saved.Entry != pending.Entry || saved.PlanTask != pending.PlanTask || saved.Branch != pending.Branch {
+					t.Fatalf("task b's pending delivery = %+v, want its unconfirmed delivery for the open run", saved)
+				}
+			})
+
+			declareSlotTestWait(t, pool, admission, waiter, "a", fixedNow)
+			tick(t, pool, admission, "after-task-a-waits")
+			assertRowHolders(t, pool, filler)
 		})
 	}
 }

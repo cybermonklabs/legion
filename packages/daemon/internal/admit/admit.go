@@ -57,7 +57,7 @@ type Admission struct {
 	unsettled   PassReport
 	owedTimer   OwedPassTimer
 
-	waitsLogged map[string][]string
+	waitsLogged map[string]waitObservation
 	waitsPass   uint64
 
 	openCapabilities func() []string
@@ -162,7 +162,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
 		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
-		waitsLogged: make(map[string][]string)}
+		waitsLogged: make(map[string]waitObservation)}
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -1642,13 +1642,22 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		at := a.now().Truncate(time.Microsecond)
+		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, at); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
 		released = append(released, slot.Issue)
 		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, waitReason(slot.Issue, waits, facts), inUse)
+		reason := waitReason(slot.Issue, waits, facts)
+		moves.take(slot.Issue, reason, inUse)
+		runs := facts.DeclaredWaits[slot.Issue]
+		var release declaredRelease
+		if reason == record.TakenDeclaredWait && len(runs) == 1 {
+			run := runs[0]
+			release = declaredRelease{at: at, run: run.Ref, id: run.Wait.ID, declaredAt: run.Wait.DeclaredAt}
+		}
+		a.observeWaitRelease(ctx, slot.Issue, release)
 	}
 	return released, nil
 }
@@ -1715,6 +1724,40 @@ func owedStartsByIssue(rows []record.OwedStart) map[string][]record.OwedStart {
 	return owed
 }
 
+type waitObservation struct {
+	blockers []string
+	release  declaredRelease
+}
+
+type declaredRelease struct {
+	at         time.Time
+	run        record.StepRef
+	id         string
+	declaredAt time.Time
+}
+
+func (a *Admission) observeWaitRelease(ctx context.Context, key string, release declaredRelease) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		observed := a.waitsLogged[key]
+		observed.release = release
+		if release.id == "" && len(observed.blockers) == 0 {
+			delete(a.waitsLogged, key)
+		} else {
+			a.waitsLogged[key] = observed
+		}
+	})
+}
+
+func (a *Admission) declaredWaitReleased(issue record.Issue, run record.Run) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	release := a.waitsLogged[issue.Key].release
+	return release.run == run.Ref && release.id == run.Wait.ID &&
+		release.declaredAt.Equal(run.Wait.DeclaredAt) && release.at.Equal(*issue.ReleasedForWaitAt)
+}
+
 type passWaits struct {
 	pass      uint64
 	on        map[string][]string
@@ -1747,7 +1790,13 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 	}
 }
 
-func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
+func (a *Admission) logWaits(ctx context.Context, waits *passWaits, issues []record.Issue) {
+	released := make(map[string]time.Time)
+	for _, issue := range issues {
+		if issue.ReleasedForWaitAt != nil {
+			released[issue.Key] = *issue.ReleasedForWaitAt
+		}
+	}
 	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -1755,19 +1804,29 @@ func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 			return
 		}
 		for _, key := range slices.Sorted(maps.Keys(a.waitsLogged)) {
-			if _, unreached := waits.unreached[key]; unreached || len(waits.on[key]) > 0 {
-				continue
+			observed := a.waitsLogged[key]
+			if !observed.release.at.Equal(released[key]) {
+				observed.release = declaredRelease{}
 			}
-			a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", a.waitsLogged[key])
-			delete(a.waitsLogged, key)
+			if _, unreached := waits.unreached[key]; !unreached && len(waits.on[key]) == 0 && len(observed.blockers) != 0 {
+				a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", observed.blockers)
+				observed.blockers = nil
+			}
+			if len(observed.blockers) == 0 && observed.release.id == "" {
+				delete(a.waitsLogged, key)
+			} else {
+				a.waitsLogged[key] = observed
+			}
 		}
 		for _, key := range waits.order {
 			on := waits.on[key]
-			if logged, seen := a.waitsLogged[key]; len(on) == 0 || seen && sameIssues(logged, on) {
+			observed := a.waitsLogged[key]
+			if len(on) == 0 || sameIssues(observed.blockers, on) {
 				continue
 			}
 			a.log.Info("admission waits for what this issue waits on", "issue", key, "blockers", on)
-			a.waitsLogged[key] = slices.Clone(on)
+			observed.blockers = slices.Clone(on)
+			a.waitsLogged[key] = observed
 		}
 	})
 }
@@ -2172,7 +2231,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 		}
 	}
-	a.logWaits(ctx, waits)
+	a.logWaits(ctx, waits, issues)
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}

@@ -68,5 +68,5 @@ func (a *Admission) soleDeclaredWait(ctx context.Context, tx pgx.Tx, key, id str
 		return record.StepRef{}, false, nil
 	}
 	run := runs[0]
-	return run.Ref, run.Wait.ID == id && !run.Wait.DeclaredAt.After(*issue.ReleasedForWaitAt), nil
+	return run.Ref, run.Wait.ID == id && a.declaredWaitReleased(*issue, run), nil
 }
