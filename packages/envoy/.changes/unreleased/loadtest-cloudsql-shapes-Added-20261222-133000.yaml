@@ -92,6 +92,22 @@ body: |-
   store with no such list. `campaign -depth-constant NAME=REF` takes a field of a kind's entry,
   such as `store.MeaningGraphKinds[issue].L`, beside a `PKG.NAME` constant, and meaning-bounds'
   record names each value's file and symbol.
+  Each run at the head's build starts its servers, and restarts them, with the settings
+  production's deployment sets for its shape, each by production's rule from its table entry: the
+  meaning graph builds' memory (the smaller of a quarter of the tier's memory and 7/12 of it less
+  `shared_buffers`), CPUs (an eighth of its vCPUs) and workers (0), the index upkeep's tables
+  (`public.meaning_vectors_p_*`) and the clone's own `DISPATCH_DATABASE_GAUGE`, the prewarm's
+  scope, and its sessions (the largest count whose reads stay within a quarter of the disk's read
+  IOPS and read throughput), now on the first start as well as on each restart, so step 4 is
+  planned against that count, and `-step-one-sessions` is gone. `cluster.sh up` and `shape` set a
+  `--production-env` setting only where the build's `envoy-dispatch settings` lists it and record
+  it as not set, with why, where the build does not; run.json's `production_settings` keeps each
+  value with its rule. A shape table may not set any of them itself.
+  shape.json's `index_upkeep`, which run.json carries, summarizes what the server's index upkeep did
+  over the whole run from every step's Dispatch pod logs (`loadgen upkeep-lines`): whether its loop
+  and its rebuilder started, each statement started and rebuild ended, the refusals by guard, the
+  pods with no gauge and the gauge's last state, beside whether the run set its tables and gauge; a
+  build with no index upkeep is recorded so. It changes no verdict.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

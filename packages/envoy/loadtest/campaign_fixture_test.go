@@ -77,7 +77,7 @@ func testTableShapeAt(table map[string]any, i int) map[string]any {
 
 var testCampaignSnapshot = time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
 
-const testStepOneRate = 3e9
+const testStepOneRate = 1.125e9
 
 const testHubGrowth = 20 << 30
 
@@ -439,11 +439,18 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			instance["dataDiskProvisionedIops"], instance["dataDiskProvisionedThroughput"] = iops, argAfter(a, "--throughput")
 		}
 		write(shapeInstanceFile, instance)
-		env := map[string]string{}
+		env, production := map[string]string{}, map[string]any{}
 		for k, v := range a {
-			if v == "--dispatch-env" {
+			switch v {
+			case "--dispatch-env":
 				name, value, _ := strings.Cut(a[k+1], "=")
 				env[name] = value
+			case "--production-env":
+				name, value, _ := strings.Cut(a[k+1], "=")
+				env[name], production[name] = value, map[string]any{"value": value, "set": true}
+			case "--database-gauge-project":
+				value := a[k+1] + ":example-zone:" + inst
+				env["DISPATCH_DATABASE_GAUGE"], production["DISPATCH_DATABASE_GAUGE"] = value, map[string]any{"value": value, "set": true}
 			}
 		}
 		wave, _ := strconv.Atoi(argAfter(a, "--wave"))
@@ -481,7 +488,8 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if n := argAfter(a, "--hub-claim-bytes"); n != "" {
 			claim = map[string]any{"basis": "hub_claim_bytes", "bytes": n, "claim_gi": 0}
 		}
-		shapeRec := map[string]any{"dispatch_env": env, "hub_claim": claim}
+		shapeRec := map[string]any{"dispatch_env": env, "production_env": production, "hub_claim": claim,
+			"index_upkeep": map[string]any{"in_build": len(production) > 0, "rebuilder_started": len(production) > 0}}
 		if j.outcome == "late-at-start" {
 			shapeRec["late"] = map[string]any{"cause": "own_steps", "at": f.clock.now(), "start_by": argAfter(a, "--start-by")}
 		}
@@ -1339,7 +1347,7 @@ func testStoreCampaign(t *testing.T, table map[string]any) *campaign {
 	}
 	return &campaign{table: read, st: &campaignState{Config: campaignConfig{Warmup: campaignDuration(30 * time.Minute), Window: campaignDuration(time.Hour),
 		Headroom: []string{"1.2", "1.5"}, HeadroomDuration: campaignDuration(15 * time.Minute), PrewarmDuration: campaignDuration(20 * time.Minute),
-		ScopeBytes: campaignPerShape{All: 3.6e12}, ColdReadRate: campaignPerShape{All: 2e9}, StepOneSessions: 8,
+		ScopeBytes: campaignPerShape{All: 3.6e12}, ColdReadRate: campaignPerShape{All: 2e9},
 		PrewarmSessionMiBps: campaignSessionMiBps, PrewarmProbeMs: campaignProbeMs, Hub: &hub}}}
 }
 

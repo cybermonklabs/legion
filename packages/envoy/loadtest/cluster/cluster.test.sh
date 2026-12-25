@@ -435,7 +435,8 @@ graph_walkable_fake() {
 # of FAKE_MIGRATE_IMAGE's space-separated words; else its probe refuses migrate as an unknown
 # subcommand, as an older build does. Its probe lists DISPATCH_FINAL_METRICS_LOG among its
 # settings unless the image holds one of FAKE_NO_FINAL_METRICS_IMAGE's space-separated words, as
-# legion-envoy-v44.1.0 does not list it. A migrate Job has no end for its first
+# legion-envoy-v44.1.0 does not list it, and each of FAKE_BUILD_SETTINGS' space-separated names,
+# the settings production's deployment sets that the build defines. A migrate Job has no end for its first
 # FAKE_MIGRATE_POLLS polls (default 0), then fails where FAKE_MIGRATE_FAIL is set, its pod's
 # termination message that text, or where its env sets DISPATCH_FINAL_METRICS_LOG and its image's
 # probe does not list it, with `DISPATCH_FINAL_METRICS_LOG: unknown` as an older build's migrate
@@ -1991,6 +1992,7 @@ case $verb in
         image=$(job_image migrate-probe)
         printf 'setting %s\n' DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP
         ! image_lists_final_metrics "$image" || echo 'setting DISPATCH_FINAL_METRICS_LOG'
+        for listed in ${FAKE_BUILD_SETTINGS:-}; do echo "setting $listed"; done
         if image_carries "$image"; then
           echo 'Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]'
         else
@@ -2623,6 +2625,18 @@ case $1 in
     jq -n '{file: "kept-lines.jsonl.gz", lines: 1, bytes: 110, compressed_bytes: 100, by_message: {"dispatch: committed a searchable write": 1},
       pods: [{period: "hour", pod: "dispatch-5d9c", covers: true, gaps: [], planned: []}], taken_after_restart: []}' >"$step/kept-lines.json"
     ;;
+  # The fake upkeep-lines: its args, one a line, in upkeep-runs, and a summary with the rebuilder started.
+  upkeep-lines)
+    out="" prev=""
+    for a in "$@"; do
+      [ "$prev" != -out ] || out=$a
+      prev=$a
+    done
+    printf '%s\n' "$@" >>"$FAKE_DIR/upkeep-runs"
+    jq -n --argjson n "$(($# - 3))" '{logs: $n, pods: ["dispatch-5d9c"], loop_started_pods: ["dispatch-5d9c"], rebuilder_started: true,
+      started: [{pod: "dispatch-5d9c", table: "public.meaning_vectors_p_acme", statement: "rebuild", index: "public.meaning_vectors_p_acme_issue_hnsw"}],
+      rebuilds: [], refused: {}, no_gauge_pods: [], gauge: {state: "read"}}' >"$out" || exit 1
+    ;;
 esac
 exit 0
 LOADGEN
@@ -3079,7 +3093,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -3198,7 +3212,7 @@ reset_fake() {
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
-    "$fake/run-objects.json" "$fake/events.json" \
+    "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/psql-runs" "$fake/pod-calls" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
@@ -8841,6 +8855,11 @@ for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--pre
   "--dispatch-env dispatch_arms=on|--dispatch-env 'dispatch_arms=on' is not NAME=VALUE" \
   "--dispatch-env 9ARMS=on|--dispatch-env '9ARMS=on' is not NAME=VALUE" "--dispatch-env ARMS|--dispatch-env 'ARMS' is not NAME=VALUE" \
   "--dispatch-env ARMS=on --dispatch-env ARMS=off|--dispatch-env names ARMS twice" \
+  "--production-env dispatch_x=1|--production-env 'dispatch_x=1' is not NAME=VALUE" \
+  "--production-env DISPATCH_A=1 --production-env DISPATCH_A=2|--production-env names DISPATCH_A twice" \
+  "--dispatch-env DISPATCH_A=1 --production-env DISPATCH_A=2|--dispatch-env and --production-env both name DISPATCH_A" \
+  "--database-gauge-project Example_Project|--database-gauge-project 'Example_Project' is not a Google project id" \
+  "--database-gauge-project example-project --production-env DISPATCH_DATABASE_GAUGE=a:b:c|--database-gauge-project composes DISPATCH_DATABASE_GAUGE" \
   "--graph-bound issue=5100|--graph-bound 'issue=5100' is not KIND>N or KIND>=N" "--graph-bound Issue>5100|--graph-bound 'Issue>5100' is not KIND>N or KIND>=N" \
   "--graph-bound issue>-1|--graph-bound 'issue>-1' is not KIND>N or KIND>=N" "--graph-wait 1h|shape takes no --graph-wait" \
   "--prewarm-at 30s|--prewarm-at belongs to --prewarm" "--flag effective_cache_size=100GB|keeps Cloud SQL's default effective_cache_size" \
@@ -8931,7 +8950,7 @@ shape_prewarm_run() {
   done
   [ -z "$2" ] || args+=(--headroom "$2" --headroom-duration 1m)
   [ -z "$3" ] || args+=(--prewarm "$3" --prewarm-duration 1m --prewarm-at 30s)
-  FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39
+  FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39 "${@:4}"
   ((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
   run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 }
@@ -9164,6 +9183,77 @@ in_order "setting=$set_at" \
   "restore=$(awk '/set env deployment\/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_MEANING_PREWARM_SESSIONS- DISPATCH_MEANING_PREWARM_SCOPE=rerank$/ { n = NR } END { print n }' "$fake/kubectl.log")" \
   "stop-replay=$(kline 'run -source mix -allow-foreign -name prewarm-stop ')"
 pass "a stop step may carry server settings (stop:NAME=VALUE): after a step with settings it restores the run's --dispatch-env value of each, or unsets it (DISPATCH_MEANING_PREWARM_SESSIONS-), with its own setting in one set env before its replay; its tool stop and start come before its ready time, its graph wait (an exit 1 recorded) and its report, and it ships its files under its id"
+}
+
+readonly production_settings=(DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS
+  DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_DATABASE_GAUGE DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS)
+readonly production_flags=(--production-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB --production-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=6
+  --production-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=0 --production-env 'DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors_p_*'
+  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3 --database-gauge-project example-project)
+
+part_shape_production_env() {
+
+local run_dir first serves gauge pair want f
+export FAKE_BUILD_SETTINGS="${production_settings[*]}"
+shape_prewarm_run "$tmp/root-shape-production" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
+gauge=example-project:us-west1:$inst
+want=$(jq -cn --arg g "$gauge" '{DISPATCH_MEANING_GRAPH_BUILD_MEMORY: "96GB", DISPATCH_MEANING_GRAPH_BUILD_CPUS: "6", DISPATCH_MEANING_GRAPH_BUILD_WORKERS: "0",
+  DISPATCH_INDEX_UPKEEP_TABLES: "public.meaning_vectors_p_*", DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3", DISPATCH_DATABASE_GAUGE: $g}')
+first=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b ')
+serves=$(kline 'scale deployment dispatch --replicas 1')
+in_order "first-start=$first" "serves=$serves"
+while IFS= read -r pair; do
+  sed -n "${first}p" "$fake/kubectl.log" | tr ' ' '\n' | grep -qxF -- "$pair" ||
+    fail "the servers' first start does not carry $pair: $(sed -n "${first}p" "$fake/kubectl.log")"
+done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$want")
+for f in "$run_dir/state.json" "$fake/runner/work/steps/shape/shape.json"; do
+  jq -e --argjson w "$want" '(.production_env | map_values(.value)) == $w and all(.production_env[]; .set == true)
+    and (.dispatch_env | del(.DISPATCH_MEANING_VECTOR_ARMS, .DISPATCH_ARMS_NOTE)) == $w' "$f" >/dev/null ||
+    fail "$f does not record each of production's settings with its value as set, and among the run's settings: $(jq -c '{production_env, dispatch_env}' "$f" 2>/dev/null)"
+done
+[ -n "$(kline 'set env deployment/dispatch DISPATCH_MEANING_PREWARM_SESSIONS=3')" ] ||
+  fail "the restart step did not carry DISPATCH_MEANING_PREWARM_SESSIONS=3: $(grep -F 'set env deployment/dispatch' "$fake/kubectl.log")"
+grep -qF "$run_dir/steps/shape/final-metrics-" "$fake/upkeep-runs" 2>/dev/null ||
+  fail "loadgen upkeep-lines did not read the Dispatch pods' logs of the run's steps: $(cat "$fake/upkeep-runs" 2>/dev/null)"
+jq -e '.index_upkeep | .in_build == true and .tables_set == true and .gauge_set == true and .rebuilder_started == true and .logs > 0
+  and (has("gauge_not_set") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not carry upkeep-lines' summary of the index upkeep, in the build, its tables and gauge set: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "shape sets each --production-env and the clone's DISPATCH_DATABASE_GAUGE (--database-gauge-project, the clone's region and name) on Dispatch before its first start, where the build's envoy-dispatch settings lists the setting, records each in state.json and shape.json (production_env) with its value and whether it was set, and keeps them for each restart; shape.json carries loadgen upkeep-lines' summary of the index upkeep from the pods' logs of every step, with whether its tables and gauge were set"
+}
+
+part_shape_production_env_unlisted() {
+
+local run_dir name
+export FAKE_BUILD_SETTINGS="DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE"
+shape_prewarm_run "$tmp/root-shape-production-unlisted" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
+unset FAKE_BUILD_SETTINGS
+! grep -E 'DISPATCH_DATABASE_GAUGE|DISPATCH_MEANING_PREWARM_SESSIONS' "$fake/kubectl.log" | grep -q . ||
+  fail "a build that lists neither DISPATCH_DATABASE_GAUGE nor DISPATCH_MEANING_PREWARM_SESSIONS was given one: $(grep -E 'DISPATCH_DATABASE_GAUGE|DISPATCH_MEANING_PREWARM_SESSIONS' "$fake/kubectl.log")"
+[ -n "$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB')" ] ||
+  fail "the servers' first start does not carry the settings the build lists: $(grep -F 'set env deployment/dispatch' "$fake/kubectl.log")"
+for name in DISPATCH_DATABASE_GAUGE DISPATCH_MEANING_PREWARM_SESSIONS; do
+  jq -e --arg n "$name" '.production_env[$n].set == false and (.production_env[$n].why | test("lists no " + $n + " among the [0-9]+ settings of its envoy-dispatch settings"))
+    and (.dispatch_env | has($n) | not) and .production_env.DISPATCH_MEANING_PREWARM_SCOPE == {value: "graphs", set: true}
+    and ([.prewarm_steps[].settings] == [{}])' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+    fail "shape.json does not record $name as not set and why, nor the restart without it: $(jq -c '{production_env, dispatch_env, prewarm_steps}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  grep -qF "lists no $name among" "$tmp/out" || fail "the run's log does not say $name is not set and why: $(cat "$tmp/out")"
+done
+jq -e '.index_upkeep | .in_build == true and .gauge_set == false and (.gauge_not_set | test("lists no DISPATCH_DATABASE_GAUGE"))' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not say the run set no DISPATCH_DATABASE_GAUGE and why: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "at a build that does not list a --production-env setting, shape sets it on no start, a restart step's included, records it in shape.json as not set and why, and says why in its log; the index upkeep's summary says the run set no gauge"
+}
+
+part_shape_production_env_no_upkeep() {
+
+local run_dir
+export FAKE_BUILD_SETTINGS=""
+shape_prewarm_run "$tmp/root-shape-production-no-upkeep" "" restart "${production_flags[@]}"
+unset FAKE_BUILD_SETTINGS
+[ ! -s "$fake/upkeep-runs" ] || fail "upkeep-lines ran on a build with no index upkeep: $(cat "$fake/upkeep-runs")"
+jq -e '.index_upkeep == {in_build: false, why: "the build lists no DISPATCH_INDEX_UPKEEP_TABLES among its envoy-dispatch settings, so none of its processes keeps an index up"}' \
+  "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not record that the build has no index upkeep: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "at a build with no index upkeep, shape.json records that the build has none, and loadgen upkeep-lines reads no log"
 }
 
 shape_neighbour_minutes() {

@@ -1765,6 +1765,29 @@ func TestShapesReportRefusesAShapeWhoseSettingChangedDuringTheCampaign(t *testin
 	}
 }
 
+// The gauge each run of a shape at the head's build sets names that run's own clone, so two runs
+// whose gauges name their own clones share every setting; a run with no gauge beside one with it
+// does not.
+func TestShapesReportTakesEachRunsGaugeAsItsOwnClones(t *testing.T) {
+	first := shared("a", 3000, passingLines())
+	first.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3", "DISPATCH_DATABASE_GAUGE": "example-project:us-west1:example-scratch-r1-a1b2c3"}
+	second := first
+	second.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3", "DISPATCH_DATABASE_GAUGE": "example-project:us-west1:example-scratch-r2-d4e5f6"}
+	if _, err := runShapesReportOn(t, first, second); err != nil {
+		t.Fatalf("two runs whose gauges name their own clones were refused: %v", err)
+	}
+	ungauged := first
+	ungauged.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3"}
+	root := t.TempDir()
+	args := []string{"-out", filepath.Join(root, "out")}
+	for i, r := range []testRun{first, ungauged} {
+		args = append(args, "-run", writeTestRun(t, root, i, r))
+	}
+	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "DISPATCH_DATABASE_GAUGE") {
+		t.Fatalf("a run with no gauge beside one with it was taken: err = %v, want a refusal naming DISPATCH_DATABASE_GAUGE", err)
+	}
+}
+
 func TestShapesReportCountsAShapesRunsOnlyOnTheCampaignsServerCommit(t *testing.T) {
 	old := on(shared("a", 3000, passingLines()), testDump1, "copy-1", "first", 1)
 	old.serverCommit = "c0ffee1"

@@ -232,6 +232,7 @@ go_library(
         "stublegion.go",
         "stubmergewindow.go",
         "tables.go",
+        "upkeep_lines.go",
         "util.go",
         "vmsample.go",
         "webhook_rates.go",
@@ -467,6 +468,7 @@ go_test(
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
+        "upkeep_lines_test.go",
         "webhooks_test.go",
     ],
     args = [

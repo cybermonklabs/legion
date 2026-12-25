@@ -66,6 +66,21 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 		{"a restart setting the session count", func(m map[string]any) {
 			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_MEANING_PREWARM_SESSIONS=4"}
 		}, []string{"prod-32", "DISPATCH_MEANING_PREWARM_SESSIONS"}},
+		{"a dispatch_env setting the session count", func(m map[string]any) {
+			testTableShapeAt(m, 1)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_PREWARM_SESSIONS": "4"}
+		}, []string{"large-48", "DISPATCH_MEANING_PREWARM_SESSIONS"}},
+		{"a dispatch_env setting the graph builds' memory", func(m map[string]any) {
+			testTableShapeAt(m, 0)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": "8GB"}
+		}, []string{"prod-32", "DISPATCH_MEANING_GRAPH_BUILD_MEMORY"}},
+		{"a dispatch_env naming the gauge", func(m map[string]any) {
+			testTableShapeAt(m, 2)["dispatch_env"] = map[string]any{"DISPATCH_DATABASE_GAUGE": "example-project:us-west1:x"}
+		}, []string{"alone-32", "DISPATCH_DATABASE_GAUGE"}},
+		{"a restart setting the upkeep's tables", func(m map[string]any) {
+			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors"}
+		}, []string{"prod-32", "DISPATCH_INDEX_UPKEEP_TABLES"}},
+		{"a tier whose memory the campaign does not know", func(m map[string]any) {
+			testTableShapeAt(m, 5)["tier"] = "db-perf-optimized-N-6"
+		}, []string{"ep-32-cache", "db-perf-optimized-N-6", "memory"}},
 		{"an unknown field", func(m map[string]any) { testTableShapeAt(m, 3)["throughput_mbps"] = 1200 }, []string{"n4-48", "throughput_mbps"}},
 		{"Hyperdisk with no IOPS", func(m map[string]any) { delete(testTableShapeAt(m, 4), "iops") }, []string{"n4-48-inrow", "iops"}},
 		{"a derived copy with no derive", func(m map[string]any) { delete(testTableShapeAt(m, 3), "derive") }, []string{"n4-48", "derive"}},
@@ -155,8 +170,8 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			t.Errorf("the run %s was told to end its step %s, and records %q, want its step past 60 minutes", name, step, j.Yielded)
 		}
 	}
-	if j := jobOfState(st, "prod-32", shapeKindSecond); j.PlannedPrewarmS != 1200 {
-		t.Errorf("prod-32's second run is planned at %g s, want 1,200, its scope at the rate its first run read", j.PlannedPrewarmS)
+	if j := jobOfState(st, "prod-32", shapeKindSecond); j.PlannedPrewarmS != 3200 {
+		t.Errorf("prod-32's second run is planned at %g s, want 3,200, its scope at the rate its first run read", j.PlannedPrewarmS)
 	}
 	if tc.cluster.atOnce["1"] != 6 || len(first) != 7 {
 		t.Errorf("wave 1 ran %d of its %d runs at once, want six and the seventh once a place freed", tc.cluster.atOnce["1"], len(first))
@@ -272,8 +287,8 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 				t.Errorf("%s's first run takes --prewarm %q with the records %+v, want %q at the scopes %v", j.Shape, argAfter(args, "--prewarm"), j.PrewarmSessions, want, wantScopes)
 			}
 			if b, err := os.ReadFile(filepath.Join(j.Dir, shapeRunRecordFile)); err != nil || !strings.Contains(string(b), `"prewarm_sessions"`) ||
-				!strings.Contains(string(b), `"rate_bytes_per_s": 750000000`) || !strings.Contains(string(b), `"hub_store"`) {
-				t.Errorf("%s's run.json holds no prewarm sessions, no step 4 planned at 750,000,000 B/s, or no hub store: %v %s", j.Shape, err, b)
+				!strings.Contains(string(b), `"rate_bytes_per_s": 2000000000`) || !strings.Contains(string(b), `"hub_store"`) {
+				t.Errorf("%s's run.json holds no prewarm sessions, no step 4 planned at 2,000,000,000 B/s (step 1's sessions are step 4's), or no hub store: %v %s", j.Shape, err, b)
 			}
 		} else if j.PrewarmSessions != nil {
 			t.Errorf("%s's %s run records prewarm sessions %+v, though it takes no restart", j.Shape, j.Kind, j.PrewarmSessions)
@@ -397,6 +412,80 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 		if !strings.Contains(string(result), want) {
 			t.Errorf("the result does not post the schedule's %q beside the full count of the hour:\n%s", want, result)
 		}
+	}
+}
+
+// Each run at the head's build records in run.json each setting production's deployment sets for its
+// shape: the value its servers started with (the gauge's as cluster.sh composed it for the clone),
+// the rule that gave it and whether its build took it. The base's control records none.
+func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"derive-1": {"fast"}})
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	recorded := map[shapeRunKind]int{}
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape || !j.Judged || j.State != jobSucceeded {
+			continue
+		}
+		var rec struct {
+			Settings []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+				Rule  string `json:"rule"`
+				Set   *bool  `json:"set"`
+			} `json:"production_settings"`
+			IndexUpkeep *struct {
+				InBuild          bool `json:"in_build"`
+				RebuilderStarted bool `json:"rebuilder_started"`
+			} `json:"index_upkeep"`
+		}
+		b, err := os.ReadFile(filepath.Join(j.Dir, shapeRunRecordFile))
+		if err == nil {
+			err = json.Unmarshal(b, &rec)
+		}
+		if err != nil {
+			t.Fatalf("%s's run.json: %v", j.Name, err)
+		}
+		if want := j.Kind != shapeKindControl; rec.IndexUpkeep == nil || rec.IndexUpkeep.InBuild != want || rec.IndexUpkeep.RebuilderStarted != want {
+			t.Errorf("%s's run.json carries the index upkeep %+v, want shape.json's, in the build and its rebuilder started %t", j.Name, rec.IndexUpkeep, want)
+		}
+		if j.Kind == shapeKindControl {
+			if len(rec.Settings) != 0 {
+				t.Errorf("the base's control %s records production's settings %+v", j.Name, rec.Settings)
+			}
+			continue
+		}
+		inst, err := readCampaignInstance(j.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"DISPATCH_DATABASE_GAUGE": "example-project:example-zone:" + inst.Name}
+		args := tc.cluster.jobs[j.Name].args
+		for k, a := range args {
+			if a == "--production-env" {
+				name, value, _ := strings.Cut(args[k+1], "=")
+				want[name] = value
+			}
+		}
+		got := map[string]string{}
+		for _, s := range rec.Settings {
+			got[s.Name] = s.Value
+			if s.Rule == "" || s.Set == nil || !*s.Set {
+				t.Errorf("%s records %s with the rule %q and set %v, want its rule and set true", j.Name, s.Name, s.Rule, s.Set)
+			}
+			if j.Shape == "prod-32" && s.Name == "DISPATCH_MEANING_GRAPH_BUILD_MEMORY" && (!strings.Contains(s.Rule, "212992") || !strings.Contains(s.Rule, "70997")) {
+				t.Errorf("%s's graph build memory rule %q names neither db-custom-32-212992's 212992 MiB nor its shared_buffers' 70997 MiB", j.Name, s.Rule)
+			}
+		}
+		if len(want) != 7 || !maps.Equal(got, want) {
+			t.Errorf("%s records production's settings %v, want the 7 its servers started with, %v", j.Name, got, want)
+		}
+		recorded[j.Kind]++
+	}
+	if recorded[shapeKindFirst] == 0 || recorded[shapeKindSecond] == 0 {
+		t.Errorf("the runs recorded production's settings by kind %v, want first and second runs among them", recorded)
 	}
 }
 
@@ -1013,6 +1102,7 @@ func TestCampaignGivesARunTheLargestStoreTheRoomHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testStoreCampaign(t, testShapeTable())
+			c.st.Config.ColdReadRate = campaignPerShape{All: 7.5e8}
 			j := run("r1", jobQueued, nil)
 			c.st.Jobs = append([]*campaignJob{j}, tc.others...)
 			room := campaignRoom{Storage: &tc.free, Bound: tc.bound}
@@ -1110,7 +1200,7 @@ func TestCampaignKeepsTheVerdictOfARunWhoseJobEndedAfterItsMeasuredStep(t *testi
 func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 	dry := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
-		tc.start = testDryRunStart(tc.start)
+		tc.start = append(testDryRunStart(tc.start), "-cold-read-rate", "7.5e8")
 		return tc, tc.run(tc.start...)
 	}
 	tc, err := dry(nil)

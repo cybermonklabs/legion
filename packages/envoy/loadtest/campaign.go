@@ -139,7 +139,6 @@ type campaignConfig struct {
 	PrewarmAt           campaignDuration  `json:"prewarm_at"`
 	PrewarmSessionMiBps float64           `json:"prewarm_session_mibps"`
 	PrewarmProbeMs      float64           `json:"prewarm_probe_ms"`
-	StepOneSessions     int               `json:"step_one_sessions"`
 	HarnessLoadgen      string            `json:"harness_loadgen"`
 	DegradedEvidence    string            `json:"degraded_evidence"`
 	RulesSeedDSNFile    string            `json:"rules_seed_dsn_file"`
@@ -773,6 +772,7 @@ type campaignJob struct {
 	Resumed         bool                      `json:"resumed,omitempty"`
 	Decided         bool                      `json:"decided,omitempty"`
 	PrewarmSessions []campaignPrewarmSessions `json:"prewarm_sessions,omitempty"`
+	Settings        []campaignSetting         `json:"production_settings,omitempty"`
 	PausedAt        *time.Time                `json:"paused_at,omitempty"`
 	Swap            *campaignSwap             `json:"swap,omitempty"`
 }
@@ -794,6 +794,46 @@ func prewarmSessions(scope string, readIOPS, readMiBps, sessionMiBps, probeMs fl
 		n = min(n, math.Floor(iops*probeMs/1000))
 	}
 	return max(1, int(n))
+}
+
+type campaignSetting struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Rule  string `json:"rule"`
+	Set   *bool  `json:"set,omitempty"`
+	Why   string `json:"why,omitempty"`
+}
+
+func (c *campaign) productionSettings(shape tableShape) []campaignSetting {
+	cfg := c.st.Config
+	memory, _ := tierMemoryMiB(shape.Tier)
+	vcpus, _ := tierVCPUs(shape.Tier)
+	buffers := memory / 3
+	quarter, rest := memory/4, memory*7/12-buffers
+	build := min(quarter, rest)
+	written := fmt.Sprintf("%dMB", build)
+	if build%1024 == 0 {
+		written = fmt.Sprintf("%dGB", build/1024)
+	}
+	probe := ""
+	if shape.Scope == tableScopeRerank {
+		probe = fmt.Sprintf(" and, on the rerank scope, probing %g ms at a time", cfg.PrewarmProbeMs)
+	}
+	sessions := prewarmSessions(shape.Scope, shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
+	return []campaignSetting{
+		{Name: tableGaugeEnv, Rule: fmt.Sprintf("the clone's Cloud SQL connection name, <project>:<region>:<instance>: -project %s, "+
+			"the clone's region and its name, which cluster.sh shape composes once the scratch tool names the clone (--database-gauge-project)", cfg.Project)},
+		{Name: tableUpkeepTablesEnv, Value: "public.meaning_vectors_p_*", Rule: "the meaning_vectors partitions, public.meaning_vectors_p_<project>, as one prefix entry"},
+		{Name: tableGraphBuildCPUsEnv, Value: strconv.Itoa(max(1, vcpus/8)), Rule: fmt.Sprintf("an eighth of %s's %d vCPUs, rounded down, at least 1", shape.Tier, vcpus)},
+		{Name: tableGraphBuildMemoryEnv, Value: written, Rule: fmt.Sprintf("min(R/4, 7R/12 - S) in whole MB as PostgreSQL writes it (1GB is 1024MB): "+
+			"R %d MiB, %s's memory, and S %d MiB, its shared_buffers, Cloud SQL's default of a third of R, which every shape keeps; R/4 %d MiB, 7R/12 - S %d MiB",
+			memory, shape.Tier, buffers, quarter, rest)},
+		{Name: tableGraphBuildWorkersEnv, Value: "0", Rule: "0: each graph build serial, asking for no shared-memory segment"},
+		{Name: tablePrewarmScopeEnv, Value: shape.Scope, Rule: "the shape's scope in the table: rerank where its cache holds everything a search reads, else graphs"},
+		{Name: tablePrewarmSessionsEnv, Value: strconv.Itoa(sessions), Rule: fmt.Sprintf("the largest count whose reads stay within a quarter of the disk's %g read IOPS "+
+			"and a quarter of its %g read MiB/s, one session reading %g MiB/s in 128 KiB reads%s; at least 1",
+			shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, probe)},
+	}
 }
 
 type campaignWaveState struct {
@@ -1802,6 +1842,13 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if err != nil {
 		return false, err
 	}
+	if j.Kind != shapeKindControl {
+		shape, err := c.shapeOf(j.Shape)
+		if err != nil {
+			return false, err
+		}
+		j.Settings = c.productionSettings(shape)
+	}
 	j.Args, j.PrewarmSessions, j.Store, j.Step4, j.CreatedAt, j.State = args, sessions, store, step4, c.now(), jobCreating
 	if mode := argAfterFlag(args, "--swap-index"); mode != "" {
 		j.Swap = &campaignSwap{Mode: mode}
@@ -1966,10 +2013,8 @@ type campaignStep4 struct {
 }
 
 func (c *campaign) step4Of(shape tableShape, step string, sessions int) *campaignStep4 {
-	one := c.st.Config.StepOneSessions
-	if n, err := strconv.Atoi(shape.DispatchEnv[tablePrewarmSessionsEnv]); err == nil && n > 0 {
-		one = n
-	}
+	cfg := c.st.Config
+	one := prewarmSessions(shape.Scope, shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
 	s := &campaignStep4{Step: step, Sessions: sessions, StepOneSessions: one, StepOneRate: c.prewarmRate(shape.Name),
 		ScopeBytes: c.st.Config.ScopeBytes.of(shape.Name)}
 	s.Rate = s.StepOneRate * float64(sessions) / float64(one)
@@ -2334,7 +2379,8 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
-	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes"}
+	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
+	"--production-env", "--database-gauge-project"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -4594,6 +4640,34 @@ func (c *campaign) recordRun(j *campaignJob) error {
 		}
 		rec[field] = b
 	}
+	taken, _, err := readStepFile[struct {
+		ProductionEnv map[string]struct {
+			Value string `json:"value"`
+			Set   bool   `json:"set"`
+			Why   string `json:"why"`
+		} `json:"production_env"`
+		IndexUpkeep json.RawMessage `json:"index_upkeep"`
+	}](filepath.Join(j.Dir, shapeRecordFile), "shape record", "a shape record", true)
+	if err != nil {
+		return err
+	}
+	if len(taken.IndexUpkeep) > 0 && string(taken.IndexUpkeep) != "null" {
+		rec["index_upkeep"] = taken.IndexUpkeep
+	}
+	if j.Settings != nil {
+		settings := slices.Clone(j.Settings)
+		for i, s := range settings {
+			if e, ok := taken.ProductionEnv[s.Name]; ok {
+				set := e.Set
+				settings[i].Value, settings[i].Set, settings[i].Why = e.Value, &set, e.Why
+			}
+		}
+		b, err := json.Marshal(settings)
+		if err != nil {
+			return err
+		}
+		rec["production_settings"] = b
+	}
 	return writeIndentedJSON(path, rec)
 }
 
@@ -5638,13 +5712,15 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, "--base-build", "--dispatch-image", c.st.Checks.BaseImage)
 	} else {
 		args = append(args, "--dispatch-image", cfg.DispatchImage, "--after-hour-bound", clusterSeconds(cfg.AfterHourBound))
-		env := maps.Clone(shape.DispatchEnv)
-		if shape.Scope == tableScopeRerank {
-			env[tablePrewarmScopeEnv] = shape.Scope
+		for _, name := range slices.Sorted(maps.Keys(shape.DispatchEnv)) {
+			args = append(args, "--dispatch-env", name+"="+shape.DispatchEnv[name])
 		}
-		for _, name := range slices.Sorted(maps.Keys(env)) {
-			args = append(args, "--dispatch-env", name+"="+env[name])
+		for _, s := range c.productionSettings(shape) {
+			if s.Name != tableGaugeEnv {
+				args = append(args, "--production-env", s.Name+"="+s.Value)
+			}
 		}
+		args = append(args, "--database-gauge-project", cfg.Project)
 	}
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
 		args = append(args, "--headroom", strings.Join(cfg.Headroom, ","), "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
@@ -6339,20 +6415,32 @@ carry. In order:
      move that fails or dies makes its runs late from their own steps. One that dies on two dumps
      in a row waits for the architect's ruling (-copy-ruling), posted with its steps.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
-     its settings and scope, --wave and --run-kind, the dump's bounds as --graph-bound KIND>N or
-     KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags (the larger
-     fleet's after a run void for a server's CPU), run.json's layout, and on a first run (first,
-     rerun, ladder) -headroom where the plan keeps it and its prewarm steps (step 4), the table's
-     restarts and stops in order, each carrying DISPATCH_MEANING_PREWARM_SESSIONS (beside its own
-     settings, as KIND:NAME=VALUE,NAME=VALUE): a quarter of the shape's read IOPS and MiB/s from the
-     table, over one session's reads at -prewarm-session-mibps in 128 KiB reads and, on the rerank
-     scope (the step's own DISPATCH_MEANING_PREWARM_SCOPE, else the shape's), its probes of
-     -prewarm-probe-ms each; each term rounded down, at least 1 (kept in the run's record). The
+     its table settings (--dispatch-env), --wave and --run-kind, the dump's bounds as --graph-bound
+     KIND>N or KIND>=N as meaning-bounds gives them (not on the base's control), the fleet's flags
+     (the larger fleet's after a run void for a server's CPU), run.json's layout, and on a first run
+     (first, rerun, ladder) -headroom where the plan keeps it and its prewarm steps (step 4). A run
+     at the head's build also takes the settings production's deployment sets for its shape, each
+     by production's rule from the shape's table entry, which cluster.sh sets on the servers' first
+     start and keeps for each restart where the build's envoy-dispatch settings lists the setting:
+     as --production-env, DISPATCH_MEANING_GRAPH_BUILD_MEMORY min(R/4, 7R/12 - S) of the tier's
+     memory R and its shared_buffers S (Cloud SQL's default, a third of R),
+     DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
+     DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_INDEX_UPKEEP_TABLES public.meaning_vectors_p_*,
+     DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and DISPATCH_MEANING_PREWARM_SESSIONS the
+     session count below at that scope; and --database-gauge-project -project, from which cluster.sh
+     composes the clone's DISPATCH_DATABASE_GAUGE. run.json's production_settings keeps each with its
+     value, its rule and whether the build took it, and why not (shape.json's production_env). The
+     table's restarts and stops run in order, each carrying DISPATCH_MEANING_PREWARM_SESSIONS at its
+     own scope (the step's own DISPATCH_MEANING_PREWARM_SCOPE, else the shape's) beside its own
+     settings, as KIND:NAME=VALUE,NAME=VALUE. The session count is the largest whose reads stay
+     within a quarter of the shape's read IOPS and a quarter of its read MiB/s from the table, one
+     session reading -prewarm-session-mibps in 128 KiB reads and, on the rerank scope, probing
+     -prewarm-probe-ms at a time; each term rounded down, at least 1 (kept in the run's record). The
      shape's first step is the judged line and runs past 60 minutes, to its prewarm's end
      (--prewarm-past-60 its id, the kind or KIND-N for the Nth of a kind; --prewarm-scope-bytes the
      shape's -scope-bytes); the later steps end at -prewarm-duration, unjudged. Step 4's planned
      prewarm end is -scope-bytes over the step-1 rate times step 4's sessions over step 1's (the
-     shape's dispatch_env's, else -step-one-sessions), kept with the rate in run.json's step_4_plan.
+     count the servers' first start carries), kept with the rate in run.json's step_4_plan.
      Each run's hub claims (--hub-claim-bytes, one replica's, over the store watch's 80%) hold, by
      -hub-growth's streams at the ten-times rate, each stream's growth over the run up to its
      max_bytes (a stream that discards new messages at its max_bytes), within max_file_store: the
@@ -6584,9 +6672,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	headroomDuration := fs.Duration("headroom-duration", 15*time.Minute, "each headroom step's length")
 	prewarmDuration := fs.Duration("prewarm-duration", 0, "each restart step's length (required with a shape's restarts)")
 	prewarmAt := fs.Duration("prewarm-at", 0, "how far into a restart step its restart comes (required with a shape's restarts)")
-	sessionMiBps := fs.Float64("prewarm-session-mibps", campaignSessionMiBps, "one prewarm session's sequential read rate in MiB/s, from which a restart's session count is computed (default: 91.93 MB/s, one pg_prewarm of a 13.2 GB meaning graph beside 112 concurrent walks, on a disk inferred to be Hyperdisk Balanced)")
-	probeMs := fs.Float64("prewarm-probe-ms", campaignProbeMs, "one rerank probe's 8 KiB read at queue depth 1, in ms, from which a rerank shape's restart session count is computed (default: the planning figure for PD-SSD)")
-	stepOneSessions := fs.Int("step-one-sessions", 8, "the prewarm sessions of a run's step 1, the server's own count, where the shape's dispatch_env sets none: step 4's planned read rate is the step-1 rate times step 4's sessions over these")
+	sessionMiBps := fs.Float64("prewarm-session-mibps", campaignSessionMiBps, "one prewarm session's sequential read rate in MiB/s, from which a run's session count, its first start's and each restart's, is computed (default: 91.93 MB/s, one pg_prewarm of a 13.2 GB meaning graph beside 112 concurrent walks, on a disk inferred to be Hyperdisk Balanced)")
+	probeMs := fs.Float64("prewarm-probe-ms", campaignProbeMs, "one rerank probe's 8 KiB read at queue depth 1, in ms, from which a run's session count on the rerank scope is computed (default: the planning figure for PD-SSD)")
 	harnessLoadgen := fs.String("harness-loadgen", "", "the loadgen the Jobs' image carries, whose stub-embed must take -query-delays (default: this loadgen)")
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
@@ -7038,7 +7125,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), PrewarmDuration: campaignDuration(*prewarmDuration),
-				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs, StepOneSessions: *stepOneSessions,
+				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs,
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
@@ -7147,8 +7234,6 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-after-hour-restart is required: the dry run's time of item 2's restart to its first ready pod, which the plan of each wave and step 3's fit take beside item 2's bound")
 	case cfg.AfterHourCollection < 0 || cfg.AfterHourRestart < 0:
 		return fmt.Errorf("-after-hour-collection %s and -after-hour-restart %s must not be below 0", time.Duration(cfg.AfterHourCollection), time.Duration(cfg.AfterHourRestart))
-	case cfg.StepOneSessions <= 0:
-		return fmt.Errorf("-step-one-sessions %d must be above 0", cfg.StepOneSessions)
 	case cfg.DryRun && in.instanceLoad != "":
 		return errors.New("-instance-load is refused with -dry-run: the dry run starts no counted run and posts no production's databases")
 	}
@@ -7271,7 +7356,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-recall-value goes with a recall check, -recall-command or -recall-test-package")
 	}
 	if !(cfg.PrewarmSessionMiBps > 0 && cfg.PrewarmProbeMs > 0) {
-		return fmt.Errorf("-prewarm-session-mibps %g and -prewarm-probe-ms %g must be above 0: a restart's session count is computed from them", cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
+		return fmt.Errorf("-prewarm-session-mibps %g and -prewarm-probe-ms %g must be above 0: a run's session count is computed from them", cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
 	}
 	for _, tier := range []struct{ flag, tier string }{{"copy-tier", cfg.CopyTier}, {"hyperdisk-copy-tier", cfg.HyperdiskTier}} {
 		if _, ok := tierVCPUs(tier.tier); tier.tier != "" && !ok {
@@ -7549,7 +7634,7 @@ func readCampaignArgs(flagName, file string, allowEnv bool) ([]string, error) {
 		case slices.Contains(campaignSetFlags, a) || slices.Contains(tableFleetFlags, a):
 			return nil, fmt.Errorf("-%s %s gives %s, which the campaign sets itself", flagName, file, a)
 		case a == "--dispatch-env" && !allowEnv:
-			return nil, fmt.Errorf("-%s %s gives --dispatch-env, which each run takes from its shape's dispatch_env and scope", flagName, file)
+			return nil, fmt.Errorf("-%s %s gives --dispatch-env, which each run takes from its shape's dispatch_env", flagName, file)
 		}
 	}
 	return args, nil

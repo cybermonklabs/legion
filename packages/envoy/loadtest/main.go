@@ -81,6 +81,7 @@ var loadgenCommands = []struct {
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
 	{"after-hour", "Count search_items_queue and search_term_queue on Dispatch's servers started again after a shape run's measured step, to its bound", runAfterHour},
 	{"kept-lines", "Keep the lines of a shape run's Dispatch pods INFRA-7302's checks read, with each pod's coverage of each period", runKeptLinesCommand},
+	{"upkeep-lines", "Summarize what the server's index upkeep did in a shape run's Dispatch pods' logs: its loop, statements, refusals and gauge", runUpkeepLinesCommand},
 	{"pg-size", "Record the database size before or after a step", runPGSize},
 	{"hnsw-count", "Count each HNSW index's bytes and distinct values, and refuse a copy whose graphs grew too little", runHNSWCount},
 	{"graph-walkable", "Read whether each large meaning graph a search walks is walkable now, or wait until each one is", runGraphWalkable},

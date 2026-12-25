@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -642,22 +644,108 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 }
 
 // Step 4's planned prewarm end reads the copy's scope at step 1's read rate scaled by step 4's
-// sessions over step 1's: the server's own count, or the one the shape's dispatch_env sets.
+// sessions over step 1's, step 1's being the count the servers' first start carries: production's
+// rule on the shape's disk at the shape's scope, as step 4's is at its own step's scope.
 func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 	table := testShapeTable()
-	testTableShapeAt(table, 1)["dispatch_env"] = map[string]any{tablePrewarmSessionsEnv: "4"}
+	large := testTableShapeAt(table, 1)
+	large["scope"], large["restarts"] = tableScopeRerank, []any{"restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs"}
 	c := testStoreCampaign(t, table)
+	c.st.Config.PrewarmProbeMs = 0.1
 	for _, tc := range []struct {
 		shape     string
 		one       int
 		rate, end float64
-	}{{"prod-32", 8, 7.5e8, 4800}, {"large-48", 4, 1.5e9, 2400}} {
+	}{{"prod-32", 3, 2e9, 1800}, {"large-48", 1, 6e9, 600}} {
 		shape, _ := c.table.shape(tc.shape)
 		p := c.prewarmPlan(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst})
 		s := p.step4
 		if s == nil || s.Step != "restart" || s.Sessions != 3 || s.StepOneSessions != tc.one || s.StepOneRate != 2e9 || s.Rate != tc.rate || s.PlannedEndS != tc.end {
 			t.Errorf("%s's step 4 is planned as %+v, want 3 sessions against step 1's %d, the 2 GB/s step-1 rate scaled to %g B/s, ending at %g s", tc.shape, s, tc.one, tc.rate, tc.end)
 		}
+	}
+}
+
+// A run at the head's build starts its servers with the settings production's deployment sets for
+// its shape, each by production's rule from the shape's table entry, carries the session count on
+// each restart too, and leaves the gauge's connection name to cluster.sh, which knows the clone; the
+// base's control carries none of them.
+func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
+	table := testShapeTable()
+	prod, n4, inrow, small := testTableShapeAt(table, 0), testTableShapeAt(table, 3), testTableShapeAt(table, 4), testTableShapeAt(table, 6)
+	prod["read_limit_iops"], prod["read_limit_mibps"] = 31920, 654.7
+	n4["read_limit_iops"], n4["read_limit_mibps"] = 70000, 1200
+	inrow["read_limit_iops"], inrow["read_limit_mibps"] = 6000, 1200
+	small["tier"] = "db-custom-2-7680"
+	c := testStoreCampaign(t, table)
+	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
+	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
+	c.st.Config.PrewarmAt = campaignDuration(5 * time.Minute)
+	c.st.Checks = &campaignChecks{BaseImage: "example.invalid/envoy@sha256:bb"}
+	ready := testCampaignSnapshot.Add(time.Hour)
+	d := &campaignDump{Index: 1, Copies: []*campaignCopy{
+		{Key: tableCopyPrepared, Role: campaignRolePrepare, Instance: "loadtest-prep", Ready: &ready, Shapes: []string{"prod-32", "ep-32-cache", "shared-64", "alone-64"}},
+		{Key: tableCopyAPrime, Role: campaignRolePrepare, Instance: "loadtest-aprime", Ready: &ready, Shapes: []string{"n4-48-inrow"}},
+		{Key: "derived-1", Role: campaignRoleDerive, Instance: "loadtest-derived", Ready: &ready, Shapes: []string{"n4-48"}},
+	}}
+	pairs := func(args []string, flag string) map[string]string {
+		out := map[string]string{}
+		for k, a := range args {
+			if a == flag && k+1 < len(args) {
+				name, value, _ := strings.Cut(args[k+1], "=")
+				out[name] = value
+			}
+		}
+		return out
+	}
+	settings := func(memory, cpus, scope, sessions string) map[string]string {
+		return map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": memory, "DISPATCH_MEANING_GRAPH_BUILD_CPUS": cpus,
+			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0", "DISPATCH_INDEX_UPKEEP_TABLES": "public.meaning_vectors_p_*",
+			"DISPATCH_MEANING_PREWARM_SCOPE": scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions}
+	}
+	for _, tc := range []struct {
+		shape string
+		want  map[string]string
+	}{
+		{"prod-32", settings("52GB", "4", "graphs", "1")},
+		{"n4-48", settings("96GB", "6", "graphs", "3")},
+		{"n4-48-inrow", settings("96GB", "6", "graphs", "2")},
+		{"ep-32-cache", settings("64GB", "4", tableScopeRerank, "3")},
+		{"shared-64", settings("1920MB", "1", "graphs", "3")},
+		{"alone-64", settings("104GB", "8", "graphs", "3")},
+	} {
+		kind := shapeKindFirst
+		if tc.shape == "alone-64" {
+			kind = shapeKindLadder
+		}
+		args, restarts, _, err := c.shapeArgs(d, campaignPlannedRun{Shape: tc.shape, Kind: kind, Fleet: c.table.Fleet.Name, Job: "r-" + tc.shape}, 1, nil, false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.shape, err)
+		}
+		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
+			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)
+		}
+		if got := pairs(args, "--dispatch-env"); len(got) != 0 {
+			t.Errorf("%s's run takes --dispatch-env %v, which its table entry does not set", tc.shape, got)
+		}
+		if got := argAfter(args, "--database-gauge-project"); got != "example-project" {
+			t.Errorf("%s's run takes --database-gauge-project %q, want -project's example-project, whose clone the gauge reads", tc.shape, got)
+		}
+		if len(restarts) == 0 {
+			t.Errorf("%s's %s run takes no restart", tc.shape, kind)
+		}
+		for _, s := range restarts {
+			if want := tc.want["DISPATCH_MEANING_PREWARM_SESSIONS"]; strconv.Itoa(s.Sessions) != want || !strings.Contains(s.Restart, "DISPATCH_MEANING_PREWARM_SESSIONS="+want) {
+				t.Errorf("%s's restart %s carries %d sessions, want the first start's %s", tc.shape, s.Restart, s.Sessions, want)
+			}
+		}
+	}
+	args, _, _, err := c.shapeArgs(d, campaignPlannedRun{Shape: "prod-32", Kind: shapeKindControl, Fleet: c.table.Fleet.Name, Job: "r-control"}, 1, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(args, "--production-env") || slices.Contains(args, "--database-gauge-project") || slices.Contains(args, "--dispatch-env") {
+		t.Errorf("the base's control takes settings of the head's build: %v", args)
 	}
 }
 

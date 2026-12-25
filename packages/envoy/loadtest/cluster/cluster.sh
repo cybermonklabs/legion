@@ -14,7 +14,7 @@
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--bus-allow-batched]
-#                 [--dispatch-env NAME=VALUE]...
+#                 [--dispatch-env NAME=VALUE]... [--production-env NAME=VALUE]...
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
@@ -121,6 +121,13 @@
 #       digit, each NAME once) is set on every Dispatch Deployment of the run as it is applied at 0
 #       replicas (dispatch-rank and a --fleet build's among them), so no pod serves without it;
 #       state.json keeps the pairs (dispatch_env) for every later start of the run.
+#       Each --production-env NAME=VALUE, a setting production's deployment sets (the campaign
+#       gives each run at the head's build its shape's), is set as --dispatch-env is where the
+#       build's `envoy-dispatch settings` (the migrate probe's, above) lists NAME, and on no pod
+#       where it does not, since a build stops its migrate step on a DISPATCH_* setting it does not
+#       define; a NAME both flags give is refused. state.json's production_env keeps each, NAME:
+#       {value, set} and, where set is false, why (the build and the count of settings it lists),
+#       which up also says; dispatch_env takes those set.
 #       With --database cloudsql, the database is one outside the pod that the run names by
 #       address and login, such as a scratch regional copy of production, rather than a Postgres pod:
 #   cluster.sh up ... --database cloudsql --db-host HOST --db-instance INSTANCE --db-login-secret NAME
@@ -913,8 +920,8 @@
 #       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
 #       person to read, naming it and its delete command. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
-#       --dispatch-env NAME=VALUE is up's (above): set on every Dispatch Deployment the run starts,
-#       dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
+#       --dispatch-env and --production-env NAME=VALUE is up's (above): set on every Dispatch
+#       Deployment the run starts, dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
 #       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
 #       step's times: the Job has no Google identity.
 #       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
@@ -984,6 +991,7 @@
 #                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]...
+#                  [--production-env NAME=VALUE]... [--database-gauge-project P]
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
@@ -996,8 +1004,10 @@
 #       PART (its full name and login Secret from the tool's instance line, which every later verb
 #       and up take) and, given SHAPE flags, its set to them, each verb's request and return times in
 #       verbs.json; up --database cloudsql on the clone's address and its login Secret (the clone's
-#       own, which the tool names), with --dispatch-env on every Dispatch Deployment before it
-#       serves; start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
+#       own, which the tool names), with --dispatch-env and each --production-env the build lists on
+#       every Dispatch Deployment before it serves (--database-gauge-project P adds
+#       DISPATCH_DATABASE_GAUGE=P:<the region of the tool's zone>:<the clone's name>, the clone's
+#       connection name, to them); start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
 #       its prepared copy's); dispatch's settings and
 #       extensions, read in the SQL pod as prepare reads them (shape.json's settings), where a
 #       track_io_timing off stops the run before its replay, naming it (before up, the clone's
@@ -1011,9 +1021,13 @@
 #       in a SQL pod as psql's one JSON document {"columns": [names in the table's order, from the
 #       catalog], "rows": [[values in that order]]} into related-checks.json (none where the
 #       measured step replayed nothing, and a failed read is said, not fatal); verbs.json, shape.json
-#       (the run's --dispatch-env, each --graph-bound, the neighbour load's connections, each graph
+#       (the run's --dispatch-env with each --production-env set, production_env, each --graph-bound, the neighbour load's connections, each graph
 #       wait's start and end, the void or late step, each prewarm-rate exit, the prewarm gate's read,
-#       the settings, and the measured warm-up), run.json and related-checks.json to the Job's log;
+#       the settings, the measured warm-up, and index_upkeep: where state.json's index_upkeep_in_build
+#       holds, the build listing DISPATCH_INDEX_UPKEEP_TABLES, loadgen upkeep-lines' summary of every
+#       step's Dispatch pod logs (final-metrics-, after- and swap-<pod>.log) with tables_set,
+#       gauge_set and, where no DISPATCH_DATABASE_GAUGE was set, gauge_not_set and why; else
+#       {in_build: false, why}), run.json and related-checks.json to the Job's log;
 #       down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone
 #       runs down and that delete (or, with --keep-instance, names the clone and its delete
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
@@ -1087,7 +1101,8 @@
 #       settings, and each setting an earlier step set that this one does not carry goes back to
 #       the run's --dispatch-env value (or is unset), so Dispatch serves with all of them before
 #       the restart; prewarm-arm-<step>.json and shape.json (prewarm_steps) name them as settings,
-#       {NAME: VALUE}; a stop step is timed, as a restart is, from the first connection accepted
+#       {NAME: VALUE}, less any that production_env records as not set, which the step leaves out and
+#       the run's log names; a stop step is timed, as a restart is, from the first connection accepted
 #       after the instance's start (accepting_at), and nothing restarts Dispatch or the instance
 #       between its stop and that connection. A malformed step or setting, a NAME twice in a step
 #       and a step twice (but the step --prewarm-past-60 names, below, which may repeat an earlier
@@ -1658,7 +1673,8 @@
 # the Dispatch the run renders: layout and deployments (each {name, roles, replicas, cpu, memory,
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
-# DISPATCH_FINAL_METRICS_LOG), migrate_job (false under --no-migrate-job), seed_image (tenfold
+# DISPATCH_FINAL_METRICS_LOG), production_env (each --production-env's value and whether the build
+# lists it), migrate_job (false under --no-migrate-job), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
@@ -2047,7 +2063,8 @@ SHAPE_GRAPH_EXEC_MARGIN=600 SHAPE_GRAPH_NO_DEADLINE_SECONDS=86400
 PREWARM_LOG_PATTERN_DEFAULT='meaning vector'
 GRAPH_BOUND_RE='^[a-z_]+>=?[0-9]+$'
 DISPATCH_ENV_NAME_RE='^[A-Z_][A-Z0-9_]*$'
-DISPATCH_ENV_JSON='{}'
+DISPATCH_ENV_JSON='{}' PRODUCTION_ENV_JSON='{}' BUILD_SETTINGS="" SHAPE_GAUGE_PROJECT="" SHAPE_UPKEEP=null
+UPKEEP_LINES_FILE=index-upkeep.json
 SHAPE_SEARCH_P95_MAX_S=1
 SHAPE_WARMUP_MIN_SECONDS=1800
 SHAPE_CACHE_WARMUP_SECONDS=7200
@@ -3752,25 +3769,47 @@ dispatch_env_set() {
 }
 
 dispatch_env_split() {
-  local pair key
-  REST_ARGS=() DISPATCH_ENV_JSON='{}'
+  local flag pair key var json
+  REST_ARGS=() DISPATCH_ENV_JSON='{}' PRODUCTION_ENV_JSON='{}'
   while [ $# -gt 0 ]; do
-    if [ "$1" != --dispatch-env ]; then
+    if [ "$1" != --dispatch-env ] && [ "$1" != --production-env ]; then
       REST_ARGS+=("$1")
       shift
       continue
     fi
-    [ $# -ge 2 ] || die "$CMD: --dispatch-env needs a value: NAME=VALUE"
+    flag=$1 var=DISPATCH_ENV_JSON
+    [ "$flag" = --dispatch-env ] || var=PRODUCTION_ENV_JSON
+    [ $# -ge 2 ] || die "$CMD: $flag needs a value: NAME=VALUE"
     pair=$2 key=${2%%=*}
     shift 2
     [[ $pair == *=* && $key =~ $DISPATCH_ENV_NAME_RE && $pair != *$'\n'* ]] ||
-      die "$CMD: --dispatch-env '$pair' is not NAME=VALUE, NAME of upper-case letters, digits and '_' and not starting with a digit, VALUE on one line"
+      die "$CMD: $flag '$pair' is not NAME=VALUE, NAME of upper-case letters, digits and '_' and not starting with a digit, VALUE on one line"
     # shellcheck disable=SC2016
-    jq -e --arg k "$key" 'has($k) | not' <<<"$DISPATCH_ENV_JSON" >/dev/null || die "$CMD: --dispatch-env names $key twice; give each name once"
+    jq -e --arg k "$key" 'has($k) | not' <<<"${!var}" >/dev/null || die "$CMD: $flag names $key twice; give each name once"
     # shellcheck disable=SC2016
-    DISPATCH_ENV_JSON=$(jq -c --arg k "$key" --arg v "${pair#*=}" '. + {($k): $v}' <<<"$DISPATCH_ENV_JSON") ||
-      die "$CMD: recording --dispatch-env $key failed"
+    json=$(jq -c --arg k "$key" --arg v "${pair#*=}" '. + {($k): $v}' <<<"${!var}") || die "$CMD: recording $flag $key failed"
+    printf -v "$var" '%s' "$json"
   done
+  # shellcheck disable=SC2016
+  key=$(jq -rn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '[$d | keys[] | select(in($p))][0] // empty') ||
+    die "$CMD: comparing --dispatch-env with --production-env failed"
+  [ -z "$key" ] || die "$CMD: --dispatch-env and --production-env both name $key; give it once"
+}
+
+production_env_place() {
+  local record listed line
+  listed=$(grep -c . <<<"$BUILD_SETTINGS") || true
+  # shellcheck disable=SC2016 # $e, $l, $n and $i are jq's variables
+  record=$(jq -cn --argjson e "$PRODUCTION_ENV_JSON" --arg l "$BUILD_SETTINGS" --arg n "$listed" --arg i "$1" '($l | split("\n")) as $listed
+    | $e | with_entries(.key as $k | .value = ({value: .value} + if any($listed[]; . == $k) then {set: true} else {set: false,
+      why: "the build \($i) lists no \($k) among the \($n) settings of its envoy-dispatch settings, so no pod of the run carries it"} end))') ||
+    die "$CMD: recording the run's --production-env failed"
+  # shellcheck disable=SC2016 # $r and $l are jq's variables
+  state_set '.production_env = $r | .dispatch_env = (.dispatch_env // {}) + ($r | with_entries(select(.value.set) | .value |= .value))
+    | .index_upkeep_in_build = ($l | split("\n") | any(. == "DISPATCH_INDEX_UPKEEP_TABLES"))' --argjson r "$record" --arg l "$BUILD_SETTINGS"
+  while IFS= read -r line; do
+    [ -z "$line" ] || note "$CMD: $line"
+  done < <(jq -r 'to_entries[] | select(.value.set | not) | "--production-env \(.key) is not set: \(.value.why)"' <<<"$record")
 }
 
 apply_dispatch() {
@@ -3871,6 +3910,7 @@ migrate_probe_result() {
   else
     die "the probe of $image (Job ${P}migrate-probe) ended $cond with neither migrate's usage nor a refusal of migrate; its log: $(tr '\n' ' ' <<<"$log")"
   fi
+  BUILD_SETTINGS=$(sed -n 's/^setting \([A-Z][A-Z0-9_]*\)$/\1/p' <<<"$out")
   if grep -qx 'setting DISPATCH_FINAL_METRICS_LOG' <<<"$out"; then
     FINAL_METRICS_LOG=1
   else
@@ -7075,6 +7115,7 @@ up_run() {
   migrate_probe_result "$dispatch_image"
   # shellcheck disable=SC2016 # $s and $f are jq's variables
   state_set '.migrate_step = $s | .final_metrics_log = ($f != "")' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
+  production_env_place "$dispatch_image"
   sign_in_issuer_place
   file_store_place
   apply_dispatch
@@ -10460,7 +10501,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
@@ -10479,6 +10520,14 @@ cmd_shape() {
   [ -z "$HUB_CLAIM_BYTES" ] || [[ $HUB_CLAIM_BYTES =~ ^[1-9][0-9]{0,15}$ ]] ||
     die "shape: --hub-claim-bytes '$HUB_CLAIM_BYTES' is not a whole number of bytes above 0: each hub replica's claim, which the campaign sizes from the dry run's measured store growth"
   shape_prewarm_opts
+  SHAPE_GAUGE_PROJECT=${OPT[database-gauge-project]:-}
+  if [ -n "$SHAPE_GAUGE_PROJECT" ]; then
+    valid gcp_project "$SHAPE_GAUGE_PROJECT" ||
+      die "shape: --database-gauge-project '$SHAPE_GAUGE_PROJECT' is not a Google project id: the project of the clone, whose connection name DISPATCH_DATABASE_GAUGE is"
+    # shellcheck disable=SC2016
+    jq -en --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '$d + $p | has("DISPATCH_DATABASE_GAUGE") | not' >/dev/null ||
+      die "shape: --database-gauge-project composes DISPATCH_DATABASE_GAUGE, the clone's connection name, so no --dispatch-env or --production-env gives it"
+  fi
   SHAPE_PAUSE_MAX_SECONDS=0
   if [ -n "${OPT[pause-after-measured]:-}" ]; then
     valid duration "${OPT[pause-max]:-}" ||
@@ -10757,7 +10806,9 @@ shape_run() {
   name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
   scratch_track_io "$name"
+  shape_gauge_env "$name"
   scratch_up "$name"
+  ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_unlisted
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
   SCRATCH_SQL_RECORD=$RUN_DIR/verbs.json
   reuse_copy_run "$reuse"
@@ -10795,6 +10846,7 @@ shape_run() {
   REPLAY_GRAPHS_WARM=""
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
   swap_index_step
+  shape_upkeep_summary
   shape_record
   runner_put "$RUN_DIR/verbs.json" /work/steps/shape/verbs.json
   runner_put "$RUN_DIR/shape.json" /work/steps/shape/shape.json
@@ -10806,6 +10858,59 @@ shape_run() {
   [ -z "${OPT[keep-instance]:-}" ] || return 0
   scratch_sql_run delete "$name"
   SCRATCH_DELETE=""
+}
+
+shape_upkeep_summary() {
+  local out=$RUN_DIR/steps/shape/$UPKEEP_LINES_FILE logs=()
+  if ! state_is '.index_upkeep_in_build // false'; then
+    SHAPE_UPKEEP='{"in_build": false, "why": "the build lists no DISPATCH_INDEX_UPKEEP_TABLES among its envoy-dispatch settings, so none of its processes keeps an index up"}'
+    note "shape: index upkeep: not in the build, which lists no DISPATCH_INDEX_UPKEEP_TABLES"
+    return 0
+  fi
+  mapfile -t logs < <(compgen -G "$RUN_DIR/steps/*/final-metrics-*.log"; compgen -G "$RUN_DIR/steps/*/after-*.log"; compgen -G "$RUN_DIR/steps/*/swap-*.log")
+  if ! loadgen_local upkeep-lines -out "$out" ${logs[@]+"${logs[@]}"}; then
+    SHAPE_UPKEEP='{"in_build": true, "lost": "loadgen upkeep-lines wrote no summary of the pods logs; the Job log says why"}'
+    note "shape: index upkeep: loadgen upkeep-lines failed (above), so shape.json holds no summary of it"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # $pe is jq's variable
+  SHAPE_UPKEEP=$(jq -c --argjson pe "$(jq -c '.production_env // {}' "$STATE")" '{in_build: true} + .
+    + {tables_set: ($pe.DISPATCH_INDEX_UPKEEP_TABLES.set // false), gauge_set: ($pe.DISPATCH_DATABASE_GAUGE.set // false)}
+    + (if $pe.DISPATCH_DATABASE_GAUGE.set // false then {} else {gauge_not_set: ($pe.DISPATCH_DATABASE_GAUGE.why // "the run set no DISPATCH_DATABASE_GAUGE")} end)' "$out") ||
+    die "shape: reading $out failed"
+  note "shape: index upkeep: $(jq -r '"its loop started in \(.loop_started_pods | length) pods, \(.started | length) statements started, \(.rebuilds | length) rebuilds ended, the rebuilder started \(.rebuilder_started), the gauge \(.gauge.state)\(if .gauge_set then "" else " (no DISPATCH_DATABASE_GAUGE set)" end)"' <<<"$SHAPE_UPKEEP")"
+}
+
+shape_gauge_env() {
+  local zone
+  [ -n "$SHAPE_GAUGE_PROJECT" ] || return 0
+  zone=$(jq -er '.zone | strings' "$CLUSTER_ROOT/instances/instance-$1.json") ||
+    die "shape: the tool's instance line of $1 names no zone, whose region the clone's connection name (DISPATCH_DATABASE_GAUGE) holds"
+  # shellcheck disable=SC2016
+  PRODUCTION_ENV_JSON=$(jq -c --arg g "$SHAPE_GAUGE_PROJECT:${zone%-*}:$1" '. + {DISPATCH_DATABASE_GAUGE: $g}' <<<"$PRODUCTION_ENV_JSON") ||
+    die "shape: recording DISPATCH_DATABASE_GAUGE failed"
+}
+
+shape_prewarm_unlisted() {
+  local unlisted id pair pairs kept
+  unlisted=$(jq -r '.production_env // {} | to_entries[] | select(.value.set | not) | .key' "$STATE") ||
+    die "shape: reading the run's production_env from $STATE failed"
+  [ -n "$unlisted" ] || return 0
+  for id in "${PREWARM_LIST[@]}"; do
+    pairs=() kept=()
+    [ -z "${PREWARM_SETTING[$id]}" ] || IFS=, read -r -a pairs <<<"${PREWARM_SETTING[$id]}"
+    for pair in ${pairs[@]+"${pairs[@]}"}; do
+      if grep -qxF -- "${pair%%=*}" <<<"$unlisted"; then
+        note "shape: the prewarm step $id sets no ${pair%%=*}, which the build does not list (state.json's production_env)"
+      else
+        kept+=("$pair")
+      fi
+    done
+    PREWARM_SETTING[$id]=$(IFS=,; printf '%s' "${kept[*]-}")
+    # shellcheck disable=SC2016
+    PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --argjson s "$(prewarm_settings_json "${PREWARM_SETTING[$id]}")" \
+      'map(if .step == $st then .settings = $s else . end)' <<<"$PREWARM_STEPS_JSON") || die "shape: recording the prewarm step $id's settings failed"
+  done
 }
 
 shape_run_json() {
@@ -10873,14 +10978,14 @@ shape_record() {
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
   # shellcheck disable=SC2016
-  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
+  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson pe "$(jq -c '.production_env // {}' "$STATE")" --argjson up "$SHAPE_UPKEEP" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson gf "$(jq -c '.github_fake // null | if . == null then null else {latency, image} end' "$STATE")" --arg mpd "${OPT[merges-per-day]:-}" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
     --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
     --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" \
-    '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
+    '{dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,

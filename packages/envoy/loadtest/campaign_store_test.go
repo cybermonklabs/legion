@@ -184,6 +184,7 @@ func TestCampaignStartsARunOnlyWhereItsLeastStoreFitsTheRoom(t *testing.T) {
 func TestCampaignSaysBeforeStepFourThatARunTakesLessThanItsFullStore(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	testTightRoom(tc)
+	tc.start = append(tc.start, "-cold-read-rate", "7.5e8")
 	measuredAt := map[string]int{}
 	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, statused: func(name string) {
 		if _, seen := measuredAt[name]; !seen && tc.cluster.jobs[name].role == campaignRoleShape && tc.cluster.jobs[name].measured() {
@@ -235,6 +236,7 @@ func TestCampaignSaysBeforeStepFourThatARunTakesLessThanItsFullStore(t *testing.
 func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	tc.cluster.storage = 600 * testGiB
+	tc.start = append(tc.start, "-cold-read-rate", "7.5e8")
 	first := ""
 	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, created: func(name string) {
 		if first == "" && tc.cluster.jobs[name].role == campaignRoleShape {

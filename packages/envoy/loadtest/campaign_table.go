@@ -110,9 +110,18 @@ var (
 	tableTierPerf  = regexp.MustCompile(`^db-perf-optimized-N-([1-9][0-9]*)$`)
 )
 
-const tablePrewarmScopeEnv = "DISPATCH_MEANING_PREWARM_SCOPE"
+const (
+	tableGaugeEnv             = "DISPATCH_DATABASE_GAUGE"
+	tableUpkeepTablesEnv      = "DISPATCH_INDEX_UPKEEP_TABLES"
+	tableGraphBuildCPUsEnv    = "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
+	tableGraphBuildMemoryEnv  = "DISPATCH_MEANING_GRAPH_BUILD_MEMORY"
+	tableGraphBuildWorkersEnv = "DISPATCH_MEANING_GRAPH_BUILD_WORKERS"
+	tablePrewarmScopeEnv      = "DISPATCH_MEANING_PREWARM_SCOPE"
+	tablePrewarmSessionsEnv   = "DISPATCH_MEANING_PREWARM_SESSIONS"
+)
 
-const tablePrewarmSessionsEnv = "DISPATCH_MEANING_PREWARM_SESSIONS"
+var tableProductionEnv = []string{tableGaugeEnv, tableUpkeepTablesEnv, tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
+	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv}
 
 func tierVCPUs(tier string) (int, bool) {
 	m := tableTierN.FindStringSubmatch(tier)
@@ -124,6 +133,15 @@ func tierVCPUs(tier string) (int, bool) {
 	}
 	n, err := strconv.Atoi(m[1])
 	return n, err == nil
+}
+
+func tierMemoryMiB(tier string) (int64, bool) {
+	if m := customTier.FindStringSubmatch(tier); m != nil {
+		mib, err := strconv.ParseInt(m[3], 10, 64)
+		return mib, err == nil
+	}
+	t, ok := perfOptimizedNTiers[tier]
+	return int64(t.memoryGiB * 1024), ok
 }
 
 func readShapeTable(path string) (shapeTable, error) {
@@ -280,6 +298,9 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 	if _, ok := tierVCPUs(s.Tier); !ok {
 		return s, fmt.Errorf("%s's tier %q is not a Cloud SQL tier (db-custom-<vCPUs>-<MiB>, db-custom-N4-<vCPUs>-<MiB> or db-perf-optimized-N-<vCPUs>)", who, s.Tier)
 	}
+	if _, ok := tierMemoryMiB(s.Tier); !ok {
+		return s, fmt.Errorf("%s's tier %s has a memory the campaign does not know, from which it sets the meaning graph builds' memory", who, s.Tier)
+	}
 	if (s.Layout == "A'") != (s.Copy == tableCopyAPrime) {
 		return s, fmt.Errorf("%s's layout %s and copy %s: the A' layout runs on the A' copy (aprime), and only it does", who, s.Layout, s.Copy)
 	}
@@ -307,6 +328,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 			return s, fmt.Errorf("%s's dispatch_env %q is not a setting's name (upper-case letters, digits and '_')", who, name)
 		case name == tablePrewarmScopeEnv:
 			return s, fmt.Errorf("%s's dispatch_env sets %s, which its scope sets", who, name)
+		case slices.Contains(tableProductionEnv, name):
+			return s, fmt.Errorf("%s's dispatch_env sets %s, which the campaign sets for the shape as production's deployment does", who, name)
 		}
 	}
 	seen := map[string]bool{}
@@ -320,6 +343,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 			return s, fmt.Errorf("%s names the restart %q twice", who, r)
 		case name == tablePrewarmSessionsEnv:
 			return s, fmt.Errorf("%s's restart %q sets %s, which the campaign computes from the shape's disk", who, r, name)
+		case name != tablePrewarmScopeEnv && slices.Contains(tableProductionEnv, name):
+			return s, fmt.Errorf("%s's restart %q sets %s, which the campaign sets for the shape as production's deployment does", who, r, name)
 		}
 		seen[r] = true
 	}

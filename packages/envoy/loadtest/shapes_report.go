@@ -954,7 +954,10 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		}
 	}
 	if haveSettings && kind != shapeKindControl && settings.DispatchEnv != nil {
-		run.env = settings.DispatchEnv
+		run.env = maps.Clone(settings.DispatchEnv)
+		if _, ok := run.env[tableGaugeEnv]; ok {
+			run.env[tableGaugeEnv] = "the run's own clone"
+		}
 	}
 	if opts.table != nil {
 		shape, known, err := expectedShape(*opts.table, arg, kind)
