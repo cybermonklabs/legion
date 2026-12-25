@@ -546,6 +546,56 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 rm "$root/$dir/ghost_test.go" "$root/$dir/escape_test.go"
 
+echo "case: rule 1 reads a -test.run as Go's flag package does: one or two dashes, and its value word no flag"
+defaults
+extra="$(rule "$pkg:daemon_dashes_test" go_test auto - "$pkg:all_files" '--test.run=^(TestB|TestRenamed)$$')
+$(rule "$pkg:daemon_dashes_words_test" go_test auto - "$pkg:all_files" --test.run '^(TestGone)$$')
+$(rule "$pkg:daemon_dashes_value_test" go_test auto - "$pkg:all_files" -test.run '-test.run=^(TestA)$$')
+"
+run_check dashes
+check "exits 1" "$(is "$status" 1)"
+check "names the name of --test.run=... no test file declares" \
+  "$(contains "$out" "^$pkg:daemon_dashes_test: its -test.run names TestRenamed, which no _test.go file of $dir")"
+check "names the name of --test.run ... no test file declares" \
+  "$(contains "$out" "^$pkg:daemon_dashes_words_test: its -test.run names TestGone, which no _test.go file of $dir")"
+check "reads the word after -test.run as its pattern, which names no test, not as a second -test.run" \
+  "$(contains "$out" "^$pkg:daemon_dashes_value_test: its -test.run names -test.run=")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+extra=
+
+echo "case: rule 1 reads each name of a test_groups.bzl list, on any line, and none of a docstring or comment"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+"""Groups of the daemon tests.
+
+["TestInDocstring"],
+"""
+
+GROUPS = [
+    [
+        "TestA",
+        "TestGoneOne",
+        "TestGoneTwo",  # moved from "TestInComment"
+        "TestB", "TestGoneThree",
+    ],
+    ["TestGoneFour"],
+]
+SMALL = [["TestGoneFive"], ['TestGoneSix']]
+BZL
+defaults
+run_check groups
+check "exits 1" "$(is "$status" 1)"
+for at in 9:TestGoneOne 10:TestGoneTwo 11:TestGoneThree 13:TestGoneFour 15:TestGoneFive 15:TestGoneSix; do
+  check "names ${at#*:} on line ${at%%:*}" \
+    "$(contains "$out" "^$dir/test_groups.bzl:${at%%:*}: its group names ${at#*:}, which no _test.go file of $dir")"
+done
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 6)"
+printf 'GROUPS = [\n    "TestA",\n' > "$root/$dir/test_groups.bzl"
+run_check groups_unparsed
+check "fails a group file Python's parser cannot read" "$(is "$status" 1)"
+check "names the file and that its names are unchecked" \
+  "$(contains "$out" "^$dir/test_groups.bzl: Python's parser cannot read it (.*), so no name of its groups is checked")"
+rm "$root/$dir/test_groups.bzl"
+
 fi
 
 if [[ $group == all || $group == duplicate-runs ]]; then

@@ -54,8 +54,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which CI runs on every change, names
-through --rules FILE the answer its own graph checks read. Run by itself, it asks Bazel. A go_test
+(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which CI runs on each pull request,
+merge-bot staging push and push to main, names through --rules FILE the answer its own graph
+checks read. Without --rules, or where FILE does not exist yet, it asks Bazel. A go_test
 tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
 packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
 so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
@@ -73,6 +74,7 @@ Usage: go_name_lists.py [--rules FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
+import ast
 from functools import cache
 import itertools
 import json
@@ -257,7 +259,18 @@ def built_tests(builds: set) -> dict:
 
 
 TEST_GROUPS = "**/test_groups.bzl"
-GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
+
+
+def group_names(path: Path) -> list:
+    """(line, name) of each test name a list literal of the test_groups.bzl at `path` holds, read
+    with Python's parser, which reads Starlark's syntax: a docstring or a comment holds none."""
+    names = []
+    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            names += [(item.lineno, item.value) for item in node.elts
+                      if isinstance(item, ast.Constant) and GROUP_NAME.fullmatch(str(item.value))]
+    return sorted(names)
 
 
 
@@ -632,12 +645,17 @@ def main():
 
     for groups in group_files:
         package = groups.parent.as_posix()
-        for number, line in enumerate(groups.read_text().splitlines(), 1):
-            for name in GROUP_NAME.findall(line):
-                if name not in declared[package]:
-                    problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
-                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                    "the name out of the group")
+        try:
+            listed = group_names(groups)
+        except SyntaxError as error:
+            problems.append(f"{groups}: Python's parser cannot read it ({error.msg}, line {error.lineno}), so no name "
+                            "of its groups is checked")
+            continue
+        for number, name in listed:
+            if name not in declared[package]:
+                problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
+                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                                "the name out of the group")
 
     if PLUGIN_PACK_FILE.is_file():
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}

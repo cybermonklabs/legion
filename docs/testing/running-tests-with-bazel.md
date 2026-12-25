@@ -13,7 +13,7 @@ bazel/test-inventory.sh                                            # check every
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
-The GitHub `ci` job runs only on pull requests.
+The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes; `main-cache.yaml` tests each push to `main`.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.

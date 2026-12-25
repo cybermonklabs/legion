@@ -87,17 +87,22 @@ def path_of(label):
 
 
 def flag_value(args, flag):
-    """The last scalar flag value, as two words or `flag=value`, or None when absent.
+    """The last scalar flag value, as two words or `flag=value`, or None when absent. Go's flag
+    package takes one leading dash or two, so `-test.run` and `--test.run` are one flag, and the
+    word a flag takes as its value is no flag of its own.
     Go test and packages/envoy/scripts/database-skips-check.sh, which reads a target's
     -test.run and -test.skip, both replace earlier assignments; keep empty values too.
     Bazel's `$$` is read as `$`."""
+    spellings = (flag, "-" + flag)
     value = None
-    for i, arg in enumerate(args):
-        if arg == flag and i + 1 < len(args):
-            value = args[i + 1].replace("$$", "$")
-        elif arg.startswith(flag + "="):
-            value = arg.split("=", 1)[1].replace("$$", "$")
-    return value
+    words = iter(args)
+    for arg in words:
+        name, equals, given = arg.partition("=")
+        if arg in spellings:
+            value = next(words, value)
+        elif equals and name in spellings:
+            value = given
+    return None if value is None else value.replace("$$", "$")
 
 
 class Graph:
