@@ -10,14 +10,18 @@ import { realClock } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
-import type { IssueClaim, IssueDetails, Message } from "../../api/types";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
+import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
 import { searchAnswer } from "./search-fixture";
+import { optionId } from "./search-model";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -97,20 +101,50 @@ function issueDetails(
   };
 }
 
+const ANSWER_CARD_KEY = userPreferenceStorageKey("alice", "search.answer-card");
+
 interface Stubs {
   readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createMessage: Mock<typeof api.createMessage>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
+  readonly search: Mock<typeof api.search>;
 }
 
-function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
+interface BarOptions {
+  readonly answerCard?: "off" | "on";
+  readonly issueCached?: boolean;
+}
+
+function openBar(
+  claim: IssueClaim | null,
+  holderState: IssueClaimHolderState | null,
+  { answerCard, issueCached = false }: BarOptions = {}
+): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
+  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    model_configured: false,
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (answerCard !== undefined) {
+    window.localStorage.setItem(ANSWER_CARD_KEY, answerCard);
+    queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+    queryClient.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+  }
+  if (issueCached) {
+    queryClient.setQueryData(issueQuery(issueKey).queryKey, issueDetails(claim, holderState));
+  }
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={queryClient}>
@@ -122,14 +156,24 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
   );
   return {
     createAgentMessage,
+    createMessage,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
+      for (const stub of [
+        search,
+        getIssue,
+        listAgentStates,
+        createAgentMessage,
+        createMessage,
+        capability,
+      ]) {
         stub.mockRestore();
       }
       view.unmount();
       queryClient.clear();
+      if (answerCard !== undefined) window.localStorage.removeItem(ANSWER_CARD_KEY);
     },
+    search,
   };
 }
 
@@ -327,4 +371,55 @@ test("a send the person stopped says it may have been sent, not that it could no
     realClock();
     bar.restore();
   }
+});
+
+const hitOption = optionId(oneHit().results?.[0] as SearchResult);
+
+async function pressTheLastRow(answerCard: "off" | "on") {
+  const user = userEvent.setup();
+  const bar = openBar(sessionClaim, "live", { answerCard, issueCached: true });
+  try {
+    await typeWords(user);
+    await waitFor(() => {
+      expect(bar.search.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByRole("option").map((option) => option.id)).toContain(hitOption);
+    });
+    const offered = screen
+      .getAllByRole("option")
+      .some((option) => option.id === SEND_TO_AGENT_OPTION_ID);
+    await user.keyboard("{ArrowUp}");
+    const chosen = screen
+      .getByRole("combobox", { name: "Search" })
+      .getAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByText(`Sending to the agent on ${issueKey}…`)).toBeNull()
+    );
+    return {
+      chosen,
+      issueMessages: bar.createMessage.mock.calls.length,
+      offered,
+      sent: bar.createAgentMessage.mock.calls.map((call) => [call[0], call[1]]),
+    };
+  } finally {
+    bar.restore();
+  }
+}
+
+test("with the answer card preview off, the bar offers the row, and ArrowUp then Enter sends the words, as on main", async () => {
+  expect(await pressTheLastRow("off")).toEqual({
+    chosen: SEND_TO_AGENT_OPTION_ID,
+    issueMessages: 0,
+    offered: true,
+    sent: [[session, { body: `${issueKey}: ${words}`, delivery: "aside" }]],
+  });
+});
+
+test("with the answer card preview on, the bar offers no row that sends the words to the agent, and ArrowUp then Enter sends no message", async () => {
+  expect(await pressTheLastRow("on")).toEqual({
+    chosen: hitOption,
+    issueMessages: 0,
+    offered: false,
+    sent: [],
+  });
 });
