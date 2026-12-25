@@ -200,7 +200,7 @@ func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispat
 	for _, key := range keys {
 		issue := r.issues[key]
 		summaries = append(summaries, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy, Eligible: issue.Eligible,
 			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
 	}
 	return summaries, nil
@@ -218,7 +218,7 @@ func (r *statusRecorder) ListChildren(_ context.Context, parent string) ([]dispa
 	for _, key := range keys {
 		issue := r.issues[key]
 		children = append(children, dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
-			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy,
+			HandedOver: issue.HandedOver, LastSeq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, BlockedBy: issue.BlockedBy, Eligible: issue.Eligible,
 			ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread})
 	}
 	return children, nil
