@@ -88,7 +88,7 @@ var buildCutCorpusOnly = "0"
 // binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	if buildCutCorpusOnly == "1" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
