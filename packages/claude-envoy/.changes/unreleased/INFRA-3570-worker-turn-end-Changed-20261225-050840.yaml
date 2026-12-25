@@ -3,6 +3,8 @@ body: |-
   When a Claude Code worker ends a turn with its current work unreported and no standing declared
   wait, the plugin prompts it once. If the next turn ends the same way, the plugin sends one
   Envoy message directly to the issue's architect. The idle and resume reminder timers are gone.
+  A pod-update notice leaves the declared wait standing only when the Envoy listener stamps it as
+  the daemon's own; any other card ends the wait.
 time: 2026-12-25T05:08:40Z
 custom:
     Issue: INFRA-3570

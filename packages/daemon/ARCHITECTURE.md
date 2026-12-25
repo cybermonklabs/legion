@@ -194,7 +194,7 @@ The daemon is one pipeline, and each stage has one home:
   The wait survives a restart of the same session, an idle release and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
-  A pod-update message is no news.
+  A pod-update message is no news when the Envoy listener stamps it as the daemon's own (source `legion-daemon`); a message from any other sender under the same key is news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.

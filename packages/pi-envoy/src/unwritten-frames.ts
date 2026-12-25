@@ -5,7 +5,10 @@ import { type HeldReplayNotice, writtenCardIdentity } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
-export type CardIdentity = DedupeIdentity & { readonly taskDeliveryId?: string };
+export type CardIdentity = DedupeIdentity & {
+  readonly task?: { readonly first: boolean };
+  readonly waitNewsKey?: string;
+};
 
 interface Unwritten {
   readonly sessionID: string;

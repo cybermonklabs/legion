@@ -102,6 +102,8 @@ const (
 	ReadsKeyTaken = "key-taken"
 )
 
+const UpdateAskKeyPrefix = "legion-update-ask:"
+
 type EdgeRefusal struct {
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`

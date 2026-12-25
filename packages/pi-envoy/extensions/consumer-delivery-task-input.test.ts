@@ -55,8 +55,8 @@ test(
     await done(session, ordinary);
     expect(session.cards("ordinary-role-card")).toHaveLength(1);
     const release = takeTaskInput(SESSION, deliveryID, "recovery");
-    expect(release).toBeFunction();
-    release?.();
+    expect(release).toMatchObject({ first: true });
+    release?.release();
 
     const task = session.relay(2, taskFrame("first-task-card", deliveryID));
     await done(session, task);
@@ -78,7 +78,7 @@ test(
     ]);
 
     const deliveryID = "task-input-late-delivery";
-    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toBeFunction();
+    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toMatchObject({ first: true });
 
     const late = session.relay(2, taskFrame("late-task-card", deliveryID));
     await done(session, late);
@@ -97,14 +97,14 @@ test(
         if (message.details?.event_id !== "refused-task-card") return false;
         const recovery = takeTaskInput(SESSION, deliveryID, "recovery");
         refusedWhileReserved = recovery === undefined;
-        recovery?.();
+        recovery?.release();
         return true;
       },
     });
     const refused = session.relay(1, taskFrame("refused-task-card", deliveryID));
     expect(await terminalReply(session, refused)).toBe("nak");
     expect(refusedWhileReserved).toBe(true);
-    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toBeFunction();
+    expect(takeTaskInput(SESSION, deliveryID, "recovery")).toMatchObject({ first: true });
   })
 );
 

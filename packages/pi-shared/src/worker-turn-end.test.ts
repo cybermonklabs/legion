@@ -63,11 +63,10 @@ function worker(publish: EnvoyPublish = async () => ({})) {
   };
 }
 
-test("a redelivered card leaves the same work pending and a new task with the same label resets it", async () => {
+test("a replacement task with the same description starts a fresh turn-end sequence", async () => {
   const session = worker();
-  session.turnEnd.newWork(claim, "outbox:12");
+  session.turnEnd.newWork(claim);
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
-  session.turnEnd.newWork(claim, "outbox:12");
   expect(await session.ends()).toBeUndefined();
   expect(session.notices).toEqual([
     expect.objectContaining({
@@ -84,7 +83,7 @@ test("a redelivered card leaves the same work pending and a new task with the sa
   });
   expect(await session.ends()).toBeUndefined();
   expect(session.notices).toHaveLength(1);
-  session.turnEnd.newWork(claim, "outbox:13");
+  session.turnEnd.newWork(claim);
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
   expect(session.notices).toHaveLength(1);
 });
@@ -93,7 +92,7 @@ test("a retrospective keeps its turn count across issue closure", async () => {
   const before = "retrospective beside the merge for REPO-27";
   const after = "retrospective after closure for REPO-27";
   const session = worker();
-  session.turnEnd.newWork(claim, "outbox:19");
+  session.turnEnd.newWork(claim);
   session.answer({ ...owed, work: before });
   expect(await session.ends()).toEqual(expect.stringMatching(/\S/));
   expect(session.notices).toEqual([]);

@@ -331,3 +331,75 @@ func TestOnlyTheProvedDaemonStampsItsTaskCards(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyTheProvedDaemonStampsItsUpdateAsks(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	const (
+		role        = "legion-example-example-43-implementer"
+		holder      = "ses_daemon_update_holder"
+		daemon      = "legion-daemon:EXAMPLE"
+		daemonToken = "access-token-of-update-daemon"
+		otherToken  = "access-token-of-other-update-daemon"
+		agentToken  = "access-token-of-update-bystander"
+		message     = "Answer the pod update."
+	)
+	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(otherToken, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(agentToken, sessionAnswer("ses_update_bystander", "ada@example.com", rig.caller.JKT()))
+	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+	topic := contracts.RoleTopicPrefix + role
+	subject := contracts.LegacyAgentSubject(holder)
+	payload, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, token, key string
+		stamped          bool
+	}{
+		{name: "proved update ask", token: daemonToken, key: "legion-update-ask:" + role + ":71:1797665400123456", stamped: true},
+		{name: "update-shaped key from a session", token: agentToken, key: "legion-update-ask:" + role + ":72:1797665400123456"},
+		{name: "update-shaped key from another project's daemon", token: otherToken, key: "legion-update-ask:" + role + ":73:1797665400123456"},
+		{name: "daemon notice of another kind", token: daemonToken, key: "legion-outbox:74:1797665400123456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := messageJSON(t, map[string]any{
+				"topic": topic, "message": message, "payload": string(payload), "dedupe_key": tc.key, "keep": false, "handoff": false,
+			}, nil)
+			answer := httptest.NewRecorder()
+			rig.handler.ServeHTTP(answer, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", tc.token, body))
+			var published listenerwire.PublishResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &published); err != nil || answer.Code != http.StatusOK ||
+				published.Holder != holder || published.EventID == "" || published.DedupeKey != tc.key {
+				t.Fatalf("publish: status %d body %s (%v); want a forward to %s for key %s", answer.Code, answer.Body.String(), err, holder, tc.key)
+			}
+			stored, err := readStored(testwait.Context(t), rig.deps.client, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, frame := range stored {
+				var item contracts.Envelope
+				if err := json.Unmarshal(frame.Data, &item); err != nil {
+					t.Fatal(err)
+				}
+				if item.EventID != published.EventID {
+					continue
+				}
+				switch {
+				case tc.stamped && (item.Source != "legion-daemon" || item.SourceSession != daemon || item.Topic != topic):
+					t.Fatalf("stored update ask: source %q, source_session %q, topic %q; want legion-daemon from %s on %s", item.Source, item.SourceSession, item.Topic, daemon, topic)
+				case !tc.stamped && (item.Source != "agent" || item.SourceSession != ""):
+					t.Fatalf("message under key %s was stamped: source %q, source_session %q", tc.key, item.Source, item.SourceSession)
+				}
+				if err := item.Validate(); tc.stamped && err != nil {
+					t.Fatalf("stored update ask does not satisfy the envelope contract: %v", err)
+				}
+				return
+			}
+			t.Fatalf("the holder's stream does not contain event %s", published.EventID)
+		})
+	}
+}

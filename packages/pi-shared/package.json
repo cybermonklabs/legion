@@ -29,6 +29,10 @@
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
     },
+    "./card-input": {
+      "types": "./src/card-input.ts",
+      "bun": "./src/card-input.ts"
+    },
     "./card-content": {
       "types": "./src/card-content.ts",
       "bun": "./src/card-content.ts"

@@ -26,7 +26,6 @@ type TurnEndProgress =
 interface WorkerTurnEndState {
   readonly claimToken: string;
   readonly generation: number;
-  readonly seenDeliveries?: Set<string>;
   readonly progress?: TurnEndProgress;
 }
 
@@ -81,12 +80,9 @@ export function createWorkerTurnEnd(deps: WorkerTurnEndDeps) {
       : { claimToken: claim.claimToken, generation: claim.generation };
 
   return {
-    newWork(claim: ClaimCapability, deliveryId: string): void {
+    newWork(claim: ClaimCapability): void {
       if (claim.role === "architect") return;
-      const seenDeliveries = currentWork(claim).seenDeliveries ?? new Set<string>();
-      if (seenDeliveries.has(deliveryId)) return;
-      seenDeliveries.add(deliveryId);
-      state = { claimToken: claim.claimToken, generation: claim.generation, seenDeliveries };
+      state = { claimToken: claim.claimToken, generation: claim.generation };
     },
     waitDeclared(claim: ClaimCapability): void {
       const { progress, ...remaining } = currentWork(claim);

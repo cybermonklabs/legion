@@ -114,7 +114,12 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
-import { forgetTaskInputs, takeTaskInput, taskCardDeliveryID } from "@legion/pi-shared/task-input"
+import {
+  daemonCardKey,
+  forgetTaskInputs,
+  takeTaskInput,
+  taskCardDeliveryID,
+} from "@legion/pi-shared/task-input"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -365,7 +370,6 @@ interface ChannelDeliveryFrame {
   readonly raw: string
   readonly late?: boolean
   readonly frame?: ConsumerFrame
-  readonly deliveryKey?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
@@ -412,8 +416,8 @@ export interface ChannelSessionOptions {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
-  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
-  readonly taskTaken?: (deliveryId: string) => void
+  readonly deliveryWritten?: (waitNewsKey: string | undefined) => void
+  readonly taskTaken?: () => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -566,8 +570,8 @@ export function createChannelDelivery(input: {
   readonly notifier: ChannelNotifier
   readonly reply: ChannelReply
   readonly routing?: () => UserTurnRouting | undefined
-  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
-  readonly taskTaken?: ((deliveryId: string) => void) | undefined
+  readonly deliveryWritten?: ((waitNewsKey: string | undefined) => void) | undefined
+  readonly taskTaken?: (() => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
@@ -790,7 +794,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
+    enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -971,30 +975,32 @@ export function createChannelDelivery(input: {
                 startHandoff()
                 const envelope = shown.envelope
                 const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope)
-                const release =
+                const task =
                   taskID === undefined
                     ? undefined
                     : takeTaskInput(recipient, taskID, "envoy", envelope)
-                if (taskID !== undefined && release === undefined) return "passed over" as const
+                if (taskID !== undefined && task === undefined) return "passed over" as const
                 const card = notification(shown, shown.content)
                 let offered = false
                 try {
-                  input.deliveryWritten?.(deliveryKey)
+                  input.deliveryWritten?.(
+                    envelope === undefined ? undefined : daemonCardKey(envelope),
+                  )
                   const writing =
                     envelope !== undefined && input.notifier.card !== undefined
                       ? input.notifier.card(card)
                       : input.notifier.notification(card)
-                  if (release === undefined) return writing
+                  if (task === undefined) return writing
                   offered = true
                   const result = await writing
-                  if (typeof result === "object") release()
-                  if (result === "taken" && taskID !== undefined) input.taskTaken?.(taskID)
+                  if (typeof result === "object") task.release()
+                  if (result === "taken" && task.first) input.taskTaken?.()
                   return result
                 } catch (error) {
-                  if (release !== undefined) {
+                  if (task !== undefined) {
                     const refused =
                       error instanceof InboxDeliveryRefused && error.deliveryId === card.eventId
-                    if (!offered || refused) release()
+                    if (!offered || refused) task.release()
                   }
                   throw error
                 }
@@ -1450,7 +1456,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
         },
         {
           isOpen: () => relayOpen(owner),

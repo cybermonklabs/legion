@@ -219,6 +219,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { forgetEnvoyCardInputs, rememberEnvoyCardInput } from "@legion/pi-shared/card-input";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
@@ -278,8 +279,8 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import {
+  daemonCardKey,
   forgetTaskInputs,
-  rememberEnvoyCardInput,
   takeTaskInput,
   taskCardDeliveryID,
 } from "@legion/pi-shared/task-input";
@@ -1111,6 +1112,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (previousSessionID !== sessionID) {
       forgetShownPictures(previousSessionID);
       forgetTaskInputs(previousSessionID);
+      forgetEnvoyCardInputs(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
       typedPictures.dropOtherSessions(sessionID);
       unwritten.releaseOtherSessions(sessionID);
@@ -1362,7 +1364,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): void => {
     const known = {
       ...(identity === undefined ? {} : ledgerIdentity(identity)),
-      ...(identity?.taskDeliveryId === undefined || identity.event_id === undefined
+      ...(identity?.task === undefined || identity.event_id === undefined
         ? {}
         : { legionTaskEventId: identity.event_id }),
       ...(dispatchMessageId === undefined
@@ -1374,13 +1376,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? ({ details: { handOver: "inert" }, deliverAs: "steer", triggerTurn: false } as const)
         : cardWake.deliveryFor(deliverAs === "aside", activeSessionContext);
     const session = hostSessionID();
+    const newTask = identity?.task?.first === true;
     const discardInput =
       identity?.event_id !== undefined &&
-      (identity.dedupe_key !== undefined || identity.taskDeliveryId !== undefined) &&
+      (newTask || identity.waitNewsKey !== undefined) &&
       legionManaged(session)
         ? rememberEnvoyCardInput(session, identity.event_id, {
-            deliveryKey: identity.dedupe_key,
-            taskDeliveryId: identity.taskDeliveryId,
+            newTask,
+            waitNewsKey: identity.waitNewsKey,
           })
         : undefined;
     try {
@@ -2840,14 +2843,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return;
           }
           const destination = cardSession();
-          const releaseTask =
+          const task =
             taskID === undefined
               ? undefined
               : takeTaskInput(destination, taskID, "envoy", envelope);
-          if (taskID !== undefined && releaseTask === undefined) {
+          if (taskID !== undefined && task === undefined) {
             await taken();
             return;
           }
+          const waitNewsKey = envelope === undefined ? undefined : daemonCardKey(envelope);
           let acceptedByHost: boolean;
           try {
             acceptedByHost =
@@ -2855,18 +2859,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 destination,
                 card.content,
                 rendered.delivery?.mode === "aside" ? "aside" : "card",
-                identity === undefined || taskID === undefined
+                identity === undefined
                   ? identity
-                  : { ...identity, taskDeliveryId: taskID },
+                  : {
+                      ...identity,
+                      ...(task === undefined ? {} : { task: { first: task.first } }),
+                      ...(waitNewsKey === undefined ? {} : { waitNewsKey }),
+                    },
                 claim,
                 deliveredMessage
               ) !== "closed";
           } catch (error) {
-            releaseTask?.();
+            task?.release();
             throw error;
           }
           if (acceptedByHost) markPicturesShown(shownPictures(destination), card.shown);
-          else releaseTask?.();
+          else task?.release();
         } else {
           const { turn } = accepted;
           if (input?.cancellation.signal.aborted) return;
@@ -6469,9 +6477,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
       forgetTaskInputs(sessionID);
+      forgetEnvoyCardInputs(sessionID);
       if (liveSessionID !== sessionID) {
         forgetShownPictures(liveSessionID);
         forgetTaskInputs(liveSessionID);
+        forgetEnvoyCardInputs(liveSessionID);
       }
       if (publishedInterface !== undefined && hostSessionID() === "") {
         const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);

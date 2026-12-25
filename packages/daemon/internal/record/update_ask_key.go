@@ -4,10 +4,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const updateAskKeyPrefix = "legion-update-ask:"
+const updateAskKeyPrefix = listenerwire.UpdateAskKeyPrefix
 
 func UpdateAskKey(token claim.Token, row int64, createdAt time.Time) string {
 	return updateAskKeyPrefix + string(token) + ":" + rowAt(row, createdAt)

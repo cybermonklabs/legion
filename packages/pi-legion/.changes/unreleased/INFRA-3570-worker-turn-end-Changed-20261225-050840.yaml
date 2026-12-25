@@ -3,6 +3,8 @@ body: |-
   When an Oh My Pi worker ends a turn with its current work unreported and no standing declared
   wait, the plugin prompts it once. If the next turn ends the same way, the plugin sends one
   Envoy message directly to the issue's architect. The idle and resume reminder timers are gone.
+  Plugin interface version 12, so the daemon's boot gate refuses this pi-legion beside a pi-envoy
+  of an earlier release.
 time: 2026-12-25T05:08:40Z
 custom:
     Issue: INFRA-3570

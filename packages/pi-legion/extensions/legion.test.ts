@@ -1659,6 +1659,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         controllerProcess: false,
       },
       injectedUserTurns: new Map(),
+      cardInputs: new Map(),
       bootstrappedSession: { file: undefined },
       startupTurn: undefined,
     });
@@ -1698,6 +1699,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines[0]).toContain(`found version ${other}`);
       expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
       expect(daemonRequests(pane.requests)).toEqual([]);
+    });
+
+    test("a worker beside the released Envoy plugin at interface version 11, which carries no task acceptance, exits and claims nothing", async () => {
+      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
+      const released = "file:///plugins/pi-envoy-released/dist/envoy.js";
+      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(11, released);
+
+      const lines = await errorsLogged(() =>
+        expect(pane.start()).rejects.toThrow("process would exit")
+      );
+
+      expect(daemonRequests(pane.requests)).toEqual([]);
+      expect(pane.exits).toEqual([1]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("found version 11");
+      expect(lines[0]).toContain(released);
     });
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {
@@ -2443,6 +2460,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         "other",
         "envoy.role.forward.legion-update-ask:legion-omp-repo-43-implementer-2:71:1797665400123456",
       ],
+      [
+        "this claim's update key on an ordinary card",
+        "lookalike",
+        "envoy.role.forward.legion-update-ask:legion-omp-repo-43-implementer:72:1797665400123457",
+      ],
     ] as const)(
       "real Envoy cards preserve worker turn-end facts for %s",
       async (_scenario, label, actualNews) => {
@@ -2505,7 +2527,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
                   typeof body === "object" &&
                   body !== null &&
                   "deliveryKey" in body &&
-                  body.deliveryKey === ownUpdate
+                  typeof body.deliveryKey === "string" &&
+                  body.deliveryKey.includes(`legion-update-ask:${ownClaim}:`)
                 ) {
                   return Response.json({ ended: false, updateAsk: true });
                 }
@@ -2545,8 +2568,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           const sendCard = async (
             seq: number,
             dedupeKey: string,
-            deliveryId?: string
+            sender: { readonly deliveryId: string } | "daemon" | "peer" = "peer"
           ): Promise<string> => {
+            const deliveryId = typeof sender === "object" ? sender.deliveryId : undefined;
             const eventId = seq.toString(16).padStart(32, "0");
             const agentTopic = `notifications.agent.${id}`;
             const storedAt = new Date();
@@ -2564,8 +2588,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
               data: JSON.stringify({
                 event_id: eventId,
                 source_event_id: eventId,
-                source: deliveryId === undefined ? "agent" : "legion-task",
-                source_session: deliveryId === undefined ? "ses_peer" : "legion-daemon:omp",
+                source:
+                  deliveryId !== undefined
+                    ? "legion-task"
+                    : sender === "daemon"
+                      ? "legion-daemon"
+                      : "agent",
+                source_session: sender === "peer" ? "ses_peer" : "legion-daemon:omp",
                 topic: `notifications.role.${pane.claimToken}`,
                 dedupe_key: dedupeKey,
                 issued_at: storedAt.getTime(),
@@ -2618,21 +2647,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
           await emit("agent_start", {});
           if (actualNews === undefined) {
-            const firstEvent = await sendCard(
-              1,
-              "envoy.role.forward.legion-task:outbox:42",
-              "outbox:42"
-            );
+            const firstEvent = await sendCard(1, "envoy.role.forward.legion-task:outbox:42", {
+              deliveryId: "outbox:42",
+            });
             expect(await stop(1)).toMatchObject({ continue: true });
 
             await emit("agent_start", {});
             await sendCard(2, "envoy.role.forward.legion-task:outbox:43");
             const retryKey = `outbox:42.${firstEvent}`;
-            const retryEvent = await sendCard(
-              3,
-              `envoy.role.forward.legion-task:${retryKey}`,
-              "outbox:42"
-            );
+            const retryEvent = await sendCard(3, `envoy.role.forward.legion-task:${retryKey}`, {
+              deliveryId: "outbox:42",
+            });
             expect(await stop(2)).toBeUndefined();
             expect(noticeRequests()).toHaveLength(1);
             const outcome = pane.requests
@@ -2641,22 +2666,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             expect(outcome?.body).toMatchObject({ carried: retryKey });
 
             await emit("agent_start", {});
-            await sendCard(4, "envoy.role.forward.legion-task:outbox:43", "outbox:43");
+            await sendCard(4, "envoy.role.forward.legion-task:outbox:43", {
+              deliveryId: "outbox:43",
+            });
             expect(await stop(3)).toMatchObject({ continue: true });
             expect(noticeRequests()).toHaveLength(1);
 
             await emit("agent_start", {});
-            await sendCard(
-              5,
-              `envoy.role.forward.legion-task:outbox:42.${retryEvent}`,
-              "outbox:42"
-            );
+            await sendCard(5, `envoy.role.forward.legion-task:outbox:42.${retryEvent}`, {
+              deliveryId: "outbox:42",
+            });
             expect(await stop(4)).toBeUndefined();
             expect(noticeRequests()).toHaveLength(2);
           } else {
             expect(await stop(1)).toBeUndefined();
             await emit("agent_start", {});
-            await sendCard(1, ownUpdate);
+            await sendCard(1, ownUpdate, "daemon");
             const newsBody = {
               claimToken: pane.claimToken,
               sessionId: id,
@@ -2668,10 +2693,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
             await emit("agent_start", {});
             await sendCard(2, actualNews);
-            expect(newsRequests()).toEqual([
-              { ...newsBody, deliveryKey: ownUpdate },
-              { ...newsBody, deliveryKey: actualNews },
-            ]);
+            expect(newsRequests()).toEqual([{ ...newsBody, deliveryKey: ownUpdate }, newsBody]);
             expect(await stop(3)).toMatchObject({ continue: true });
             expect(noticeRequests()).toEqual([]);
           }

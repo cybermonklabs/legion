@@ -13,6 +13,7 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
+import { takeEnvoyCardInput } from "@legion/pi-shared/card-input";
 import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import {
   createFailureLogGate,
@@ -58,7 +59,6 @@ import {
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-watchdog-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
-import { takeEnvoyCardInput } from "@legion/pi-shared/task-input";
 import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { createWaitNews, WAIT_NEWS_ENTRY, waitNewsStateFrom } from "@legion/pi-shared/wait-news";
 import {
@@ -781,8 +781,8 @@ export default function legionExtension(pi: PiApi): void {
         : undefined;
     const taskKey = legionTaskKey(key) ?? eventId;
     if (taskKey !== undefined) carriedTask = taskKey;
-    if (input?.taskDeliveryId !== undefined) workerTurnEnd.newWork(claim, input.taskDeliveryId);
-    await waitNews.news(input === undefined ? key : input.deliveryKey);
+    if (input?.newTask === true) workerTurnEnd.newWork(claim);
+    await waitNews.news(input?.waitNewsKey);
   });
 
   pi.on("message_end", async (event, context) => {

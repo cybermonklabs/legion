@@ -14,10 +14,12 @@ type TaskEnvelope = {
   readonly payload?: string | undefined;
 };
 
+const daemonSession = /^legion-daemon:[^\s:]+$/;
+
 export function taskCardDeliveryID(envelope: TaskEnvelope): string | undefined {
   if (
     envelope.source !== "legion-task" ||
-    !/^legion-daemon:[^\s:]+$/.test(envelope.source_session ?? "") ||
+    !daemonSession.test(envelope.source_session ?? "") ||
     envelope.payload === undefined
   ) {
     return undefined;
@@ -35,6 +37,16 @@ export function taskCardDeliveryID(envelope: TaskEnvelope): string | undefined {
   return parsed.data.delivery_id;
 }
 
+export function daemonCardKey(envelope: {
+  readonly source?: string | undefined;
+  readonly source_session?: string | undefined;
+  readonly dedupe_key?: string | undefined;
+}): string | undefined {
+  return envelope.source === "legion-daemon" && daemonSession.test(envelope.source_session ?? "")
+    ? envelope.dedupe_key
+    : undefined;
+}
+
 type Route = "envoy" | "recovery";
 type TaskCopy = {
   readonly event_id?: string | undefined;
@@ -48,12 +60,17 @@ const slots = globalThis as typeof globalThis & {
 slots[gateKey] ??= new Map();
 const sessions = slots[gateKey];
 
+export interface TaskReservation {
+  readonly first: boolean;
+  readonly release: () => void;
+}
+
 export function takeTaskInput(
   session: string,
   id: string,
   route: Route,
   copy?: TaskCopy
-): (() => void) | undefined {
+): TaskReservation | undefined {
   let deliveries = sessions.get(session);
   if (deliveries === undefined) {
     deliveries = new Map();
@@ -72,55 +89,20 @@ export function takeTaskInput(
   const reservation: Reservation = { route, eventID: copy?.event_id };
   const held = deliveries;
   held.set(id, reservation);
-  return () => {
-    if (held.get(id) !== reservation) return;
-    if (previous !== undefined) {
-      held.set(id, previous);
-      return;
-    }
-    held.delete(id);
-    if (held.size === 0 && sessions.get(session) === held) sessions.delete(session);
+  return {
+    first: previous === undefined,
+    release: () => {
+      if (held.get(id) !== reservation) return;
+      if (previous !== undefined) {
+        held.set(id, previous);
+        return;
+      }
+      held.delete(id);
+      if (held.size === 0 && sessions.get(session) === held) sessions.delete(session);
+    },
   };
-}
-
-export interface EnvoyCardInput {
-  readonly deliveryKey: string | undefined;
-  readonly taskDeliveryId: string | undefined;
-}
-
-const cardInputKey = Symbol.for("legion.pi-shared.envoy-card-input");
-const cardSlots = globalThis as typeof globalThis & {
-  [key: symbol]: Map<string, Map<string, EnvoyCardInput>> | undefined;
-};
-cardSlots[cardInputKey] ??= new Map();
-const cardInputs = cardSlots[cardInputKey];
-
-export function rememberEnvoyCardInput(
-  session: string,
-  eventId: string,
-  input: EnvoyCardInput
-): () => void {
-  let pending = cardInputs.get(session);
-  if (pending === undefined) {
-    pending = new Map();
-    cardInputs.set(session, pending);
-  }
-  pending.set(eventId, input);
-  return () => {
-    if (cardInputs.get(session)?.get(eventId) === input) takeEnvoyCardInput(session, eventId);
-  };
-}
-
-export function takeEnvoyCardInput(session: string, eventId: string): EnvoyCardInput | undefined {
-  const pending = cardInputs.get(session);
-  if (pending === undefined) return undefined;
-  const input = pending.get(eventId);
-  pending.delete(eventId);
-  if (pending.size === 0) cardInputs.delete(session);
-  return input;
 }
 
 export function forgetTaskInputs(session: string): void {
   sessions.delete(session);
-  cardInputs.delete(session);
 }

@@ -81,7 +81,7 @@ export interface PhaseHookEndpoint {
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
-  readonly taskTaken: (id: string) => void
+  readonly taskTaken: () => void
   readonly waitDeclared: (id: string) => void
   readonly stop: () => void
 }
@@ -418,9 +418,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       updateAnswered = true
     },
     news: waitNews.news,
-    taskTaken: (id) => {
+    taskTaken: () => {
       const claim = deps.claim()
-      if (claim !== undefined) workerTurnEnd.newWork(claim, id)
+      if (claim !== undefined) workerTurnEnd.newWork(claim)
     },
     waitDeclared: (id) => {
       waitNews.waitDeclared(id)

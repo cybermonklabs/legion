@@ -43,6 +43,7 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),
+    cardInputs: new Map(),
     bootstrappedSession: { file: undefined },
     startupTurn: undefined,
   };

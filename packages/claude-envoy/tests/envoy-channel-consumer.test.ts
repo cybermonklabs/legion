@@ -145,11 +145,11 @@ test("a task-shaped role message does not reserve the task, and a card after rec
       "visible-task",
     ])
     expect(takeTaskInput(SESSION, visibleId, "recovery")).toBeUndefined()
-    expect(takeTaskInput(SESSION, deliveryId, "recovery")).toBeFunction()
+    expect(takeTaskInput(SESSION, deliveryId, "recovery")).toMatchObject({ first: true })
 
     expect(await relayTaskCard(nats, 3, "late-task", deliveryId, "legion-task")).toBe("done")
     expect(nats.repliesOn("_INBOX.late-task")).toEqual(["received", "done"])
-    expect(deliveryWrites).toEqual([ORDINARY_ROLE_KEY, `${TASK_KEY_PREFIX}${visibleId}`])
+    expect(deliveryWrites).toEqual([undefined, undefined])
     expect(notifier.notifications.map((written) => written.eventId)).toEqual([
       "ordinary",
       "visible-task",
@@ -185,19 +185,97 @@ test("an Envoy task card blocks recovery and allows a resend linked to the accep
     expect(await relayTaskCard(nats, 2, "duplicate-task", deliveryId, "legion-task")).toBe("done")
     const unlinkedEvent = "unlinked-task"
     expect(
-      await relayTaskCard(nats, 3, unlinkedEvent, deliveryId, "legion-task", "deliberate-task-resend"),
+      await relayTaskCard(
+        nats,
+        3,
+        unlinkedEvent,
+        deliveryId,
+        "legion-task",
+        "deliberate-task-resend",
+      ),
     ).toBe("done")
     expect(nats.repliesOn(`_INBOX.${unlinkedEvent}`)).toEqual(["received", "done"])
     expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent])
 
     const retryEvent = "resent-task"
     expect(
-      await relayTaskCard(nats, 4, retryEvent, deliveryId, "legion-task", `${deliveryId}.${firstEvent}`),
+      await relayTaskCard(
+        nats,
+        4,
+        retryEvent,
+        deliveryId,
+        "legion-task",
+        `${deliveryId}.${firstEvent}`,
+      ),
     ).toBe("done")
-    expect(notifier.notifications.map((written) => written.eventId)).toEqual([firstEvent, retryEvent])
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      firstEvent,
+      retryEvent,
+    ])
   } finally {
     await session.shutdown()
     forgetTaskInputs(SESSION)
+  }
+})
+
+test("only an update ask the listener stamps as the daemon's names its key to the wait", async () => {
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const deliveryWrites: (string | undefined)[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      client,
+      deliveryWritten: (key) => deliveryWrites.push(key),
+    }),
+  )
+  const claim = "legion-example-example-43-implementer"
+  const updateKey = (row: number) =>
+    `envoy.role.forward.legion-update-ask:${claim}:${row}:1797665400123456`
+  const relayRoleCard = (
+    seq: number,
+    eventId: string,
+    dedupeKey: string,
+    source: string,
+    sourceSession: string,
+  ) => {
+    const reply = `_INBOX.${eventId}`
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq,
+      raw: JSON.stringify({
+        event_id: eventId,
+        dedupe_key: dedupeKey,
+        source,
+        source_session: sourceSession,
+        topic: `notifications.role.${claim}`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: "Answer the pod update",
+      }),
+      reply,
+    })
+    return nats.settled(reply)
+  }
+  try {
+    expect(await relayRoleCard(1, "update-shaped", updateKey(71), "agent", "ses_peer")).toBe("done")
+    expect(
+      await relayRoleCard(
+        2,
+        "daemon-update",
+        updateKey(72),
+        "legion-daemon",
+        "legion-daemon:example",
+      ),
+    ).toBe("done")
+    expect(notifier.notifications.map((written) => written.eventId)).toEqual([
+      "update-shaped",
+      "daemon-update",
+    ])
+    expect(deliveryWrites).toEqual([undefined, updateKey(72)])
+  } finally {
+    await session.shutdown()
   }
 })
 
@@ -415,7 +493,7 @@ test("a Claude inbox refusal releases a task for recovery but a lost reply does 
     expect(takeTaskInput(SESSION, refusedId, "recovery")).toBeUndefined()
     inbox.lines[0]?.answer(false)
     expect(await refused).toBe("nak")
-    expect(takeTaskInput(SESSION, refusedId, "recovery")).toBeFunction()
+    expect(takeTaskInput(SESSION, refusedId, "recovery")).toMatchObject({ first: true })
 
     const lostId = "delivery-inbox-reply-lost"
     const lost = relayTaskCard(nats, 2, "lost-inbox-reply", lostId, "legion-task")
@@ -424,6 +502,49 @@ test("a Claude inbox refusal releases a task for recovery but a lost reply does 
     inbox.lines[1]?.disconnect()
     expect(await lost).toBe("nak")
     expect(takeTaskInput(SESSION, lostId, "recovery")).toBeUndefined()
+  } finally {
+    inbox.close()
+    await session.shutdown()
+    forgetTaskInputs(SESSION)
+  }
+})
+
+test("a new task resets the turn sequence only after Claude Code takes its first card", async () => {
+  const inbox = await heldInbox()
+  const nats = new FakeNats()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  let resets = 0
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier: inbox.notifier,
+      capabilities: () => INBOX_CAPABILITIES,
+      taskTaken: () => {
+        resets += 1
+      },
+      client,
+    }),
+  )
+  try {
+    const cases = [
+      { event: "taken-first", delivery: "row:287", key: "row:287", before: 0, after: 1 },
+      {
+        event: "linked-resend",
+        delivery: "row:287",
+        key: "row:287.taken-first",
+        before: 1,
+        after: 1,
+      },
+      { event: "replacement", delivery: "row:913", key: "row:913", before: 1, after: 2 },
+    ]
+    for (const [i, { event, delivery, key, before, after }] of cases.entries()) {
+      const done = relayTaskCard(nats, i + 1, event, delivery, "legion-task", key)
+      await waitFor(async () => inbox.lines[i]?.id === event, `the inbox write for ${event}`)
+      expect(resets).toBe(before)
+      inbox.lines[i]?.answer(true)
+      expect(await done).toBe("done")
+      expect(resets).toBe(after)
+    }
   } finally {
     inbox.close()
     await session.shutdown()
