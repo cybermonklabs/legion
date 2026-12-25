@@ -51,6 +51,8 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	const indexKinds = `select row(position('''task_branch''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0,
 		position('''task_attestation_read''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0)::text`
 	const index = `select pg_get_indexdef('outbox_project_kind_due'::regclass)`
+	const branches = `select o::text from outbox o where issue = 'LEGION-208' and kind = 'task_branch' order by id`
+	const kept = `select count(*)::text from pg_tables where schemaname = current_schema() and tablename = 'task_branch_rows_removed'`
 	assertRows := func(sql string, want ...string) {
 		t.Helper()
 		if got := rowsAsText(t, st, sql); !slices.Equal(got, want) {
@@ -59,20 +61,24 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	}
 	assertRows(kinds, "task_branch", "task_branch", "task_attestation_read", "notice")
 	beforeRead, beforeWait, beforeIndex := rowsAsText(t, st, read), rowsAsText(t, st, wait), rowsAsText(t, st, index)
-	if len(beforeRead) != 1 || len(beforeWait) != 1 || len(beforeIndex) != 1 {
-		t.Fatalf("migration fixture did not find its read, wait and due index: %v, %v, %v", beforeRead, beforeWait, beforeIndex)
+	beforeBranches := rowsAsText(t, st, branches)
+	if len(beforeRead) != 1 || len(beforeWait) != 1 || len(beforeIndex) != 1 || len(beforeBranches) != 2 {
+		t.Fatalf("migration fixture did not find its read, wait, due index and two branch rows: %v, %v, %v, %v", beforeRead, beforeWait, beforeIndex, beforeBranches)
 	}
 	assertRows(indexKinds, "(t,t)")
 
 	migrateThrough(t, st, taskPreparationRemovedVersion)
 	assertRows(kinds, "task_attestation_read", "notice")
+	assertRows(kept, "1")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
 	assertRows(indexKinds, "(f,t)")
 
 	exec(wayBackOf(t, taskPreparationRemovedVersion, "the release that removes daemon task preparation"))
 	assertRows(index, beforeIndex...)
-	assertRows(kinds, "task_attestation_read", "notice")
+	assertRows(kinds, "task_branch", "task_branch", "task_attestation_read", "notice")
+	assertRows(branches, beforeBranches...)
+	assertRows(kept, "0")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
 

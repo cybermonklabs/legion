@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -56,6 +58,10 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
+	listener := newNoticeListener()
+	envoy := httptest.NewServer(listener)
+	t.Cleanup(envoy.Close)
+	cfg.EnvoyURL = envoy.URL
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -207,12 +213,55 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	if launched := launchesOf(rt, implementer); len(launched) != 0 {
 		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", implementer, len(launched))
 	}
-	startDaemon(t, cfg, o)
+	booted := func(boot int) {
+		t.Helper()
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
+		})
+	}
+	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := func() int {
+		t.Helper()
+		n := 0
+		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
+			if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" && strings.HasPrefix(reason, told) {
+				n++
+			}
+		}
+		return n
+	}
+	sent := func() bool {
+		return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
+	}
+	third := startDaemon(t, cfg, o)
+	booted(3)
+	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
 	testwait.Eventually(t, "the third boot to launch "+string(implementer), func() bool { return len(launchesOf(rt, implementer)) > 0 })
-	if launch := launchesOf(rt, implementer)[0].Spec; launch.Role != claim.RoleImplementer || launch.Issue != key {
-		t.Fatalf("the third boot launched %s as the %s of %s, want the implementer of %s", implementer, launch.Role, launch.Issue, key)
+	third.stop()
+	rebindHeldPorts(t, &cfg)
+	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
+		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
+	}
+	startDaemon(t, cfg, o)
+	booted(4)
+	testwait.Eventually(t, "the fourth boot's outbox to hold no notice of "+key, sent)
+	if n := received(); n != 1 {
+		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
+	}
+	if launched := launchesOf(rt, implementer); len(launched) != 1 {
+		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second implementer", implementer, len(launched))
+	}
+	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
+		t.Fatalf("the starts written for cutover after the fourth boot = %q, want still the one of its implementer", got)
+	}
+	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 {
+		t.Fatalf("the plan-not-taken notices queued after the fourth boot = %d, want still one: no boot queues it again", len(added))
 	}
 	if launched := launchesOf(rt, tester); len(launched) != 0 {
-		t.Fatalf("the third boot launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
 	}
 }

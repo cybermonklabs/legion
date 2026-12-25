@@ -378,3 +378,52 @@ func TestALaterVersionThatRestatesAnUnpreparedTaskIsTakenAndTheArchitectIsToldOn
 		}
 	})
 }
+
+func TestAReaderOfOneInputThatNeedsNoBranchOfItsOwnKeepsItsStepsWhenRestatedAndStarted(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "look", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a", "look"}, state: record.TaskWaiting})
+	lookSteps := func() []string {
+		t.Helper()
+		var roles []string
+		for _, row := range stepRowsOf(t, pool, root.Key, root.Generation, "look") {
+			roles = append(roles, strings.Fields(row)[2])
+		}
+		return roles
+	}
+	mustTake(t, "version 2, which restates look", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer"}), keyed(t, "look", " Inspect a.", []string{"reviewer"}, "a"),
+		keyed(t, "m", "", []string{"implementer"}, "a", "look"))))
+	if got := lookSteps(); !slices.Equal(got, []string{"reviewer"}) {
+		t.Fatalf("look's steps after version 2 = %q, want its one reviewer: it merges nothing, joins one input and implements nothing", got)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(1), record.TaskDone)
+	})
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		return engine.startReady(ctx, tx, issue, stored, "", "task a passed its last step")
+	})
+	if got := lookSteps(); !slices.Equal(got, []string{"reviewer"}) {
+		t.Fatalf("look's steps at its first start = %q, want its one reviewer", got)
+	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "look"); len(starts) != 1 {
+		t.Fatalf("look's reviewer starts = %+v, want one: its reviewer reads a's head and needs no branch of its own", starts)
+	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "look"); len(starts) != 0 {
+		t.Fatalf("look's implementer starts = %+v, want none", starts)
+	}
+	for _, notice := range noticesOf(t, pool, root.Key, "plan-not-taken") {
+		if strings.HasPrefix(notice.Reason, "Legion added the implementer ") {
+			t.Fatalf("a notice of an added implementer was queued: %+v", notice)
+		}
+	}
+}

@@ -133,7 +133,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				task := tasksOf(t, pool, engine, root.Key)["b"]
 				return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "b", Branch: branch,
 					Needs: task.Needs, Attempt: task.JoinAttempt}
-			}, state: record.TaskStopped, place: stepPlace(1)},
+			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "a stop", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
 				return ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), "b")
@@ -245,9 +245,18 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				}
 			}
 			if isJoin {
-				if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-					t.Fatalf("after b's join the reviewer's starts = %+v, want none: nobody joined b's input into its branch, and no step of b before step 1 does", starts)
+				assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+				starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+				if len(starts) != 1 {
+					t.Fatalf("after b's preparation the reviewer's starts = %+v, want b's one start", starts)
 				}
+				start := starts[0]
+				assertStartOf(t, start, "b")
+				wantClaim := agentClaim(t, root.Key, "reviewer-2")
+				if start.PlanTask != "b" || start.Branch != branch || start.Claim != wantClaim {
+					t.Fatalf("after b's join the start = %+v, want task b on %s for claim %s", start, branch, wantClaim)
+				}
+				countedStarts(t, pool, root.Key, "b", stepPlace(1))
 				if starts := startsOfTask(t, pool, root.Key, role, "a"); len(starts) != 0 {
 					t.Fatalf("after b's join a's %s starts = %+v, want none", role, starts)
 				}
