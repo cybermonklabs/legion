@@ -154,22 +154,27 @@ func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string
 type consumerCallCutRig struct {
 	*sessionConsumerRig
 	proxy *testnats.Proxy
+	clock *clocktest.Fake
 }
 
 func newConsumerCallCutRig(t *testing.T) *consumerCallCutRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
-	rig := &consumerCallCutRig{sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()), proxy: proxy}
+	rig := &consumerCallCutRig{
+		sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()),
+		proxy:              proxy,
+		clock:              clocktest.New(time.Unix(0, 0)),
+	}
+	rig.deps.clock = rig.clock
+	rig.deps.consumers.clock = rig.clock
 	t.Cleanup(proxy.Restore)
 	return rig
 }
 
 func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	fake := clocktest.New(time.Unix(0, 0))
-	rig.deps.clock = fake
-	rig.deps.consumers.clock = fake
+	fake := rig.clock
 	arrived := fake.Now()
 	ctx := testwait.Context(t)
 	disconnected := make(chan struct{})
