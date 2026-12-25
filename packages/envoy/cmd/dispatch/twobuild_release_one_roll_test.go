@@ -162,28 +162,19 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 	return storetest.OpenBuilt(t, onto)
 }
 
-// makingReleaseOneTemplates is set while makeReleaseOneTemplates runs TestReleaseOneTemplates.
+// makingReleaseOneTemplates is set while makeReleaseOneTemplates runs a row to make the templates it
+// clones; newReleaseOneRoll then ends that row once its database is cloned.
 var makingReleaseOneTemplates bool
 
-// TestReleaseOneTemplates makes both of release one's templates, migrated from alone, where
-// TestMain runs it (makeReleaseOneTemplates), and skips in every other run.
-func TestReleaseOneTemplates(t *testing.T) {
-	t.Parallel()
-	if !makingReleaseOneTemplates {
-		t.Skip("TestMain runs it before the tests where the run selects a row " + releaseOneTemplateRowsVariable + " names")
-	}
-	_, migrated := releaseOneTemplates(t, openReleaseOneBaseBuild(t), currentTwoBuildExecutable(t))
-	storetest.OpenBuilt(t, migrated)
-}
-
-// makeReleaseOneTemplates makes release one's templates before the tests where
-// releaseOneTemplateRowsVariable names a row the run's -test.run and -test.skip select, and reports
+// makeReleaseOneTemplates makes release one's templates before the tests where this binary holds a
+// row releaseOneTemplateRowsVariable names that the run selects (releaseOneHeldRow), and reports
 // whether that failed. Their steps start processes and fail through a *testing.T, which only m.Run
-// gives, so it runs m with TestReleaseOneTemplates alone, writing to a file in place of standard
-// output and error: the case report reads standard output, so that run is no case of this one. The
-// file is then copied to standard error, each line under a heading. testing supports a second
-// m.Run, but writes the profiles of the first alone, so a run that lists tests, runs benchmarks or
-// writes a profile makes no templates here and each row makes them.
+// gives, so it runs m with that row alone, in a mode where the row makes the templates it clones and
+// ends, writing to a file in place of standard output and error: the case report reads standard
+// output, so that run is no case of this one. The file is then copied to standard error, each line
+// under a heading. testing supports a second m.Run, but writes the profiles of the first alone, so a
+// run that lists tests, runs benchmarks or writes a profile makes no templates here and each row
+// makes them.
 func makeReleaseOneTemplates(m *testing.M) (failed bool) {
 	rows := os.Getenv(releaseOneTemplateRowsVariable)
 	for _, name := range []string{"test.list", "test.bench", "test.coverprofile", "test.cpuprofile", "test.memprofile", "test.blockprofile", "test.mutexprofile", "test.trace"} {
@@ -191,7 +182,15 @@ func makeReleaseOneTemplates(m *testing.M) (failed bool) {
 			return false
 		}
 	}
-	if rows == "" || !releaseOneRunSelects(strings.Split(rows, ",")) {
+	if rows == "" {
+		return false
+	}
+	row, err := releaseOneHeldRow(strings.Split(rows, ","))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "release one's templates: not made before the tests, each row makes them: %v\n", err)
+		return false
+	}
+	if row == "" {
 		return false
 	}
 	began := time.Now()
@@ -202,7 +201,7 @@ func makeReleaseOneTemplates(m *testing.M) (failed bool) {
 	}
 	defer func() { _ = os.Remove(output.Name()) }()
 	previous := map[string]string{}
-	for name, value := range map[string]string{"test.run": "^TestReleaseOneTemplates$", "test.skip": ""} {
+	for name, value := range map[string]string{"test.run": "^" + row + "$", "test.skip": ""} {
 		previous[name] = flag.Lookup(name).Value.String()
 		setReleaseOneFlag(name, value)
 	}
@@ -233,21 +232,31 @@ func setReleaseOneFlag(name, value string) {
 	}
 }
 
-// releaseOneRunSelects reports whether the run's -test.run and -test.skip select any of names as a
-// top-level test.
-func releaseOneRunSelects(names []string) bool {
+// releaseOneHeldRow answers the first of rows that this binary holds and the run's -test.run and
+// -test.skip select, or "" where there is none. Under Go sharding, rules_go's test main gives the
+// binary its shard's tests alone while -test.run names every shard's, so the rows are first narrowed
+// to the shard's own tests where GO_TEST_SHARD_TESTS lists them (dispatch-build-test.sh).
+func releaseOneHeldRow(rows []string) (string, error) {
+	if list := os.Getenv("GO_TEST_SHARD_TESTS"); list != "" {
+		listed, err := os.ReadFile(list)
+		if err != nil {
+			return "", err
+		}
+		own := strings.Fields(string(listed))
+		rows = slices.DeleteFunc(rows, func(row string) bool { return !slices.Contains(own, row) })
+	}
 	matches := func(flagName, name string) bool {
 		pattern, _, _ := strings.Cut(flag.Lookup(flagName).Value.String(), "/")
 		matched, err := regexp.MatchString(pattern, name)
 		return err == nil && matched
 	}
 	skips := flag.Lookup("test.skip").Value.String() != ""
-	for _, name := range names {
-		if matches("test.run", name) && !(skips && matches("test.skip", name)) {
-			return true
+	for _, row := range rows {
+		if matches("test.run", row) && !(skips && matches("test.skip", row)) {
+			return row, nil
 		}
 	}
-	return false
+	return "", nil
 }
 
 // releaseOneRoll is one row's roll: the base build beside this tree on one database and one NATS
@@ -273,6 +282,9 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 	build := openReleaseOneBaseBuild(t)
 	current := currentTwoBuildExecutable(t)
 	database := releaseOneLane(t, build, current, migrated)
+	if makingReleaseOneTemplates {
+		t.Skip("TestMain ran this row to make the templates it clones")
+	}
 	if migrated {
 		requireEarlierBuildFirst(t, database, build.commit)
 	} else {
@@ -1047,6 +1059,9 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 			}
 		}
 	})
+	if makingReleaseOneTemplates {
+		return
+	}
 	readings.require(t, 1)
 }
 

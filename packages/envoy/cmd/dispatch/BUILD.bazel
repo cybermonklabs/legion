@@ -1184,11 +1184,11 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + _RELEASE_ONE_MOVED),
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 35,
+    shard_count = 20,
     tag = "twobuild",
     tags = [
         "cpu:2",

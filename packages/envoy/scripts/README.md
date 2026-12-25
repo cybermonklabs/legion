@@ -2285,12 +2285,17 @@ It selects either the build tag's tests or one test, whose pass
 `require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
+Where Go shards a run, `dispatch-build-test.sh` writes the shard's own tests and the binary's to
+`shard-tests.txt` and `declared-tests.txt` in the undeclared outputs and exports their paths as
+`GO_TEST_SHARD_TESTS` and `GO_TEST_DECLARED_TESTS`, as `bazel/go/wrapper.sh --shard` does.
 A tagged target's `skip` tests (`--skip`) run on none of its shards; none of them may be dedicated.
 `dispatch_twobuild_same_test` names its release-1 rows in `DISPATCH_RELEASE_ONE_TEMPLATE_ROWS`;
-when a run selects one of them, the inner's TestMain first runs `TestReleaseOneTemplates` alone,
-with its output kept out of the case report, so the base's migration, first boot and seed and this
-tree's migrate step count toward no row's case. Each single-row release-one target names none and
-makes those templates in its own case, from an empty database.
+where the run selects one of them that its own tests hold (`GO_TEST_SHARD_TESTS` under Go
+sharding), the inner's TestMain first runs the first such row alone, in a mode where it makes the
+templates it clones and ends, with its output kept out of the case report, so the base's migration,
+first boot and seed and this tree's migrate step count toward no row's case.
+Each single-row release-one target names none and makes those templates in its own case, from an
+empty database.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned

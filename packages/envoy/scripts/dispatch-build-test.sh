@@ -141,4 +141,17 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     filter=(-test.skip "^(${dedicated//,/|}${skip:+|$skip})\$")
   fi
 fi
+if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
+  lists=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
+  mkdir -p "$lists"
+  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
+  GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS" || {
+    echo "dispatch-build-test.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
+    exit 1
+  }
+  GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS" || {
+    echo "dispatch-build-test.sh: $inner -test.list failed as shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS, so its tests could not be named and none ran" >&2
+    exit 1
+  }
+fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"
