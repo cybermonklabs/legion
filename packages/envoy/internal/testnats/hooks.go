@@ -450,6 +450,19 @@ func (hold *Hold) Disarm() {
 	hold.Release()
 }
 
+// DisarmUnreached disarms hold, as Disarm does, unless the server already reported it reached, and
+// answers whether it was reached. It decides under the hooks' lock, which a report holds while it
+// marks a hold reached, so no report falls between the look and the disarm.
+func (h *Hooks) DisarmUnreached(hold *Hold) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if hold.fired {
+		return true
+	}
+	hold.Disarm()
+	return false
+}
+
 func (hold *Hold) Released() bool {
 	select {
 	case <-hold.release:

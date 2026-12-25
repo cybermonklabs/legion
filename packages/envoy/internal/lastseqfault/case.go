@@ -73,6 +73,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -343,6 +344,11 @@ type Contender struct {
 	// Owns reports whether data, a message stored on the case's subject, is this contender's
 	// write.
 	Owns func(data []byte) bool
+	// SendBound is how long the contender's send waits for its acknowledgement before Envoy stops
+	// waiting and reads the record back, or zero where the send waits until its caller's deadline.
+	// A trial fails by name when it held the send that long, since the write's answer is then
+	// that read-back's and not the write's.
+	SendBound time.Duration
 	// Gate is the check Envoy's code makes before a writer that was told its write landed acts
 	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
 	// and why. Nil for a record no writer acts on as its holder.

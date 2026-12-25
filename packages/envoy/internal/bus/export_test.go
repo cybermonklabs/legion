@@ -14,7 +14,6 @@ import (
 const ReconnectRecheck = reconnectRecheck
 
 const (
-	PublishBound         = publishBound
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff

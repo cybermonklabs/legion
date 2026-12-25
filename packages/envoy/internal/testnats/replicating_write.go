@@ -54,7 +54,10 @@ func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
-	js := c.JetStream(t)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	want := c.Name(i)
 	request := stepDownRequest(t, want)
 	var askedMember int
@@ -62,7 +65,7 @@ func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
 	end := boundOf(t)
 	until(t, end, fmt.Sprintf("the running members to agree that %s leads stream %s, serving it with every copy current", want, stream),
 		func() (streamLead, bool) {
-			lead := c.agreedLead(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+			lead := c.agreedLead(stream)
 			if lead.err != nil {
 				return lead, false
 			}
@@ -242,15 +245,42 @@ func (c *Cluster) awaitApplied(t testing.TB, stream, group string, leader int) {
 	}
 	end := boundOf(t)
 	for i := range c.Servers {
-		until(t, end, fmt.Sprintf("member %s to apply stream %s's entries up to %d", c.Name(i), stream, led.Committed), func() (string, bool) {
-			g := raft(i)
-			reading := fmt.Sprintf("member %s lists no Raft group %s", c.Name(i), group)
-			if g != nil {
-				reading = fmt.Sprintf("%+v", *g)
-			}
-			return reading, c.Servers[i].natsServer() == nil || g != nil && g.Applied >= led.Committed
-		})
+		c.appliedTo(t, end, stream, group, i, led.Committed)
 	}
+}
+
+// AwaitMemberApplied waits until member i has applied every entry of the global account's stream
+// that it had committed when the wait began. A leader acknowledges a write before it finishes
+// applying the write's entry, and until then it refuses a conditional write on that subject
+// without reading the subject's last sequence.
+func (c *Cluster) AwaitMemberApplied(t testing.TB, stream string, i int) {
+	t.Helper()
+	srv := c.Servers[i].natsServer()
+	if srv == nil {
+		t.Fatalf("%s is stopped, so it applies nothing of stream %s", c.Name(i), stream)
+	}
+	detail, held, err := ownStream(srv, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+	if err != nil || !held || detail.Cluster == nil || detail.Cluster.RaftGroup == "" {
+		t.Fatalf("%s's own state of stream %s names no Raft group: held %t, %v", c.Name(i), stream, held, err)
+	}
+	group := detail.Cluster.RaftGroup
+	g := c.raftGroup(i, group)
+	if g == nil {
+		t.Fatalf("%s lists no Raft group %s of stream %s", c.Name(i), group, stream)
+	}
+	c.appliedTo(t, boundOf(t), stream, group, i, g.Committed)
+}
+
+func (c *Cluster) appliedTo(t testing.TB, end waitEnd, stream, group string, i int, index uint64) {
+	t.Helper()
+	until(t, end, fmt.Sprintf("member %s to apply stream %s's entries up to %d", c.Name(i), stream, index), func() (string, bool) {
+		g := c.raftGroup(i, group)
+		reading := fmt.Sprintf("member %s lists no Raft group %s", c.Name(i), group)
+		if g != nil {
+			reading = fmt.Sprintf("%+v", *g)
+		}
+		return reading, c.Servers[i].natsServer() == nil || g != nil && g.Applied >= index
+	})
 }
 
 func (c *Cluster) raftGroup(i int, group string) *natsserver.RaftzGroup {

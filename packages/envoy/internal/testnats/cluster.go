@@ -540,7 +540,7 @@ func (c *Cluster) AwaitAgreedStreamLeader(t testing.TB, stream string) uint64 {
 	end := boundOf(t)
 	return until(t, end, fmt.Sprintf("the running members to agree on a leader of stream %s that serves it with every copy current", stream),
 		func() (streamLead, bool) {
-			lead := c.serving(js, stream, c.agreedLead(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream), end)
+			lead := c.serving(js, stream, c.agreedLead(stream), end)
 			return lead, lead.err == nil
 		}).lastSeq
 }
@@ -566,39 +566,22 @@ func (c *Cluster) LeaderLastSeq(t testing.TB, stream string, i int) uint64 {
 	return detail.State.LastSeq
 }
 
-// AwaitApplied waits until member i has applied every entry of the global account's stream that it
-// had committed when the wait began. A leader acknowledges a write before it finishes applying the
-// write's entry, and until then it refuses a conditional write on that subject without reading the
-// subject's last sequence.
-func (c *Cluster) AwaitApplied(t testing.TB, stream string, i int) {
-	t.Helper()
-	detail, held, err := ownStream(c.Servers[i].natsServer(), natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
-	if err != nil || !held || detail.Cluster == nil || detail.Cluster.RaftGroup == "" {
-		t.Fatalf("%s's own state of stream %s names no Raft group: held %t, %v", c.Name(i), stream, held, err)
-	}
-	group := detail.Cluster.RaftGroup
-	led := c.raftGroup(i, group)
-	if led == nil {
-		t.Fatalf("%s lists no Raft group %s of stream %s", c.Name(i), group, stream)
-	}
-	until(t, boundOf(t), fmt.Sprintf("%s to apply stream %s's entries up to %d", c.Name(i), stream, led.Committed), func() (string, bool) {
-		g := c.raftGroup(i, group)
-		if g == nil {
-			return fmt.Sprintf("%s lists no Raft group %s", c.Name(i), group), false
-		}
-		return fmt.Sprintf("%+v", *g), g.Applied >= led.Committed
-	})
-}
-
 func (c *Cluster) serving(js natsgo.JetStreamContext, stream string, lead streamLead, end waitEnd) streamLead {
 	if lead.err != nil {
 		return lead
 	}
-	if srv := c.Servers[lead.member].natsServer(); srv == nil || !srv.JetStreamIsStreamLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream) {
+	leads := func() bool {
+		srv := c.Servers[lead.member].natsServer()
+		return srv != nil && srv.JetStreamIsStreamLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
+	}
+	if !leads() {
 		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
 	}
 	if err := leaderAnswers(js, stream, lead.lastSeq, end); err != nil {
 		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
+	}
+	if again := c.agreedLead(stream); again.err != nil || again.member != lead.member || !leads() {
+		return streamLead{err: fmt.Errorf("the members holding stream %s named %s, which answered the read, and after it %v", stream, c.Name(lead.member), again)}
 	}
 	return lead
 }
@@ -636,7 +619,7 @@ func (l streamLead) String() string {
 	return fmt.Sprintf("member %d leads, storing through sequence %d", l.member, l.lastSeq)
 }
 
-func (c *Cluster) agreedLead(account, stream string) streamLead {
+func (c *Cluster) agreedLead(stream string) streamLead {
 	held := make(map[int]natsserver.StreamDetail, len(c.Servers))
 	named := map[string]bool{}
 	var views []string
@@ -645,7 +628,7 @@ func (c *Cluster) agreedLead(account, stream string) streamLead {
 		if srv == nil {
 			continue
 		}
-		detail, hosted, err := ownStream(srv, account, stream)
+		detail, hosted, err := ownStream(srv, natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
 		if err != nil {
 			return streamLead{err: fmt.Errorf("%s unread: %w", c.Name(i), err)}
 		}
