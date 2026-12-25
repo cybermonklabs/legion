@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -93,6 +96,7 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
+	removals := removedRoomCloser{service: r.service}
 	return []roomSyncHandler{
 		{
 			channels: []roomSyncChannel{
@@ -110,11 +114,81 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: r.service.recheckResidentIssues,
 		},
 		{
-			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.documentRemoved}},
-			connected: r.service.recheckRemovedRooms,
+			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: removals.notified}},
+			connected: removals.recheck,
+			nextWake:  removals.wakeIn,
+			woke:      removals.woke,
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
 		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
+	}
+}
+
+var removedRoomBackoff = retry.Backoff{Base: time.Second, Cap: 30 * time.Second}
+
+type removedRoomRetry struct {
+	doc   weak.Pointer[crdt.Doc]
+	delay time.Duration
+	due   time.Time
+}
+
+type removedRoomCloser struct {
+	service *Service
+	pending map[string]removedRoomRetry
+}
+
+func (r *removedRoomCloser) recheck(ctx context.Context) {
+	r.service.recheckRemovedRooms(ctx, r.notified)
+}
+
+func (r *removedRoomCloser) notified(ctx context.Context, room string) {
+	doc := r.service.srv.GetDoc(room)
+	if pending, ok := r.pending[room]; ok && pending.doc.Value() == doc && doc != nil {
+		return
+	}
+	r.close(ctx, room, doc, 0)
+}
+
+func (r *removedRoomCloser) close(ctx context.Context, room string, doc *crdt.Doc, previous time.Duration) {
+	delete(r.pending, room)
+	err := r.service.closeDeletedRoom(ctx, room, doc)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	r.service.log().Error("dispatch: close the editor room of a removed document", "artifact", room, "error", err)
+	if doc == nil || r.service.srv.GetDoc(room) != doc {
+		return
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && !store.ReadSQLState(err).Is("55P03", "57014", "25P04") {
+		return
+	}
+	delay := removedRoomBackoff.Next(previous)
+	if r.pending == nil {
+		r.pending = make(map[string]removedRoomRetry)
+	}
+	r.pending[room] = removedRoomRetry{doc: weak.Make(doc), delay: delay, due: time.Now().Add(delay)}
+}
+
+func (r *removedRoomCloser) wakeIn() time.Duration {
+	var earliest time.Time
+	for _, pending := range r.pending {
+		if earliest.IsZero() || pending.due.Before(earliest) {
+			earliest = pending.due
+		}
+	}
+	if earliest.IsZero() {
+		return 0
+	}
+	return max(time.Until(earliest), time.Nanosecond)
+}
+
+func (r *removedRoomCloser) woke(ctx context.Context) {
+	now := time.Now()
+	for room, pending := range r.pending {
+		if !pending.due.After(now) {
+			r.close(ctx, room, pending.doc.Value(), pending.delay)
+			return
+		}
 	}
 }
 

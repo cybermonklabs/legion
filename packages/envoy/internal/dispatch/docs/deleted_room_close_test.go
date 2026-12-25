@@ -38,7 +38,7 @@ var deleteCloses = []struct {
 		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
 	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()))
+		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()), service.documentRemoved)
 	}},
 }
 
@@ -325,8 +325,8 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 	case <-closeCtx.Done():
 		t.Fatalf("the delete close did not reach the room close before its deadline: %v", closeCtx.Err())
 	}
-	if err := awaitServerClose(t, oldPeer, "the browser that opened before the delete"); !gws.IsCloseError(err, documentDeletedCloseCode) {
-		t.Fatalf("the old socket ended with %v, want the document deleted close code %d", err, documentDeletedCloseCode)
+	if err := awaitServerClose(t, oldPeer, "the browser that opened before the delete"); !gws.IsCloseError(err, 4410) {
+		t.Fatalf("the old socket ended with %v, want the document deleted close code 4410", err)
 	}
 	<-closeCtx.Done()
 	if err := restoreDocument(ctx, database, "DOC-1", artifactID); err != nil {
