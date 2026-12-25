@@ -309,21 +309,35 @@ class LoadedLedgerTest(unittest.TestCase):
 
             def do_POST(self):
                 self.rfile.read(int(self.headers['Content-Length']))
-                status, code = plan.pop(0)
+                status, code, body = plan.pop(0)
                 self.send_response(status)
-                if code:
+                if code is not None:
                     self.send_header('X-ClickHouse-Exception-Code', code)
+                self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
+                self.wfile.write(body)
 
+        refused = 'Passage writer refused the insert'
+        unconfirmed = 'Passage writer did not confirm the insert'
+        exception = b'Code: 252. DB::Exception: Too many parts'
         cases = [
             # A server that raises the same error again, whatever status carries it.
-            ((503, '252'), 'Passage writer refused the insert (HTTP 503, ClickHouse error 252)'),
-            ((500, '252'), 'Passage writer refused the insert (HTTP 500, ClickHouse error 252)'),
-            ((200, '252'), 'Passage writer did not confirm the insert (ClickHouse error 252)'),
-            ((403, '497'), 'Passage writer refused the insert (HTTP 403, ClickHouse error 497)'),
-            # A refusal with no error code: the proxy answered, ClickHouse did not.
-            ((503, None), 'Passage writer refused the insert (HTTP 503)'),
-            ((502, ''), 'Passage writer refused the insert (HTTP 502)'),
+            ((503, '252', b''), f'{refused} (HTTP 503, ClickHouse error 252)'),
+            ((500, '252', b''), f'{refused} (HTTP 500, ClickHouse error 252)'),
+            ((200, '252', b''), f'{unconfirmed} (ClickHouse error 252)'),
+            ((403, '497', b''), f'{refused} (HTTP 403, ClickHouse error 497)'),
+            ((200, ' 252 ', b''), f'{unconfirmed} (ClickHouse error 252)'),
+            # The code only in the body, which is where ClickHouse writes it in full.
+            ((500, None, exception), f'{refused} (HTTP 500, ClickHouse error 252)'),
+            ((503, None, exception), f'{refused} (HTTP 503, ClickHouse error 252)'),
+            ((200, None, exception), f'{unconfirmed} (ClickHouse error 252)'),
+            # An answer that is not a bare confirmation is refused, code or no code.
+            ((200, 'Code: 252', b''), unconfirmed),
+            ((200, 'not a number', b''), unconfirmed),
+            ((200, None, b'anything at all'), unconfirmed),
+            ((503, None, b''), f'{refused} (HTTP 503)'),
+            ((502, '', b''), f'{refused} (HTTP 502)'),
+            ((500, None, b'upstream said no'), f'{refused} (HTTP 500)'),
         ]
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
             worker = Thread(target=server.serve_forever)

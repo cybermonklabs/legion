@@ -611,16 +611,27 @@ def _check_artifact(path, logical_name, data):
     return actual
 
 
-def _exception_code(headers):
-    """The ClickHouse error code a response names, which a caller must not read as a retry."""
-    code = headers.get('X-ClickHouse-Exception-Code') if headers else None
-    return code.strip() if isinstance(code, str) and code.strip().isdigit() else None
+# A ClickHouse exception in a response body, where no header carried its code.
+BODY_CODE = re.compile(rb'(?:\A|[^0-9A-Za-z])Code:\s*([0-9]+)')
+
+
+def _raised(response_headers, body):
+    """Whether the server raised an exception, and the ClickHouse code to name if it is readable.
+
+    Any value in the exception header means the server raised; so does a body, which ClickHouse
+    sends only for an error. A code reaches the message when the header or the body gives one as
+    a number, so a caller does not retry an error the server will raise again. A header that is
+    not a number still refuses, with no code named.
+    """
+    header = response_headers.get('X-ClickHouse-Exception-Code') if response_headers else None
+    header = header.strip() if isinstance(header, str) else None
+    found = BODY_CODE.search(body or b'')
+    code = header if header and header.isdigit() else found[1].decode() if found else None
+    return bool(header) or bool(body), code
 
 
 def _insert(url, token, table, data, size, compression):
-    """Send one insert. A refusal names the ClickHouse error code wherever the response carries
-    it, whatever the HTTP status, so a caller does not retry an error the server will raise again.
-    """
+    """Send one insert, and refuse any answer that is not a bare confirmation."""
     query = urlencode({'query': f'INSERT INTO transcripts.{table} FORMAT JSONEachRow',
                        'wait_end_of_query': '1', 'async_insert': '0'})
     headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size)}
@@ -631,11 +642,12 @@ def _insert(url, token, table, data, size, compression):
     try:
         handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
         with build_opener(*handlers).open(request, timeout=120) as response:
-            if (code := _exception_code(response.headers)) or response.read(4096):
+            raised, code = _raised(response.headers, response.read(4096))
+            if raised:
                 raise SourceError('Passage writer did not confirm the insert'
                                   + (f' (ClickHouse error {code})' if code else ''))
     except HTTPError as exc:
-        code = _exception_code(exc.headers)
+        _, code = _raised(exc.headers, exc.read(4096))
         raise SourceError(f'Passage writer refused the insert (HTTP {exc.code}'
                           + (f', ClickHouse error {code})' if code else ')')) from None
     except (URLError, TimeoutError, ValueError):
