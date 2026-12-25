@@ -57,14 +57,40 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	task, _ := s.plan.TaskOf(id)
 	if joinWaited && unprepared(s.plan, task) {
-		if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
-			return err
+		prepared, err := e.preparedByItsPullRequest(ctx, tx, task)
+		if err != nil {
+			e.logOnCommit(ctx, "workflow: the head of a joined task's pull request could not be read; the task stops as one whose branch nobody prepared",
+				"issue", issue.Key, "task", id, "error", err)
+		}
+		if !prepared {
+			if stopped, err := e.stopUnjoined(ctx, tx, s); err != nil || stopped {
+				return err
+			}
 		}
 	}
 	if restart == nil {
 		restart = &task.WaitedStart
 	}
 	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
+}
+
+func (e *Engine) preparedByItsPullRequest(ctx context.Context, tx pgx.Tx, task record.PlanTask) (bool, error) {
+	if e.cfg.HeadContains == nil {
+		return false, nil
+	}
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
+		return false, err
+	}
+	inputs := make(map[string]string, len(task.Needs))
+	for _, id := range task.Needs {
+		head := task.JoinedInputs[id]
+		if head == "" {
+			return false, nil
+		}
+		inputs[id] = head
+	}
+	return e.cfg.HeadContains(ctx, pr.Repo, pr.HeadSHA, inputs)
 }
 
 func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
