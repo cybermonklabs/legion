@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const taskWaitRows = `select w.id::text, l.task, w.attempt::text, w.launch, w.session, w.waiting_on,
+const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, w.session, w.waiting_on,
 	w.wake_at, w.declared_at, w.ended_at
 	from workflow_task_waits w
-	join workflow_run_launches l on l.issue_key = w.issue_key and l.run_id = w.attempt and l.launch = w.launch
+	join workflow_task_attempts a on a.issue_key = w.issue_key and a.id = w.attempt
 	where w.issue_key = $1`
 
 func scanTaskWait(row pgx.Row) (report.TaskWait, error) {

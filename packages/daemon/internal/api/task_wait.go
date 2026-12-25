@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -121,7 +122,26 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{})
 		return true
 	}
-	return false
+	retained, err := store.ReadOnly(ctx, s.pool, "check the imported wait identity", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var retained bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from task_workflow_imports i
+			cross join lateral jsonb_array_elements(i.legacy->'runs') as legacy(run)
+			where i.issue = $1 and i.imported_at is not null and run->>'claim' = $2 and run->>'run' = 'open'
+			and run->'declared_wait'->>'session' = $3 and run->'declared_wait'->>'id' = $4
+			and run->'declared_wait'->>'endedAt' is null
+		)`, held.Issue, held.Token, held.Session, id).Scan(&retained)
+		return retained, err
+	})
+	if err != nil {
+		s.taskWaitWriteFailed(w, r, held, err)
+		return true
+	}
+	if retained {
+		return false
+	}
+	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{})
+	return true
 }
 
 func (s *server) taskWaitSnapshot(ctx context.Context, held supervise.Claim) (dispatch.TaskWaitClient, dispatch.WorkflowSnapshot, error) {

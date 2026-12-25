@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,7 +53,25 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
 	cfg.AdmissionCap = 1
 	cfg.Gates.Design = config.DesignGateOff.Steps()
-	envoy := httptest.NewServer(newNoticeListener())
+	listener := newNoticeListener()
+	type sentWait struct {
+		request listenerwire.SendRequest
+		at      time.Time
+	}
+	sent := make(chan sentWait, 8)
+	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			var message listenerwire.SendRequest
+			if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sent <- sentWait{request: message, at: time.Now()}
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		listener.ServeHTTP(w, r)
+	}))
 	t.Cleanup(envoy.Close)
 	cfg.EnvoyURL = envoy.URL
 
@@ -145,6 +165,7 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	built := &built{}
 	o := fakeRuntime(rt, built)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
+	o.outboxSweep = 100 * time.Millisecond
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	o.supervising = func(_ *supervisor, facts func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		apply = facts
@@ -267,6 +288,9 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 	t.Logf("B remains working on attempt %s while C is ready at revision %d with no attempt", b.launch.Attempt, c.ReadinessRevision)
 	var status int
 	var body []byte
+	var waitID string
+	deadline := time.Now().UTC().Truncate(time.Second).Add(30 * time.Second)
+	request.WakeAt = deadline.Format(time.RFC3339)
 	if retained {
 		declareRetainedWait(t, built.store.Pool(), apply, issue.Key, initial.Issues[issue.Key].Generation, request)
 	} else {
@@ -287,8 +311,26 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 			}) {
 				t.Fatalf("Dispatch did not record A's exact task wait %s in the current workflow", declared.Wait.ID)
 			}
+			waitID = declared.Wait.ID
+			if !declared.Wait.WakeAt.Equal(deadline) {
+				t.Fatalf("the returned wait deadline %s differs from %s", declared.Wait.WakeAt, deadline)
+			}
 			a.shim.send(shimwire.AgentEnd{})
 			a.shim.send(shimwire.PromptResult{ID: a.prompt.ID, AgentInvoked: true})
+		}
+	}
+	if !retained && status == http.StatusOK && os.Getenv("LEGION_TEST_TASK_WAIT_SLOT_REPLACEMENT_CONTROL") == "1" {
+		records := record.NewStore()
+		if err := store.TransactScoped(ctx, built.store.Pool(), "plant a release and regrant of the identical slot", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := records.ReleaseSlotForWait(ctx, tx, issue.Key, time.Now()); err != nil {
+				return err
+			}
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: original.index, AdmittedAt: original.admitted}); err != nil {
+				return err
+			}
+			return records.ClearReleasedForWait(ctx, tx, issue.Key)
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	after, readErr := readSlot()
@@ -304,15 +346,99 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		t.Fatalf("slot changed during the wait request: before %+v, after %+v, read error %v", original, after, readErr)
 	}
 	resumeRead()
-	startWork("c")
+	third := startWork("c")
 	after, readErr = readSlot()
 	if readErr != nil || after != original {
 		t.Fatalf("slot changed across C's start: before %+v, after %+v, read error %v", original, after, readErr)
 	}
 	t.Logf("C started under the original slot %d from transaction %s", after.index, after.writer)
-	if !retained && status != http.StatusOK {
+	if retained {
+		checkRetainedWaitNews(t, d, built.store.Pool(), issue.Key, cfg.Project, a.request)
+		return
+	}
+	if status != http.StatusOK {
 		t.Fatalf("declare the current task's actual wait: got %d %s, want 200", status, body)
 	}
+	finishWork := func(worker worker) {
+		t.Helper()
+		saved := worker.launch
+		receipt, err := client.SubmitRunReport(ctx, issue.Key, saved.Attempt, report.Submission{
+			Launch: saved.Launch, BindingID: saved.BindingID, Session: saved.Session,
+			Facts: report.Facts{Summary: "The independent check's work is complete.", Verdict: "pass", Body: `{}`},
+		})
+		if err != nil || !receipt.ForLaunch(issue.Key, saved.Attempt, saved.Launch, saved.Session) {
+			t.Fatalf("record the bound tester report: receipt %+v, error %v", receipt, err)
+		}
+		worker.shim.send(shimwire.AgentEnd{})
+		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
+	}
+	finishWork(b)
+	if held, err := readSlot(); err != nil || held != original {
+		t.Fatalf("ending B while C is working changed the slot from %+v to %+v (%v)", original, held, err)
+	}
+	finishWork(third)
+	settled(t, d, "release the issue's slot when its only remaining work is waiting", func(state api.State) bool {
+		return len(state.Admission.Active) == 0 && state.Issues[issue.Key].Status == "in_progress"
+	})
+	for _, id := range []string{"b", "c"} {
+		if slot := slotOf(id); slot.Ready || slot.LaunchReady {
+			t.Fatalf("the idle issue still has due work for %s: %+v", id, slot)
+		}
+	}
+	t.Logf("the admission pass released slot %d after B and C reported and ended their turns", original.index)
+
+	type wakeRow struct {
+		id int64
+		at time.Time
+	}
+	readWake := func() wakeRow {
+		t.Helper()
+		row, err := store.ReadOnly(ctx, built.store.Pool(), "read the original task wait deadline", func(ctx context.Context, tx pgx.Tx) (wakeRow, error) {
+			var row wakeRow
+			err := tx.QueryRow(ctx, `select id, next_at from outbox where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`,
+				issue.Key, waitID).Scan(&row.id, &row.at)
+			return row, err
+		})
+		if err != nil || !row.at.Equal(deadline) {
+			t.Fatalf("deadline outbox row %+v, error %v, want the original %s", row, err, deadline)
+		}
+		return row
+	}
+	beforeRestart := readWake()
+	if !time.Now().Before(deadline) {
+		t.Fatal("the deadline arrived before the daemon could be restarted")
+	}
+	d.stop()
+	rebindHeldPorts(t, &cfg)
+	d = startDaemon(t, cfg, o)
+	if afterRestart := readWake(); afterRestart.id != beforeRestart.id {
+		t.Fatalf("restart changed the original deadline row from %d to %d", beforeRestart.id, afterRestart.id)
+	}
+	select {
+	case message := <-sent:
+		t.Fatalf("a deadline message arrived before the retry window: %+v", message)
+	default:
+	}
+	message := testwait.ReceiveWithin(t, time.Until(deadline)+taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
+	if message.at.Before(deadline) || message.request.TargetSession != a.launch.Session ||
+		!strings.Contains(message.request.Message, waitID) || message.request.Handoff == nil || *message.request.Handoff || message.request.IdempotencyKey == "" {
+		t.Fatalf("deadline message changed time, session, identity or delivery mode: %+v, want deadline %s and wait %s", message, deadline, waitID)
+	}
+	testwait.Eventually(t, "Dispatch to settle the same task wait", func() bool {
+		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
+			return wait.ID == waitID && wait.EndedAt != nil && !wait.Current
+		})
+	})
+	select {
+	case duplicate := <-sent:
+		t.Fatalf("the deadline was delivered again: %+v", duplicate)
+	default:
+	}
+	t.Logf("daemon restart kept deadline row %d for wait %s and delivered the original deadline to %s", beforeRestart.id, waitID, a.launch.Session)
 }
 
 func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
@@ -361,4 +487,39 @@ func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Cont
 	if _, err := apply(ctx, "daemon", "task-wait-capacity:retained-pass", intake.ControllerTick{}); err != nil {
 		t.Fatalf("run the admission pass with the retained wait standing: %v", err)
 	}
+}
+
+func checkRetainedWaitNews(t *testing.T, d *daemon, pool *store.Pool, issue, project string, worker api.WaitRequest) {
+	t.Helper()
+	request := api.WaitNewsRequest{ClaimToken: worker.ClaimToken, SessionID: worker.SessionID, Secret: worker.Secret, WaitID: "retained-a"}
+	ask := func() bool {
+		t.Helper()
+		status, body := d.request(http.MethodPost, "/legion/v1/claims/wait-news", request, false)
+		var answer api.WaitNewsResponse
+		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK {
+			t.Fatalf("wait news for %s = %d %s, error %v", request.WaitID, status, body, err)
+		}
+		return answer.Ended
+	}
+	if ask() {
+		t.Fatal("an exact native worker ended a positional wait with no matching Dispatch wait or import record")
+	}
+	if err := store.TransactScoped(t.Context(), pool, "stage the exact retained wait for import", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, imported_at)
+			select s.issue, $2, gen_random_uuid(), s.generation, '[]'::jsonb,
+			       jsonb_build_object('runs', jsonb_build_array(to_jsonb(s))), now()
+			from step_starts s
+			where s.issue = $1 and s.claim = $3 and s.declared_wait->>'id' = $4 and not (s.declared_wait ? 'endedAt')`,
+			issue, project, worker.ClaimToken, request.WaitID)
+		if err == nil && tag.RowsAffected() != 1 {
+			return errors.New("the original wait was not still standing when its retained import was recorded")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !ask() {
+		t.Fatal("the same worker could not end the exact positional wait backed by its retained import")
+	}
+	t.Log("wait news left the unproved positional wait open and ended it once its exact retained import stood")
 }

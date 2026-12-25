@@ -433,9 +433,9 @@ func (w *workflowRuntime) readAffectedTaskIssue(ctx context.Context, issue strin
 }
 
 type taskIssueFacts struct {
-	admitted   bool
-	generation int64
-	stoppedBy  string
+	admitted        bool
+	generation      int64
+	stoppedBy       string
 	releasedForWait bool
 }
 

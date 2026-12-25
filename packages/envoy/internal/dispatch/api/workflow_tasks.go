@@ -106,7 +106,7 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			}
 			for _, wait := range waits {
 				answer.People.Waits = append(answer.People.Waits, workflowstore.WorkflowWait{
-					ID: wait.ID, TaskKey: &wait.Task, Attempt: &wait.Attempt, Deadline: &wait.WakeAt,
+					ID: wait.ID, TaskKey: &wait.Task, Attempt: &wait.Attempt,
 					Current: wait.Current, TaskWait: &wait,
 				})
 			}

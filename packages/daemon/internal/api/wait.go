@@ -39,8 +39,8 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
-	TaskAttempt    string      `json:"taskAttempt,omitempty"`
-	TaskLaunch     uint64      `json:"taskLaunch,omitempty"`
+	TaskAttempt   string      `json:"taskAttempt,omitempty"`
+	TaskLaunch    uint64      `json:"taskLaunch,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {

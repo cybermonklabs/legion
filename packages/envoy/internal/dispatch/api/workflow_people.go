@@ -166,7 +166,7 @@ func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
 		s.writeTaskWorkflowWait(w, r, request.TaskWait.TaskWaitProof, request.TaskWait)
 		return
 	}
-	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision, Deadline: request.Deadline}
+	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
 	ask, err := uuid.Parse(input.AskID)
 	if err != nil || ask == uuid.Nil || input.AskRevision <= 0 {
 		writeError(w, r, apicode.InvalidAsk, "the wait needs a nonzero ask UUID and a positive ask revision from this issue's workflow")
