@@ -32,12 +32,16 @@ export function useGrowingBox(
     };
     if (!growing) {
       if (box.style.height === "") return undefined;
-      if (reduced || innerHeight() === 0) {
+      if (innerHeight() === 0) {
         free();
         return undefined;
       }
       if (floorSource !== null) {
         box.style.height = `${drawnHeight(floorSource, box.getBoundingClientRect().width)}px`;
+        return undefined;
+      }
+      if (reduced) {
+        free();
         return undefined;
       }
       box.style.height = `${innerHeight()}px`;

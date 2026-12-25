@@ -314,7 +314,7 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const ownWording = original?.body ?? draft;
   const questionSlot = inBlock ? blockQuestionSlot : null;
   const questionBox = useGrowingBox(
     rewriting.running || rewriting.revealing,

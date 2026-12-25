@@ -5,12 +5,12 @@ import { createContext, useLayoutEffect, useState } from "react";
  *  the original), so the question keeps its place when the document's text comes back. */
 export const BlockQuestionSlot = createContext<HTMLElement | null>(null);
 
-function words(text: string): Set<string> {
+function words(text: string): string[] {
   const plain = text
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, " ")
     .replace(/\]\([^)]*\)/gu, "]")
     .toLowerCase();
-  return new Set(plain.match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+  return plain.match(/[\p{L}\p{N}]{4,}/gu) ?? [];
 }
 
 /** The height text takes at width as the page lays it out in flow: from its top to the bottom of
@@ -39,7 +39,8 @@ export function drawnHeight(text: Element, width: number): number {
 }
 
 /** Whether a decision block's document text already draws wording, rather than replaced: true
- *  once the block's text holds the words of wording that replaced holds none of. Its signal is the
+ *  once the block's text holds most of the words of wording that replaced holds none of, or, where
+ *  wording only reorders replaced's words, holds wording's words in its order. Its signal is the
  *  words alone, since the document draws links, pictures and references in its own way. Off a
  *  decision block (frame null) it is true. */
 export function useBlockDraws(
@@ -54,12 +55,17 @@ export function useBlockDraws(
       setDraws(false);
       return undefined;
     }
-    const before = words(replaced ?? "");
-    const telling = [...words(wording)].filter((word) => !before.has(word));
+    const wanted = words(wording);
+    const before = new Set(words(replaced ?? ""));
+    const telling = [...new Set(wanted)].filter((word) => !before.has(word));
     const check = (): void => {
       const drawn = words(content.textContent ?? "");
-      const found = telling.filter((word) => drawn.has(word)).length;
-      setDraws(found >= telling.length * 0.8);
+      if (telling.length === 0) {
+        setDraws(` ${drawn.join(" ")} `.includes(` ${wanted.join(" ")} `));
+        return;
+      }
+      const present = new Set(drawn);
+      setDraws(telling.filter((word) => present.has(word)).length >= telling.length * 0.8);
     };
     check();
     const watch = new MutationObserver(check);

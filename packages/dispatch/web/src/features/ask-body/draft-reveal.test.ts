@@ -46,6 +46,11 @@ describe("revealRate and revealStep", () => {
     expect(revealStep("May a ne", FRAME, 1, true)).toBe("May a new");
   });
 
+  test("text with no space for a long way shows in pieces, not all at once", () => {
+    const unspaced = "受付は月曜から金曜の九時から五時までで、週末と祝日は休みです。".repeat(3);
+    expect(revealStep("", unspaced, 1, false)).toBe(unspaced.slice(0, 25));
+  });
+
   test("a draft that changed below what is shown is shown again from where the two part", () => {
     expect(revealStep("May a new idea", FRAME, 10_000, true)).toBe(FRAME);
     expect(revealStep("May a new idea", FRAME, 1, true)).toBe("May a new sub-agent");

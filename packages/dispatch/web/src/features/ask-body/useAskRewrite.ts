@@ -183,7 +183,7 @@ export function useAskRewrite({
   useModelAidMark(
     "rewrite",
     press?.askId === ask.id ? press : undefined,
-    rewriteRunning
+    rewriteRunning || reveal.revealing
       ? draft === undefined
         ? "running"
         : "draft"

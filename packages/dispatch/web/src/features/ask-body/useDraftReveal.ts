@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { draftMarkdown, revealRate, revealStep } from "./draft-reveal";
 
 /** How long the whole text stays drawn as a draft once its words are all shown: the time the
- *  question's box takes to ease to the text's own height (`useGrowingBox`), so the card's own
- *  drawing of the same text takes its place with nothing left to move. */
+ *  question's box takes to ease to the height of the text that takes its place (`useGrowingBox`),
+ *  so that text takes the place with nothing left to move. */
 const SETTLE_HOLD_MS = 200;
 /** How long the whole text waits, at most, for the place that draws it next to draw it, such as
  *  a decision block's document text that a later read brings. */
@@ -84,6 +84,6 @@ export function useDraftReveal(
   }, [done, settledDrawn]);
   return {
     markdown: shown === undefined ? undefined : draftMarkdown(shown),
-    revealing: shown !== undefined && !(done && settledDrawn),
+    revealing: shown !== undefined && target !== undefined && !(done && settledDrawn),
   };
 }

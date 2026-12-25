@@ -13,10 +13,14 @@ function sharedPrefixLength(a: string, b: string): number {
 }
 
 const SPACE = /\s/u;
+/** The most characters a word is waited for: text without spaces, such as a link or a language
+ *  that writes no spaces between words, still shows a few characters a frame. */
+const LONGEST_WORD = 24;
 
 function wordEnd(text: string, from: number, whole: boolean): number {
+  const most = Math.min(text.length, from + LONGEST_WORD);
   let at = from;
-  while (at < text.length && !SPACE.test(text.charAt(at))) at += 1;
+  while (at < most && !SPACE.test(text.charAt(at))) at += 1;
   if (at < text.length || whole) return at;
   for (let back = from; back > 0; back -= 1) {
     if (SPACE.test(text.charAt(back - 1))) return back;
