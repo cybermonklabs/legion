@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
-import type { Migration, RefreshStep } from "../../model";
+import { type Migration, type RefreshStep, surfacePreparation } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { type Git, type MirrorSnapshot, refreshMirror } from "./mirror";
 
@@ -100,6 +100,9 @@ export type Mirrored =
   | { repository: string; snapshot: MirrorSnapshot }
   | { repository: string; error: string };
 
+/** The surface name of Change effect's refresh step. */
+const surface = "change-effect";
+
 export function mirrorStep({
   store,
   git,
@@ -124,6 +127,7 @@ export function mirrorStep({
 }): RefreshStep {
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
   return {
+    surface,
     async prepare(_cut, signal) {
       if (repositories.length === 0) return () => undefined;
       const end = now();
@@ -387,7 +391,8 @@ function readMirror(
     length: found.length,
     bytes: found.bytes,
     fetchedAt: found.fetched_at,
-    error: found.error,
+    // A refresh step that failed as a whole (past its budget, or its write) left this row as it was.
+    error: found.error ?? surfacePreparation(db, surface)?.reason ?? null,
     changeDepth: depth?.depth ?? null,
     changeChecked: target !== null && target.checked_at === found.fetched_at,
     heads: new Map(

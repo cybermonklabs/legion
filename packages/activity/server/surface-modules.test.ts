@@ -4,6 +4,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { surfaceIndexPlugin } from "./build";
 import { createHandler } from "./http";
+import { surfacePreparation } from "./model";
 import { createReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import { loadSurfaceModules } from "./surface-modules";
@@ -24,7 +25,7 @@ test("a conventional surface appears in the built app without editing a list", a
     resolve(entries, "probe/index.ts"),
     `import { z } from ${JSON.stringify(await Bun.resolve("zod", import.meta.dir))};
       export const migrations = [{ id: "probe.001", sql: "CREATE TABLE probe (id TEXT NOT NULL, value INTEGER NOT NULL)" }];
-      export const refresh = (store) => [{ async prepare(cut, signal) {
+      export const refresh = (store) => [{ surface: "probe", async prepare(cut, signal) {
         let value;
         for await (const row of store("SELECT {to:Int64} AS value", { to: cut.to },
           (raw) => z.object({ value: z.int() }).parse(raw), signal)) value = row.value;
@@ -129,15 +130,35 @@ test("a conventional surface appears in the built app without editing a list", a
     expect(await spec.json()).toMatchObject({
       paths: { "/api/overview": { get: {} }, "/api/timeline/summary": { get: {} } },
     });
-    await expect(
-      writer.refresh(sources, { from: 200, to: 300, observedAt: 400 }, signal)
-    ).rejects.toThrow("publishing the generation");
+    // A surface whose write or read fails does not stop the generation: the core publishes, and
+    // the surface keeps the data of its last good preparation.
+    const afterWrite = await writer.refresh(
+      sources,
+      { from: 200, to: 300, observedAt: 400 },
+      signal
+    );
+    expect(afterWrite.id).not.toBe(published.id);
     expect(await (await handle(request())).json()).toEqual({ id: published.id, value: 200 });
+    expect(surfacePreparation(writer.db, "probe")).toEqual({
+      generation: published.id,
+      observedAt: 300,
+      completeFrom: null,
+      failedAt: 400,
+      reason: "its write failed",
+    });
     queryInvalid = true;
-    await expect(
-      writer.refresh(sources, { from: 300, to: 400, observedAt: 500 }, signal)
-    ).rejects.toThrow();
+    const afterRead = await writer.refresh(
+      sources,
+      { from: 300, to: 400, observedAt: 500 },
+      signal
+    );
+    expect(afterRead.id).not.toBe(afterWrite.id);
     expect(await (await handle(request())).json()).toEqual({ id: published.id, value: 200 });
+    expect(surfacePreparation(writer.db, "probe")).toMatchObject({
+      generation: published.id,
+      failedAt: 400,
+      reason: "its refresh failed: the read failed",
+    });
     expect(parameters).toEqual(["200", "17", "300", "400"]);
   } finally {
     writer.close();
