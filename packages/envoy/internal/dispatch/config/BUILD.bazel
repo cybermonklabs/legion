@@ -12,8 +12,10 @@ go_test(
     srcs = [
         "config_test.go",
         "decode_test.go",
+        "envoy_json_cases_test.go",
         "token_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/config/config_test.tsv",
     embed = [":config"],
+    deps = ["//packages/envoy/envoyjsontest"],
 )

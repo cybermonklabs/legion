@@ -229,13 +229,13 @@ var TextReaders = map[string]map[string]Entry{
 	"internal/dispatch/redeliver/sweep_lease_test.go": {
 		`msg="webhook redelivery sweep"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own writer (slog.NewTextHandler)", 1},
 	},
+	"internal/dispatch/redeliver/webhook_redelivery_sweep_test.go": {
+		`msg="webhook delivery recovered"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
+	},
 	"internal/dispatch/routes/access_log_test.go": {
 		`msg="dispatch: request"`: ownDefaultLogger,
 		`path=/auth/whoami`:       ownDefaultLogger,
 		`route=`:                  ownDefaultLogger,
-	},
-	"internal/integration/webhook_redelivery_sweep_test.go": {
-		`msg="webhook delivery recovered"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
 	"internal/session/known_chunks_test.go": {
 		`msg="known session store skipped chunk collection`: {OwnLogger, "the known-session store logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
