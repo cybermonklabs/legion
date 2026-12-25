@@ -620,8 +620,48 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			faults[fault] = []any{event(record)}
 		}
 		drop := func(m jobj) {
-			withFault(m, "drop", "drop_after_storage", jobj{"every": 100, "dropped": 20, "lost": 20, "lost_share": 0.01})
-			phaseOf(m, 1)["counts"].(jobj)["lost"] = 20
+			withFault(m, "drop", "drop_after_storage", jobj{"phase": "drop", "every": 100, "dropped": 20, "discarded_attempts": 20, "matched_lost": 20, "lost": 20, "lost_share": 0.01, "fault_seen": true})
+			p := phaseOf(m, 1)
+			p["counts"].(jobj)["lost"], p["counts"].(jobj)["delivered"] = 20, 1980
+			start := p["ramp_end_at"].(time.Time)
+			end := p["ended_at"].(time.Time)
+			settled := end.Add(time.Second)
+			p["settled_at"] = settled
+			cutAt := settled.Add(time.Second)
+			p["comparison_cut_at"] = cutAt
+			cut := faultCut{StreamID: "stream-a", MeasuredFrom: start, WorkloadStoppedAt: end, SettledAt: settled, ComparisonCutAt: cutAt,
+				Counts: StorageToReceiptSummary{Stored: 1000, Eligible: 2000, Delivered: 1980, Lost: 20}, Lost: []LostDelivery{}}
+			discards := []StoredDiscard{}
+			for i := range 1000 {
+				stored := StoredMessage{StreamSeq: uint64(i + 1), Subject: "notifications.team.load", StoredAt: start}
+				cut.Stored = append(cut.Stored, stored)
+				for _, session := range []string{"s0", "s1"} {
+					d := LostDelivery{SessionID: session, StreamSeq: stored.StreamSeq, Subject: stored.Subject, StoredAt: stored.StoredAt}
+					cut.Eligible = append(cut.Eligible, d)
+					if i < 10 {
+						cut.Lost = append(cut.Lost, d)
+						discards = append(discards, StoredDiscard{InstanceID: "r0", MachineID: "machine-0", ProcessID: "41", SessionID: session, StreamID: cut.StreamID,
+							StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt, At: d.StoredAt.Add(time.Millisecond), Delivered: 1, AckSent: true})
+					} else {
+						cut.Frames = append(cut.Frames, FrameTranscript{SessionID: session, StreamID: cut.StreamID, StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt, ReceivedAt: d.StoredAt.Add(time.Millisecond)})
+					}
+				}
+			}
+			p["lost_deliveries"], p["recipient_transcripts"] = cut.Lost, cut.Frames
+			record := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)
+			record["discard_records"] = discards
+			record["boundaries"] = faultBoundaries{ArmedAt: new(start.Add(-time.Second)), MeasuredFrom: &start, WorkloadStoppedAt: &end,
+				SettledAt: &settled, ComparisonCutAt: &cutAt, RemovedAt: new(cutAt.Add(time.Second))}
+			evidence := []EventEvidence{}
+			for _, value := range []struct {
+				kind  string
+				value any
+			}{
+				{"stored_messages", cut.Stored}, {"eligible_deliveries", cut.Eligible}, {"lost_deliveries", cut.Lost}, {"stream_id", cut.StreamID}, {"window_counts", cut.Counts},
+			} {
+				evidence = append(evidence, EventEvidence{Kind: value.kind, At: cutAt, Detail: string(workloadRaw(value.value))})
+			}
+			record["evidence"] = evidence
 		}
 		side := func(source string) jobj { return jobj{"source": source, "value": "x", "at": jt(time.Minute)} }
 
@@ -673,6 +713,39 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"the drop far from 1%", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
 				drop(m)
 				m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)["lost_share"] = 0.3
+			}},
+			{"collateral loss remains inside the unchanged band", fails("events.drop"), func(m jobj) {
+				drop(m)
+				p := phaseOf(m, 1)
+				frames := p["recipient_transcripts"].([]FrameTranscript)
+				lost := p["lost_deliveries"].([]LostDelivery)
+				for _, frame := range frames[:2] {
+					lost = append(lost, LostDelivery{SessionID: frame.SessionID, StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt})
+				}
+				p["recipient_transcripts"], p["lost_deliveries"] = frames[2:], lost
+				p["counts"].(jobj)["lost"], p["counts"].(jobj)["delivered"] = 22, 1978
+				record := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)
+				record["lost"], record["lost_share"] = 22, 0.011
+			}},
+			{"a log-only drop", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
+				drop(m)
+				p := phaseOf(m, 1)
+				p["lost_deliveries"] = []LostDelivery{}
+				p["counts"].(jobj)["lost"] = 0
+			}},
+			{"a drop without injector records", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
+				drop(m)
+				delete(m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj), "discard_records")
+			}},
+			{"a drop without a successful ack send", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
+				drop(m)
+				records := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)["discard_records"].([]StoredDiscard)
+				records[0].AckSent, records[0].Error = false, "ack failed"
+			}},
+			{"a drop whose selected tuple reached a recipient late", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
+				drop(m)
+				p := phaseOf(m, 1)
+				p["recipient_transcripts"] = append(p["recipient_transcripts"].([]FrameTranscript), FrameTranscript{SessionID: "s0", StreamID: "stream-a", StreamSeq: 1, ReceivedAt: p["ended_at"].(time.Time).Add(time.Millisecond)})
 			}},
 			{"a count at the send with no excess", fails("events.count-at-send"), func(m jobj) {
 				withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1000.0, "delta": 1000.0},

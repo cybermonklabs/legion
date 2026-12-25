@@ -43,11 +43,11 @@ func resolveTestProfile(t *testing.T, pf *ProfilesFile, scale string, axes map[s
 
 func buildTestProfileSchedule(t *testing.T, resolved ResolvedProfile, seed int64) Schedule {
 	t.Helper()
-	schedule, err := BuildSchedule(resolved, seed, 20*time.Minute)
+	schedule, err := buildRampedSchedule(resolved, seed, 97*time.Second, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return schedule
+	return profileTestWindow(schedule, 97*time.Second, 20*time.Minute)
 }
 
 func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
@@ -424,6 +424,244 @@ func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 	after := first.MeasureOffered()
 	if before.RegistrationsPerS == 0 || before.QuestionMapPerS == 0 || after.RegistrationsPerS != 0 || after.QuestionMapPerS != 0 {
 		t.Fatal("MeasureOffered did not measure generated registration and question-map events")
+	}
+}
+
+func profileTestWindow(schedule Schedule, start, duration time.Duration) Schedule {
+	window := Schedule{
+		Version: schedule.Version, Scale: schedule.Scale, Seed: schedule.Seed, Duration: duration,
+		Sessions: schedule.Sessions, Roles: schedule.Roles,
+	}
+	end := start + duration
+	for _, action := range schedule.Churn {
+		if action.At >= start && action.At < end {
+			action.At -= start
+			window.Churn = append(window.Churn, action)
+		}
+	}
+	for _, action := range schedule.Registrations {
+		if action.At >= start && action.At < end {
+			action.At -= start
+			window.Registrations = append(window.Registrations, action)
+		}
+	}
+	for _, action := range schedule.Messages {
+		if action.At >= start && action.At < end {
+			action.At -= start
+			window.Messages = append(window.Messages, action)
+		}
+	}
+	for _, action := range schedule.RoleSends {
+		if action.At >= start && action.At < end {
+			action.At -= start
+			window.RoleSends = append(window.RoleSends, action)
+		}
+	}
+	for _, action := range schedule.Webhooks {
+		if action.At >= start && action.At < end {
+			action.At -= start
+			window.Webhooks = append(window.Webhooks, action)
+		}
+	}
+	for _, at := range schedule.QuestionMaps {
+		if at >= start && at < end {
+			window.QuestionMaps = append(window.QuestionMaps, at-start)
+		}
+	}
+	return window
+}
+
+func profileTestActionTimes(schedule Schedule) map[string][]time.Duration {
+	times := map[string][]time.Duration{"question-map": schedule.QuestionMaps}
+	for _, action := range schedule.Churn {
+		times["churn"] = append(times["churn"], action.At)
+	}
+	for _, action := range schedule.Registrations {
+		times["registration"] = append(times["registration"], action.At)
+	}
+	for _, action := range schedule.Messages {
+		times["stored/"+action.Family] = append(times["stored/"+action.Family], action.At)
+	}
+	for _, action := range schedule.RoleSends {
+		times["role-send"] = append(times["role-send"], action.At)
+	}
+	for _, action := range schedule.Webhooks {
+		key := "webhook/" + action.Route + "/" + action.Event
+		times[key] = append(times[key], action.At)
+	}
+	return times
+}
+
+func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
+	pf := committedTestProfiles(t)
+	const seed = 731
+	const steady = 20 * time.Minute
+	for _, burstMultiplier := range []float64{1, 2} {
+		resolved := resolveTestProfile(t, pf, "1", map[string]float64{"burst": burstMultiplier})
+		raw, err := BuildSchedule(resolved, seed, steady)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ramp := range []time.Duration{0, time.Nanosecond, 23 * time.Second, 97 * time.Second, 20 * time.Minute} {
+			t.Run(fmt.Sprintf("burst-%g/ramp-%s", burstMultiplier, ramp), func(t *testing.T) {
+				schedule, err := buildRampedSchedule(resolved, seed, ramp, steady)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if schedule.Duration != ramp+steady {
+					t.Fatalf("duration = %s, want %s", schedule.Duration, ramp+steady)
+				}
+				window := profileTestWindow(schedule, ramp, steady)
+				if !reflect.DeepEqual(window, raw) {
+					t.Fatal("ramp changed steady actions, offsets, populations or recipient/topic assignments")
+				}
+				got, want := window.MeasureOffered(), raw.MeasureOffered()
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("steady rates from action offsets = %+v, want %+v", got, want)
+				}
+				if count := len(profileTestActionTimes(window)["webhook/slack/event_callback"]); count != 5 {
+					t.Errorf("steady rare Slack events = %d, want 5 over twenty minutes", count)
+				}
+				minutes := make(map[time.Duration]int)
+				for _, action := range schedule.Messages {
+					if action.At >= ramp {
+						minutes[(action.At-ramp)/time.Minute]++
+					}
+				}
+				busiest := 0
+				for minute, count := range minutes {
+					busiest = max(busiest, count)
+					if count == int(resolved.Axes.Burst.Value) && ramp+(minute+1)*time.Minute > schedule.Duration {
+						t.Fatal("burst is not contained in a full steady minute")
+					}
+				}
+				if busiest != int(resolved.Axes.Burst.Value) {
+					t.Errorf("steady burst = %d, want %g", busiest, resolved.Axes.Burst.Value)
+				}
+				for kind, times := range profileTestActionTimes(schedule) {
+					if !slices.IsSorted(times) {
+						t.Errorf("%s actions are not sorted", kind)
+					}
+					for _, at := range times {
+						if at < 0 || at >= schedule.Duration {
+							t.Fatalf("%s at %s is outside [0, %s)", kind, at, schedule.Duration)
+						}
+					}
+				}
+			})
+		}
+		if burstMultiplier == 1 {
+			old, err := BuildSchedule(resolved, seed, 2*steady)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(profileTestWindow(old, steady, steady).Messages) == len(raw.Messages) {
+				t.Fatal("regression input no longer distinguishes total-duration generation from the steady budget")
+			}
+		}
+	}
+}
+
+func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
+	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
+	const ramp = 4 * time.Minute
+	schedule, err := buildRampedSchedule(resolved, 917, ramp, 20*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rates := map[string]float64{
+		"churn":        resolved.Axes.SessionStartsAndEndsPerMin.Value / 60,
+		"registration": resolved.Axes.RegistrationsPerS.Value,
+		"role-send":    resolved.Axes.RoleSendsPerS.Value,
+		"question-map": resolved.Axes.QuestionMapPerS.Value,
+	}
+	for family, rate := range resolved.Axes.StoredPerSByFamily.Value {
+		rates["stored/"+family] = rate
+	}
+	for route, events := range resolved.Axes.WebhookDeliveriesPerS.Value {
+		for event, rate := range events {
+			rates["webhook/"+route+"/"+event] = rate
+		}
+	}
+	rampTimes := profileTestActionTimes(profileTestWindow(schedule, 0, ramp))
+	for kind, rate := range rates {
+		times := rampTimes[kind]
+		want := rate * ramp.Seconds() / 2
+		if math.Abs(float64(len(times))-want) > 1 {
+			t.Errorf("%s ramp actions = %d, want half-rate integral %g within one action", kind, len(times), want)
+		}
+		first, last := 0, 0
+		for _, at := range times {
+			if at < ramp/4 {
+				first++
+			}
+			if at >= ramp*3/4 {
+				last++
+			}
+		}
+		if len(times) >= 16 {
+			if math.Abs(float64(first)-float64(len(times))/16) > 2 || math.Abs(float64(last)-float64(len(times))*7/16) > 2 {
+				t.Errorf("%s quarter counts = %d then %d of %d, want linear ramp shares 1/16 then 7/16", kind, first, last, len(times))
+			}
+			if last <= first*3 {
+				t.Errorf("%s jumps to a flat rate: first quarter %d, last quarter %d", kind, first, last)
+			}
+		}
+	}
+}
+
+func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
+	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
+	first, err := buildRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := buildRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatal("the same seed changed the ramped schedule")
+	}
+	other, err := buildRampedSchedule(resolved, 842, 73*time.Second, 20*time.Minute+11*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(first, other) {
+		t.Fatal("a different seed did not change the ramped schedule")
+	}
+	raw, err := BuildSchedule(resolved, 841, 20*time.Minute+11*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(profileTestWindow(first, 73*time.Second, raw.Duration), raw) {
+		t.Fatal("non-minute steady duration changed its raw schedule")
+	}
+	for _, test := range []struct {
+		name         string
+		seed         int64
+		ramp, steady time.Duration
+	}{
+		{"zero seed", 0, time.Minute, 20 * time.Minute},
+		{"negative ramp", 841, -time.Nanosecond, 20 * time.Minute},
+		{"zero steady", 841, time.Minute, 0},
+		{"negative steady", 841, time.Minute, -time.Minute},
+		{"incomplete steady minute", 841, 20 * time.Minute, time.Minute - time.Nanosecond},
+		{"duration overflow", 841, time.Duration(1<<63 - 1), time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := buildRampedSchedule(resolved, test.seed, test.ramp, test.steady); err == nil {
+				t.Fatal("invalid window was accepted")
+			}
+		})
+	}
+	for _, burst := range []float64{1, 1e9} {
+		resolved.Axes.Burst.Value = burst
+		_, rawErr := BuildSchedule(resolved, 841, 20*time.Minute)
+		_, rampedErr := buildRampedSchedule(resolved, 841, 20*time.Minute, 20*time.Minute)
+		if rawErr == nil || rampedErr == nil || rawErr.Error() != rampedErr.Error() {
+			t.Errorf("burst %g: raw error %v, ramped error %v", burst, rawErr, rampedErr)
+		}
 	}
 }
 

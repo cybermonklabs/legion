@@ -1389,15 +1389,42 @@ func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstre
 }
 
 func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(c.ownClock(), ctx, c.confirmedWait())
+		defer cancel()
+	}
+	subject := consumerAPI("INFO", name)
+	limit := readLimit{limit: firstReadLimitOf(ctx), clock: c.ownClock()}
 	var response consumerResponse
-	if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
-		return nil, err
+	for {
+		readCtx, cancel := clock.WithShownTimeout(limit.clock, ctx, limit.limit)
+		err := c.consumerRequest(readCtx, subject, nil, &response)
+		readErr := readCtx.Err()
+		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || !consumerInfoAttemptUnanswered(readErr, err) {
+			return nil, namedRequest(subject, err)
+		}
+		limit.lost()
 	}
 	if response.Error != nil {
 		eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	return &response.ConsumerInfo, nil
+}
+
+func consumerInfoAttemptUnanswered(readErr, err error) bool {
+	if errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, ErrPublishDenied) {
+		return false
+	}
+	if errors.Is(err, ErrReconnecting) || errors.Is(err, ErrPublishUnconfirmed) {
+		return errors.Is(readErr, context.DeadlineExceeded)
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)
 }
 
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")

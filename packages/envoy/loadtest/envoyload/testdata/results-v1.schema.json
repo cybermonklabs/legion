@@ -1981,17 +1981,57 @@
         "removed_at": { "$ref": "#/$defs/nullable_time" }
       }
     },
+    "stored_discard": {
+      "type": "object",
+      "required": ["instance_id", "time", "machine_id", "process_id", "session_id", "stream_id", "stream_seq", "subject", "stored_at", "delivered", "ack_sent", "error"],
+      "properties": {
+        "instance_id": { "type": "string", "minLength": 1 },
+        "time": { "$ref": "#/$defs/time" },
+        "machine_id": { "type": "string", "minLength": 1 },
+        "process_id": { "type": "string", "minLength": 1 },
+        "session_id": { "type": "string", "minLength": 1 },
+        "stream_id": { "type": "string", "minLength": 1 },
+        "stream_seq": { "type": "integer", "minimum": 1 },
+        "subject": { "type": "string", "minLength": 1 },
+        "stored_at": { "$ref": "#/$defs/time" },
+        "delivered": { "type": "integer", "minimum": 1 },
+        "ack_sent": { "type": "boolean" },
+        "error": { "type": "string" }
+      },
+      "if": { "properties": { "ack_sent": { "const": true } } },
+      "then": { "properties": { "error": { "const": "" } } },
+      "else": { "properties": { "error": { "minLength": 1 } } }
+    },
+    "drop_reconciliation": {
+      "type": "object",
+      "required": ["dropped", "discarded_attempts", "matched_lost", "unexplained_lost", "unmatched_discards", "outside_window", "after_cut", "ack_failures", "received_discards"],
+      "properties": {
+        "dropped": { "$ref": "#/$defs/count" },
+        "discarded_attempts": { "$ref": "#/$defs/count" },
+        "matched_lost": { "$ref": "#/$defs/count" },
+        "unexplained_lost": { "type": "array", "items": { "$ref": "#/$defs/lost_delivery" } },
+        "unmatched_discards": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } },
+        "outside_window": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } },
+        "after_cut": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } },
+        "ack_failures": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } },
+        "received_discards": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } }
+      }
+    },
     "drop_after_storage_fault": {
       "$comment": "A made fault holds every measured field; a failed, refused or not-run one holds those it read before it stopped, and its error says why.",
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
       "required": ["boundaries"],
       "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
-      "then": { "required": ["every", "dropped", "lost", "lost_share"] },
+      "then": { "required": ["every", "dropped", "discarded_attempts", "matched_lost", "discard_records", "reconciliation", "lost", "lost_share", "fault_seen"] },
       "properties": {
         "every": { "type": "integer", "minimum": 1 },
         "dropped": { "$ref": "#/$defs/count" },
-        "rejected_attempts": { "$ref": "#/$defs/count" },
+        "discarded_attempts": { "$ref": "#/$defs/count" },
+        "matched_lost": { "$ref": "#/$defs/count" },
+        "discard_records": { "type": "array", "items": { "$ref": "#/$defs/stored_discard" } },
+        "reconciliation": { "$ref": "#/$defs/drop_reconciliation" },
+        "fault_seen": { "type": "boolean" },
         "lost": { "$ref": "#/$defs/count" },
         "lost_share": { "$ref": "#/$defs/nullable_number" },
         "boundaries": { "$ref": "#/$defs/fault_boundaries" }

@@ -16,6 +16,17 @@ body: |-
   scheduled event and planted fault declares beside its maker; a deadline that
   cuts a step before its clock names the step and how many of its sessions had
   started, with no phase record of it.
+  `drop_after_storage` runs in its own file (`runs/h-v-events-drop.yaml`) on a
+  listener built with `-tags envoyharnessdrop` that discards selected workload
+  deliveries before frame publication and reconciles structured discard logs
+  against the independent stream, recipient and transcript records.
+  A ramp raises action rates linearly without consuming the steady window's
+  message budgets or busiest minute.
+  Service consumers keep their cursors across steps that still need them;
+  surplus consumers are deleted before the next step and newly created ones
+  begin with new messages rather than replaying earlier steps.
+  Session-consumer INFO requests retry unanswered reads within the original
+  call deadline, without retrying consumer mutations.
   A step sends each scheduled request at its time, whether or not earlier ones
   have been answered, and goes on sending while its events run; a request the
   system refuses, or does not answer in time, is recorded, with the event that

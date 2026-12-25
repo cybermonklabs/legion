@@ -563,17 +563,24 @@ func profileBucketDraws(values, shares []float64, count int, rng *rand.Rand) []i
 // A duration shorter than a minute, or a peak below the required mean, cannot
 // represent both quantities and is refused rather than silently coupling them.
 func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+	return buildRampedSchedule(resolved, seed, 0, duration)
+}
+
+func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
 	if seed == 0 {
 		return Schedule{}, errors.New("profiles schedule: seed must not be zero")
 	}
-	if duration < time.Minute {
+	if steady < time.Minute {
 		return Schedule{}, errors.New("profiles schedule: duration must contain a complete burst minute")
+	}
+	if ramp < 0 || ramp > time.Duration(1<<63-1)-steady {
+		return Schedule{}, errors.New("profiles schedule: ramp must be nonnegative and ramp plus steady must be representable")
 	}
 	a := &resolved.Axes
 	if err := a.validate(); err != nil {
 		return Schedule{}, err
 	}
-	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: duration}
+	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: ramp + steady}
 	n := int(math.Round(a.LiveSessions.Value))
 	roles := int(math.Round(a.RolesHeld.Value))
 	interval := registrationInterval(float64(n), a.RegistrationsPerS.Value)
@@ -590,72 +597,118 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	for i := range s.Roles {
 		s.Roles[i] = ProfileRole{i, i % n}
 	}
-	churnRNG := profileRNG(seed, "churn")
-	for _, at := range profileTimes(int(math.Round(a.SessionStartsAndEndsPerMin.Value*duration.Minutes())), duration, churnRNG) {
-		s.Churn = append(s.Churn, ProfileChurn{at, churnRNG.IntN(n)})
+	if ramp > 0 {
+		if err := s.appendProfileWindow(a, values, shares, 0, ramp, true); err != nil {
+			return Schedule{}, err
+		}
 	}
-	registrationRNG := profileRNG(seed, "registration-times")
+	if err := s.appendProfileWindow(a, values, shares, ramp, steady, false); err != nil {
+		return Schedule{}, err
+	}
+	return s, nil
+}
+
+func (s *Schedule) appendProfileWindow(a *ProfileAxes, values, shares []float64, offset, span time.Duration, ramp bool) error {
+	duration := span
+	prefix := ""
+	if ramp {
+		duration /= 2
+		prefix = "ramp/"
+	}
+	if duration == 0 {
+		return nil
+	}
+	windowTime := func(at time.Duration) time.Duration {
+		if ramp {
+			at = min(span-1, time.Duration(math.Sqrt(float64(at)/float64(duration))*float64(span)))
+		}
+		return offset + at
+	}
+	rngFor := func(stream string) *rand.Rand { return profileRNG(s.Seed, prefix+stream) }
+	n, roles := len(s.Sessions), len(s.Roles)
+	interval := s.Sessions[0].RegistrationInterval
+	churnRNG := rngFor("churn")
+	for _, at := range profileTimes(int(math.Round(a.SessionStartsAndEndsPerMin.Value*duration.Minutes())), duration, churnRNG) {
+		s.Churn = append(s.Churn, ProfileChurn{windowTime(at), churnRNG.IntN(n)})
+	}
+	registrationStart := len(s.Registrations)
+	registrationRNG := rngFor("registration-times")
 	phase := registrationRNG.Float64()
 	order := registrationRNG.Perm(n)
 	for i, session := range order {
 		start := time.Duration((float64(i) + phase) / float64(n) * float64(interval))
 		for at := start; at < duration; {
-			s.Registrations = append(s.Registrations, ProfileRegistration{At: at, Session: session})
+			s.Registrations = append(s.Registrations, ProfileRegistration{At: windowTime(at), Session: session})
 			if duration-at <= interval {
 				break
 			}
 			at += interval
 		}
 	}
-	slices.SortFunc(s.Registrations, func(a, b ProfileRegistration) int { return cmp.Compare(a.At, b.At) })
-	registrationTopics := profileBucketDraws(values, shares, len(s.Registrations), profileRNG(seed, "registration-topics"))
-	for i := range s.Registrations {
-		s.Registrations[i].Topics = registrationTopics[i]
+	registrations := s.Registrations[registrationStart:]
+	slices.SortFunc(registrations, func(a, b ProfileRegistration) int { return cmp.Compare(a.At, b.At) })
+	registrationTopics := profileBucketDraws(values, shares, len(registrations), rngFor("registration-topics"))
+	for i := range registrations {
+		registrations[i].Topics = registrationTopics[i]
 	}
+	messageStart := len(s.Messages)
+	messageRNG := rngFor("message-times")
 	var families []string
 	for _, family := range slices.Sorted(maps.Keys(a.StoredPerSByFamily.Value)) {
 		count := int(math.Round(a.StoredPerSByFamily.Value[family] * duration.Seconds()))
-		for range count {
-			families = append(families, family)
+		if ramp {
+			for _, at := range profileTimes(count, duration, messageRNG) {
+				s.Messages = append(s.Messages, ProfileMessage{At: windowTime(at), Family: family})
+			}
+		} else {
+			for range count {
+				families = append(families, family)
+			}
 		}
 	}
-	burst := int(math.Round(a.Burst.Value))
-	minuteCount := int((duration-1)/time.Minute) + 1
-	burstRNG := profileRNG(seed, "burst-minute")
-	burstMinute := burstRNG.IntN(int(duration / time.Minute))
-	remainingDuration := duration - time.Minute
-	if len(families) < burst || (remainingDuration == 0 && len(families) != burst) {
-		return Schedule{}, errors.New("profiles schedule: burst minute exceeds the available stored messages")
-	}
-	minuteCounts := make([]int, minuteCount)
-	minuteCounts[burstMinute] = burst
-	var elapsed time.Duration
-	assigned := 0
-	for minute := range minuteCounts {
-		if minute == burstMinute {
-			continue
+	if ramp {
+		slices.SortFunc(s.Messages[messageStart:], func(a, b ProfileMessage) int { return cmp.Compare(a.At, b.At) })
+	} else {
+		burst := int(math.Round(a.Burst.Value))
+		minuteCount := int((duration-1)/time.Minute) + 1
+		burstMinute := rngFor("burst-minute").IntN(int(duration / time.Minute))
+		remainingDuration := duration - time.Minute
+		if len(families) < burst || (remainingDuration == 0 && len(families) != burst) {
+			return errors.New("profiles schedule: burst minute exceeds the available stored messages")
 		}
-		span := min(time.Minute, duration-time.Duration(minute)*time.Minute)
-		elapsed += span
-		cumulative := int(math.Round(float64(len(families)-burst) * float64(elapsed) / float64(remainingDuration)))
-		minuteCounts[minute] = cumulative - assigned
-		assigned = cumulative
-		if minuteCounts[minute] > burst {
-			return Schedule{}, errors.New("profiles schedule: burst is below the busiest minute required by stored_per_s_by_family")
+		minuteCounts := make([]int, minuteCount)
+		minuteCounts[burstMinute] = burst
+		var elapsed time.Duration
+		assigned := 0
+		for minute := range minuteCounts {
+			if minute == burstMinute {
+				continue
+			}
+			elapsed += min(time.Minute, duration-time.Duration(minute)*time.Minute)
+			cumulative := int(math.Round(float64(len(families)-burst) * float64(elapsed) / float64(remainingDuration)))
+			minuteCounts[minute] = cumulative - assigned
+			assigned = cumulative
+			if minuteCounts[minute] > burst {
+				return errors.New("profiles schedule: burst is below the busiest minute required by stored_per_s_by_family")
+			}
+		}
+		messageRNG.Shuffle(len(families), func(i, j int) { families[i], families[j] = families[j], families[i] })
+		if len(s.Messages) == 0 {
+			s.Messages = make([]ProfileMessage, 0, len(families))
+		} else {
+			s.Messages = slices.Grow(s.Messages, len(families))
+		}
+		for minute, count := range minuteCounts {
+			start := time.Duration(minute) * time.Minute
+			for _, at := range profileTimes(count, min(time.Minute, duration-start), messageRNG) {
+				s.Messages = append(s.Messages, ProfileMessage{At: windowTime(start + at), Family: families[len(s.Messages)-messageStart]})
+			}
 		}
 	}
-	messageRNG := profileRNG(seed, "message-times")
-	messageRNG.Shuffle(len(families), func(i, j int) { families[i], families[j] = families[j], families[i] })
-	s.Messages = make([]ProfileMessage, 0, len(families))
-	for minute, count := range minuteCounts {
-		start := time.Duration(minute) * time.Minute
-		for _, at := range profileTimes(count, min(time.Minute, duration-start), messageRNG) {
-			s.Messages = append(s.Messages, ProfileMessage{At: start + at, Family: families[len(s.Messages)]})
-		}
-	}
+	messages := s.Messages[messageStart:]
 	kinds := slices.Sorted(maps.Keys(a.RecipientsPerMessageByKind.Value))
-	for i := range s.Messages {
-		s.Messages[i].Recipients = make([]ProfileRecipients, len(kinds))
+	for i := range messages {
+		messages[i].Recipients = make([]ProfileRecipients, len(kinds))
 	}
 	for k, kind := range kinds {
 		values, shares := recipientShares(a.RecipientsPerMessageByKind.Value[kind])
@@ -668,35 +721,46 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 		} else if kind == "role" {
 			universe = roles
 		}
-		rng := profileRNG(seed, "recipients/"+kind)
-		counts := profileBucketDraws(values, shares, len(s.Messages), rng)
+		rng := rngFor("recipients/" + kind)
+		counts := profileBucketDraws(values, shares, len(messages), rng)
 		for i, count := range counts {
 			if count > universe {
-				return Schedule{}, fmt.Errorf("profiles schedule: %s recipients %d exceed eligible population %d", kind, count, universe)
+				return fmt.Errorf("profiles schedule: %s recipients %d exceed eligible population %d", kind, count, universe)
 			}
 			ids := make([]int, count)
 			start := rng.IntN(universe)
 			for j := range ids {
 				ids[j] = (start + j) % universe
 			}
-			s.Messages[i].Recipients[k] = ProfileRecipients{kind, ids}
+			messages[i].Recipients[k] = ProfileRecipients{kind, ids}
 		}
 	}
-	roleSendRNG := profileRNG(seed, "role-sends")
+	roleSendRNG := rngFor("role-sends")
 	for _, at := range profileTimes(int(math.Round(a.RoleSendsPerS.Value*duration.Seconds())), duration, roleSendRNG) {
-		s.RoleSends = append(s.RoleSends, ProfileRoleSend{at, roleSendRNG.IntN(roles)})
+		s.RoleSends = append(s.RoleSends, ProfileRoleSend{windowTime(at), roleSendRNG.IntN(roles)})
 	}
+	webhookStart := len(s.Webhooks)
 	for _, route := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value)) {
 		for _, event := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value[route])) {
-			rng := profileRNG(seed, "webhooks/"+route+"/"+event)
+			rng := rngFor("webhooks/" + route + "/" + event)
 			for _, at := range profileTimes(int(math.Round(a.WebhookDeliveriesPerS.Value[route][event]*duration.Seconds())), duration, rng) {
-				s.Webhooks = append(s.Webhooks, ProfileWebhook{at, route, event})
+				s.Webhooks = append(s.Webhooks, ProfileWebhook{windowTime(at), route, event})
 			}
 		}
 	}
-	slices.SortFunc(s.Webhooks, func(a, b ProfileWebhook) int { return cmp.Compare(a.At, b.At) })
-	s.QuestionMaps = profileTimes(int(math.Round(a.QuestionMapPerS.Value*duration.Seconds())), duration, profileRNG(seed, "question-map"))
-	return s, nil
+	slices.SortFunc(s.Webhooks[webhookStart:], func(a, b ProfileWebhook) int { return cmp.Compare(a.At, b.At) })
+	questionMaps := profileTimes(int(math.Round(a.QuestionMapPerS.Value*duration.Seconds())), duration, rngFor("question-map"))
+	if ramp || offset != 0 {
+		for i, at := range questionMaps {
+			questionMaps[i] = windowTime(at)
+		}
+	}
+	if len(s.QuestionMaps) == 0 {
+		s.QuestionMaps = questionMaps
+	} else {
+		s.QuestionMaps = append(s.QuestionMaps, questionMaps...)
+	}
+	return nil
 }
 
 type OfferedTurnover struct {

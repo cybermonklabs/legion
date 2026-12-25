@@ -2307,6 +2307,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
 			continue
 		}
+		if faultDropAfterStorage(m, sessionID, streamID, msg) {
+			continue
+		}
 		if owed == "" {
 			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
 				owed = mark

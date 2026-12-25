@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2292,6 +2293,243 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}
 	if deleted, err := deleteOnceBack(ctx, consumers, "ses.dotted", nil); err != nil || deleted != (SessionConsumerDelete{}) {
 		t.Fatalf("Delete of a session id that names no consumer = %+v, %v; want the floor 0, nothing deleted, nothing owed and no error", deleted, err)
+	}
+}
+
+func sessionConsumersWithUnansweredAPI(t *testing.T, subject string) (*Client, *SessionConsumers, *testnats.UnansweredRelay, *clocktest.Fake) {
+	t.Helper()
+	owner, _ := sessionConsumersOnStream(t)
+	fake := clocktest.New(time.Now())
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
+	client := relayedClient(t, relay, WithClock(fake), WithRequestWait(3*time.Second), withLossAtOnce())
+	return owner, sessionConsumersOn(client, 0, nil), relay, fake
+}
+
+func TestAConsumerInfoRetriesAnUnansweredReadWithinItsCallBudget(t *testing.T) {
+	t.Parallel()
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("consumer exists %t", exists), func(t *testing.T) {
+			sessionID := fmt.Sprintf("ses_unanswered_info_%t", exists)
+			name := fixedName(t, sessionID)
+			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, consumerAPI("INFO", name))
+			if exists {
+				config := jetstream.ConsumerConfig{
+					Durable:       name,
+					AckPolicy:     jetstream.AckExplicitPolicy,
+					FilterSubject: contracts.LegacyAgentSubject(sessionID),
+					DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+					OptStartSeq:   1,
+				}
+				if _, err := owner.upsertConsumer(testwait.Context(t), name, config, "create"); err != nil {
+					t.Fatalf("create the consumer before its read: %v", err)
+				}
+				t.Cleanup(func() {
+					var response consumerResponse
+					_ = owner.consumerRequest(context.Background(), consumerAPI("DELETE", name), nil, &response)
+				})
+			}
+			ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), 3*time.Second)
+			defer cancel()
+			witness := &consumerReplyWitness{Context: ctx}
+			conn := consumers.client.Connection()
+			before := conn.NumSubscriptions()
+			start := fake.Now()
+			relay.Arm(1)
+			read := runCall(func() (*jetstream.ConsumerInfo, error) { return consumers.Info(witness, sessionID) })
+			awaitSent(t, relay, 1, "the first INFO, which stays unanswered on a connected connection")
+			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
+				t.Fatal("an unanswered INFO recorded a reply")
+			}
+			moveTo(t, fake, start.Add(firstReadLimit), "the first INFO attempt's limit")
+			info, err := read.await(t, "a fresh INFO to read the server's answer within the original budget")
+			if exists {
+				if err != nil || info == nil || info.Name != name || info.Stream != Stream || info.Config.OptStartSeq != 1 {
+					t.Fatalf("INFO after the unanswered attempt = %+v, %v; want the existing consumer at sequence 1", info, err)
+				}
+			} else if info != nil || !errors.Is(err, ErrSessionConsumerNotFound) {
+				t.Fatalf("INFO after the unanswered attempt = %+v, %v; want the server's not-found reply", info, err)
+			}
+			if ctx.Err() != nil || !fake.Now().Before(start.Add(3*time.Second)) {
+				t.Fatalf("the recovered read exhausted its original budget: %v", ctx.Err())
+			}
+			if sends := relay.Sent(); sends != 2 {
+				t.Fatalf("INFO sends = %d, want the unanswered send and one fresh read", sends)
+			}
+			if !consumers.ConsumerCallAnswered() || !witness.replied.Load() {
+				t.Fatal("the fresh INFO's reply was not recorded for its client and operation")
+			}
+			untilSubscriptions(t, conn, before, "both INFO attempts to remove their reply subscriptions")
+		})
+	}
+}
+
+func TestUnansweredConsumerInfoStopsAtItsTotalBoundWithoutCreatingAConsumer(t *testing.T) {
+	t.Parallel()
+	for _, deadline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("caller deadline %t", deadline), func(t *testing.T) {
+			sessionID := fmt.Sprintf("ses_info_never_answered_%t", deadline)
+			name := fixedName(t, sessionID)
+			subject := consumerAPI("INFO", name)
+			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, subject)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var callCtx context.Context = ctx
+			if deadline {
+				bounded, stop := clock.WithShownTimeout(fake, ctx, 3*time.Second)
+				defer stop()
+				callCtx = bounded
+			}
+			witness := &consumerReplyWitness{Context: callCtx}
+			conn := consumers.client.Connection()
+			before := conn.NumSubscriptions()
+			start := fake.Now()
+			relay.Arm(16)
+			ensured := runCall(func() (SessionConsumerStart, error) {
+				return consumers.Ensure(witness, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
+			})
+			awaitSent(t, relay, 1, "the first unanswered INFO")
+			moveTo(t, fake, start.Add(firstReadLimit), "the first INFO attempt's limit")
+			awaitSent(t, relay, 2, "a second INFO while the parent budget remains")
+			untilSubscriptions(t, conn, before+1, "the first attempt's reply subscription to end while the next read waits")
+			moveTo(t, fake, start.Add(3*firstReadLimit), "the second INFO attempt's limit")
+			awaitSent(t, relay, 3, "a third INFO while the parent budget remains")
+			untilSubscriptions(t, conn, before+1, "the second attempt's reply subscription to end while the last read waits")
+			standJustBefore(t, fake, start.Add(3*time.Second), "the total INFO bound")
+			if ensured.ended() {
+				t.Fatal("unanswered INFO exhausted the call before its total bound")
+			}
+			fake.Set(start.Add(3 * time.Second))
+			result, err := ensured.await(t, "the unanswered INFO to end at the caller or default total bound")
+			if result != (SessionConsumerStart{}) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSessionConsumerNotFound) {
+				t.Fatalf("Ensure after unanswered INFO = %+v, %v; want no consumer and deadline exceeded, not not-found", result, err)
+			}
+			if !strings.Contains(err.Error(), subject) {
+				t.Fatalf("the unanswered INFO's failure does not identify %s: %v", subject, err)
+			}
+			if sends := relay.Sent(); sends != 3 {
+				t.Fatalf("INFO sends = %d; want three attempts within the unchanged three-second bound", sends)
+			}
+			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
+				t.Fatal("unanswered INFO attempts recorded a reply")
+			}
+			untilSubscriptions(t, conn, before, "every unanswered INFO attempt to remove its reply subscription")
+			if _, err := owner.consumerInfo(testwait.Context(t), name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+				t.Fatalf("the server's consumer after unanswered INFO = %v; want not-found, with no fabricated consumer", err)
+			}
+		})
+	}
+}
+
+func TestAConsumerInfoDoesNotRetryATerminalAPIRefusal(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_info_refused"
+	name := fixedName(t, sessionID)
+	owner, consumers, relay, _ := sessionConsumersWithUnansweredAPI(t, consumerAPI("INFO", name))
+	const refusedSubject = "test.consumer.info.refused"
+	testnats.RespondOn(t, owner.Connection(), refusedSubject, testnats.ConsumerReadUnavailable)
+	relay.Misdirect(0, 2, refusedSubject)
+	ctx := &consumerReplyWitness{Context: testwait.Context(t)}
+	info, err := consumers.Info(ctx, sessionID)
+	var refused *jetstream.APIError
+	if info != nil || !errors.As(err, &refused) || refused.ErrorCode != clusterNotAvailable {
+		t.Fatalf("the refused INFO = %+v, %v; want the terminal API error 10008", info, err)
+	}
+	if sends := relay.Sent(); sends != 1 {
+		t.Fatalf("a terminal API refusal caused %d INFO sends, want one", sends)
+	}
+	if !consumers.ConsumerCallAnswered() || !ctx.replied.Load() {
+		t.Fatal("a terminal API reply was not recorded as an answer")
+	}
+}
+
+func TestAConsumerInfoDoesNotRetryADeniedPublish(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_info_denied"
+	name := fixedName(t, sessionID)
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "_INBOX.>").URL
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
+	client := relayedClient(t, relay, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())), withLossAtOnce())
+	consumers := sessionConsumersOn(client, 0, nil)
+	ctx := &consumerReplyWitness{Context: testwait.Context(t)}
+	before := client.Connection().NumSubscriptions()
+	info, err := consumers.Info(ctx, sessionID)
+	if info != nil || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the denied INFO = %+v, %v; want ErrConsumerNotGranted wrapping ErrPublishDenied", info, err)
+	}
+	if sends := relay.Sent(); sends != 1 {
+		t.Fatalf("a denied publish caused %d INFO sends, want one", sends)
+	}
+	if consumers.ConsumerCallAnswered() || ctx.replied.Load() {
+		t.Fatal("a denied publish was recorded as a consumer reply")
+	}
+	untilSubscriptions(t, client.Connection(), before, "the denied INFO to remove its reply subscription")
+}
+
+func TestUnansweredConsumerMutationsAreNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"create", "update", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			sessionID := "ses_unanswered_mutation_" + action
+			name := fixedName(t, sessionID)
+			op := "CREATE"
+			if action == "delete" {
+				op = "DELETE"
+			}
+			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, consumerAPI(op, name))
+			config := jetstream.ConsumerConfig{
+				Durable:       name,
+				AckPolicy:     jetstream.AckExplicitPolicy,
+				AckWait:       time.Minute,
+				FilterSubject: contracts.LegacyAgentSubject(sessionID),
+			}
+			if action != "create" {
+				if _, err := owner.upsertConsumer(testwait.Context(t), name, config, "create"); err != nil {
+					t.Fatalf("seed the consumer before %s: %v", action, err)
+				}
+				t.Cleanup(func() {
+					var response consumerResponse
+					_ = owner.consumerRequest(context.Background(), consumerAPI("DELETE", name), nil, &response)
+				})
+				config.AckWait = 2 * time.Minute
+			}
+			ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), 3*time.Second)
+			defer cancel()
+			witness := &consumerReplyWitness{Context: ctx}
+			conn := consumers.client.Connection()
+			before := conn.NumSubscriptions()
+			start := fake.Now()
+			relay.Arm(16)
+			mutated := runCall(func() (bool, error) {
+				if action == "delete" {
+					return consumers.delete(witness, name)
+				}
+				info, err := consumers.client.upsertConsumer(witness, name, config, action)
+				return info != nil, err
+			})
+			awaitSent(t, relay, 1, "the unanswered "+action)
+			fake.Set(start.Add(3 * firstReadLimit))
+			if mutated.ended() || relay.Sent() != 1 {
+				t.Fatalf("the unanswered %s ended or was resent before its parent bound", action)
+			}
+			moveTo(t, fake, start.Add(3*time.Second), "the mutation's parent bound")
+			changed, err := mutated.await(t, "the unanswered "+action+" to end at its parent bound")
+			if changed || !errors.Is(err, context.DeadlineExceeded) || relay.Sent() != 1 {
+				t.Fatalf("unanswered %s = changed %t, %v, sends %d; want false, deadline exceeded and one send", action, changed, err, relay.Sent())
+			}
+			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
+				t.Fatal("an unanswered mutation recorded a reply")
+			}
+			untilSubscriptions(t, conn, before, "the unanswered mutation to remove its reply subscription")
+			info, err := owner.consumerInfo(testwait.Context(t), name)
+			if action == "create" {
+				if info != nil || !errors.Is(err, jetstream.ErrConsumerNotFound) {
+					t.Fatalf("the consumer after a dropped create = %+v, %v; want absent", info, err)
+				}
+			} else if err != nil || info == nil || info.Config.AckWait != time.Minute {
+				t.Fatalf("the consumer after a dropped %s = %+v, %v; want the original consumer unchanged", action, info, err)
+			}
+		})
 	}
 }
 

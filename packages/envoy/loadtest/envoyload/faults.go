@@ -1,12 +1,13 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -55,12 +56,15 @@ type ListenerMetricsRead struct {
 // FaultContext supplies the fault injection points of the real transport. An
 // absent injector is an error, never evidence that a fault was planted.
 type FaultContext struct {
-	ReadListenerMetrics func(ctx context.Context, when string) ([]ListenerMetricsRead, error)
-	CountAtSendBuild    func() (evidence any, err error)
-	LosePublishAnswer   StoreFaultInjector
-	PauseFormerHolder   StoreFaultInjector
-	TransferUnreadMail  StoreFaultInjector
-	ExpireStream        StoreFaultInjector
+	ReadListenerMetrics  func(ctx context.Context, when string) ([]ListenerMetricsRead, error)
+	CountAtSendBuild     func() (evidence any, err error)
+	DropBuild            func(every int) (evidence any, err error)
+	DropStreamID         func(context.Context) (string, error)
+	ReadListenerDiscards func(context.Context) ([]StoredDiscard, error)
+	LosePublishAnswer    StoreFaultInjector
+	PauseFormerHolder    StoreFaultInjector
+	TransferUnreadMail   StoreFaultInjector
+	ExpireStream         StoreFaultInjector
 }
 
 // StoreFaultInjector is one store fault on the real transport. Its steps plant the fault and read
@@ -263,7 +267,7 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 }
 
 var plantedFaults = []namedWaits{
-	{"drop_after_storage", []EventWait{}},
+	{"drop_after_storage", []EventWait{FixedWait(faultFinalizeBound)}},
 	// runStep reads the listeners' /metrics after the window for this fault's cut, not finalize.
 	{"count_at_send", []EventWait{FixedWait(faultMetricsBound)}},
 	{"lost_publish_answer", []EventWait{SettleWait, FixedWait(answerHopCloseGrace), FixedWait(faultFinalizeBound)}},
@@ -299,6 +303,10 @@ type faultCut struct {
 	Registrations     []RegistrationTranscript
 	Counts            StorageToReceiptSummary
 	Lost              []LostDelivery
+	Stored            []StoredMessage
+	Eligible          []LostDelivery
+	StreamID          string
+	DropEvidenceErr   error
 	Absent            map[string]bool
 	MeasuredFrom      time.Time
 	WorkloadStoppedAt time.Time
@@ -401,25 +409,14 @@ func faultTime(t time.Time) *time.Time {
 	return &t
 }
 
-type frameAdmitter interface {
-	SetFrameAdmission(func(FrameIdentity) bool)
-	RejectedFrames() []RejectedFrame
-}
-
-type framePair struct {
-	session, stream string
-	seq             uint64
-}
-
 type dropFault struct {
 	faultBase
-	admitter frameAdmitter
-	mu       sync.Mutex
 	every    int
-	pairs    map[framePair]bool
+	build    []byte
+	streamID string
 }
 
-func (f *dropFault) arm(context.Context) error {
+func (f *dropFault) arm(ctx context.Context) error {
 	every, err := eventCount(f.rec.Params, "every", 100)
 	if err != nil {
 		return f.fail(err)
@@ -427,64 +424,65 @@ func (f *dropFault) arm(context.Context) error {
 	if every == 0 {
 		return f.fail(errors.New("drop_after_storage: every must be above 0"))
 	}
-	f.rec.Fields["every"] = every
-	admitter, ok := f.e.Sessions.(frameAdmitter)
-	if !ok {
-		return f.fail(errors.New("drop_after_storage needs a sessions driver with a frame admission filter"))
+	f.rec.Fields["every"], f.every = every, every
+	faults := f.e.Faults
+	if faults == nil || faults.DropBuild == nil || faults.DropStreamID == nil || faults.ReadListenerDiscards == nil {
+		return f.fail(errors.New("drop_after_storage needs the envoyharnessdrop listener build check, independent stream identity and process logs"))
 	}
-	f.admitter, f.every, f.pairs = admitter, every, map[framePair]bool{}
-	admitter.SetFrameAdmission(f.admit)
+	build, err := faults.DropBuild(every)
+	if build != nil {
+		f.e.evidence(&f.rec, "drop_build", build)
+	}
+	if err != nil {
+		return f.fail(err)
+	}
+	f.build, err = json.Marshal(build)
+	if err != nil {
+		return f.fail(err)
+	}
+	f.streamID, err = faults.DropStreamID(ctx)
+	if err != nil || f.streamID == "" {
+		return f.fail(errors.Join(err, errors.New("drop_after_storage: no independent stream incarnation")))
+	}
 	f.armed, f.bounds.ArmedAt = true, faultTime(f.e.now())
 	return nil
 }
 
-func (f *dropFault) admit(frame FrameIdentity) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	key := framePair{frame.SessionID, frame.StreamID, frame.StreamSeq}
-	drop, seen := f.pairs[key]
-	if !seen {
-		drop = (len(f.pairs)+1)%f.every == 0
-		f.pairs[key] = drop
-	}
-	return !drop
-}
-
-func (f *dropFault) finalize(_ context.Context, cut faultCut) error {
+func (f *dropFault) finalize(ctx context.Context, cut faultCut) error {
 	f.cutBoundaries(cut)
 	if !f.armed {
 		return f.incomplete(errors.New("drop_after_storage was not armed: the step ended before its schedule's clock started"))
 	}
-	allRejected := f.admitter.RejectedFrames()
-	rejected := allRejected[:0]
-	pairs := map[framePair]bool{}
-	for _, r := range allRejected {
-		if !cut.ComparisonCutAt.IsZero() && r.At.After(cut.ComparisonCutAt) {
-			continue
-		}
-		rejected = append(rejected, r)
-		pairs[framePair{r.SessionID, r.StreamID, r.StreamSeq}] = true
+	build, buildErr := f.e.Faults.DropBuild(f.every)
+	afterBuild, marshalErr := json.Marshal(build)
+	if !bytes.Equal(f.build, afterBuild) {
+		buildErr = errors.Join(buildErr, errors.New("drop_after_storage: listener processes or tagged builds changed during the run"))
 	}
-	dropped, lost := len(pairs), cut.Counts.Lost
+	records, readErr := f.e.Faults.ReadListenerDiscards(ctx)
+	comparison, compareErr := reconcileStoredDiscards(cut, records)
+	if cut.StreamID != f.streamID {
+		compareErr = errors.Join(compareErr, errors.New("drop_after_storage: stream incarnation changed during the run"))
+	}
+	lost := cut.Counts.Lost
 	var share *float64
 	if deliveries := cut.Counts.Delivered + lost; deliveries > 0 {
 		share = new(float64(lost) / float64(deliveries))
 	}
-	seen := dropped > 0 && lost > 0
-	f.rec.Fields["dropped"], f.rec.Fields["rejected_attempts"], f.rec.Fields["lost"], f.rec.Fields["lost_share"] = dropped, len(rejected), lost, share
-	f.rec.Fields["fault_seen"] = seen
-	f.e.evidence(&f.rec, "rejected_frames", nonNilSlice(rejected))
+	err := errors.Join(buildErr, marshalErr, readErr, cut.DropEvidenceErr, compareErr)
+	f.rec.Fields["dropped"], f.rec.Fields["discarded_attempts"], f.rec.Fields["matched_lost"] = comparison.Dropped, comparison.DiscardedAttempts, comparison.MatchedLost
+	f.rec.Fields["lost"], f.rec.Fields["lost_share"], f.rec.Fields["fault_seen"] = lost, share, err == nil
+	f.rec.Fields["discard_records"], f.rec.Fields["reconciliation"] = nonNilSlice(records), comparison
 	f.e.evidence(&f.rec, "lost_deliveries", nonNilSlice(cut.Lost))
+	f.e.evidence(&f.rec, "stored_messages", nonNilSlice(cut.Stored))
+	f.e.evidence(&f.rec, "eligible_deliveries", nonNilSlice(cut.Eligible))
+	f.e.evidence(&f.rec, "stream_id", cut.StreamID)
 	f.e.evidence(&f.rec, "window_counts", cut.Counts)
-	if !seen {
-		return f.fail(errors.New("drop_after_storage was not observed as a lost stored delivery"))
-	}
-	return nil
+	return f.fail(err)
 }
 
 func (f *dropFault) disarm() error {
 	return f.disarmWith(func() error {
-		f.admitter.SetFrameAdmission(nil)
+		f.e.evidence(&f.rec, "fault_removal", map[string]any{"build_tag": dropBuildTag, "compiled_in": true, "removed_by": "run_end_stop"})
 		return nil
 	})
 }

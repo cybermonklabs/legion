@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -49,8 +48,6 @@ type ListenerSessions struct {
 	stops          []StopTranscript
 	endedNotices   map[string]int
 	gapBaseline    map[string]int
-	admit          atomic.Pointer[func(FrameIdentity) bool]
-	rejected       []RejectedFrame
 	arrivals       []RelayFrameArrival
 	ledger         *sessionLedger
 	connectionGaps []ConnectionGap
@@ -62,32 +59,8 @@ type sessionRelay struct {
 	sub       *nats.Subscription
 }
 
-// FrameIdentity is the stored identity of one relay frame as the driver reads it
-// (listenerclient.ReadRelayFrame): the session it reached, its stored message's stream and stream
-// sequence, how many times the consumer has delivered it, and its reply subject.
-type FrameIdentity struct {
-	SessionID string `json:"session_id"`
-	StreamID  string `json:"stream_id"`
-	StreamSeq uint64 `json:"stream_seq"`
-	Delivered int    `json:"delivered"`
-	Reply     string `json:"reply_subject"`
-}
-
-// RejectedFrame is one relay frame the admission filter rejected: its identity, the subject and
-// storage time its Envoy-Subject and Envoy-Stored-At headers carry (listenerclient.ReadRelayFrame),
-// and when the driver rejected it. A frame that lacks either header, or carries it in a form it
-// cannot be read in, keeps no value for it: an empty subject and no stored_at.
-type RejectedFrame struct {
-	FrameIdentity
-	Subject  string    `json:"subject"`
-	StoredAt time.Time `json:"stored_at,omitzero"`
-	At       time.Time `json:"at"`
-}
-
 // RelayFrameArrival is one relay frame as a session's own subscription on its relay subject
-// received it, before the session's answer policy, the admission filter or an absent session's
-// drop applied: the session, when it arrived, and the frame's Envoy-* headers
-// (listenerclient.ReadRelayFrame).
+// received it, before the session's answer policy or an absent session's drop applied.
 type RelayFrameArrival struct {
 	SessionID string
 	ArrivedAt time.Time
@@ -549,7 +522,6 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			s.arrivals = append(s.arrivals, arrival)
 			s.mu.Unlock()
 		}
-		admit := s.admit.Load()
 		sess.mu.Lock()
 		if sess.disconnected {
 			sess.mu.Unlock()
@@ -561,17 +533,6 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		if policy.Absent {
 			sess.mu.Unlock()
 			return
-		}
-		if admit != nil && frame.StreamSeq != 0 {
-			identity := FrameIdentity{SessionID: sess.id, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.Reply}
-			if !(*admit)(identity) {
-				sess.mu.Unlock()
-				rejected := RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()}
-				s.mu.Lock()
-				s.rejected = append(s.rejected, rejected)
-				s.mu.Unlock()
-				return
-			}
 		}
 		rec := FrameTranscript{
 			SessionID:        sess.id,
@@ -1141,30 +1102,6 @@ func (s *ListenerSessions) Transcripts() []FrameTranscript {
 	return slices.Clone(s.frames)
 }
 
-// SetFrameAdmission sets the filter every session's relay frames pass before the session records
-// or answers them, nil to clear it: a stored message's frame for which admit answers false gets no
-// answer and no transcript, and is kept in RejectedFrames. It is the driver's, so it holds for the
-// sessions started, restarted or moved after it was set as well. Setting a filter starts a new
-// RejectedFrames; clearing it keeps the frames rejected so far.
-func (s *ListenerSessions) SetFrameAdmission(admit func(FrameIdentity) bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if admit != nil {
-		s.rejected = nil
-		s.admit.Store(&admit)
-	} else {
-		s.admit.Store(nil)
-	}
-}
-
-// RejectedFrames is every frame the admission filter rejected since it was set, in the order the
-// driver rejected them, each retry of a message again.
-func (s *ListenerSessions) RejectedFrames() []RejectedFrame {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.rejected)
-}
-
 // PauseRegistrations waits until every registration in flight has its answer recorded, and holds
 // each later registration, a keep-alive, a start, a follow or a move alike, before it is built and
 // sent, until resume. It cancels nothing, so a held registration is sent after resume, not lost;
@@ -1178,9 +1115,8 @@ func (s *ListenerSessions) PauseRegistrations() (resume func()) {
 }
 
 // Arrivals is each relay frame the sessions' subscriptions received since the driver was made, in
-// the order they arrived, an absent session's and a rejected frame's among them; it is empty unless
-// the config asks for them (RecordArrivals). A session the driver disconnected holds no
-// subscription, so a frame sent to it is in none.
+// the order they arrived, including an absent session's frames. It is empty unless RecordArrivals
+// is set. A disconnected session holds no subscription, so its frames are absent.
 func (s *ListenerSessions) Arrivals() []RelayFrameArrival {
 	s.mu.Lock()
 	defer s.mu.Unlock()

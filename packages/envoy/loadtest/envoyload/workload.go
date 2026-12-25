@@ -119,6 +119,7 @@ type loadWorkload struct {
 	legacy          nats.JetStreamContext
 	tracker         *OfferedTracker
 	ledger          *RecipientLedger
+	serviceDurables map[int]bool
 	broker          *BrokerStandIn
 	brokerURL       string
 	brokerFile      string
@@ -286,9 +287,6 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.Command == nil {
 		opts.Command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
 	}
-	if opts.Schedule == nil {
-		opts.Schedule = BuildSchedule
-	}
 	if opts.Fetch == nil {
 		opts.Fetch = CraneExport{}.Fetch
 	}
@@ -381,7 +379,7 @@ var errNodeSilent = errors.New("the node answered no read-cgroup")
 func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
 	noGap := 0.0
 	w := &loadWorkload{
-		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
+		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(), serviceDurables: map[int]bool{},
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
 		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
@@ -3063,6 +3061,17 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err != nil {
 		return out, err
 	}
+	servicesCleaned := false
+	cleanupServices := func() error {
+		if servicesCleaned {
+			return nil
+		}
+		servicesCleaned = true
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cleanupCancel()
+		return w.reconcileServiceDurables(cleanupCtx, nil)
+	}
+	defer func() { runErr = errors.Join(runErr, cleanupServices()) }()
 	broker, _, err := w.startBroker()
 	if err != nil {
 		return out, err
@@ -3146,8 +3155,12 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			if phase.StepDuration > 0 {
 				duration = phase.StepDuration
 			}
-			duration += phase.Ramp
-			schedule, err := w.opts.Schedule(profile, w.oc.Run.Run.Seed, duration)
+			var schedule Schedule
+			if w.opts.Schedule == nil {
+				schedule, err = buildRampedSchedule(profile, w.oc.Run.Run.Seed, phase.Ramp, duration)
+			} else {
+				schedule, err = w.opts.Schedule(profile, w.oc.Run.Run.Seed, phase.Ramp+duration)
+			}
 			if err != nil {
 				return out, err
 			}
@@ -3174,6 +3187,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	}
 	out.WorkloadCutAt = time.Now().UTC()
 	w.abandonSessions()
+	if err := cleanupServices(); err != nil {
+		return out, err
+	}
 	evaluatorErr := w.evaluator.stop(workCtx)
 	if w.audit != nil {
 		return out, errors.Join(evaluatorErr, w.finishAudit(workCtx))
@@ -4058,6 +4074,22 @@ func (w *loadWorkload) keepEventRecords(ctx context.Context, records []EventReco
 	return err
 }
 
+func (w *loadWorkload) reconcileServiceDurables(ctx context.Context, needed map[int]bool) (err error) {
+	for id := range w.serviceDurables {
+		if needed[id] {
+			continue
+		}
+		name := serviceDurableName(id)
+		if deleteErr := w.js.DeleteConsumer(ctx, bus.Stream, name); deleteErr != nil {
+			err = errors.Join(err, fmt.Errorf("load workload: delete service consumer %s: %w", name, deleteErr))
+			continue
+		}
+		w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: false})
+		delete(w.serviceDurables, id)
+	}
+	return err
+}
+
 func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule, last bool) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
@@ -4066,6 +4098,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// its sampler reports (reportProgress).
 	w.progress.begin(phase.Name, index, len(schedule.Sessions))
 	defer w.reportProgress(ctx, w.opts.ProgressBound/progressReports)()
+	needed := map[int]bool{}
+	for _, message := range schedule.Messages {
+		for _, group := range message.Recipients {
+			if group.Kind == RecipientServiceDurable {
+				for _, id := range group.IDs {
+					needed[id] = true
+				}
+			}
+		}
+	}
+	if err := w.reconcileServiceDurables(ctx, needed); err != nil {
+		return err
+	}
 	if w.labels != nil {
 		w.labels.begin(w.runningListeners())
 	}
@@ -4249,6 +4294,17 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		lost := []LostDelivery{}
 		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
 		counts := accounting.CountStorageToReceipt(stored, w.ledger, frames, absent)
+		if clocked && fault != nil && phase.Fault.Name == "drop_after_storage" {
+			cut.Stored = stored
+			for _, message := range stored {
+				for _, recipient := range w.ledger.EligibleRecipients(message).Recipients {
+					if session, ok := receivingSession(recipient); ok && !absent[session] {
+						cut.Eligible = append(cut.Eligible, LostDelivery{SessionID: session, StreamSeq: message.StreamSeq, Subject: message.Subject, StoredAt: message.StoredAt})
+					}
+				}
+			}
+			cut.StreamID, cut.DropEvidenceErr = w.dropStreamID(context.WithoutCancel(ctx))
+		}
 		if fault != nil {
 			if clocked {
 				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
@@ -4409,15 +4465,18 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 					continue
 				}
 				name := serviceDurableName(recipient)
-				if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
-					return err
+				if !w.serviceDurables[recipient] {
+					if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, DeliverPolicy: nats.DeliverNewPolicy, AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
+						return err
+					}
+					w.serviceDurables[recipient] = true
+					w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: true})
 				}
 				subscription, err := w.legacy.PullSubscribe("", name, nats.Bind(bus.Stream, name))
 				if err != nil {
 					return err
 				}
 				services[recipient] = subscription
-				w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: true})
 			}
 		}
 	}
@@ -4725,6 +4784,7 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 
 func (w *loadWorkload) faultContext(sessions *workloadSessions, e *EventContext) *FaultContext {
 	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild,
+		DropBuild: w.dropBuild, DropStreamID: w.dropStreamID, ReadListenerDiscards: w.readListenerDiscards,
 		LosePublishAnswer: w.losePublishAnswer(sessions, e), PauseFormerHolder: w.pauseFormerHolder(sessions, e),
 		TransferUnreadMail: w.transferUnreadMail(sessions, e), ExpireStream: w.expireStream(sessions, e)}
 }
@@ -7848,8 +7908,8 @@ func (w *loadWorkload) publishSettle() {
 // frames the run's sessions read, each with its answer, and the registrations they sent, since the
 // current step began; each earlier step's are in its entry of Phases (recipient_transcripts and
 // registration_transcripts). Arrivals is each relay frame the sessions' own subscriptions received
-// since the run's first step began, before an answer policy, the admission filter or an absent
-// session's drop (ListenerSessions.Arrivals); connection probes are not frames. LiveSessions is
+// since the run's first step began, before an answer policy or an absent session's drop
+// (ListenerSessions.Arrivals); connection probes are not frames. LiveSessions is
 // each running session's spec, its assigned listener among it. After the workload cut, until the
 // last finalizer returns, these four are what the run's sessions held when the run abandoned them.
 // The JSON parts are as results.json holds them: Programs, the program map with each generation's

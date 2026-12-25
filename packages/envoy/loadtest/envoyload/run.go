@@ -52,6 +52,7 @@ const (
 	defaultObserverServer          = "nats-0"
 	questionMapAxis                = "question_map_per_s"
 	faultBuildTag                  = "envoyharnessfault"
+	dropBuildTag                   = "envoyharnessdrop"
 	observationBuildTag            = "envoy_observation_test"
 	listenerObservationAddrSetting = "ENVOY_OBSERVATION_ADDR"
 )
@@ -884,6 +885,12 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
+	for _, build := range rf.Builds {
+		if slices.Contains(build.Tags, dropBuildTag) && (build.Program != programListener || len(eff.Phases) != 1 ||
+			eff.Phases[0].Fault == nil || eff.Phases[0].Fault.Name != "drop_after_storage") {
+			c.add("%s is reserved for the dedicated drop_after_storage listener run", dropBuildTag)
+		}
+	}
 	eff.Duration = DefaultLoadBuildAllowance + startAllowance(eff.Phases, listenerStarts{})
 	waits := EventRun{Settle: settle, Listeners: len(idx.listeners)}
 	for _, p := range eff.Phases {
@@ -1243,6 +1250,38 @@ func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where stri
 		return b.Program == programListener && slices.Contains(b.Tags, faultBuildTag)
 	}) {
 		c.add("%s: count_at_send needs a listener build with tags: [%s]", where, faultBuildTag)
+	}
+	if f.Fault == "drop_after_storage" {
+		every, err := eventCount(f.Params, "every", 100)
+		if err != nil || every < 1 {
+			c.add("%s: every must be a positive integer", where)
+		}
+		if len(rf.Phases) != 1 || len(rf.Phases[0].Steps) != 0 {
+			c.add("%s: drop_after_storage needs a dedicated single-phase run without steps", where)
+		}
+		for _, program := range rf.Programs {
+			if program.Program == programListener && len(program.Generations) != 1 {
+				c.add("%s: drop_after_storage keeps one listener process generation per machine", where)
+			}
+		}
+		for _, phase := range rf.Phases {
+			if len(phase.Events) != 0 {
+				c.add("%s: drop_after_storage permits no events that move sessions or reset process-lifetime selections", where)
+			}
+		}
+		found := false
+		for _, build := range rf.Builds {
+			if build.Program != programListener {
+				continue
+			}
+			found = true
+			if err := validateDropBuild(build.Tags, build.Flags, build.LDFlags, every); err != nil {
+				c.add("%s: %w", where, err)
+			}
+		}
+		if !found {
+			c.add("%s: drop_after_storage needs a listener build with tags: [%s]", where, dropBuildTag)
+		}
 	}
 	if every, ok := f.Params["every"]; ok && countKnob(every) != nil {
 		c.add("%s: every %v is not a count above 0", where, every)

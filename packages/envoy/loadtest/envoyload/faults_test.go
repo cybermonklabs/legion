@@ -27,33 +27,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
-type admittingTestSessions struct {
-	*eventTestSessions
-	admit    func(FrameIdentity) bool
-	rejected []RejectedFrame
-	clears   int
-}
-
-func (s *admittingTestSessions) SetFrameAdmission(admit func(FrameIdentity) bool) {
-	if admit == nil {
-		s.clears++
-	} else {
-		s.rejected = nil
-	}
-	s.admit = admit
-}
-
-func (s *admittingTestSessions) RejectedFrames() []RejectedFrame { return slices.Clone(s.rejected) }
-
-func (s *admittingTestSessions) deliver(frame FrameTranscript) {
-	identity := FrameIdentity{SessionID: frame.SessionID, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.ReplySubject}
-	if s.admit != nil && !s.admit(identity) {
-		s.rejected = append(s.rejected, RejectedFrame{FrameIdentity: identity, Subject: frame.Subject, StoredAt: frame.StoredAt, At: s.now()})
-		return
-	}
-	s.frames = append(s.frames, frame)
-}
-
 type faultStages struct{ arm, act, finalize, disarm error }
 
 func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load func(), cut func() faultCut) (EventRecord, faultStages) {
@@ -135,11 +108,6 @@ func requireFaultRecordSchema(t *testing.T, def string, record EventRecord) {
 	}
 }
 
-// Each planted fault runs over its lifecycle and compares what it planted: armed before the
-// clock, a store fault planted at the window's start, finalized at the comparison cut and removed
-// once after it. A fault its observations show is made; one they do not show fails, with its
-// comparison and evidence kept. Its record keeps the results schema's fields and boundaries. The
-// registered maker refuses to plant a fault as an event at an offset.
 func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 	t.Parallel()
 	for _, fault := range plantedFaults {
@@ -148,10 +116,22 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/observed=%t", name, observed), func(t *testing.T) {
 				t.Parallel()
 				e, s, _ := newEventTestContext(t, 2)
-				sessions := &admittingTestSessions{eventTestSessions: s}
-				e.Sessions = sessions
+				sessions := s
 				var injectCalls, metricReads int
 				faults := &FaultContext{
+					DropBuild:    func(int) (any, error) { return map[string]any{"tags": []string{dropBuildTag}}, nil },
+					DropStreamID: func(context.Context) (string, error) { return "stream-a", nil },
+					ReadListenerDiscards: func(context.Context) ([]StoredDiscard, error) {
+						if !observed {
+							return nil, nil
+						}
+						now := e.now()
+						return []StoredDiscard{
+							{InstanceID: "r1", MachineID: "m1", ProcessID: "41", SessionID: "s0", StreamID: "stream-a", StreamSeq: 1, Subject: "notifications.agent.s0", StoredAt: now.Add(-3 * time.Second), At: now, Delivered: 1, AckSent: true},
+							{InstanceID: "r1", MachineID: "m1", ProcessID: "41", SessionID: "s0", StreamID: "stream-a", StreamSeq: 1, Subject: "notifications.agent.s0", StoredAt: now.Add(-3 * time.Second), At: now, Delivered: 2, AckSent: true},
+							{InstanceID: "r1", MachineID: "m1", ProcessID: "41", SessionID: "s0", StreamID: "stream-a", StreamSeq: 3, Subject: "notifications.agent.s0", StoredAt: now.Add(-3 * time.Second), At: now, Delivered: 1, AckSent: true},
+						}, nil
+					},
 					CountAtSendBuild: func() (any, error) {
 						injectCalls++
 						return map[string]any{"program": programListener, "tags": []string{faultBuildTag}}, nil
@@ -191,8 +171,10 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 							continue
 						}
 						for delivered := 1; delivered <= 2; delivered++ {
-							sessions.deliver(FrameTranscript{SessionID: id, ListenerInstance: spec.Listener, StreamID: "stream-a", StreamSeq: uint64(i + 1),
-								Delivered: delivered, ReceivedAt: e.now(), AnsweredAt: e.now(), AnswerWord: bus.RelayReplyReceived})
+							if name != "drop_after_storage" || !observed || i%2 != 0 {
+								sessions.frames = append(sessions.frames, FrameTranscript{SessionID: id, ListenerInstance: spec.Listener, StreamID: "stream-a", StreamSeq: uint64(i + 1),
+									Delivered: delivered, ReceivedAt: e.now(), AnsweredAt: e.now(), AnswerWord: bus.RelayReplyReceived})
+							}
 						}
 					}
 				}
@@ -203,6 +185,18 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 					}
 					c := faultTestCut(e, s.Transcripts(), counts)
 					c.Registrations = []RegistrationTranscript{{SessionID: "s0", At: c.ComparisonCutAt, GapAnswer: observed, Status: http.StatusOK}}
+					if name == "drop_after_storage" {
+						c.StreamID = "stream-a"
+						for i := range 4 {
+							id := fmt.Sprintf("s%d", i%2)
+							d := LostDelivery{SessionID: id, StreamSeq: uint64(i + 1), Subject: "notifications.agent." + id, StoredAt: c.MeasuredFrom}
+							c.Eligible = append(c.Eligible, d)
+							c.Stored = append(c.Stored, StoredMessage{StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt})
+							if observed && i%2 == 0 {
+								c.Lost = append(c.Lost, d)
+							}
+						}
+					}
 					if name == "count_at_send" {
 						c.AfterMetrics, c.AfterMetricsErr = faults.ReadListenerMetrics(context.Background(), "after")
 					}
@@ -227,10 +221,7 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 				}
 				switch name {
 				case "drop_after_storage":
-					if sessions.clears != 1 {
-						t.Fatalf("the drop's filter was cleared %d times, want once", sessions.clears)
-					}
-					if observed && (record.Fields["dropped"] != 2 || record.Fields["lost"] != 2 || record.Fields["rejected_attempts"] != 4) {
+					if observed && (record.Fields["dropped"] != 2 || record.Fields["lost"] != 2 || record.Fields["discarded_attempts"] != 3) {
 						t.Fatalf("drop comparison: %+v", record.Fields)
 					}
 					requireFaultRecordSchema(t, "drop_after_storage_fault", record)
@@ -261,122 +252,6 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// drop_after_storage takes lost and lost_share from the measured window's counts and dropped from
-// the driver's rejected frames up to the comparison cut: each every-th distinct pair, on every
-// retry, the same sequence on another stream a pair of its own. A window with no loss fails, its
-// comparison kept. A zero period and a driver with no admission filter are refused at arm, and a
-// failed arm leaves nothing to remove.
-func TestTheDropFaultTakesItsLossFromTheWindowsCountsAndItsDropsFromTheDriver(t *testing.T) {
-	t.Parallel()
-	type delivery struct {
-		session, stream string
-		seq             uint64
-		delivered       int
-	}
-	deliveries := []delivery{{"s0", "a", 1, 1}, {"s1", "a", 2, 1}, {"s0", "a", 3, 1}, {"s1", "a", 4, 1}, {"s0", "b", 3, 1}, {"s1", "a", 6, 1}, {"s0", "a", 3, 2}}
-	rows := []struct {
-		name   string
-		counts StorageToReceiptSummary
-		err    string
-	}{
-		{"a window that shows loss", StorageToReceiptSummary{Delivered: 9, Lost: 3}, ""},
-		{"a window with no loss", StorageToReceiptSummary{Delivered: 12}, "not observed"},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			e, s, _ := newEventTestContext(t, 2)
-			sessions := &admittingTestSessions{eventTestSessions: s}
-			e.Sessions = sessions
-			var cutAt time.Time
-			load := func() {
-				for _, d := range deliveries {
-					sessions.deliver(FrameTranscript{SessionID: d.session, StreamID: d.stream, StreamSeq: d.seq, Delivered: d.delivered,
-						ReplySubject: fmt.Sprintf("inbox.relay.%s-%d-%d", d.stream, d.seq, d.delivered), ReceivedAt: e.now()})
-				}
-			}
-			record, stages := runPlantedFault(t, e, ScheduledEvent{Name: "drop_after_storage", Params: map[string]any{"every": 3}}, load, func() faultCut {
-				c := faultTestCut(e, s.Transcripts(), row.counts)
-				cutAt = c.ComparisonCutAt
-				_ = e.sleep(context.Background(), time.Second)
-				sessions.deliver(FrameTranscript{SessionID: "s1", StreamID: "a", StreamSeq: 6, Delivered: 2, ReceivedAt: e.now()})
-				return c
-			})
-			if stages.arm != nil || stages.disarm != nil {
-				t.Fatalf("a stage failed: %+v", stages)
-			}
-			if row.err == "" && stages.finalize != nil || row.err != "" && (stages.finalize == nil || !strings.Contains(stages.finalize.Error(), row.err)) {
-				t.Fatalf("finalize answered %v, want %q", stages.finalize, row.err)
-			}
-			var share *float64
-			if total := row.counts.Delivered + row.counts.Lost; total > 0 {
-				share = new(float64(row.counts.Lost) / float64(total))
-			}
-			gotShare, _ := record.Fields["lost_share"].(*float64)
-			if record.Fields["dropped"] != 2 || record.Fields["rejected_attempts"] != 3 || record.Fields["lost"] != row.counts.Lost ||
-				(gotShare == nil) != (share == nil) || gotShare != nil && *gotShare != *share || record.Fields["every"] != 3 {
-				t.Errorf("the record holds %+v, want 2 dropped in 3 attempts, the window's %d lost and lost share %v", record.Fields, row.counts.Lost, share)
-			}
-			if record.Fields["fault_seen"] != (row.err == "") || (row.err == "") != (record.Outcome == "made") {
-				t.Errorf("fault_seen %v and outcome %s, want the fault seen only where the window shows loss", record.Fields["fault_seen"], record.Outcome)
-			}
-			detail, _ := faultEvidence(record, "rejected_frames")
-			var rejected []RejectedFrame
-			if err := json.Unmarshal([]byte(detail), &rejected); err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, r := range rejected {
-				if r.At.After(cutAt) {
-					t.Errorf("a frame rejected after the cut is evidence: %+v", r)
-				}
-				got = append(got, fmt.Sprintf("%s/%s/%d/%d", r.SessionID, r.StreamID, r.StreamSeq, r.Delivered))
-			}
-			if want := []string{"s0/a/3/1", "s1/a/6/1", "s0/a/3/2"}; !slices.Equal(got, want) {
-				t.Errorf("the rejected frames are %v, want %v", got, want)
-			}
-			for _, frame := range s.Transcripts() {
-				if frame.StreamID == "a" && (frame.StreamSeq == 3 || frame.StreamSeq == 6) {
-					t.Errorf("a dropped frame is in the transcripts: %+v", frame)
-				}
-			}
-			if sessions.clears != 1 {
-				t.Errorf("the filter was cleared %d times, want once", sessions.clears)
-			}
-			requireFaultRecordSchema(t, "drop_after_storage_fault", record)
-		})
-	}
-	for _, row := range []struct {
-		name   string
-		params map[string]any
-		plain  bool
-		err    string
-	}{
-		{"a zero period", map[string]any{"every": 0}, false, "every"},
-		{"a driver with no admission filter", nil, true, "admission filter"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			e, s, _ := newEventTestContext(t, 2)
-			sessions := &admittingTestSessions{eventTestSessions: s}
-			e.Sessions = sessions
-			if row.plain {
-				e.Sessions = s
-			}
-			record, stages := runPlantedFault(t, e, ScheduledEvent{Name: "drop_after_storage", Params: row.params}, nil, func() faultCut {
-				return faultTestCut(e, nil, StorageToReceiptSummary{})
-			})
-			if stages.arm == nil || !strings.Contains(stages.arm.Error(), row.err) || stages.finalize != nil || stages.disarm != nil {
-				t.Fatalf("stages %+v, want arm refused naming %q and nothing after it failing again", stages, row.err)
-			}
-			boundaries, _ := record.Fields["boundaries"].(faultBoundaries)
-			if record.Outcome != "failed" || record.Error == nil || boundaries.RemovedAt != nil || sessions.admit != nil || sessions.clears != 0 {
-				t.Errorf("the refused fault's record is %+v with boundaries %+v, filter cleared %d times; want it failed with nothing installed or removed", record, boundaries, sessions.clears)
-			}
-		})
 	}
 }
 

@@ -319,6 +319,9 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			{"a fault whose build lacks its tag", "count_at_send needs a listener build with tags: [envoyharnessfault]", func(rf *RunFile) {
 				rf.Phases[0].Fault = &PhaseFault{Fault: "count_at_send", Params: map[string]any{"absent_share": 0.1}}
 			}},
+			{"a drop whose build lacks its own tag", "envoyharnessdrop", func(rf *RunFile) {
+				rf.Phases[0].Fault = &PhaseFault{Fault: "drop_after_storage"}
+			}},
 			{"an unknown observer", `observer "no_such_observer" is not registered`, func(rf *RunFile) {
 				rf.Observers = []string{ObserverCore, "no_such_observer"}
 			}},
@@ -353,6 +356,48 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		}
 		if _, err := ParseRunFile([]byte(runTestLoadRun + "no_such_field: 1\n")); err == nil || !strings.Contains(err.Error(), "no_such_field") {
 			t.Errorf("a field the README does not name: %v, want a refusal naming it", err)
+		}
+	})
+
+	t.Run("a drop run keeps the tagged listener process and configured period", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			change func(*RunFile)
+			want   string
+		}{
+			{"dedicated tagged run", nil, ""},
+			{"zero selection period", func(r *RunFile) { r.Phases[0].Fault.Params["every"] = 0 }, "positive integer"},
+			{"count-at-send tag", func(r *RunFile) { r.Builds[0].Tags = append(r.Builds[0].Tags, faultBuildTag) }, "without envoyharnessfault"},
+			{"different selection period", func(r *RunFile) { r.Phases[0].Fault.Params["every"] = 5 }, "must equal every=5"},
+			{"raw linker override", func(r *RunFile) { r.Builds[0].LDFlags = []string{"-X", "main.harnessDropEveryBuild=1"} }, "through flags"},
+			{"another phase", func(r *RunFile) { r.Phases = append(r.Phases, r.Phases[0]) }, "dedicated single-phase"},
+			{"a process restart", func(r *RunFile) {
+				r.Programs[0].Generations = append(r.Programs[0].Generations, RunGeneration{InstanceID: "other", Address: "127.0.0.1:18200", InboxPrefix: "_INBOX.other", NATSUser: "other"})
+			}, "one listener process generation"},
+			{"session moves", func(r *RunFile) { r.Phases[0].Events = []PhaseEvent{{Event: "reconnect_all", At: "1m"}} }, "permits no events"},
+			{"configured selection period", func(r *RunFile) {
+				r.Phases[0].Fault.Params["every"] = 5
+				r.Builds[0].Flags = map[string]string{"harnessDropEveryBuild": "5"}
+			}, ""},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				data, err := os.ReadFile("runs/h-v-events-drop.yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := runTestFile(t, string(data))
+				for i := range r.Builds {
+					r.Builds[i].Commit = testHarnessCommit
+				}
+				if row.change != nil {
+					row.change(r)
+				}
+				_, err = ValidateRunFile(r, nil)
+				if row.want == "" && err != nil || row.want != "" && (err == nil || !strings.Contains(err.Error(), row.want)) {
+					t.Fatalf("validate = %v, want %q", err, row.want)
+				}
+			})
 		}
 	})
 

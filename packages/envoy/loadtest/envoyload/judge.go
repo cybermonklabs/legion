@@ -971,6 +971,8 @@ type jvPhase struct {
 	RampEndAt               time.Time          `json:"ramp_end_at"`
 	EndedAt                 time.Time          `json:"ended_at"`
 	SettledAt               *time.Time         `json:"settled_at"`
+	LostDeliveries          []LostDelivery     `json:"lost_deliveries"`
+	ComparisonCutAt         time.Time          `json:"comparison_cut_at"`
 	RequestAnswers          *ObservationParts  `json:"request_answers"`
 	Registrations           json.RawMessage    `json:"registration_transcripts"`
 	Frames                  json.RawMessage    `json:"recipient_transcripts"`
@@ -1059,12 +1061,19 @@ type jvFaultSide struct {
 }
 
 type jvFault struct {
-	Outcome          string   `json:"outcome"`
-	Every            int      `json:"every"`
-	Dropped          int      `json:"dropped"`
-	Lost             int      `json:"lost"`
-	LostShare        *float64 `json:"lost_share"`
-	DeliveredCounter struct {
+	Outcome           string          `json:"outcome"`
+	Every             int             `json:"every"`
+	Dropped           int             `json:"dropped"`
+	Lost              int             `json:"lost"`
+	LostShare         *float64        `json:"lost_share"`
+	Phase             *string         `json:"phase"`
+	FaultSeen         bool            `json:"fault_seen"`
+	DiscardedAttempts int             `json:"discarded_attempts"`
+	MatchedLost       int             `json:"matched_lost"`
+	DiscardRecords    []StoredDiscard `json:"discard_records"`
+	Boundaries        faultBoundaries `json:"boundaries"`
+	Evidence          []EventEvidence `json:"evidence"`
+	DeliveredCounter  struct {
 		Delta *float64 `json:"delta"`
 	} `json:"delivered_counter"`
 	DistinctReceipts    int          `json:"distinct_receipts"`
@@ -2294,21 +2303,46 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 	if len(planted) == 0 && len(recs) == 0 {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no drop_after_storage is planted: no delivery is dropped"}
 	}
-	if len(recs) < len(planted) {
+	if len(recs) != len(planted) {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d phase(s) plant drop_after_storage, the record holds %d fault record(s)", len(planted), len(recs))}
 	}
 	var shown, unseen, off []string
 	for i, r := range recs {
-		switch {
-		case r.Every < 1 || r.LostShare == nil:
-			off = append(off, fmt.Sprintf("drop_after_storage[%d] records no every or lost share", i))
-		case r.Dropped == 0 || r.Lost == 0:
-			unseen = append(unseen, fmt.Sprintf("drop_after_storage[%d] dropped %d and lost %d", i, r.Dropped, r.Lost))
-		case relDiff(*r.LostShare, 1/float64(r.Every)) > 0.5:
-			off = append(off, fmt.Sprintf("drop_after_storage[%d] lost %.3f%%, not about 1/%d", i, 100**r.LostShare, r.Every))
-		default:
-			shown = append(shown, fmt.Sprintf("drop_after_storage[%d] dropped %d and lost %.3f%% (every %d), and the run reports it", i, r.Dropped, 100**r.LostShare, r.Every))
+		if r.Dropped == 0 && r.Lost == 0 && len(r.DiscardRecords) == 0 {
+			unseen = append(unseen, fmt.Sprintf("drop_after_storage[%d] shows neither discarded nor lost deliveries", i))
+			continue
 		}
+		phase := slices.IndexFunc(v.phases, func(p jvPhase) bool {
+			return r.Phase != nil && p.Name == *r.Phase && p.Fault != nil && *p.Fault == "drop_after_storage"
+		})
+		if phase < 0 {
+			off = append(off, fmt.Sprintf("drop_after_storage[%d] names no planted phase", i))
+			continue
+		}
+		p := v.phases[phase]
+		cut, err := dropJudgeCut(p, r)
+		if err == nil {
+			var comparison DropReconciliation
+			comparison, err = reconcileStoredDiscards(cut, r.DiscardRecords)
+			if err == nil && (comparison.Dropped != r.Dropped || comparison.DiscardedAttempts != r.DiscardedAttempts || comparison.MatchedLost != r.MatchedLost) {
+				err = errors.New("discard counts differ from the recorded attempts and independent lost identities")
+			}
+		}
+		if err == nil && (r.Outcome != "made" || !r.FaultSeen || r.Every < 1 || r.LostShare == nil || p.Counts == nil ||
+			r.Lost != p.Counts.Lost || r.Lost != len(p.LostDeliveries) || p.Counts.Delivered+r.Lost == 0) {
+			err = errors.New("fault outcome or independent full lost set is missing or inconsistent")
+		}
+		if err == nil {
+			share := float64(p.Counts.Lost) / float64(p.Counts.Delivered+p.Counts.Lost)
+			if math.Abs(*r.LostShare-share) > 1e-12 || relDiff(share, 1/float64(r.Every)) > 0.5 {
+				err = fmt.Errorf("full independent loss %.3f%% is not the recorded share within 50%% of 1/%d", 100*share, r.Every)
+			}
+		}
+		if err != nil {
+			off = append(off, fmt.Sprintf("drop_after_storage[%d]: %v", i, err))
+			continue
+		}
+		shown = append(shown, fmt.Sprintf("drop_after_storage[%d] discarded %d identities in %d attempts and independently lost %.3f%% (every %d)", i, r.Dropped, r.DiscardedAttempts, 100**r.LostShare, r.Every))
 	}
 	switch {
 	case len(off) > 0 || len(shown) > 0 && len(unseen) > 0:
@@ -2317,6 +2351,45 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the planted drop shows no loss: " + joinIssues(unseen)}
 	}
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
+}
+
+func dropJudgeCut(p jvPhase, r jvFault) (faultCut, error) {
+	cut := faultCut{Lost: p.LostDeliveries, MeasuredFrom: p.RampEndAt, WorkloadStoppedAt: p.EndedAt, ComparisonCutAt: p.ComparisonCutAt}
+	if p.Counts == nil || p.SettledAt == nil || r.Boundaries.MeasuredFrom == nil || r.Boundaries.WorkloadStoppedAt == nil ||
+		r.Boundaries.SettledAt == nil || r.Boundaries.ComparisonCutAt == nil {
+		return cut, errors.New("no independent settled phase or fault window")
+	}
+	cut.SettledAt = *p.SettledAt
+	if !cut.MeasuredFrom.Equal(*r.Boundaries.MeasuredFrom) || !cut.WorkloadStoppedAt.Equal(*r.Boundaries.WorkloadStoppedAt) ||
+		!cut.SettledAt.Equal(*r.Boundaries.SettledAt) || !cut.ComparisonCutAt.Equal(*r.Boundaries.ComparisonCutAt) {
+		return cut, errors.New("fault and independent phase windows differ")
+	}
+	cut.Counts = StorageToReceiptSummary{Stored: p.Counts.Stored, Eligible: p.Counts.Eligible, Delivered: p.Counts.Delivered, Lost: p.Counts.Lost, Absent: p.Counts.Absent}
+	if err := json.Unmarshal(p.Frames, &cut.Frames); err != nil {
+		return cut, fmt.Errorf("recipient transcripts: %w", err)
+	}
+	for _, value := range []struct {
+		kind string
+		dst  any
+	}{{"stream_id", &cut.StreamID}, {"stored_messages", &cut.Stored}, {"eligible_deliveries", &cut.Eligible}} {
+		found := false
+		for _, evidence := range r.Evidence {
+			if evidence.Kind != value.kind {
+				continue
+			}
+			if found {
+				return cut, fmt.Errorf("duplicate %s evidence", value.kind)
+			}
+			found = true
+			if err := json.Unmarshal([]byte(evidence.Detail), value.dst); err != nil {
+				return cut, fmt.Errorf("%s evidence: %w", value.kind, err)
+			}
+		}
+		if !found {
+			return cut, fmt.Errorf("no independent %s evidence", value.kind)
+		}
+	}
+	return cut, nil
 }
 
 func countAtSendVerdict(v *judgeView) ClauseVerdict {

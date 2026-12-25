@@ -386,202 +386,6 @@ func TestAnAnswerPolicyThatSettlesRefusesEachShare(t *testing.T) {
 	}
 }
 
-// The driver's admission filter sees each stored message's relay frame before the session records
-// or answers it. Under a filter that drops each second distinct stored message and recipient pair,
-// a dropped frame gets no reply on its reply subject and no transcript, its redelivery (the same
-// stream id and sequence, delivered 2) is dropped again, and the same sequence on another stream
-// id is a pair of its own. A connection probe is still answered; an absent session's frames, and a
-// frame that carries no stream sequence, take no decision; RejectedFrames lists exactly the dropped
-// attempts; and once the filter is cleared the next frame is admitted.
-func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
-	t.Parallel()
-	const (
-		seed    = 11
-		kept    = "ses_kept"
-		absent  = "ses_absent"
-		subject = "notifications.team.squad"
-	)
-	srv := sessionsTestServer(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body listenerwire.SubscribeRequest
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
-			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
-		}})
-	}))
-	t.Cleanup(listener.Close)
-	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
-		Listeners: map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
-		Seed:      seed,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = driver.Close() })
-	ctx := testwait.Context(t)
-	for _, spec := range []SessionSpec{
-		{ID: kept, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: time.Hour},
-		{ID: absent, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{Absent: true}, RegistrationInterval: time.Hour},
-	} {
-		if err := driver.StartSession(ctx, spec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	relay, err := nats.Connect(srv.ClientURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(relay.Close)
-	var answersMu sync.Mutex
-	answers := map[string]string{}
-	if _, err := relay.Subscribe("inbox-a.relay.*", func(m *nats.Msg) {
-		answersMu.Lock()
-		answers[m.Subject] = string(m.Data)
-		answersMu.Unlock()
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := relay.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	answered := func(reply string) (string, bool) {
-		answersMu.Lock()
-		defer answersMu.Unlock()
-		word, ok := answers[reply]
-		return word, ok
-	}
-	publish := func(session, stream string, seq uint64, delivered int, reply string) FrameIdentity {
-		t.Helper()
-		m := nats.NewMsg(bus.DeliverSubject(session))
-		m.Reply = reply
-		m.Data = []byte(`{}`)
-		m.Header.Set(listenerclient.HeaderSubject, subject)
-		if seq != 0 {
-			m.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(seq, 10))
-			m.Header.Set(listenerclient.HeaderStreamID, stream)
-		}
-		m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(delivered))
-		if err := relay.PublishMsg(m); err != nil {
-			t.Fatal(err)
-		}
-		return FrameIdentity{SessionID: session, StreamID: stream, StreamSeq: seq, Delivered: delivered, Reply: reply}
-	}
-	sessionFrames := func(session string) []FrameTranscript {
-		var out []FrameTranscript
-		for _, f := range driver.Transcripts() {
-			if f.SessionID == session {
-				out = append(out, f)
-			}
-		}
-		return out
-	}
-
-	type pair struct {
-		session, stream string
-		seq             uint64
-	}
-	var filterMu sync.Mutex
-	decisions := map[pair]bool{}
-	consulted := 0
-	driver.SetFrameAdmission(func(f FrameIdentity) bool {
-		filterMu.Lock()
-		defer filterMu.Unlock()
-		consulted++
-		key := pair{f.SessionID, f.StreamID, f.StreamSeq}
-		drop, seen := decisions[key]
-		if !seen {
-			drop = (len(decisions)+1)%2 == 0
-			decisions[key] = drop
-		}
-		return !drop
-	})
-	filterCalls := func() (int, int) {
-		filterMu.Lock()
-		defer filterMu.Unlock()
-		return consulted, len(decisions)
-	}
-
-	publish(absent, "stream-a", 7, 1, "inbox-a.relay.absent-7")
-	publish(absent, "stream-a", 8, 1, "inbox-a.relay.absent-8")
-	probe := func(session, reply string) {
-		t.Helper()
-		m := nats.NewMsg(bus.DeliverSubject(session))
-		m.Reply = reply
-		m.Header.Set(bus.ConnectionProbeHeader, "1")
-		if err := relay.PublishMsg(m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	probe(absent, "inbox-a.relay.absent-probe")
-	testwait.Until(t, "the absent session's probe answered", func() (string, bool) {
-		return answered("inbox-a.relay.absent-probe")
-	})
-	if calls, pairs := filterCalls(); calls != 0 || pairs != 0 || len(sessionFrames(absent)) != 0 {
-		t.Fatalf("the absent session's frames took %d decisions about %d pairs and %d transcripts, want none", calls, pairs, len(sessionFrames(absent)))
-	}
-
-	probe(kept, "inbox-a.relay.probe")
-	publish(kept, "", 0, 1, "inbox-a.relay.unsequenced")
-	publish(kept, "stream-a", 1, 1, "inbox-a.relay.a1")
-	dropped := []FrameIdentity{publish(kept, "stream-a", 2, 1, "inbox-a.relay.a2")}
-	dropped = append(dropped, publish(kept, "stream-a", 2, 2, "inbox-a.relay.a2-again"))
-	publish(kept, "stream-b", 2, 1, "inbox-a.relay.b2")
-	dropped = append(dropped, publish(kept, "stream-a", 3, 1, "inbox-a.relay.a3"))
-	testwait.Until(t, "the admitted frames recorded and the dropped ones rejected", func() (int, bool) {
-		n := len(sessionFrames(kept))
-		return n, n == 3 && len(driver.RejectedFrames()) == len(dropped)
-	})
-	if calls, pairs := filterCalls(); calls != 5 || pairs != 4 {
-		t.Errorf("the filter was asked %d times about %d pairs, want 5 times about 4", calls, pairs)
-	}
-
-	driver.SetFrameAdmission(nil)
-	publish(kept, "stream-a", 3, 2, "inbox-a.relay.a3-cleared")
-	testwait.Until(t, "the frame after the clear answered", func() (string, bool) {
-		return answered("inbox-a.relay.a3-cleared")
-	})
-	if calls, _ := filterCalls(); calls != 5 {
-		t.Errorf("the cleared filter was asked again: %d calls", calls)
-	}
-
-	answersMu.Lock()
-	got := maps.Clone(answers)
-	answersMu.Unlock()
-	want := map[string]string{
-		"inbox-a.relay.absent-probe": bus.RelayReplyDone,
-		"inbox-a.relay.probe":        bus.RelayReplyDone,
-		"inbox-a.relay.unsequenced":  bus.RelayReplyReceived,
-		"inbox-a.relay.a1":           bus.RelayReplyReceived,
-		"inbox-a.relay.b2":           bus.RelayReplyReceived,
-		"inbox-a.relay.a3-cleared":   bus.RelayReplyReceived,
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("the reply subjects got %v, want %v: no reply for a dropped frame or an absent session's", got, want)
-	}
-	var recorded []string
-	for _, f := range sessionFrames(kept) {
-		recorded = append(recorded, f.ReplySubject)
-	}
-	if wantRecorded := []string{"inbox-a.relay.unsequenced", "inbox-a.relay.a1", "inbox-a.relay.b2", "inbox-a.relay.a3-cleared"}; !slices.Equal(recorded, wantRecorded) {
-		t.Errorf("the kept session's transcript holds %v, want %v: no dropped frame", recorded, wantRecorded)
-	}
-	rejected := driver.RejectedFrames()
-	if len(rejected) != len(dropped) {
-		t.Fatalf("RejectedFrames holds %d frames, want the %d dropped attempts: %+v", len(rejected), len(dropped), rejected)
-	}
-	for i, r := range rejected {
-		if r.FrameIdentity != dropped[i] || r.At.IsZero() {
-			t.Errorf("rejected frame %d is %+v, want %+v with its time", i, r, dropped[i])
-		}
-	}
-}
-
-// A driver that keeps arrivals keeps each relay frame a session's subscription receives, with its
-// session, its time of arrival and its headers, before anything drops it: an absent session's
-// frame and a frame the admission filter rejects are in it beside an answered one, and a
-// connection probe is not. A driver that does not keep them keeps none, and records and answers
-// its frames as before.
 func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
 	t.Parallel()
 	srv := sessionsTestServer(t)
@@ -623,7 +427,6 @@ func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			driver.SetFrameAdmission(func(f FrameIdentity) bool { return f.StreamSeq != 2 })
 			inbox := "inbox-" + suffix + ".relay"
 			var answersMu sync.Mutex
 			answers := map[string]string{}
@@ -681,11 +484,9 @@ func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
 			}
 
 			frames := driver.Transcripts()
-			if len(frames) != 1 || frames[0].SessionID != answering || frames[0].StreamSeq != 1 || frames[0].AnswerWord != bus.RelayReplyReceived {
-				t.Errorf("the transcripts are %+v, want the answering session's first frame alone, answered received", frames)
-			}
-			if rejected := driver.RejectedFrames(); len(rejected) != 1 || rejected[0].StreamSeq != 2 {
-				t.Errorf("the rejected frames are %+v, want the second frame alone", rejected)
+			if len(frames) != 2 || frames[0].SessionID != answering || frames[0].StreamSeq != 1 || frames[0].AnswerWord != bus.RelayReplyReceived ||
+				frames[1].SessionID != answering || frames[1].StreamSeq != 2 || frames[1].AnswerWord != bus.RelayReplyReceived {
+				t.Errorf("the transcripts are %+v, want both answering frames answered received", frames)
 			}
 			got := driver.Arrivals()
 			if !keep {

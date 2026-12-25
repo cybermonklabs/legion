@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
+# gazelle:build_tags envoyharnessdrop
 # gazelle:build_tags envoyharnessfault
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace

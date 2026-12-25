@@ -83,6 +83,7 @@ type workloadTestRig struct {
 	relayed                    map[string]int64
 	replyInboxes               map[string]string
 	roleSets                   []workloadTestRoleSet
+	discard                    func(string, *nats.RawStreamMsg) error
 	rolePublishes              []workloadTestRolePublish
 }
 
@@ -450,6 +451,14 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox s
 		return nil
 	}
 	for _, recipient := range recipients {
+		if r.discard != nil {
+			if err := r.discard(recipient, stored); err != nil {
+				if errors.Is(err, errTestStoredDiscard) {
+					continue
+				}
+				return err
+			}
+		}
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
 		if inbox != "" {
@@ -804,116 +813,136 @@ func requireOrderedFaultBoundaries(t *testing.T, b faultBoundaries) {
 	}
 }
 
-// drop_after_storage on the normal run path: the step plants it through the workload's own fault
-// context, armed before the schedule's clock, so the session driver's admission filter rejects
-// each second of the fourteen direct deliveries the stubs relay: the second of the two sent in the
-// first 60 ms of the one-second ramp, and each second of the twelve after it. The settle waits out
-// its one-second bound for them. The stored record is made: every 2, its drops the
-// distinct pairs it rejected, its loss the phase's own lost count of the measured window and
-// lost_share that window's, its boundaries each set and in order, and no rejected frame in the
-// sessions' transcripts. Its evidence names the rejected frames, each with its subject and the
-// storage time its frame carried, and apart from them the lost deliveries the window's count found:
-// the rejected pairs stored in the window are exactly the lost deliveries, each with the same
-// subject and storage time, and the ramp's rejected pair, stored after the arm and before the
-// window, is no lost delivery. The settled phase's own record names the same lost deliveries.
-// results.json keeps the schema.
 func TestDropAfterStorageIsPlantedOnTheNormalRunPath(t *testing.T) {
+	t.Parallel()
+	for _, keepLogs := range []bool{true, false} {
+		t.Run(fmt.Sprintf("injector logs %v", keepLogs), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			run.effective.Settle = time.Second
+			run.effective.Builds[0].Tags = []string{dropBuildTag}
+			run.effective.Builds[0].Flags = map[string]string{"harnessDropEveryBuild": "2"}
+			var metadataOnce sync.Once
+			var metadataErr error
+			run.rig.beforeSubscribe = func(_ *http.Request, _ listenerwire.SubscribeRequest) error {
+				metadataOnce.Do(func() {
+					info, err := run.rig.js.StreamInfo(bus.Stream)
+					if err != nil {
+						metadataErr = err
+						return
+					}
+					info.Config.Metadata = map[string]string{bus.StreamIDMetadataKey: "load-test-stream"}
+					_, metadataErr = run.rig.js.UpdateStream(&info.Config)
+				})
+				return metadataErr
+			}
+			phase := &run.effective.Phases[0]
+			phase.Ramp = time.Second
+			phase.Fault = &ScheduledEvent{Name: "drop_after_storage", Phase: phase.Name, Params: map[string]any{"every": 2}}
+			schedule := run.options.Schedule
+			run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
+				s, err := schedule(profile, seed, d)
+				s.Duration = 2 * time.Second
+				s.Messages = nil
+				for i, at := range []time.Duration{20 * time.Millisecond, 60 * time.Millisecond, 1100 * time.Millisecond, 1150 * time.Millisecond, 1200 * time.Millisecond, 1250 * time.Millisecond, 1300 * time.Millisecond, 1350 * time.Millisecond} {
+					s.Messages = append(s.Messages, ProfileMessage{At: at, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
+				}
+				return s, err
+			}
+			pipes := map[string]*os.File{}
+			dir := t.TempDir()
+			for _, instance := range []string{"listener-0", "listener-1"} {
+				name := filepath.Join(dir, instance)
+				if err := syscall.Mkfifo(name, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pipe, err := os.OpenFile(name, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pipes[instance] = pipe
+				t.Cleanup(func() { _ = pipe.Close() })
+			}
+			run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
+				return testexec.WriteFile(out, []byte("#!/bin/sh\nexec cat '"+dir+"/'\"$ENVOY_INSTANCE_ID\"\n"), 0o755)
+			}
+			var mu sync.Mutex
+			var selected int
+			run.rig.discard = func(session string, stored *nats.RawStreamMsg) error {
+				mu.Lock()
+				defer mu.Unlock()
+				selected++
+				if selected%2 != 0 {
+					return nil
+				}
+				if keepLogs {
+					spec, ok := run.work.sessions.spec(session)
+					if !ok {
+						return errors.New("discard recipient has no independent session")
+					}
+					info, err := run.rig.js.StreamInfo(bus.Stream)
+					if err != nil {
+						return err
+					}
+					machine := "machine-0"
+					if spec.Listener == "listener-1" {
+						machine = "machine-1"
+					}
+					line := discardTestLine(StoredDiscard{At: time.Now().UTC(), MachineID: machine, ProcessID: strconv.Itoa(run.work.children[spec.Listener].PID()),
+						SessionID: session, StreamID: info.Config.Metadata[bus.StreamIDMetadataKey], StreamSeq: stored.Sequence, Subject: stored.Subject,
+						StoredAt: stored.Time, Delivered: 1, AckSent: true})
+					if _, err := pipes[spec.Listener].Write(line); err != nil {
+						return err
+					}
+				}
+				return errTestStoredDiscard
+			}
+			run.run(ctx, t, "fault-drop-normal-path")
+			record, recorded := storedFaultRecord(t, run.store, "drop_after_storage")
+			phaseRecord := storedFaultPhase(t, recorded)
+			if (record.Outcome == "made") != keepLogs {
+				t.Fatalf("outcome=%s error=%q, injector logs=%v", record.Outcome, record.Error, keepLogs)
+			}
+			if phaseRecord.Counts.Lost != 3 || phaseRecord.Counts.Delivered != 3 || len(phaseRecord.Lost) != 3 || record.Lost != 3 {
+				t.Fatalf("independent stored-to-recipient accounting changed with logs=%v: %+v, lost %+v", keepLogs, phaseRecord.Counts, phaseRecord.Lost)
+			}
+			var lostEvidence []LostDelivery
+			faultEvidenceOf(t, record.Evidence, "lost_deliveries", &lostEvidence)
+			if !slices.EqualFunc(phaseRecord.Lost, lostEvidence, sameLostDelivery) {
+				t.Fatal("fault evidence replaced the independent full lost set")
+			}
+			for _, lost := range phaseRecord.Lost {
+				raw, err := run.rig.js.GetMsg(bus.Stream, lost.StreamSeq)
+				if err != nil {
+					t.Fatalf("read physical store %d: %v", lost.StreamSeq, err)
+				}
+				if raw.Subject != lost.Subject || !raw.Time.Equal(lost.StoredAt) {
+					t.Fatalf("lost identity has no physical store: %+v", lost)
+				}
+				if slices.ContainsFunc(phaseRecord.Frames, func(f FrameTranscript) bool { return f.SessionID == lost.SessionID && f.StreamSeq == lost.StreamSeq }) {
+					t.Fatal("discard became a recipient transcript")
+				}
+			}
+			requireOrderedFaultBoundaries(t, record.Boundaries)
+			requireStoredRecordSchema(t, run.store, resultsObject)
+		})
+	}
+}
+
+var errTestStoredDiscard = errors.New("selected stored delivery discarded")
+
+func TestDropAfterStorageIsRefusedOnTheNormalRunPathWithoutTheTaggedBuild(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	run.effective.Settle = time.Second
-	phase := &run.effective.Phases[0]
-	phase.Ramp = time.Second
-	phase.Fault = &ScheduledEvent{Name: "drop_after_storage", Phase: phase.Name, Params: map[string]any{"every": 2}}
-	schedule := run.options.Schedule
-	run.options.Schedule = func(profile ResolvedProfile, seed int64, d time.Duration) (Schedule, error) {
-		s, err := schedule(profile, seed, d)
-		s.Duration = 2 * time.Second
-		s.Messages = []ProfileMessage{
-			{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
-			{At: 60 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}},
-		}
-		for i := range 12 {
-			s.Messages = append(s.Messages, ProfileMessage{At: 1100*time.Millisecond + time.Duration(i)*50*time.Millisecond, Family: "github",
-				Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{i % 3}}}})
-		}
-		return s, err
-	}
-	run.run(ctx, t, "fault-drop-normal-path")
+	run.effective.Phases[0].Fault = &ScheduledEvent{Name: "drop_after_storage"}
+	run.run(ctx, t, "drop-untagged")
 	record, recorded := storedFaultRecord(t, run.store, "drop_after_storage")
-	phaseRecord := storedFaultPhase(t, recorded)
-	if record.Outcome != "made" || record.Error != "" {
-		t.Fatalf("drop_after_storage is %s with error %q, want it made; failures %s", record.Outcome, record.Error, workloadRaw(recorded.Failures))
-	}
-	counts := phaseRecord.Counts
-	if record.Every != 2 || record.Dropped == 0 || record.Lost == 0 || record.Lost != counts.Lost {
-		t.Errorf("every %d, dropped %d, lost %d; want every 2, a drop, and the window's own lost count %d, above 0", record.Every, record.Dropped, record.Lost, counts.Lost)
-	}
-	deliveries := counts.Delivered + counts.Lost
-	if want := float64(counts.Lost) / float64(deliveries); deliveries == 0 || record.LostShare == nil || *record.LostShare != want {
-		t.Errorf("lost_share %s, want the window's %d lost of its %d deliveries", workloadRaw(record.LostShare), counts.Lost, deliveries)
-	}
-	requireOrderedFaultBoundaries(t, record.Boundaries)
-	armedAt, measuredFrom := *record.Boundaries.ArmedAt, *record.Boundaries.MeasuredFrom
-	var rejected []RejectedFrame
-	faultEvidenceOf(t, record.Evidence, "rejected_frames", &rejected)
-	var lost []LostDelivery
-	faultEvidenceOf(t, record.Evidence, "lost_deliveries", &lost)
-	type delivery struct {
-		session string
-		seq     uint64
-	}
-	lostBy := map[delivery]LostDelivery{}
-	for _, l := range lost {
-		lostBy[delivery{l.SessionID, l.StreamSeq}] = l
-	}
-	if len(lost) != counts.Lost || len(lostBy) != len(lost) {
-		t.Errorf("the record names %d lost deliveries, %d of them distinct, want the window's %d lost: %+v", len(lost), len(lostBy), counts.Lost, lost)
-	}
-	if !slices.EqualFunc(phaseRecord.Lost, lost, sameLostDelivery) || phaseRecord.SettledAt == nil {
-		t.Errorf("the phase names the lost deliveries %+v, settled at %v; want the fault record's %+v, settled", phaseRecord.Lost, phaseRecord.SettledAt, lost)
-	}
-	pairs := map[framePair]bool{}
-	inWindow, beforeWindow := map[delivery]bool{}, map[delivery]bool{}
-	for _, r := range rejected {
-		pairs[framePair{r.SessionID, r.StreamID, r.StreamSeq}] = true
-		if slices.ContainsFunc(phaseRecord.Frames, func(f FrameTranscript) bool { return f.SessionID == r.SessionID && f.StreamSeq == r.StreamSeq }) {
-			t.Errorf("the rejected frame %+v is in the transcripts", r.FrameIdentity)
-		}
-		if r.Subject != "notifications.agent."+r.SessionID || r.StoredAt.IsZero() || !r.StoredAt.After(armedAt) {
-			t.Errorf("the rejected frame %+v keeps subject %q and stored_at %v, want its agent subject and a storage time after the arm %v", r.FrameIdentity, r.Subject, r.StoredAt, armedAt)
-		}
-		key := delivery{r.SessionID, r.StreamSeq}
-		if r.StoredAt.Before(measuredFrom) {
-			beforeWindow[key] = true
-			continue
-		}
-		inWindow[key] = true
-		if l, ok := lostBy[key]; !ok || l.Subject != r.Subject || !l.StoredAt.Equal(r.StoredAt) {
-			t.Errorf("the rejected frame %+v, subject %q stored at %v in the window, is no lost delivery of that subject and time: %+v", r.FrameIdentity, r.Subject, r.StoredAt, lost)
-		}
-	}
-	for key, l := range lostBy {
-		if !inWindow[key] {
-			t.Errorf("the lost delivery %+v is no rejected pair of the window", l)
-		}
-	}
-	if len(beforeWindow) != 1 {
-		t.Errorf("%d rejected pairs were stored before the window's start %v, want the ramp's one: %+v", len(beforeWindow), measuredFrom, rejected)
-	}
-	for key := range beforeWindow {
-		if _, ok := lostBy[key]; ok {
-			t.Errorf("the ramp's rejected pair %+v is a lost delivery", key)
-		}
-		for _, l := range lost {
-			if key.seq >= l.StreamSeq {
-				t.Errorf("the ramp's rejected pair %+v is not stored before the window's lost delivery %+v", key, l)
-			}
-		}
-	}
-	if len(pairs) != record.Dropped {
-		t.Errorf("the record names %d rejected pairs, want its %d drops", len(pairs), record.Dropped)
+	if record.Outcome != "failed" || !strings.Contains(record.Error, dropBuildTag) || record.Boundaries.ArmedAt != nil || len(requireRecordPhases(t, recorded)) != 0 || run.rig.frames.Load() != 0 {
+		t.Fatalf("untagged drop reached the schedule: %+v", record)
 	}
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
@@ -1171,6 +1200,7 @@ type workloadTestRun struct {
 	rig        *workloadTestRig
 	effective  *EffectiveRun
 	options    WorkloadRuntimeOptions
+	work       *loadWorkload
 	server     *natsserver.Server
 	meta       *RunMeta
 	deadlineAt time.Time
@@ -1305,7 +1335,13 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 		rec.DeadlineAt = r.deadlineAt
 	}
 	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
-		fetch: r.options.Fetch, build: r.options.Build, workload: buildLoadWorkload}
+		fetch: r.options.Fetch, build: r.options.Build, workload: func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error) {
+			work, err := buildLoadWorkload(ctx, oc)
+			if err == nil {
+				r.work = work.(*loadWorkload)
+			}
+			return work, err
+		}}
 	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, r.options))
 	if err != nil {
 		t.Fatal(err)
@@ -2685,6 +2721,124 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 						t.Errorf("step %d's stop %d is %+v, want %s's delete answered 200 with its time, naming its registration's client instance, and no role handed back", i, j, stop, wantStopped[j])
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
+	t.Parallel()
+	for _, failRead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed_read=%t", failRead), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			runCtx, stopRun := context.WithCancelCause(ctx)
+			defer stopRun(nil)
+			run := newWorkloadTestRun(ctx, t, nil)
+			phase := &run.effective.Phases[0]
+			profile := phase.Profiles[0]
+			phase.Profiles = []ResolvedProfile{profile, profile, profile, profile}
+			phase.StepDuration = time.Second
+			populations := []int{1, 2, 1, 2}
+			var fences []uint64
+			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+				info, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
+				if err != nil {
+					return Schedule{}, err
+				}
+				population := populations[len(fences)]
+				fences = append(fences, info.State.LastSeq)
+				ids := []int{0}
+				if population == 2 {
+					ids = append(ids, 1)
+				}
+				return Schedule{Seed: seed, Duration: time.Second,
+					Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+					Messages: []ProfileMessage{
+						{At: 50 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
+						{At: 150 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable, IDs: ids}}},
+						{At: 300 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
+					},
+				}, nil
+			}
+			type serviceSnapshot struct {
+				consumers map[int]*nats.ConsumerInfo
+				eligible  EligibleResult
+			}
+			var snapshots []serviceSnapshot
+			read := run.options.ReadStep
+			const refused = "service lifetime required read refused"
+			run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+				if path == "/raftz" {
+					snapshot := serviceSnapshot{consumers: map[int]*nats.ConsumerInfo{},
+						eligible: run.work.ledger.EligibleRecipients(StoredMessage{Subject: "notifications.github.service-lifetime", StoredAt: time.Now().UTC()})}
+					for id := range 2 {
+						info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx))
+						if errors.Is(err, nats.ErrConsumerNotFound) {
+							continue
+						}
+						if err != nil {
+							return nil, err
+						}
+						snapshot.consumers[id] = info
+					}
+					snapshots = append(snapshots, snapshot)
+					if failRead && len(snapshots) == 4 {
+						stopRun(errors.New(refused))
+						return nil, errors.New(refused)
+					}
+				}
+				return read(ctx, server, path)
+			}
+			end := run.run(runCtx, t, fmt.Sprintf("load-service-lifetime-%t", failRead))
+			if failRead {
+				if end.Status == StatusComplete || !slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, refused) }) {
+					t.Fatalf("a failed required read ended %s with failures %+v, want its visible refusal", end.Status, end.Failures)
+				}
+			} else if end.Status != StatusComplete {
+				t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+			}
+			if len(snapshots) != 4 || len(fences) != 4 {
+				t.Fatalf("the run captured %d service populations and built %d schedules, want four of each", len(snapshots), len(fences))
+			}
+			for i, snapshot := range snapshots {
+				if len(snapshot.consumers) != populations[i] || snapshot.eligible.ByKind[RecipientServiceDurable] != populations[i] {
+					t.Errorf("step %d has %d real service consumers and ledger population %v, want %d", i, len(snapshot.consumers), snapshot.eligible.ByKind, populations[i])
+				}
+				for id, info := range snapshot.consumers {
+					wantDelivered, wantStream, wantPending := uint64(2*(i+1)), uint64(2*(i+1)), uint64(2*(i+1))
+					if id == 1 {
+						wantDelivered, wantStream, wantPending = 2, fences[i]+2, 2
+					}
+					if info.Delivered.Consumer != wantDelivered || info.Delivered.Stream != wantStream || info.NumPending != wantPending {
+						t.Errorf("step %d durable %s delivered consumer/stream %d/%d with %d pending, want %d/%d and %d: keep carried cursors and never replay history on recreation",
+							i, info.Name, info.Delivered.Consumer, info.Delivered.Stream, info.NumPending, wantDelivered, wantStream, wantPending)
+					}
+				}
+			}
+			var phases []struct {
+				Offered OfferedMeasures         `json:"offered"`
+				Counts  StorageToReceiptSummary `json:"counts"`
+			}
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 4 {
+				t.Fatalf("the record's phases do not read as four steps: %v (%s)", err, end.LoadSections.Phases)
+			}
+			for i, phase := range phases {
+				if got := phase.Offered.RecipientsPerMessageByKind[RecipientServiceDurable]; got != float64(populations[i]) {
+					t.Errorf("step %d retained service recipient mean %v, want %d", i, got, populations[i])
+				}
+				if got := phase.Counts; got.Stored != 4 || got.Eligible != 1 || got.Delivered != 1 || got.Lost != 0 || got.DeliveredTwice != 0 {
+					t.Errorf("step %d retained counts %+v, want four stored, one eligible and delivered, none lost or duplicated", i, got)
+				}
+			}
+			for id := range 2 {
+				if info, err := run.rig.js.ConsumerInfo(bus.Stream, serviceDurableName(id), nats.Context(ctx)); !errors.Is(err, nats.ErrConsumerNotFound) {
+					t.Errorf("after the run durable %s remains %+v (%v), want no server-side consumer", serviceDurableName(id), info, err)
+				}
+			}
+			if got := run.work.ledger.EligibleRecipients(StoredMessage{Subject: "notifications.github.service-lifetime"}); got.ByKind[RecipientServiceDurable] != 0 {
+				t.Errorf("after the run the ledger still owns service recipients %+v", got)
 			}
 		})
 	}
