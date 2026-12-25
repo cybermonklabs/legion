@@ -429,6 +429,62 @@ func TestDispatchsRemovalDoesNotValidateAnUnreadableSlotRecord(t *testing.T) {
 	}
 }
 
+// Dispatch's removal makes every call of an attempt on the pinned connection standing at the
+// attempt's start, its commits among them (R7: no attempt spans two connections). C0 follows alpha
+// and C1, registered after it, follows beta; the removal of beta writes C0's read fence on its
+// attempt's connection, and before that fence's acknowledgement reaches it the connection is cut and
+// the replica dials its replacement. The attempt ends unavailable with its retry, and C1 still
+// follows beta at its head's revision: no commit rests on the reads of the ended connection. Sent
+// again, the removal runs on the replacement and unfollows beta in C1.
+func TestDispatchsRemovalEndsUnavailableWhenItsPinnedConnectionIsReplaced(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c0, c1 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
+	c0.registered(alphaTopic)
+	c1.registered(betaTopic)
+	attempt := catchup.PinnedClientForTest(d.a.service)
+	fence := fenceSubject(t, rigSession)
+	held, resume := make(chan struct{}), make(chan struct{})
+	var armed, resumedOnce atomic.Bool
+	armed.Store(true)
+	resumed := func() {
+		if resumedOnce.CompareAndSwap(false, true) {
+			close(resume)
+		}
+	}
+	t.Cleanup(attempt.AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		ack, err := stream()
+		if write.Subject == fence && armed.CompareAndSwap(true, false) {
+			close(held)
+			<-resume
+		}
+		return ack, err
+	}))
+	t.Cleanup(resumed)
+	head := d.r.writer.Head(c1.sid, c1.ctx)
+	request := removal(rigSession, newChangeID(), betaTopic)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "C0's read fence on the attempt's pinned connection", held)
+	d.a.pinned.Cut()
+	d.a.pinned.Restore()
+	testwait.Until(t, "the replica's replacement of its pinned connection", func() (bool, bool) {
+		standing := catchup.PinnedClientForTest(d.a.service)
+		replaced := standing != nil && standing != attempt && standing.Connected()
+		return replaced, replaced
+	})
+	resumed()
+	got := testwait.Receive(t, "the removal's answer once its pinned connection was replaced", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedRemoval(t, "the removal whose pinned connection was replaced after its fence", request.RequestID, got.answer, listenerwire.CatchupRefusalUnavailable)
+	if h := d.r.writer.Head(c1.sid, c1.ctx); h.Revision != head.Revision || !following(t, c1, betaTopic) {
+		t.Fatalf("the removal whose pinned connection was replaced moved C1's head from %d to %d, want it still following %s", head.Revision, h.Revision, betaTopic)
+	}
+	retry := again(request)
+	removedFrom(t, "the removal sent again on the replacement connection", retry, d.remove(retry), 1,
+		unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{betaTopic}, nil))
+}
+
 func expectRemovalValidation(t *testing.T, d *dispatchCase, maxLandingSyncs int, contexts ...*contextClient) func() {
 	t.Helper()
 	body, revision := slotMessage(t, d.r, rigSession)

@@ -1494,11 +1494,19 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 }
 
 func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listenerwire.CatchupContextChangeKind, change string, topics []string, followedOnly bool) (native.ContextCommitAnswer, error) {
+	return s.changeTopicsOn(ctx, s.pinned, sid, cid, kind, change, topics, followedOnly)
+}
+
+func (s *Service) changeTopicsOn(ctx context.Context, pinned func() (*bus.Client, error), sid, cid string, kind listenerwire.CatchupContextChangeKind, change string, topics []string, followedOnly bool) (native.ContextCommitAnswer, error) {
 	ctx, budgetRequest, ownsBudget := s.beginContextBudgetRequest(ctx, sid, cid)
 	if ownsBudget {
 		defer func() { budgetRequest.finish(time.Now()) }()
 	}
-	if err := s.checkContextHold(ctx, sid, cid); err != nil {
+	conn, err := pinned()
+	if err != nil {
+		return native.ContextCommitAnswer{}, err
+	}
+	if err := s.refuseContextHold(ctx, conn, sid, cid); err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
 	digests, err := topicDigests(topics)
@@ -1508,10 +1516,6 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 	var selectedDigests []string
 	if followedOnly {
 		selectedDigests = make([]string, 0, len(digests))
-	}
-	conn, err := s.pinned()
-	if err != nil {
-		return native.ContextCommitAnswer{}, err
 	}
 	h, err := s.readHead(ctx, conn, sid, cid)
 	if err != nil {
@@ -1541,7 +1545,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		}
 	}
 	for {
-		conn, err := s.pinned()
+		conn, err := pinned()
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
 		}

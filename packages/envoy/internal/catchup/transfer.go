@@ -253,11 +253,7 @@ func judgeKey(sid string, gate profileGate, key native.Transfer, held bool, latc
 	return keyPending
 }
 
-func (s *Service) judgeOpenSource(ctx context.Context, conn *bus.Client, key native.Transfer, verdict keyVerdict) (keyVerdict, error) {
-	identity, err := s.notificationsIdentity(ctx, conn)
-	if err != nil {
-		return 0, err
-	}
+func judgeOpenSource(key native.Transfer, identity string, verdict keyVerdict) (keyVerdict, error) {
 	source, err := native.TransferDigest(identity)
 	if err != nil {
 		return 0, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
@@ -280,7 +276,11 @@ func (s *Service) transferGate(ctx context.Context, conn *bus.Client, sid string
 		}
 		verdict := judgeKey(sid, gate, key, held, slots.Latch)
 		if key.State == native.TransferOpen && verdict != keyMissing {
-			if verdict, err = s.judgeOpenSource(ctx, conn, key, verdict); err != nil {
+			identity, err := s.notificationsIdentity(ctx, conn)
+			if err != nil {
+				return nil, nil, err
+			}
+			if verdict, err = judgeOpenSource(key, identity, verdict); err != nil {
 				return nil, nil, err
 			}
 		}

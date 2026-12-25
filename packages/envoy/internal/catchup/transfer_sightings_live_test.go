@@ -843,3 +843,34 @@ func TestARegistrationThatReadsAnotherMoveAsksAConfirmingReadThoughItsKeyReadFai
 	reads.next(t, g.sid, catchup.KeySightingCleared, 2*sightingWindow)
 	g.missingIs("after the confirming read that found T2's move", [3]int64{1, 0, 0})
 }
+
+// Open-key confirmations share one read of ENVOY_NOTIFICATIONS' identity a window (R2, R6): S and R,
+// each moved under its own transfer at place 7, hold an open key at place 8 and no latch, a key
+// that would activate at another place, and each registers once, refused transfer_pending. Both
+// confirming reads come within one window, need the source stream's identity to tell that the key
+// would activate, and count, with the gauge at 2; between the registrations and the counts the
+// storage connection asks for the stream information of ENVOY_NOTIFICATIONS once.
+func TestOpenKeyConfirmationsOfAWindowShareOneSourceRead(t *testing.T) {
+	const otherSession = "ses_sighting_open"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	g, _ := startSightingsWith(t, r, 0, replicaConfig{configure: func(c *catchup.Config) {
+		catchup.SetPeerSampleEvery(c, time.Hour)
+	}})
+	other := &gate{t: t, r: r, a: g.a, histories: g.histories, logs: g.logs, sid: otherSession, keyState: native.TransferOpen}
+	infos := g.notificationsInfos()
+	for _, session := range []*gate{g, other} {
+		transferID := id.New()
+		session.histories.Set(session.sid, moved(t, transferID))
+		elsewhere := session.key(native.TransferOpen, transferID, "")
+		elsewhere.Commit.Transition.Place = 8
+		session.put(elsewhere)
+		session.pending(0)
+	}
+	testwait.Until(t, "both open keys' sightings counted", func() ([3]int64, bool) {
+		got := g.missing()
+		return got, got == [3]int64{2, 2, 0}
+	})
+	if n := g.notificationsInfos() - infos; n != 1 {
+		t.Errorf("the confirming reads of two open keys in one window read the stream information of %s %d times, want once", bus.Stream, n)
+	}
+}

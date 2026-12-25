@@ -21,6 +21,7 @@ type dispatchContext struct {
 	h       head
 	derived string
 	found   bool
+	conn    *bus.Client
 }
 
 func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchUnfollowRequest) (listenerwire.CatchupDispatchUnfollowAnswer, bool) {
@@ -146,6 +147,19 @@ func (s *Service) dispatchUnfollowFence(ctx context.Context, conn *bus.Client, s
 	return "", nil
 }
 
+func (s *Service) pinnedAs(conn *bus.Client) func() (*bus.Client, error) {
+	return func() (*bus.Client, error) {
+		standing, err := s.pinned()
+		if err != nil {
+			return nil, err
+		}
+		if standing != conn {
+			return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
+		}
+		return conn, nil
+	}
+}
+
 func namedForms(topics []string) (map[string]string, error) {
 	named := map[string]string{}
 	for _, topic := range topics {
@@ -200,7 +214,7 @@ func (s *Service) dispatchContext(ctx context.Context, conn *bus.Client, h head,
 	if found && !removalOf(change, named) {
 		return dispatchContext{}, errFoundOtherChange
 	}
-	return dispatchContext{h: h, derived: derived, found: found}, nil
+	return dispatchContext{h: h, derived: derived, found: found, conn: conn}, nil
 }
 
 func (s *Service) placedHead(ctx context.Context, conn *bus.Client, h head) (landingAnchor, error) {
@@ -285,7 +299,7 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
 	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
 	defer cancel()
-	commit, err := s.changeTopics(ctx, c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
+	commit, err := s.changeTopicsOn(ctx, s.pinnedAs(c.conn), c.h.sid, c.h.cid, listenerwire.CatchupChangeUnfollow, c.derived, texts, true)
 	if errors.Is(err, errNoRemoval) {
 		return 0, false, nil
 	}
