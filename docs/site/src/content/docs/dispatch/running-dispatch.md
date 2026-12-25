@@ -418,7 +418,7 @@ Sign in, then open **Settings**:
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
   Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
+  ([Delivery](/legion/dispatch/delivery/#the-global-pipeline-page-and-the-project-tabs)):
   the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
   pipeline has no such step, and the route then answers no timing for it), and the PR-checks
   workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs

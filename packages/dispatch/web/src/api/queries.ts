@@ -26,7 +26,6 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
@@ -368,31 +367,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-const PROJECT_FLOW_POLL_MS = 60_000;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "delivery", window],
-    queryFn: () => {
-      if ("from" in window) return api.getProjectDelivery(project, window);
-      const to = Date.now();
-      return api.getProjectDelivery(project, {
-        from: new Date(to - window.preset * DAY_MS).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-    },
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
-export const projectPipelineQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "pipeline"],
-    queryFn: () => api.getProjectPipeline(project),
-    refetchInterval: PROJECT_FLOW_POLL_MS,
   });
 
 export const projectDefaultAssigneesQuery = () =>

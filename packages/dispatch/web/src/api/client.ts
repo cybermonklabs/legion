@@ -1573,18 +1573,6 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/labels", { key });
   }
 
-  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
-    return this.read(
-      "/api/v2/projects/{key}/delivery",
-      { key },
-      window === undefined ? {} : { from: window.from, to: window.to }
-    );
-  }
-
-  getProjectPipeline(key: string, at?: string) {
-    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
-  }
-
   getSessionAskCounts() {
     return this.read("/api/v1/me/asks/by-session", {});
   }

@@ -544,7 +544,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project delivery" })],
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/delivery",
     },
     {
@@ -552,7 +556,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project pipeline" })],
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/pipeline",
     },
     {

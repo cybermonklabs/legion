@@ -1,17 +1,14 @@
 ---
 title: Delivery
-description: The Delivery page's timeline, each project's Delivery and Pipeline tabs, what each figure counts, and the routes an agent reads.
+description: The Delivery page's timeline, what each figure counts, and the routes an agent reads.
 sidebar:
   order: 7
 ---
 
 The **Delivery** page shows how work reaches production: a timeline of every merge, deploy and
 failed run, read from the facts Dispatch stores from GitHub, under one window and set of filters.
-Each project's page has **Delivery** and **Pipeline** tabs with the project's lead times and CI
-numbers, which the telemetry store computes (see
-[A project's Delivery and Pipeline tabs](#a-projects-delivery-and-pipeline-tabs)). Until the
-deploy repository and its workflows are set in **Settings → Delivery timeline**, the Delivery page
-shows that form instead.
+Until the deploy repository and its workflows are set in **Settings → Delivery timeline**, the
+Delivery page shows that form instead.
 
 ## The window and filters
 
@@ -150,9 +147,7 @@ search, and any filter repeated for several values, such as `&repo=acme/widgets&
 signed-in person or agent token reads it. `GET /api/v2/delivery/timeline` carries the same
 answer as its `measures` for its own window and filters, so an agent reading both needs only the
 timeline. The routes and the page's live updates compute from the same stored facts with the same
-code, so they agree. A project's Delivery and Pipeline tabs read other routes, whose numbers the
-telemetry store computes, so they need not agree with these. `flags_source` says whether recorded
-flags fed the change failure rate;
+code, so they agree. `flags_source` says whether recorded flags fed the change failure rate;
 `none` means no flags are recorded yet. The delivery routes answer alike at the same paths under
 the deprecated `/api/v1` until a deployment ends it
 ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
@@ -288,49 +283,15 @@ title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, 
 refers to. The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
 route.
 
-## A project's Delivery and Pipeline tabs
-
-Each project's page has a **Delivery** tab (`/projects/<KEY>/delivery`) and a **Pipeline** tab
-(`/projects/<KEY>/pipeline`). Their numbers come from the telemetry store's views, which compute
-every count, rate and percentile; Dispatch and the page show each number as the store answers
-it and compute none. A shown tab reads its numbers again every minute. Where Dispatch has no
-telemetry reader (`DISPATCH_CLICKHOUSE_URL` or `DISPATCH_CLICKHOUSE_READ_USER` unset), each tab
-says `telemetry not configured` where its numbers would be; a read the store failed shows the
-failure in their place.
-
-The **Delivery** tab covers a window, the last 7 days at first, chosen as on the Delivery page
-(at most 84 days). Its tables are:
-
-- **Lead times**: the pull requests credited to the project's issues that merged in the window,
-  from opening to merge: how many merged, and the median, 90th percentile and longest minutes, for
-  the whole window and for each merge day (`events.project_lead_times`).
-- **CI runs**: the workflow runs of the project's repositories that started in the window, for
-  each repository, workflow and event: the completed runs, how many succeeded, failed and were
-  cancelled, the success rate (success over success plus failure) and the median and 90th
-  percentile minutes from a run's start to its end, over the runs that succeeded or failed
-  (`events.project_ci_runs`).
-
-The **Pipeline** tab covers the seven UTC days ending today:
-
-- **CI runs**, as on the Delivery tab, for the seven days and for each day a run started on.
-- **Slowest jobs**: the five jobs with the highest median minutes over the seven days
-  (`events.project_ci_jobs`).
-- **Failing jobs**: the jobs that failed in runs that completed in the last 24 hours, most
-  failures first, each with a link to the run of its latest failure.
-- **Lead times**, as on the Delivery tab, for the seven days and for each merge day.
-
-A failure counts a `failure`, `timed_out` or `startup_failure` conclusion, and a cancelled run or
-job counts apart from both.
-
-For agents, `GET /api/v2/projects/{key}/delivery?from=<RFC 3339>&to=<RFC 3339>` and
-`GET /api/v2/projects/{key}/pipeline?at=<RFC 3339>` answer the tabs' numbers as the views' rows,
-beside a `telemetry` member whose `state` is `configured`, `not_configured` or `failed` and whose
-`note` is the words the tab shows in their place. `at` names the day the seven days end on and the
-moment the failing jobs look back from; left out, it is now. A person or token that does not see
-the project is answered `404 PROJECT_NOT_FOUND`, as for a project that does not exist.
+## The global Pipeline page and the project tabs
 
 The global Pipeline page is gone. `GET /api/v2/delivery/pipeline` still answers the numbers it
-showed, which Dispatch computes from the facts it stores; its optional `at` works as above.
+showed, which Dispatch computes from the facts it stores. `at` (RFC 3339) names the day its seven
+days end on and the moment its failing jobs look back from; left out, it is now.
+
+A project's page has no Delivery or Pipeline tab: they are removed until they read a bounded page
+of rows and summarise the rest. An old `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline`
+address opens the project's **Issues** tab.
 
 ## Merge window
 

@@ -398,16 +398,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "project-delivery",
     pattern: "/projects/:key/delivery",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
     name: "project-pipeline",
     pattern: "/projects/:key/pipeline",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",

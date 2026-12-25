@@ -60,8 +60,6 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
-var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
-
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
 func accessorVersionRead(last, number string) *regexp.Regexp {
@@ -102,16 +100,6 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
-	"GET /api/v2/projects/{key}/delivery": {
-		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
-	"GET /api/v2/projects/{key}/pipeline": {
-		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
-		statement: projectRowRead,
-		volatile:  []volatileMember{{"computed_at", readTime}},
-	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),

@@ -1,5 +1,4 @@
-/** @stack real project pages over a deployment with no telemetry store, and `sql`-seeded pipeline
- *  state the server aggregates */
+/** @stack real project pages, and `sql`-seeded pipeline state the server aggregates */
 import { createProject, mintAgentToken } from "./api";
 import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";
 import { expect, test } from "./test";
@@ -18,26 +17,20 @@ test("the rail offers no Pipeline page, and /pipeline is not found", async ({ br
   await context.close();
 });
 
-test("a project's Pipeline and Delivery tabs say telemetry is not configured", async ({
+test("a project offers no Pipeline or Delivery tab, and their old addresses open on Issues", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  await page.goto("/projects/CORE/issues");
-  await page.getByRole("tab", { name: "Pipeline" }).click();
-  await expect(page).toHaveURL(/\/projects\/CORE\/pipeline$/);
-  await expect(page.getByRole("tab", { name: "Pipeline", selected: true })).toBeVisible();
-  const pipeline = page.getByRole("tabpanel", { name: "Pipeline" });
-  await expect(pipeline.getByText("telemetry not configured", { exact: true })).toBeVisible();
-  await expect(pipeline.getByRole("table")).toHaveCount(0);
-
-  await page.getByRole("tab", { name: "Delivery" }).click();
-  await expect(page).toHaveURL(/\/projects\/CORE\/delivery$/);
-  const delivery = page.getByRole("tabpanel", { name: "Delivery" });
-  await expect(delivery.getByText("telemetry not configured", { exact: true })).toBeVisible();
-  await expect(delivery.getByRole("table")).toHaveCount(0);
+  for (const tab of ["pipeline", "delivery"]) {
+    await page.goto(`/projects/CORE/${tab}`);
+    await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
+    await expect(page.getByRole("tab", { name: "Issues", selected: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Pipeline" })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Delivery" })).toHaveCount(0);
+  }
   await context.close();
 });
 

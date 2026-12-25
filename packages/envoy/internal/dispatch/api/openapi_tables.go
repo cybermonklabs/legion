@@ -128,10 +128,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legion.Settings{}):  "LegionSetting",
 	reflect.TypeOf(legion.RoleClaim{}): "LegionRoleClaim",
 
-	reflect.TypeOf(telemetry.CIJob{}):    "ProjectCIJob",
-	reflect.TypeOf(telemetry.CIRun{}):    "ProjectCIRun",
-	reflect.TypeOf(telemetry.LeadTime{}): "ProjectLeadTime",
-
 	reflect.TypeOf(telemetry.IssueSegment{}): "IssueSegmentFigure",
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
