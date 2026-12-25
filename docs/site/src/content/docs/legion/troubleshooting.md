@@ -998,9 +998,9 @@ however far apart, whatever ended them and whether or not the agent reached read
 starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
 a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
 stopped as surely as one that fails every minute. A new run of the step counts from none.
-The notice names the claim and the run. Fix the cause before an operator retries the claim with
-`legion claims retry --claim <token>`. A retry starts the worker once more but does not reset
-the failure count.
+The notice names the claim and the run. Fix the cause, then send the project's controller a
+message to retry the claim, as `legion claims retry --claim <token>` does for an operator. A retry
+starts the worker once more but does not reset the failure count.
 Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
@@ -1119,8 +1119,8 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, archit
 
 A failed worker does not change its issue's phase. The claim's `state` is `failed` with its
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
-limit, the architect receives `worker-restarts-stopped`. Fix the cause before an operator retries
-the claim with `legion claims retry --claim <token>`.
+limit, the architect receives `worker-restarts-stopped`. Fix the cause, then send the project's
+controller a message to retry the claim, as `legion claims retry --claim <token>` does for an operator.
 A root's architect that failed (`architect.state` is `failed` on the root) is started again by
 the daemon while it runs the root's tree: the daemon queues a start of it and retries that start on its
 backoff. Its `worker-died`, with the failure, goes to the architect's own role and not to the

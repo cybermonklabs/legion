@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
@@ -58,6 +60,61 @@ func TestARetiredArchitectRouteQueuesNothing(t *testing.T) {
 				t.Errorf("the alert topic received %d messages, want none", len(messages))
 			}
 		})
+	}
+}
+
+func TestABootSettlesTheReleasedEscalationAndStallNoticesUnsent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, time.Now)
+	topic := &pubsubStandin{}
+	runner.alerts = alertRouteTo(t, &logged, topic)
+	released := []string{
+		`{"kind":"architect-escalation","role":"architect","reason":"stop the implementer of LEGION-208: it rewrites the schema the spec keeps"}`,
+		`{"kind":"stall-stopped","role":"architect","reason":"the architect of LEGION-208 has a ` + "`bash`" + ` call call_abc that its stall watch cannot recover from on its own: it has already ended itself 2 times for a stuck call, which is its cap, so its process was not ended; the evidence for the call is in that session's transcript"}`,
+	}
+	for _, payload := range released {
+		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: "LEGION-208", Payload: []byte(payload), NextAt: time.Now()}
+		if _, err := record.DecodeOutboxPayload(row); err != nil {
+			t.Fatalf("the row legion-v34.1.0 wrote, %s, does not decode: %v", payload, err)
+		}
+		enqueueOutbox(t, runner.pool, runner.records, row)
+	}
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, time.Now()))
+
+	st, err := testpg.OpenStore(ctx, runner.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	settled, err := st.RetireObsoleteOutboxAtBoot(ctx, "LEGION")
+	if err != nil {
+		t.Fatalf("the boot's cleanup: %v", err)
+	}
+	if settled != int64(len(released)) {
+		t.Errorf("the boot settled %d notices, want %d", settled, len(released))
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	var kinds []string
+	for _, published := range listener.publishes() {
+		var payload map[string]any
+		if published.Payload == nil || json.Unmarshal([]byte(*published.Payload), &payload) != nil {
+			t.Fatalf("published %+v, want a notice payload", published)
+		}
+		kind, _ := payload["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	if want := []string{string(record.TickNotice)}; !slices.Equal(kinds, want) {
+		t.Errorf("the controller was sent %v, want only the ordinary %v", kinds, want)
+	}
+	if _, messages := topic.state(); len(messages) != 0 {
+		t.Errorf("the alert topic received %d messages, want none", len(messages))
+	}
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 0 {
+		t.Errorf("%d controller notice rows left, want none", rows)
 	}
 }
 

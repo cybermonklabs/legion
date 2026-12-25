@@ -247,9 +247,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
-	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {
+	settled, err := st.RetireObsoleteOutboxAtBoot(boot, cfg.Project)
+	if err != nil {
 		st.Close()
 		return err
+	}
+	if settled > 0 {
+		log.Info("legion daemon: the boot settled the queued architect-escalation and stall-stopped notices of an earlier release without sending them",
+			"project", cfg.Project, "rows", settled)
 	}
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
 	if err != nil {

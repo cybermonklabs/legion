@@ -1444,7 +1444,7 @@ that. When a phase worker runs out of a budget, its claim fails without holding 
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run.
 At the limit, the architect receives `worker-restarts-stopped`.
-An operator can retry the claim once the cause is fixed.
+Once the cause is fixed, the architect sends the project's controller a message to retry the claim.
 When a root's architect runs out while the daemon runs its tree, the daemon queues a start of it as
 it records the failure, and the outbox retries that start on its backoff until a launch takes.
 The architect's next session receives the `worker-died`, with the failure; the controller is told
@@ -1457,7 +1457,7 @@ child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 An architect that needs a decision from the architect of its parent issue sends that architect a message.
-For a decision only a person can make, the architect opens a Dispatch ask itself.
+For a decision only a person can make, the architect opens a Dispatch ask on its own issue itself, a child's architect too.
 The daemon routes neither.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
