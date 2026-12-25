@@ -340,7 +340,7 @@ with_tools_test(
         "GO_TEST_TIMEOUT": "10m",
     },
     services = ["postgres"],
-    shard_count = 8,
+    shard_count = 16,
     tags = [
         "cpu:2",
         "resources:memory:3300",
