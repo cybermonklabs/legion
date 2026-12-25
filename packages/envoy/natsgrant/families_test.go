@@ -1,0 +1,264 @@
+package natsgrant_test
+
+import (
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+type earlyFamilyRow struct {
+	capture, deny string
+	hostOnly      bool
+	writers       []string
+}
+
+func earlyFamilyRows() []earlyFamilyRow {
+	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
+	writers := func(first string, last ...string) []string {
+		var all []string
+		if first != "" {
+			all = append(all, first)
+		}
+		return slices.Concat(all, listeners, last, statics)
+	}
+	return []earlyFamilyRow{
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.>", false, []string{"kind:role-service", "kind:fanout", "Operator(held)"}},
+		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", false, []string{"Operator(held)"}},
+		{"notifications.envoy.context.>", "notifications.envoy.context.>", false, nil},
+		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", false, []string{"kind:fanout"}},
+		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", false, []string{"kind:fanout"}},
+		{"notifications.envoy.authority.>", "notifications.envoy.authority.>", false, []string{"kind:fanout"}},
+		{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.*.*", false, []string{"kind:catchup-store"}},
+		{"notifications.envoy.deadletter.r.*.*", "notifications.envoy.deadletter.r.*.*", false, []string{"kind:role-service"}},
+		{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.visibility", false, []string{"kind:catchup-store"}},
+		{"notifications.envoy.catchup.witness", "notifications.envoy.catchup.witness", false, []string{"kind:catchup-store"}},
+		{"notifications.envoy.hold.barrier", "notifications.envoy.hold.barrier", false, []string{"Operator(held)"}},
+		{"notifications.envoy.brokerwake.>", "notifications.envoy.brokerwake.>", false, []string{"kind:broker-wake"}},
+		{"notifications.envoy.mark.owner.>", "notifications.envoy.mark.owner.>", false, []string{"kind:owner"}},
+		{"notifications.envoy.mark.*.*", "notifications.envoy.mark.*.*", false, nil},
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.>", false, []string{"kind:fanout", "kind:role-service"}},
+		{"notifications.envoy.control.>", "notifications.envoy.control.>", false, []string{"kind:catchup-store", "kind:fanout"}},
+		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", false, []string{"kind:role-service"}},
+		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", false, []string{"kind:role-service"}},
+		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", true, writers("kind:role-service")},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers("kind:catchup-store")},
+		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers("", "kind:fanout")},
+		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers("", "kind:fanout")},
+	}
+}
+
+func earlyFamilyCaptures() []string {
+	var captures []string
+	for _, row := range earlyFamilyRows() {
+		captures = append(captures, row.capture)
+	}
+	return captures
+}
+
+func earlyFamilyBuilder(t *testing.T, name string) natsgrant.Permissions {
+	t.Helper()
+	for _, builder := range natsgrant.Builders() {
+		if builder.Name == name {
+			return builder.Grant
+		}
+	}
+	t.Fatalf("Builders() holds no %s", name)
+	return natsgrant.Permissions{}
+}
+
+func narrowedBuilders(deny, narrower string) []natsgrant.Builder {
+	builders := natsgrant.Builders()
+	for index := range builders {
+		builders[index].Grant.PublishDeny = slices.Clone(builders[index].Grant.PublishDeny)
+		for entry, subject := range builders[index].Grant.PublishDeny {
+			if subject == deny {
+				builders[index].Grant.PublishDeny[entry] = narrower
+			}
+		}
+	}
+	return builders
+}
+
+func TestEarlyFamilyGrants(t *testing.T) {
+	const machine = "m"
+	listeners := map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener(machine),
+		"ListenerHost":        natsgrant.ListenerHost(machine),
+		"WebhookListener":     natsgrant.WebhookListener(machine),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine),
+		"Dispatch":            natsgrant.Dispatch(machine),
+	}
+	host := natsgrant.Host(machine)
+	for name, built := range listeners {
+		requireEarlyFamilyDenies(t, name, built, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantListener), false)
+	}
+	requireEarlyFamilyDenies(t, "Host", host, natsgrant.FamilyDeny(host, natsgrant.FamilyGrantHost), true)
+
+	golden, err := os.ReadFile("testdata/edge.golden.json")
+	require.NoError(t, err)
+	var pinned struct {
+		PublishDeny []string `json:"publish_deny"`
+	}
+	require.NoError(t, json.Unmarshal(golden, &pinned))
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, pinned.PublishDeny)
+	built, err := natsgrant.Edge(machine, []string{"PRIV"})
+	require.NoError(t, err)
+	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
+	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
+	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
+	for _, row := range earlyFamilyRows() {
+		require.NotContains(t, natsgrant.Dispatch(machine).PublishDeny, row.deny, "the builder's own list")
+	}
+
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"PRIV"})
+	require.NoError(t, err)
+	for label, grant := range grants {
+		name := label
+		if !strings.HasPrefix(label, "Operator(") {
+			name, _, _ = strings.Cut(label, "(")
+		}
+		issued := earlyFamilyBuilder(t, name)
+		if _, listener := listeners[name]; listener || name == "Host" {
+			requireEarlyFamilyDenies(t, name, grant, issued, name == "Host")
+			continue
+		}
+		require.Equal(t, grant.PublishDeny, issued.PublishDeny, "%s takes no row", name)
+		require.Equal(t, grant, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantNone), "%s", name)
+	}
+}
+
+func requireEarlyFamilyDenies(t *testing.T, name string, built, issued natsgrant.Permissions, host bool) {
+	t.Helper()
+	require.Equal(t, built.PublishDeny, issued.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
+	for _, row := range earlyFamilyRows() {
+		count := 0
+		for _, deny := range issued.PublishDeny {
+			if deny == row.deny {
+				count++
+			}
+		}
+		want := 1
+		if row.hostOnly && !host {
+			want = 0
+		}
+		require.Equal(t, want, count, "%s's deny of %s", name, row.deny)
+	}
+	added := len(earlyFamilyRows()) - 2
+	if !host {
+		added -= 2
+	}
+	require.Len(t, issued.PublishDeny, len(built.PublishDeny)+added, "%s", name)
+}
+
+func TestEarlyFamilyExports(t *testing.T) {
+	var want []natsgrant.ProtectedFamily
+	for _, row := range earlyFamilyRows() {
+		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: row.writers})
+	}
+	families := natsgrant.ProtectedFamilies()
+	require.Equal(t, want, families)
+	families[0].Writers[0] = "changed"
+	require.Equal(t, want, natsgrant.ProtectedFamilies(), "each call returns lists of its own")
+
+	builders := natsgrant.Builders()
+	var names []string
+	for _, builder := range builders {
+		names = append(names, builder.Name)
+	}
+	require.Equal(t, []string{
+		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge", "HoldProbe", "Host",
+		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "ProofFrontier", "Session", "SessionPattern",
+		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost",
+	}, names)
+	for _, row := range earlyFamilyRows() {
+		for _, builder := range builders {
+			if !slices.Contains(row.writers, builder.Name) {
+				require.True(t, natsgrant.PassesFamily(builder.Grant, row.capture), "%s reaches %s", builder.Name, row.capture)
+			}
+		}
+	}
+
+	require.ElementsMatch(t, earlyFamilyCaptures(), natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), builders))
+	for _, narrow := range []struct{ deny, narrower string }{
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.*"},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice._.*"},
+	} {
+		wantDenied := slices.DeleteFunc(earlyFamilyCaptures(), func(capture string) bool { return capture == narrow.deny })
+		require.ElementsMatch(t, wantDenied, natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), narrowedBuilders(narrow.deny, narrow.narrower)))
+	}
+
+	for _, row := range []struct {
+		name, capture string
+		allow, deny   []string
+		passes        bool
+	}{
+		{"no allow of the capture", "a.b.>", []string{"a.c.>"}, nil, true},
+		{"the capture allowed", "a.b.>", []string{"a.>"}, nil, false},
+		{"an empty allow admits every subject", "a.b.>", nil, nil, false},
+		{"an empty allow under a covering deny", "a.b.>", nil, []string{"a.>"}, true},
+		{"a literal allow inside a wildcard capture", "a.*.c", []string{"a.b.c"}, nil, false},
+		{"a longer deny than the capture", "a.b", []string{"a.>"}, []string{"a.b.>"}, false},
+		{"a deny one token too short", "a.b.>", []string{"a.>"}, []string{"a.b.*"}, false},
+		{"two denies that cover together", "a.b.>", []string{"a.>"}, []string{"a.b.*", "a.b.*.>"}, true},
+		{"two denies that leave a hole", "a.b.>", []string{"a.>"}, []string{"a.b.*", "a.b.c.>"}, false},
+		{"a deny of one literal of a wildcard token", "a.*", []string{"a.*"}, []string{"a.b"}, false},
+	} {
+		grant := natsgrant.Permissions{Publish: row.allow, PublishDeny: row.deny}
+		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
+	}
+
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"})
+	require.NoError(t, err)
+	listed := make(map[string]bool)
+	for label := range grants {
+		name, _, _ := strings.Cut(label, "(")
+		listed[name] = true
+	}
+	functions := exportedGrantFunctions(t, ".")
+	require.NotEmpty(t, functions, "the read of the package's sources found no grant function")
+	for _, function := range functions {
+		require.True(t, listed[function], "natsgrant.%s builds a grant that natsgrant.Grants leaves out", function)
+	}
+}
+
+func exportedGrantFunctions(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	require.NoError(t, err)
+	var functions []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, declaration := range parsed.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Recv != nil || !function.Name.IsExported() || function.Type.Results == nil || !isPermissions(function.Type.Results.List[0].Type) {
+				continue
+			}
+			if !slices.ContainsFunc(function.Type.Params.List, func(field *ast.Field) bool { return isPermissions(field.Type) }) {
+				functions = append(functions, function.Name.Name)
+			}
+		}
+	}
+	return functions
+}
+
+func isPermissions(expression ast.Expr) bool {
+	name, ok := expression.(*ast.Ident)
+	return ok && name.Name == "Permissions"
+}

@@ -31,16 +31,17 @@ const (
 
 func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	return &gcp.ClusteredNatsHubArgs{
-		Kubeconfig:       pulumi.String(kubeconfig),
-		Namespace:        "envoy",
-		Name:             "envoy-nats",
-		ServiceName:      "envoy-nats",
-		NatsImage:        natsImage,
-		ReloaderImage:    reloaderImage,
-		ExporterImage:    exporterImage,
-		ClientNamespaces: []string{"envoy", "dispatch"},
-		Users:            exampleArgs().Users,
-		SessionUser:      &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
+		Kubeconfig:         pulumi.String(kubeconfig),
+		Namespace:          "envoy",
+		Name:               "envoy-nats",
+		ServiceName:        "envoy-nats",
+		NatsImage:          natsImage,
+		ReloaderImage:      reloaderImage,
+		ExporterImage:      exporterImage,
+		ClientNamespaces:   []string{"envoy", "dispatch"},
+		Users:              exampleArgs().Users,
+		ProtectedConsumers: exampleArgs().ProtectedConsumers,
+		SessionUser:        &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
 		Tailnet: &gcp.ClusteredHubTailnetArgs{
 			ServiceName:    "envoy-hub",
 			TailnetDnsName: "example-tailnet.ts.net",
@@ -150,6 +151,7 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	t.Run("another machine id renders another listener user", func(t *testing.T) {
 		args := clusteredArgs()
 		args.Tailnet.Listener.MachineID = pulumi.StringRef("envoy-hub-b")
+		args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "envoy-hub-b")
 		s, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)
 		require.NotEqual(t, want, s.AuthConf)

@@ -190,6 +190,8 @@ func natsCalloutEnv(t *testing.T, services string) []string {
 	hub := "nats://" + testport.Refused(t)
 	return []string{
 		"BROKER_NATS_URLS=" + hub,
+		"BROKER_NATS_LEGION_PROJECTS=PRIV",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=edge-a host-a",
 		"BROKER_NATS_SEED_FILE=" + write("user.seed", nkeys.CreateUser),
 		"BROKER_NATS_ISSUER_SEED_FILE=" + write("issuer.seed", nkeys.CreateAccount),
 		"BROKER_NATS_XKEY_SEED_FILE=" + write("xkey.seed", nkeys.CreateCurveKeys),

@@ -112,6 +112,7 @@ func withNATS(t *testing.T, env map[string]string) map[string]string {
 		env[name] = path
 	}
 	env["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+	env["BROKER_NATS_LEGION_PROJECTS"], env["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 	return env
 }
 
