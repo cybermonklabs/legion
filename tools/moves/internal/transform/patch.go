@@ -188,7 +188,7 @@ func patchPreimages(ctx context.Context, r *gitx.Repo, m manifest.Manifest, stat
 			return cached, nil
 		}
 	}
-	seed, err := applyKind(WithSplitJoins(WithSplitEntries(ctx, nil), nil), r, m.PatchesBase+"^{tree}", m)
+	seed, err := r.Tree(ctx, m.PatchesBase+"^{tree}")
 	if err != nil {
 		return nil, &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
 			Reason: fmt.Sprintf("patches_base %s cannot take the kind transform: %v", m.PatchesBase, err),
