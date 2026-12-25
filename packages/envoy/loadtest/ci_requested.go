@@ -37,12 +37,13 @@ const crMeasuredDuration = 2 * time.Hour
 const crAnswerBound = 10 * time.Minute
 
 const (
-	crEvidenceVersion = 2
-	crExitBound       = 10 * time.Second
-	crStartBound      = 5 * time.Second
-	crCatchUpBound    = 30 * time.Second
-	crRetainBound     = 10 * time.Minute
-	crPreflightScale  = 20
+	crEvidenceVersion    = 2
+	crExitBound          = 10 * time.Second
+	crStartBound         = 5 * time.Second
+	crCatchUpBound       = 30 * time.Second
+	crRetainBound        = 10 * time.Minute
+	crMaxArrivalLateness = 10 * time.Second
+	crPreflightScale     = 20
 )
 
 type crOptions struct {
@@ -104,7 +105,7 @@ func runCIRequested(args []string) error {
 	fs.StringVar(&o.BaseCommit, "base-commit", "", "merge-base source commit; baseline requires dispatch-commit equal to this (required for baseline)")
 	fs.DurationVar(&o.Drain, "drain", 31*time.Minute, "observation after each phase's last arrival: quiet 10m + read 10m + verify 10m (at least 31m)")
 	fs.IntVar(&o.WebhookConcurrency, "webhook-concurrency", 8, "maximum heads whose webhook deliveries are in flight")
-	fs.DurationVar(&o.MaxArrivalLateness, "max-arrival-lateness", 10*time.Second, "refuse a run whose driver starts an arrival later than this")
+	fs.DurationVar(&o.MaxArrivalLateness, "max-arrival-lateness", crMaxArrivalLateness, "refuse a run whose driver starts an arrival later than this; the judge holds each late driver step to it, and a scored run takes only the default")
 	o.Inputs.register(fs)
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -214,6 +215,9 @@ func (o *crOptions) check() error {
 	if d := o.Inputs.departures(); !o.Probe && !o.Preflight && len(d) > 0 {
 		return errors.New("a scored run takes Verification v28's inputs; overrides are for -probe and -preflight: " + strings.Join(d, "; "))
 	}
+	if d := o.latenessDeparture(); !o.Probe && !o.Preflight && d != "" {
+		return errors.New(d)
+	}
 	if !o.Probe && !o.Preflight && o.Inputs.LatencyInputFile == "" {
 		return errors.New("-latency-input is required for a full run; its measurement boundary is retained with the evidence")
 	}
@@ -226,6 +230,13 @@ func (o *crOptions) check() error {
 func crCommit(s string) bool {
 	b, err := hex.DecodeString(s)
 	return err == nil && len(b) == 20
+}
+
+func (o crOptions) latenessDeparture() string {
+	if o.MaxArrivalLateness == crMaxArrivalLateness {
+		return ""
+	}
+	return fmt.Sprintf("-max-arrival-lateness is %s, not %s: a scored run holds each late driver step to that fixed bound, an appended preparation head's first webhook and a withheld head's completion among them", o.MaxArrivalLateness, crMaxArrivalLateness)
 }
 
 type crBinaryRecord struct {
@@ -796,7 +807,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if o.Probe {
 		h := crNewHead(crKindSettled, crWarmArrivalBase, crHeadSHA(crWarmArrivalBase), o.Inputs.shape(), record.T0)
 		fake.register(h)
-		if err := crSendHead(ctx, fake, crURL(p.Listener), webhookSecret, h.SHA, webhookLog); err != nil {
+		if err := crSendHead(ctx, fake, crURL(p.Listener), webhookSecret, h.SHA, webhookLog, nil); err != nil {
 			return err
 		}
 	} else {
@@ -930,7 +941,6 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}); err != nil {
 			return err
 		}
-		snapshot(nil)
 		ready = make(chan time.Time, 1)
 		go func() { ready <- crWatchReady(ctx, crURL(p.DispatchC)+"/healthz") }()
 		if err := wait(record.ColdTrafficEnd.Add(timing.Drain)); err != nil {
@@ -1007,12 +1017,10 @@ func crColdSignal(ctx context.Context, sample crLeaseSample, survivor *crChild, 
 		return fmt.Errorf("signal the surviving original Dispatch: %w", err)
 	}
 	atK(c.SignalAt)
-	save()
 	if c.ExitedAt, err = crConfirmExit(ctx, survivor); err != nil {
 		return fmt.Errorf("confirm the surviving original Dispatch's exit: %w", err)
 	}
 	c.ExitWithinBound = c.ExitedAt.Sub(c.SignalAt) <= crExitBound
-	save()
 	replacement, err := start()
 	if err != nil {
 		return fmt.Errorf("start the replacement Dispatch: %w", err)
@@ -1023,6 +1031,7 @@ func crColdSignal(ctx context.Context, sample crLeaseSample, survivor *crChild, 
 	record.Replacement = crReplacementRecord{Name: replacement.record.Name, PID: replacement.cmd.Process.Pid, Started: started,
 		StartedWithinBound: started.Sub(c.ExitedAt) <= crStartBound}
 	record.NoDispatch = crInterval{From: c.ExitedAt, Until: started}
+	save()
 	return nil
 }
 

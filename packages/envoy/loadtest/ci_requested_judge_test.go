@@ -234,6 +234,7 @@ type crEvidence struct {
 	duringCut     func(t *testing.T, dir string)
 	beforeFinal   func(t *testing.T, dir string)
 	final         time.Time
+	lostSave      bool
 }
 
 type crLateLine struct {
@@ -331,7 +332,7 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 	e.run = crRunRecord{
 		Version: crEvidenceVersion, Mode: mode, Timing: crScenarioTiming(drain, inputs.InjectedFailureWindow, false),
 		Started: t0.Add(-15 * time.Minute), Ended: o.Add(time.Minute),
-		Options: crOptions{Mode: mode, Drain: drain, RetainCommand: crFixtureRetain,
+		Options: crOptions{Mode: mode, Drain: drain, RetainCommand: crFixtureRetain, MaxArrivalLateness: 10 * time.Second,
 			Binaries: crBinaries{Dispatch: dispatchBin, Listener: "/fixture/bin/envoy-listener"}, Inputs: inputs},
 		Resources:        map[string]string{"gomaxprocs": "2"},
 		Schema:           crSchemaRecord{MigratedAt: t0.Add(-12 * time.Minute), Applied: 300, Newest: 20261201000000},
@@ -471,9 +472,10 @@ func (e *crEvidence) sent(n int, kind crHeadKind, at time.Time, arrivals *[]crAr
 	}
 	e.history = append(e.history, registered)
 	*arrivals = append(*arrivals, crArrival{Scheduled: at, Started: at.Add(time.Millisecond), Finished: at.Add(30 * time.Millisecond), Number: n, SHA: sha, Kind: string(kind)})
-	e.webhooks = append(e.webhooks, crWebhookLine{T: at.Add(2 * time.Millisecond), Done: at.Add(12 * time.Millisecond), Delivery: "ci-requested-" + sha + "-0", SHA: sha, Event: "check_run", Status: 200})
+	webhook := crWebhookLine{T: at.Add(2 * time.Millisecond), Done: at.Add(12 * time.Millisecond), Delivery: "ci-requested-" + sha + "-0", SHA: sha, Event: "check_run", Status: 200}
+	e.webhooks = append(e.webhooks, webhook)
 	if kind.withheld() {
-		e.history = append(e.history, crHeadEvent{T: at.Add(time.Minute), Event: "completed", Kind: string(kind), Number: n, SHA: sha})
+		e.history = append(e.history, crHeadEvent{T: webhook.Done.Add(e.run.Options.Inputs.WithheldCompleteAfter), Event: "completed", Kind: string(kind), Number: n, SHA: sha})
 	}
 }
 
@@ -877,7 +879,15 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 		}
 	}
 	if !e.final.IsZero() {
-		e.appendRecord(writeRecord, rows, e.final, e.final)
+		if e.lostSave {
+			for _, r := range rows {
+				if !r.T.After(e.final) {
+					writeRecord(r)
+				}
+			}
+		} else {
+			e.appendRecord(writeRecord, rows, e.final, e.final)
+		}
 		if e.beforeFinal != nil {
 			e.beforeFinal(t, dir)
 		}

@@ -35,6 +35,7 @@ const (
 type crChild struct {
 	cmd      *exec.Cmd
 	done     chan struct{}
+	written  chan struct{}
 	expected atomic.Bool
 	mu       sync.Mutex
 	record   crProcessRecord
@@ -90,15 +91,16 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 	cmd.Stdout, cmd.Stderr = logfile, logfile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	procgroup.EndWithParent(cmd)
-	child := &crChild{cmd: cmd, done: make(chan struct{})}
+	child := &crChild{cmd: cmd, done: make(chan struct{}), written: make(chan struct{})}
 	child.expected.Store(expected)
 	child.record = crProcessRecord{Name: name, Binary: binary}
 	if err := cmd.Start(); err != nil {
 		_ = logfile.Close()
 		return nil, fmt.Errorf("start %s (see logs/%s.log): %w", name, name, err)
 	}
+	_, writeStart := s.rows.event()
 	child.record.PID = cmd.Process.Pid
-	s.rows.write(func(at time.Time) any {
+	writeStart(func(at time.Time) any {
 		child.record.Started = at
 		started := child.record
 		return crRecordRow{T: at, Process: &started}
@@ -107,27 +109,26 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 	fmt.Fprintf(os.Stderr, "ci-requested: started %s pid=%d\n", name, cmd.Process.Pid)
 	go func() {
 		err := cmd.Wait()
+		exited, writeExit := s.rows.event()
 		_ = logfile.Close()
+		child.mu.Lock()
+		child.record.Exited = exited
+		child.record.Unexpected = !child.expected.Load()
+		child.record.Exit = "exit status 0"
+		if err != nil {
+			child.record.Exit = err.Error()
+		}
+		record := child.record
+		child.mu.Unlock()
+		row := crRecordRow{T: exited, Process: &record}
 		var fault *crFault
-		s.rows.write(func(at time.Time) any {
-			child.mu.Lock()
-			defer child.mu.Unlock()
-			child.record.Exited = at
-			child.record.Unexpected = !child.expected.Load()
-			if err != nil {
-				child.record.Exit = err.Error()
-			} else {
-				child.record.Exit = "exit status 0"
-			}
-			record := child.record
-			row := crRecordRow{T: at, Process: &record}
-			if child.record.Unexpected {
-				fault = &crFault{At: at, Err: fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, child.record.Exit, name), Recorded: true}
-				row.Fault = &crFaultRecord{At: at, Error: fault.Err.Error()}
-			}
-			return row
-		})
+		if record.Unexpected {
+			fault = &crFault{At: exited, Err: fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, record.Exit, name), Recorded: true}
+			row.Fault = &crFaultRecord{At: exited, Error: fault.Err.Error()}
+		}
 		close(child.done)
+		writeExit(func(time.Time) any { return row })
+		close(child.written)
 		if fault != nil {
 			select {
 			case s.failed <- *fault:
@@ -156,20 +157,20 @@ func (s *crSupervisor) stop(names ...string) {
 		child.expected.Store(true)
 		select {
 		case <-child.done:
-			continue
 		default:
+			sig := syscall.SIGTERM
+			if child.record.Name == "postgres" {
+				sig = syscall.SIGINT
+			}
+			_ = child.signal(sig)
+			select {
+			case <-child.done:
+			case <-time.After(30 * time.Second):
+				_ = child.signal(syscall.SIGKILL)
+				<-child.done
+			}
 		}
-		sig := syscall.SIGTERM
-		if child.record.Name == "postgres" {
-			sig = syscall.SIGINT
-		}
-		_ = child.signal(sig)
-		select {
-		case <-child.done:
-		case <-time.After(30 * time.Second):
-			_ = child.signal(syscall.SIGKILL)
-			<-child.done
-		}
+		<-child.written
 	}
 }
 

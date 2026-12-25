@@ -264,9 +264,10 @@ type Reconciler struct {
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock     clock.Clock
-	verifyPaceMu  sync.Mutex
-	verifyStartAt time.Time
+	passClock       clock.Clock
+	verifyPaceMu    sync.Mutex
+	verifySlotAt    time.Time
+	verifyStartedAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -279,12 +280,14 @@ type Reconciler struct {
 	// episode failed, when the loop reads the head again and whether it gave the episode up
 	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
 	// suite that had not completed at the head's last whole read, which the next read compares
-	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
-	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
-	// never a pass, and a head is forgotten verifyForget after its last failure.
+	// its own with and which outlive the episode (judgeSuites); readFailed records read requests
+	// by head and revision, with no episode or run ids. Only Verify touches them, never a pass.
+	// A mark stays while a listing holds its verify episode or exact read request, and is
+	// forgotten verifyForget after its last failure once none does; a replacement read request
+	// drops its predecessor's mark (forgetVerifyFailures, forgetReadFailures).
 	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
-	readFailed   map[string]verifyFailure
+	readFailed   map[readFailureKey]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
@@ -359,9 +362,6 @@ type Reconciler struct {
 	// ticks duty.Exclusive skipped, so that its first pass came many periods after the start, any
 	// run of the hour before it started. Only Pass touches them.
 	recentSince, recentUntil time.Time
-	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
-	// Only Verify touches it.
-	readsListedAt time.Time
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read

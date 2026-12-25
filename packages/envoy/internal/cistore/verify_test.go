@@ -986,8 +986,16 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 
 	fake.Set(start.Add(verifyTimeout))
 	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
-	if n := strings.Count(logs.String(), `"msg":"`+verifyGaveUp+`"`); n != 1 || !strings.Contains(logs.String(), verifyDeletedUnanswered) {
-		t.Fatalf("the loop logged %d give-ups at the timeout of a request Dispatch deleted unanswered, want 1 naming that delete:\n%s", n, logs.String())
+	var gaveUp []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == verifyGaveUp {
+			gaveUp = append(gaveUp, line)
+		}
+	}
+	if len(gaveUp) != 1 || gaveUp[0]["level"] != "ERROR" || gaveUp[0]["owner"] != verifyHead.Owner || gaveUp[0]["repo"] != verifyHead.Repo ||
+		gaveUp[0]["number"] != verifyHead.Number || gaveUp[0]["sha"] != verifyHead.SHA || gaveUp[0]["reason"] != "Dispatch deleted the verify request unanswered" {
+		t.Fatalf("the loop logged the give-ups %v at the timeout of a request Dispatch deleted unanswered, want one ERROR naming %s/%s#%s at %s and that delete:\n%s",
+			gaveUp, verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, logs.String())
 	}
 	if wait, held := waiting(z); held {
 		t.Fatalf("the loop still waits on the given-up episode at request %d", wait.requested)

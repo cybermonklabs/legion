@@ -517,7 +517,52 @@ func (p *crKVPrefix) add(e crKVEntry) bool {
 	return true
 }
 
-func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte)) *crEvidenceSet {
+func crProvenKV(s *crSeal, earlier []crSeal, rows *[]crKVEntry) (func(line []byte), func() time.Time) {
+	held := s.source(crFileKV)
+	var pending []*crSeal
+	for i := range earlier {
+		if e := &earlier[i]; e.Number < s.Number && !e.At.After(s.At) && e.source(crFileKV).Bytes <= held.Bytes {
+			pending = append(pending, e)
+		}
+	}
+	slices.SortStableFunc(pending, func(a, b *crSeal) int { return cmp.Compare(a.source(crFileKV).Bytes, b.source(crFileKV).Bytes) })
+	sha := sha256.New()
+	var size, lines int64
+	var tail time.Time
+	prove := func() {
+		for len(pending) > 0 && pending[0].source(crFileKV).Bytes <= size {
+			e := pending[0]
+			pending = pending[1:]
+			src := e.source(crFileKV)
+			o, ok := crKVAt(e.Observers)
+			if !ok || src.Bytes != size || src.Lines != lines || int64(len(*rows)) != lines || src.SHA256 != hex.EncodeToString(sha.Sum(nil)) {
+				continue
+			}
+			o.prefix = &crKVPrefix{written: o.WrittenSeq}
+			for i := len(*rows) - 1; i >= 0; i-- {
+				if (*rows)[i].Rev == o.WrittenSeq {
+					o.prefix.writtenStored = (*rows)[i].T
+					break
+				}
+			}
+			if n := len(*rows); n > 0 {
+				o.prefix.last, o.prefix.stored = (*rows)[n-1].Rev, (*rows)[n-1].T
+			}
+			if t := o.tailFrom(e.At); t.After(tail) {
+				tail = t
+			}
+		}
+	}
+	prove()
+	return func(line []byte) {
+		sha.Write(line)
+		size += int64(len(line))
+		lines++
+		prove()
+	}, func() time.Time { return tail }
+}
+
+func crReadSealed(dir string, s *crSeal, earlier []crSeal, tee func(src crSource) func(line []byte)) *crEvidenceSet {
 	ev := &crEvidenceSet{at: s.At, caughtUp: s.caughtUp()}
 	observers := slices.Clone(s.Observers)
 	c := crCutOf(s.At, observers)
@@ -528,11 +573,22 @@ func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte
 		}
 		sealed := s.source(src.file)
 		var prefix *crKVPrefix
+		var proven func() time.Time
 		var keep crKeepLine
 		if src.file == crFileKV {
 			kv, _ := crKVAt(observers)
 			prefix = &crKVPrefix{written: kv.WrittenSeq}
 			keep = crKeepInto(&ev.kv, prefix.add)
+			var prove func(line []byte)
+			prove, proven = crProvenKV(s, earlier, &ev.kv)
+			if copied := each; copied != nil {
+				each = func(line []byte) {
+					copied(line)
+					prove(line)
+				}
+			} else {
+				each = prove
+			}
 		} else {
 			keep = src.rows(ev, c)
 		}
@@ -551,7 +607,7 @@ func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte
 			if o := &observers[i]; o.Stream == crKVStream {
 				o.prefix, o.Gaps, o.WrittenStored = nil, nil, time.Time{}
 				if problem == "" {
-					o.prefix, o.Gaps = prefix, prefix.holes
+					o.prefix, o.Gaps, o.proven = prefix, prefix.holes, proven()
 				}
 			}
 		}

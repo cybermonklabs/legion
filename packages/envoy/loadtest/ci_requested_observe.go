@@ -45,6 +45,7 @@ type crJSONL struct {
 	states   []crWriterState
 	base     int
 	holds    []int
+	open     []time.Time
 }
 
 type crMessage struct {
@@ -86,8 +87,12 @@ func (j *crJSONL) fail(err error) bool {
 	}
 	j.err = fmt.Errorf("%s: %w", j.path, err)
 	j.reach(func(s *crWriterState) {
-		j.failedAt = s.Reached
-		s.Failed, s.Error = s.Reached, j.err.Error()
+		at := s.Reached
+		if s.writing {
+			at = s.stamp
+		}
+		j.failedAt = at
+		s.Failed, s.Error = at, j.err.Error()
 	})
 	return true
 }
@@ -98,8 +103,17 @@ func (j *crJSONL) reach(change func(s *crWriterState)) {
 	s := j.states[len(j.states)-1]
 	s.Reached = j.now()
 	change(&s)
+	s.writing, s.stamp = len(j.open) > 0, time.Time{}
+	if s.writing {
+		s.stamp = slices.MinFunc(j.open, time.Time.Compare)
+	}
 	j.states = append(j.states, s)
 	j.prune()
+}
+
+func (j *crJSONL) settle(stamp time.Time) {
+	i := slices.IndexFunc(j.open, stamp.Equal)
+	j.open = slices.Delete(j.open, i, i+1)
 }
 
 func (j *crJSONL) prune() {
@@ -128,25 +142,37 @@ func (j *crJSONL) hold() func() {
 func (j *crJSONL) write(row func(at time.Time) any) { j.writeAt(time.Time{}, row) }
 
 func (j *crJSONL) writeAt(stamp time.Time, row func(at time.Time) any) {
-	j.writeRow(stamp, crMessage{}, row)
+	j.writeRow(stamp, false, crMessage{}, row)
+}
+
+func (j *crJSONL) event() (time.Time, func(row func(at time.Time) any)) {
+	var at time.Time
+	j.reach(func(s *crWriterState) {
+		at = s.Reached
+		j.open = append(j.open, at)
+	})
+	return at, func(row func(time.Time) any) { j.writeRow(at, true, crMessage{}, row) }
 }
 
 func (j *crJSONL) writeMessage(m crMessage, line any) {
-	j.writeRow(time.Time{}, m, func(time.Time) any { return line })
+	j.writeRow(time.Time{}, false, m, func(time.Time) any { return line })
 }
 
-func (j *crJSONL) writeRow(stamp time.Time, m crMessage, row func(at time.Time) any) {
-	if j.appendRow(stamp, m, row) && j.onFail != nil {
+func (j *crJSONL) writeRow(stamp time.Time, opened bool, m crMessage, row func(at time.Time) any) {
+	if j.appendRow(stamp, opened, m, row) && j.onFail != nil {
 		j.onFail(j.fault())
 	}
 }
 
-func (j *crJSONL) appendRow(stamp time.Time, m crMessage, row func(at time.Time) any) bool {
+func (j *crJSONL) appendRow(stamp time.Time, opened bool, m crMessage, row func(at time.Time) any) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.err != nil {
 		if stamp.IsZero() {
 			stamp = j.now()
+		}
+		if opened {
+			j.reach(func(*crWriterState) { j.settle(stamp) })
 		}
 		row(stamp)
 		return false
@@ -155,7 +181,10 @@ func (j *crJSONL) appendRow(stamp time.Time, m crMessage, row func(at time.Time)
 		if stamp.IsZero() {
 			stamp = s.Reached
 		}
-		s.writing, s.stamp, s.flight = true, stamp, m
+		if !opened {
+			j.open = append(j.open, stamp)
+		}
+		s.flight = m
 	})
 	v := row(stamp)
 	if j.closed {
@@ -176,8 +205,9 @@ func (j *crJSONL) appendRow(stamp time.Time, m crMessage, row func(at time.Time)
 	j.bytes += int64(len(b))
 	j.lines++
 	j.reach(func(s *crWriterState) {
+		j.settle(stamp)
 		s.Bytes, s.Lines, s.SHA256 = j.bytes, j.lines, hex.EncodeToString(j.sha.Sum(nil))
-		s.writing, s.stamp, s.last, s.flight = false, time.Time{}, m, crMessage{}
+		s.last, s.flight = m, crMessage{}
 	})
 	return false
 }
@@ -743,6 +773,7 @@ type crBoundaryObserver struct {
 	Gaps          []crGap         `json:"gaps,omitempty"`
 	Errors        []crFaultRecord `json:"-"`
 	prefix        *crKVPrefix
+	proven        time.Time
 	writer        *crJSONL
 }
 
@@ -792,13 +823,17 @@ func (o crBoundaryObserver) cut() uint64 {
 
 func (o crBoundaryObserver) tailFrom(at time.Time) time.Time {
 	p := o.position()
+	tail := p.wholeThrough.Add(time.Nanosecond)
 	switch {
 	case p.caughtUp:
-		return at.Add(time.Nanosecond)
+		tail = at.Add(time.Nanosecond)
 	case o.Error == "" && p.held != 0:
-		return p.heldStored
+		tail = p.heldStored
 	}
-	return p.wholeThrough.Add(time.Nanosecond)
+	if o.proven.After(tail) {
+		return o.proven
+	}
+	return tail
 }
 
 func (o crBoundaryObserver) covers(m time.Time) bool {

@@ -401,6 +401,8 @@ type passHooks struct {
 	headsListed   func(heads []unreadHead)
 	headLocked    func(repo string, number int, sha string)
 	beforeClear   func(head unreadHead)
+	answersWait   func(running int)
+	takenUp       func(head contracts.CIHead, read bool)
 }
 
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {

@@ -174,7 +174,7 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 	return w.requests.list(ctx, w.store.kv())
 }
 
-func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerifyRequest, held bool, err error) {
+func (w *Writer) VerifyRequest(head contracts.CIHead) (request contracts.CIVerifyRequest, written time.Time, held bool, err error) {
 	return w.requests.held(verifyKey(head.Owner, head.Repo, head.Number, head.SHA))
 }
 

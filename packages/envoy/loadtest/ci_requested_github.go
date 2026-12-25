@@ -392,10 +392,11 @@ func (f *crFake) complete(sha string) error {
 	if !ok {
 		return fmt.Errorf("the fake holds no head %s", sha)
 	}
-	f.history.write(func(at time.Time) any {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		runs, suites := h.complete(at)
+	at, write := f.history.event()
+	f.mu.Lock()
+	runs, suites := h.complete(at)
+	f.mu.Unlock()
+	write(func(time.Time) any {
 		return crHeadEvent{T: at, Event: "completed", Kind: string(h.Kind), Number: h.Number, SHA: sha, CompletedRuns: runs, CompletedSuites: suites}
 	})
 	return nil

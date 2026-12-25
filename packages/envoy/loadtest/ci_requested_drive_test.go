@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"flag"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,6 +45,157 @@ func TestCIRequestedAWithheldHeadsCompletionWaitHoldsNoWebhookSlot(t *testing.T)
 	}
 	if got := logs["arrivals"].count(); got != 3 {
 		t.Fatalf("the driver recorded %d arrivals, want 3", got)
+	}
+}
+
+type crDriveRig struct {
+	fake     *crFake
+	listener string
+	dir      string
+	stalled  <-chan struct{}
+	requests *crJSONL
+	history  *crJSONL
+	arrivals *crJSONL
+	webhooks *crJSONL
+}
+
+func newCrDriveRig(t *testing.T, stalledFile, stalledRow string, stall time.Duration) *crDriveRig {
+	t.Helper()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(listener.Close)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &crDriveRig{listener: listener.URL, dir: t.TempDir()}
+	stalled := make(chan struct{})
+	r.stalled = stalled
+	for _, w := range []struct {
+		file string
+		into **crJSONL
+	}{{"requests.jsonl", &r.requests}, {"history.jsonl", &r.history}, {"arrivals.jsonl", &r.arrivals}, {crFileWebhooks, &r.webhooks}} {
+		path := filepath.Join(r.dir, w.file)
+		release := func() {}
+		if w.file == stalledFile {
+			var entered <-chan struct{}
+			*w.into, entered, release = crStalledWriter(t, path, stalledRow)
+			go func() {
+				<-entered
+				close(stalled)
+				time.Sleep(stall)
+				release()
+			}()
+		} else if *w.into, err = crCreateJSONL(path); err != nil {
+			t.Fatal(err)
+		}
+		out := *w.into
+		t.Cleanup(func() { _ = out.close() })
+		t.Cleanup(release)
+	}
+	r.fake = newCrFake(&key.PublicKey, 0, r.requests, r.history)
+	return r
+}
+
+func (r *crDriveRig) requireStalled(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.stalled:
+	default:
+		t.Fatal("the planted stall never began, so the run tests nothing")
+	}
+}
+
+func TestCIRequestedAStalledWebhookWriteDoesNotDelayAWithheldCompletion(t *testing.T) {
+	t.Parallel()
+	const ahead, withheld = 900, crColdPreparationBase
+	for _, row := range []struct {
+		name    string
+		stalled int
+		after   time.Duration
+		stall   time.Duration
+	}{
+		{"its own webhook row stalls in its flush past the completion's delay and the judge's tolerance", withheld, 100 * time.Millisecond, crMaxArrivalLateness + 2*time.Second},
+		{"its own webhook row stalls in its flush for less than the completion's delay", withheld, 3 * time.Second, time.Second},
+		{"another head's webhook row stalls ahead of it past the completion's delay and the judge's tolerance", ahead, 100 * time.Millisecond, crMaxArrivalLateness + 2*time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCrDriveRig(t, crFileWebhooks, crHeadSHA(row.stalled), row.stall)
+			in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: row.after}
+			start := time.Now().Add(50 * time.Millisecond)
+			plan := []crPlannedHead{{at: start, kind: crKindSettled, number: ahead}, {at: start.Add(100 * time.Millisecond), kind: crKindPrepared, number: withheld}}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := crDrive(ctx, r.fake, r.listener, "secret", in, plan, 2, crMaxArrivalLateness, r.arrivals, r.webhooks); err != nil {
+				t.Fatal(err)
+			}
+			r.requireStalled(t)
+			r.requireOnTimeCompletion(t, withheld, in.WithheldCompleteAfter, row.stall)
+		})
+	}
+}
+
+func (r *crDriveRig) requireOnTimeCompletion(t *testing.T, head int, after, stall time.Duration) {
+	t.Helper()
+	sha := crHeadSHA(head)
+	var answered, completed time.Time
+	for _, w := range crRowsIn[crWebhookLine](t, filepath.Join(r.dir, crFileWebhooks)) {
+		if w.SHA == sha && w.Done.After(answered) {
+			answered = w.Done
+		}
+	}
+	for _, h := range crRowsIn[crHeadEvent](t, filepath.Join(r.dir, "history.jsonl")) {
+		if h.SHA == sha && h.Event == "completed" {
+			completed = h.T
+		}
+	}
+	if answered.IsZero() || completed.IsZero() {
+		t.Fatalf("the withheld head's last webhook was answered at %s and GitHub finished its run at %s; want both recorded", answered, completed)
+	}
+	late := completed.Sub(answered) - after
+	if late < 0 || late >= stall/2 {
+		t.Errorf("GitHub finished the run %s after its last webhook was answered, %s past its delay %s; the %s write stall must not move it", completed.Sub(answered), late, after, stall)
+	}
+	e := crValidEvidence("fixed")
+	for i := range e.history {
+		if h := &e.history[i]; h.SHA == sha && h.Event == "completed" {
+			h.T = h.T.Add(late)
+		}
+	}
+	crRequireVerdict(t, e.judge(t), "FIXED_PASS")
+}
+
+func TestCIRequestedAStalledHistoryWriteDoesNotDelayAWithheldCompletion(t *testing.T) {
+	t.Parallel()
+	const withheld, later = crColdPreparationBase, 901
+	const stall = crMaxArrivalLateness + 2*time.Second
+	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(later), stall)
+	in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: 3 * time.Second}
+	start := time.Now().Add(50 * time.Millisecond)
+	plan := []crPlannedHead{{at: start, kind: crKindPrepared, number: withheld}, {at: start.Add(time.Second), kind: crKindSettled, number: later}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := crDrive(ctx, r.fake, r.listener, "secret", in, plan, 2, time.Minute, r.arrivals, r.webhooks); err != nil {
+		t.Fatal(err)
+	}
+	r.requireStalled(t)
+	r.requireOnTimeCompletion(t, withheld, in.WithheldCompleteAfter, stall)
+}
+
+func TestCIRequestedARegistrationStallMakesTheArrivalLateAtItsFirstWebhook(t *testing.T) {
+	t.Parallel()
+	const head, maxLate = crColdPreparationBase + 8, 250 * time.Millisecond
+	r := newCrDriveRig(t, "history.jsonl", crHeadSHA(head), time.Second)
+	in := crInputs{CheckRuns: 1, CheckSuites: 1, WithheldCompleteAfter: 100 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := crDrive(ctx, r.fake, r.listener, "secret", in, []crPlannedHead{{at: time.Now().Add(50 * time.Millisecond), kind: crKindPrepared, number: head}}, 1, maxLate, r.arrivals, r.webhooks)
+	r.requireStalled(t)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("head %d: arrival's first webhook started", head)) {
+		t.Errorf("crDrive returned %v; the head's registration stalled 1 s, so its first webhook starts past -max-arrival-lateness %s", err, maxLate)
+	}
+	if n := r.webhooks.count(); n != 0 {
+		t.Errorf("the driver sent %d webhooks of a head whose first webhook was already late", n)
 	}
 }
 

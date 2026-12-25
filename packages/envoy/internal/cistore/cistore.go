@@ -609,14 +609,16 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
 // caller is given offers none of them rather than a comment telling it which to leave alone. The
-// one watch a writer reads through is its process's watch of the verify requests (requests,
-// VerifyWatch), which every writer the process binds shares.
+// watches a writer reads through are its process's verify watch (requests, VerifyWatch) and that
+// watch's separate read child (ReadWatch), which every writer the process binds shares.
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
 }
 
 type writerOpts struct {
+	bucketWrap func(bus.KeyValue) bus.KeyValue
+
 	clock clock.Clock
 }
 
@@ -644,7 +646,7 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
 // lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
 // caller that binds a writer for each pass hands every one the same watch, which lives as long as
-// the process, never as long as a writer.
+// the process, never as long as a writer. Its separate read child supplies ReadRequests.
 //
 // It takes the JetStream context beside the connection, as bus.OpenKeyValue does, so a caller
 // binding through a bus.Client passes natsClient.JS() and natsClient.Connection() and reads both
@@ -673,6 +675,9 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
+	if o.bucketWrap != nil {
+		kv = o.bucketWrap(kv)
+	}
 	s := &Store{
 		combiners: map[string]*keyCombiner{},
 		rewatched: make(chan struct{}),
@@ -681,6 +686,13 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
+}
+
+// WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
+// returns, so every call of the writer and each watch a listing of it makes (VerifyWatch,
+// ReadWatch) goes through that handle.
+func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) WriterOption {
+	return func(o *writerOpts) { o.bucketWrap = wrap }
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap

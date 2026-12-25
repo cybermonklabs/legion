@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,9 +29,11 @@ const (
 )
 
 type fakeGitHubLatency struct {
-	base  http.RoundTripper
-	clock *clocktest.Fake
-	paths map[string]bool
+	base    http.RoundTripper
+	clock   *clocktest.Fake
+	paths   map[string]bool
+	latency time.Duration
+	slow    map[string]time.Duration
 
 	mu       sync.Mutex
 	sent     int
@@ -39,22 +42,32 @@ type fakeGitHubLatency struct {
 }
 
 func (r *fakeGitHubLatency) RoundTrip(request *http.Request) (*http.Response, error) {
+	path := githubtest.Path(request.URL.Path)
 	r.mu.Lock()
 	r.sent++
 	r.inFlight++
 	r.most = max(r.most, r.inFlight)
+	timed, latency := r.paths[path], cmp.Or(r.slow[path], r.latency, gitHubLatency)
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
 		r.inFlight--
 		r.mu.Unlock()
 	}()
-	if r.paths[githubtest.Path(request.URL.Path)] {
-		if err := r.clock.Sleep(request.Context(), gitHubLatency); err != nil {
+	if timed {
+		if err := r.clock.Sleep(request.Context(), latency); err != nil {
 			return nil, err
 		}
 	}
 	return r.base.RoundTrip(request)
+}
+
+func (r *fakeGitHubLatency) time(paths ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, path := range paths {
+		r.paths[path] = true
+	}
 }
 
 func (r *fakeGitHubLatency) requests() (sent, most int) {
@@ -124,7 +137,7 @@ func (w *backlogWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerif
 	return requests, err
 }
 
-func (w *backlogWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
+func (w *backlogWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
 	w.pass.mu.Lock()
 	w.pass.answering[head] = true
 	w.pass.mostAnswering = max(w.pass.mostAnswering, len(w.pass.answering))
@@ -235,6 +248,9 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	gitHub := &fakeGitHubLatency{base: transport, clock: paced, paths: paths}
 	reads := &timedReads{base: gitHub, clock: paced, paths: paths}
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+		t.Fatalf("mint the installation token the answers share: %v", err)
+	}
 	h.reconciler.passClock = paced
 	h.reconciler.VerifyPace = VerifyRequestPace
 	open := h.reconciler.Open

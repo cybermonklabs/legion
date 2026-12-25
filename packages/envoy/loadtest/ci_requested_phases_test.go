@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -74,7 +75,19 @@ func (e *crEvidence) preflight() {
 	e.run.Cold.Scheduled = e.run.Retained.Add(e.run.Timing.ColdSignal)
 	e.run.ColdTrafficEnd = e.run.Cold.SignalAt.Add(e.run.Timing.ColdTraffic)
 	for i := range e.coldPrepared {
-		e.coldPrepared[i].Scheduled = e.run.Retained.Add(time.Duration(i) * e.run.Timing.ColdPreparationStep)
+		a := &e.coldPrepared[i]
+		shift := e.run.Retained.Add(time.Duration(i) * e.run.Timing.ColdPreparationStep).Sub(a.Scheduled)
+		a.Scheduled, a.Started, a.Finished = a.Scheduled.Add(shift), a.Started.Add(shift), a.Finished.Add(shift)
+		for j := range e.webhooks {
+			if w := &e.webhooks[j]; w.SHA == a.SHA {
+				w.T, w.Done = w.T.Add(shift), w.Done.Add(shift)
+			}
+		}
+		for j := range e.history {
+			if h := &e.history[j]; h.SHA == a.SHA {
+				h.T = h.T.Add(shift)
+			}
+		}
 	}
 }
 
@@ -926,6 +939,16 @@ func TestCIRequestedAScoredVerdictNeedsVerificationV28sNumbers(t *testing.T) {
 			e.answer(1_000_053, e.request(1_000_053, late), late.Add(11*time.Minute))
 			return e
 		}, "INVALID", "-min-distinct-verify-heads-per-hour is 1, not Verification v28's 3615"},
+		{"-max-arrival-lateness 2m with a withheld completion 80 s after its last webhook's answer", func() *crEvidence {
+			e := crValidEvidence("fixed")
+			e.run.Options.MaxArrivalLateness = 2 * time.Minute
+			for i := range e.history {
+				if h := &e.history[i]; h.SHA == crHeadSHA(crColdPreparationBase) && h.Event == "completed" {
+					h.T = h.T.Add(20 * time.Second)
+				}
+			}
+			return e
+		}, "INVALID", "-max-arrival-lateness is 2m0s, not 10s"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1469,6 +1492,9 @@ func TestCIRequestedRunFlagsForTheTwoFaultScenario(t *testing.T) {
 			o.Preflight, o.Inputs.WithheldCompleteAfter = true, 2*time.Minute
 			o.Inputs.EmptySeededHeads, o.Inputs.FailingSeededHeads, o.Inputs.EmptyPushedPerHour, o.Inputs.FailingPushedPerHour = 0, 0, 0, 0
 		}, ""},
+		{"a scored run refuses a -max-arrival-lateness other than 10 s", func(o *crOptions) { o.MaxArrivalLateness = 2 * time.Minute },
+			"-max-arrival-lateness is 2m0s, not 10s"},
+		{"a preflight keeps its own -max-arrival-lateness", func(o *crOptions) { o.Preflight, o.MaxArrivalLateness = true, 2*time.Minute }, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1600,22 +1626,313 @@ func TestCIRequestedTheColdTrafficStartsAtTheColdSignal(t *testing.T) {
 	var record crRunRecord
 	var steps []string
 	var k time.Time
-	var saved []crColdRecord
+	var saved []crRunRecord
 	err = crColdSignal(context.Background(), crLeaseSample{T: time.Now().UTC()}, survivor, &record, func(at time.Time) {
 		k = at
 		steps = append(steps, "cold traffic")
-	}, func() { saved = append(saved, record.Cold) }, func() (*crChild, error) {
+	}, func() {
+		steps = append(steps, "save")
+		saved = append(saved, record)
+	}, func() (*crChild, error) {
 		steps = append(steps, "replacement")
 		return supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(steps, []string{"cold traffic", "replacement"}) || k.IsZero() || !k.Equal(record.Cold.SignalAt) {
-		t.Errorf("steps %q with the cold traffic starting at %s and the signal at %s; the cold traffic starts at K, before the exit is confirmed and the replacement starts", steps, k, record.Cold.SignalAt)
+	if !slices.Equal(steps, []string{"cold traffic", "replacement", "save"}) || k.IsZero() || !k.Equal(record.Cold.SignalAt) {
+		t.Errorf("steps %q with the cold traffic starting at %s and the signal at %s; the cold traffic starts at K, then the replacement starts, and no record write comes before it", steps, k, record.Cold.SignalAt)
 	}
-	if len(saved) != 2 || saved[0].SignalAt.IsZero() || !saved[0].ExitedAt.IsZero() || saved[1].ExitedAt.IsZero() {
-		t.Errorf("saved cold records %+v; want one saved at the signal, before the exit, and one at the confirmed exit, before the replacement starts", saved)
+	if len(saved) != 1 || saved[0].Cold.SignalAt.IsZero() || saved[0].Cold.ExitedAt.IsZero() || saved[0].Replacement.Started.IsZero() {
+		t.Errorf("saved records %+v; want one, saved after the replacement started, holding the signal, the confirmed exit and the replacement", saved)
+	}
+}
+
+func TestCIRequestedAStalledExitRowDelaysNeitherTheConfirmedExitNorTheReplacement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rows, entered, release := crStalledWriter(t, filepath.Join(dir, crFileRecord), `"exit":"signal: killed"`)
+	t.Cleanup(func() { _ = rows.close() })
+	t.Cleanup(release)
+	supervisor, err := newCrSupervisor(dir, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { supervisor.stop() })
+	survivor, err := supervisor.start(crDispatchB, "/bin/sleep", nil, false, "60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled := make(chan struct{})
+	go func() {
+		<-entered
+		close(stalled)
+		time.Sleep(crStartBound + time.Second)
+		release()
+	}()
+	var record crRunRecord
+	save := func() {
+		snapshot := record
+		rows.write(func(at time.Time) any { return crRecordRow{T: at, Record: &snapshot} })
+	}
+	if err := crColdSignal(context.Background(), crLeaseSample{T: time.Now().UTC()}, survivor, &record, func(time.Time) {}, save, func() (*crChild, error) {
+		return supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stalled:
+	default:
+		t.Fatal("the survivor's exit row never stalled, so the run tests nothing")
+	}
+	if r := record.Replacement; !record.Cold.ExitWithinBound || !r.StartedWithinBound || r.Started.Sub(record.Cold.ExitedAt) > crStartBound {
+		t.Errorf("exit confirmed %s after the signal and replacement started %s after the exit (within bounds %t, %t); a stalled exit row must delay neither", record.Cold.ExitedAt.Sub(record.Cold.SignalAt), r.Started.Sub(record.Cold.ExitedAt), record.Cold.ExitWithinBound, r.StartedWithinBound)
+	}
+	var exited, started time.Time
+	for _, r := range crRowsIn[crRecordRow](t, filepath.Join(dir, crFileRecord)) {
+		switch {
+		case r.Process == nil:
+		case r.Process.Name == crDispatchB && !r.Process.Exited.IsZero():
+			exited = r.Process.Exited
+		case r.Process.Name == crDispatchC:
+			started = r.Process.Started
+		}
+	}
+	if !exited.Equal(record.Cold.ExitedAt) || !started.Equal(record.Replacement.Started) {
+		t.Errorf("record.jsonl holds the exit at %s and the replacement's start at %s; want the confirmed %s and %s", exited, started, record.Cold.ExitedAt, record.Replacement.Started)
+	}
+	e := crValidEvidence("fixed")
+	k := e.run.Cold.SignalAt
+	shift := func(at time.Time) time.Time { return k.Add(at.Sub(record.Cold.SignalAt)) }
+	ready := e.run.Replacement.Ready.Sub(e.run.Replacement.Started)
+	e.run.Cold.ExitedAt, e.run.Cold.ExitWithinBound = shift(record.Cold.ExitedAt), record.Cold.ExitWithinBound
+	e.run.Replacement.Started, e.run.Replacement.StartedWithinBound = shift(record.Replacement.Started), record.Replacement.StartedWithinBound
+	e.run.Replacement.Ready = e.run.Replacement.Started.Add(ready)
+	e.run.NoDispatch = crInterval{From: shift(record.NoDispatch.From), Until: shift(record.NoDispatch.Until)}
+	e.process(t, crDispatchB).Exited = shift(exited)
+	e.process(t, crDispatchC).Started = shift(started)
+	crRequireVerdict(t, e.judge(t), "FIXED_PASS")
+}
+
+func TestCIRequestedAnAppendedPreparationHeadIsFirstSentInItsSlotBeforeK(t *testing.T) {
+	t.Parallel()
+	const head = crColdPreparationBase + 8
+	sha := crHeadSHA(head)
+	for _, row := range []struct {
+		name    string
+		late    func(e *crEvidence, slot time.Time) time.Duration
+		verdict string
+	}{
+		{"its first webhook goes in its slot", func(*crEvidence, time.Time) time.Duration { return 2 * time.Millisecond }, "FIXED_PASS"},
+		{"a registration stall sends its first webhook 2 s after K", func(e *crEvidence, slot time.Time) time.Duration {
+			return e.run.Cold.SignalAt.Add(2 * time.Second).Sub(slot)
+		}, "INVALID"},
+		{"a registration stall sends its first webhook 11 s after its slot, before K", func(*crEvidence, time.Time) time.Duration { return 11 * time.Second }, "INVALID"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("fixed")
+			i := slices.IndexFunc(e.coldPrepared, func(a crArrival) bool { return a.Number == head })
+			slot := e.coldPrepared[i].Scheduled
+			sent := slot.Add(row.late(e, slot))
+			e.coldPrepared[i].Started, e.coldPrepared[i].Finished = sent, sent.Add(30*time.Millisecond)
+			for j := range e.webhooks {
+				if w := &e.webhooks[j]; w.SHA == sha {
+					w.T, w.Done = sent, sent.Add(10*time.Millisecond)
+				}
+			}
+			for j := range e.history {
+				if h := &e.history[j]; h.SHA == sha && h.Event == "completed" {
+					h.T = sent.Add(10*time.Millisecond + e.run.Options.Inputs.WithheldCompleteAfter)
+				}
+			}
+			j := e.judge(t)
+			if row.verdict == "FIXED_PASS" {
+				crRequireVerdict(t, j, row.verdict)
+				return
+			}
+			crRequireVerdict(t, j, row.verdict, "appended preparation head "+strconv.Itoa(head)+" sent its first webhook at")
+		})
+	}
+}
+
+func TestCIRequestedAStalledExitRowAtTheHourOneKillKeepsAWarmFailureFinal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rows, entered, release := crStalledWriter(t, filepath.Join(dir, crFileRecord), `"exit":"signal: killed"`)
+	t.Cleanup(func() { _ = rows.close() })
+	supervisor, err := newCrSupervisor(dir, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { supervisor.stop() })
+	t.Cleanup(release)
+	holder, err := supervisor.start(crDispatchA, "/bin/sleep", nil, false, "60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signalAt, err := crSignal(holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitedAt, err := crConfirmExit(context.Background(), holder)
+	if err != nil {
+		t.Fatalf("the hour-one exit was not confirmed while its row's write stalled: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the exit row never stalled, so the run tests nothing")
+	}
+	const n = 1_000_090
+	for _, row := range []struct {
+		name      string
+		confirmed bool
+	}{
+		{"the harness's confirmed exit", true},
+		{"no confirmed exit, as after a confirmation that timed out, with the exit row sealed", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			kill := e.run.Kill.SignalAt
+			exited := kill.Add(exitedAt.Sub(signalAt))
+			e.process(t, crDispatchA).Exited = exited
+			e.run.Kill.ExitedAt, e.run.Kill.ExitWithinBound = exited, exited.Sub(kill) <= crExitBound
+			if !row.confirmed {
+				e.run.Kill.ExitedAt, e.run.Kill.ExitWithinBound = time.Time{}, false
+			}
+			e.request(n, kill.Add(15*time.Second-crAnswerBound))
+			j := e.judge(t)
+			crRequireVerdict(t, j, "FIXED_FAIL")
+			if entry := crEntryOf(t, j.Warm, crKeyVerify, n); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+				t.Errorf("warm entry %+v; unanswered 15 s after a kill whose sealed exit came %s after its signal, it stands", entry, exited.Sub(kill))
+			}
+		})
+	}
+}
+
+func TestCIRequestedAnExitRowWhoseWriteFailsAfterOIsTimedAtTheExit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, crFileRecord)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := []byte(`"exit":"signal: killed"`)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	rows := newCrJSONL(path, f, crStallOn{w: &crFailingFile{w: f, fail: func(line []byte) bool { return bytes.Contains(line, marker) }}, row: marker, entered: entered, release: release})
+	t.Cleanup(func() { _ = rows.close() })
+	supervisor, err := newCrSupervisor(dir, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { supervisor.stop() })
+	t.Cleanup(free)
+	replacement, err := supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacement.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the replacement's exit row never reached its write, so the run tests nothing")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	free()
+	select {
+	case <-supervisor.failed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the supervisor reported no fault for the replacement's early exit")
+	}
+	replacement.mu.Lock()
+	exited := replacement.record.Exited
+	replacement.mu.Unlock()
+	failed := rows.fault().At
+	if rows.failure() == nil || !failed.Equal(exited) {
+		t.Errorf("the writer's failure %v is timed %s, %s after the exit at %s; a write that fails while its row is open fails at that row's stamp", rows.failure(), failed, failed.Sub(exited), exited)
+	}
+	e := crValidEvidence("fixed")
+	e.failed[crFileRecord] = e.run.ObservationEnd.Add(-time.Second).Add(failed.Sub(exited))
+	crRequireVerdict(t, e.judge(t), "INVALID", "source "+crFileRecord+" holds its rows only up to its writer's failure")
+}
+
+func TestCIRequestedALostSaveAfterTheColdSignalStillShowsALateReplacement(t *testing.T) {
+	t.Parallel()
+	const due, later = crColdArrivalBase + 60, crColdArrivalBase + 61
+	e := crValidEvidence("fixed")
+	k := e.run.Cold.SignalAt
+	exited, started := k.Add(15*time.Millisecond), k.Add(8*time.Second)
+	e.process(t, crDispatchB).Exited = exited
+	e.process(t, crDispatchC).Started = started
+	e.run.Cold.ExitedAt = exited
+	e.run.Replacement.Started, e.run.Replacement.StartedWithinBound, e.run.NoDispatch = started, false, crInterval{From: exited, Until: started}
+	e.request(due, k.Add(6*time.Second-crAnswerBound))
+	e.record(later, k.Add(40*time.Second))
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = k.Add(42*time.Second), true
+	dir := e.sealed(t)
+	final, _ := crSealOf(t, dir, crSealKindFinal)
+	run := crReadSealed(dir, &final, nil, nil).run
+	sealed := func(name string, at func(p crProcessRecord) time.Time, want time.Time) bool {
+		return slices.ContainsFunc(run.Processes, func(p crProcessRecord) bool { return p.Name == name && at(p).Equal(want) })
+	}
+	if run.Cold.Name != "" || !run.Cold.SignalAt.IsZero() || !run.Replacement.Started.IsZero() ||
+		!sealed(crDispatchB, func(p crProcessRecord) time.Time { return p.Exited }, exited) || !sealed(crDispatchC, func(p crProcessRecord) time.Time { return p.Started }, started) {
+		t.Fatalf("the final seal holds cold %+v, replacement %+v and processes %+v; want the record before K, as when the save after K is lost, beside both sealed process rows", run.Cold, run.Replacement, run.Processes)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no O seal")
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, due); entry.Final || !slices.ContainsFunc(entry.Excluded, func(why string) bool {
+		return strings.Contains(why, "the replacement started 7.985s after the cold exit, past 5s")
+	}) {
+		t.Errorf("cold entry %+v; the replacement's sealed start, 7.985 s after the survivor's sealed exit, is a missed harness bound inside its ten minutes, so it is not judged", entry)
+	}
+}
+
+func TestCIRequestedALostSaveAfterTheColdSignalStillShowsALateColdExit(t *testing.T) {
+	t.Parallel()
+	const due, later = crColdArrivalBase + 62, crColdArrivalBase + 65
+	for _, row := range []struct {
+		name     string
+		exit     time.Duration
+		excluded bool
+	}{
+		{"the survivor exits 12 s after K", 12 * time.Second, true},
+		{"the survivor exits 9.8 s after K, 10.1 s after K's schedule", 9800 * time.Millisecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			k := e.run.Cold.SignalAt
+			exited := k.Add(row.exit)
+			e.process(t, crDispatchB).Exited = exited
+			e.process(t, crDispatchC).Started = exited.Add(40 * time.Millisecond)
+			e.sent(crColdArrivalBase, crKindSettled, k, &e.coldArrivals)
+			e.request(due, k.Add(11*time.Second-crAnswerBound))
+			e.record(later, k.Add(40*time.Second))
+			e.endBefore(k.Add(-30 * time.Second))
+			e.final, e.lostSave = k.Add(42*time.Second), true
+			dir := e.sealed(t)
+			final, _ := crSealOf(t, dir, crSealKindFinal)
+			if run := crReadSealed(dir, &final, nil, nil).run; !run.Cold.SignalAt.IsZero() || !run.Cold.Scheduled.Before(k) {
+				t.Fatalf("the final seal holds cold %+v; want the record before K, as when the save after K is lost, with K's schedule before K", run.Cold)
+			}
+			j := crJudged(t, dir)
+			verdict := "FIXED_FAIL"
+			if row.excluded {
+				verdict = "INVALID"
+			}
+			crRequireVerdict(t, j, verdict, "no O seal")
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, due); crExcludedBy(entry, "the cold exit was confirmed") != row.excluded || entry.Final == row.excluded {
+				t.Errorf("cold entry %+v; K is the sealed first cold arrival's schedule, never K's own schedule, and the survivor's sealed exit came %s after it, so a missed exit bound inside its ten minutes is %t", entry, row.exit, row.excluded)
+			}
+		})
 	}
 }
 

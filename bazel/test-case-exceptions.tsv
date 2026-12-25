@@ -20561,7 +20561,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOldRunGitHubDidNotAbandonStillHoldsTheListing"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound"]	300	-
@@ -20599,12 +20598,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheVerifyWatchListsARequestWrittenAfterItAndNotOneDeleted"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTheWatermarkPassesAnAbandonedRunInsideTheRetention"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestTwentyVerifyPassesMakeOneWatchOfTheVerifyRequests"]	300	-
-//packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyAnswersOpenHeadsFirst"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsListsARequestWrittenAgainDuringTheRead"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestVerifySkipsFormerHeadReadAndMarksHoldingIssues"]	300	-

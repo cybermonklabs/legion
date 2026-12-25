@@ -52,12 +52,12 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 	return requests, err
 }
 
-func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
-	request, held, err := w.Writer.VerifyRequest(head)
+func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
+	request, written, held, err := w.Writer.VerifyRequest(head)
 	if err == nil && w.afterLookup != nil {
 		w.afterLookup()
 	}
-	return request, held, err
+	return request, written, held, err
 }
 
 func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {

@@ -383,8 +383,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
-	requests := newVerifyWatch(t)
-	writer := &Writer{store: s, requests: requests}
+	writer := &Writer{store: s, requests: newVerifyWatch(t)}
 	verify, err := writer.VerifyRequests(ctx)
 	if err != nil || len(verify) != 0 {
 		t.Fatalf("the verify listing answered %+v (%v), want no request: the release before read requests would read this one", verify, err)

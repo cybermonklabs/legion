@@ -70,6 +70,7 @@ go_test(
         "verify_proof_test.go",
         "verify_reactivation_test.go",
         "verify_retirement_test.go",
+        "verify_schedule_test.go",
         "verify_test.go",
         "verify_unmarked_stop_test.go",
         "verify_watch_test.go",
@@ -116,5 +117,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

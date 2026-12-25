@@ -4,9 +4,19 @@ body: |-
   answered one head at a time, each answer three GitHub reads in turn, and stamped the request
   revision listed at the start of its pass, so a request written since was left unanswered and
   its head read again. Each answer now looks up the head's newest request just before its GitHub
-  read and answers that one, a head whose request is gone is not read, and a pass answers up to 8
-  heads at once, still taking up the heads of open pull requests first, its REST requests for heads
-  started at most five a second (`cireconcile.VerifyRequestPace`).
+  read: a head whose request is gone is not read, and one the listener wrote again goes back in
+  the queue at its own write. A pass lists the read requests at every pass and answers up to 8
+  heads at once from one queue, oldest first: each verify or read request at its write, or, for a
+  request Dispatch held (read from the head's record, whichever process held it), at its last held
+  answer, whatever its head stands at. A request whose retry is not due, or whose head is being
+  answered, is passed over and keeps its place. A request whose last attempt failed after holding
+  its place more than 5 seconds, as a read that hangs, is limited until an answer or a held
+  answer: while others are due, limited requests take at most 2 places, filled first with the one
+  tried longest ago while one may still start, and start only where their 25-second budget, from
+  their first GitHub request, ends inside the pass. Its REST requests start at most five a second
+  (`cireconcile.VerifyRequestPace`), each sent after its read of the shared rate limits and at
+  least 200 milliseconds after the one before, and each request's 25-second budget starts at its
+  first of them.
 time: 2026-12-06T16:17:30Z
 custom:
     Issue: verify-loop-keeps-up

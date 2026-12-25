@@ -1,15 +1,20 @@
 package cireconcile
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,6 +42,119 @@ func (r *timedReads) arrivals() []time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.took)
+}
+
+type lateWaits struct {
+	*clocktest.Fake
+
+	mu      sync.Mutex
+	pending []lateWait
+	budgets map[*lateBudget]bool
+}
+
+type lateWait struct {
+	at      time.Time
+	release context.CancelFunc
+}
+
+type lateBudget struct {
+	clock.Timer
+	late *lateWaits
+}
+
+func (c *lateWaits) AfterFunc(d time.Duration, f func()) clock.Timer {
+	budget := &lateBudget{late: c}
+	budget.arm(true)
+	budget.Timer = c.Fake.AfterFunc(d, func() {
+		budget.arm(false)
+		f()
+	})
+	return budget
+}
+
+func (b *lateBudget) arm(running bool) {
+	b.late.mu.Lock()
+	defer b.late.mu.Unlock()
+	if running {
+		b.late.budgets[b] = true
+	} else {
+		delete(b.late.budgets, b)
+	}
+}
+
+func (b *lateBudget) Stop() bool {
+	b.arm(false)
+	return b.Timer.Stop()
+}
+
+func (b *lateBudget) Reset(d time.Duration) bool {
+	b.arm(true)
+	return b.Timer.Reset(d)
+}
+
+func (c *lateWaits) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	wait, release := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.pending = append(c.pending, lateWait{at: at, release: release})
+	c.mu.Unlock()
+	return wait, release
+}
+
+func (c *lateWaits) waitingAll() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pending) > 0 && len(c.pending) >= len(c.budgets)
+}
+
+type unevenLookups struct {
+	githubapp.Limits
+	late *lateWaits
+
+	mu     sync.Mutex
+	looked int
+}
+
+var lookupTimes = []time.Duration{150 * time.Millisecond, 0, 90 * time.Millisecond, 0, 0, 30 * time.Millisecond}
+
+func (l *unevenLookups) lookUp(ctx context.Context) {
+	l.mu.Lock()
+	took := lookupTimes[l.looked%len(lookupTimes)]
+	l.looked++
+	l.mu.Unlock()
+	if took > 0 {
+		wait, release := l.late.WithDeadline(ctx, l.late.Now().Add(took))
+		<-wait.Done()
+		release()
+	}
+}
+
+func (l *unevenLookups) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	l.lookUp(ctx)
+	return l.Limits.Wait(ctx, scope)
+}
+
+func (l *unevenLookups) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	l.lookUp(ctx)
+	return l.Limits.SharedWait(ctx, scope)
+}
+
+func (c *lateWaits) releaseLate(by time.Duration) {
+	c.mu.Lock()
+	target := c.Now().Add(by)
+	if earliest := slices.MinFunc(c.pending, func(a, b lateWait) int { return a.at.Compare(b.at) }); earliest.at.After(target) {
+		target = earliest.at
+	}
+	c.mu.Unlock()
+	c.Set(target)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending = slices.DeleteFunc(c.pending, func(wait lateWait) bool {
+		if wait.at.After(target) {
+			return false
+		}
+		wait.release()
+		return true
+	})
 }
 
 func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
@@ -88,8 +206,9 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	if request := h.waitForRequestOf(running.sha, 0); request.ClaimID == "" {
 		t.Fatalf("the verify request of #%d names no claim, so no hold of it reads its pull request: %+v", running.number, request)
 	}
-	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
-	h.reconciler.passClock = paced
+	late := &lateWaits{Fake: paced, budgets: map[*lateBudget]bool{}}
+	h.reconciler.GitHub = h.github.client(&unevenLookups{Limits: h.reconciler.Limits, late: late}, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	h.reconciler.passClock = late
 	h.reconciler.VerifyPace = VerifyRequestPace
 
 	passed := make(chan struct{})
@@ -98,23 +217,19 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 		h.reconciler.Verify(h.ctx)
 	}()
 	t.Cleanup(func() { testwait.Receive(t, "the end of the verify pass", passed) })
-	paceWaitArmed := func() bool {
-		within := paced.Now().Add(VerifyRequestPace)
-		return slices.ContainsFunc(paced.Armed(), func(at time.Time) bool { return !at.After(within) })
-	}
-	for let := 1; ; let++ {
-		ended := testwait.Until(t, fmt.Sprintf("the %d requests let go at GitHub, then a pace wait or the pass's end", let), func() (bool, bool) {
+	for {
+		ended := testwait.Until(t, "every running answer waiting on its turn or its shared-limit lookup, or the pass's end", func() (bool, bool) {
 			select {
 			case <-passed:
 				return true, true
 			default:
 			}
-			return false, len(reads.arrivals()) >= let && paceWaitArmed()
+			return false, late.waitingAll()
 		})
 		if ended {
 			break
 		}
-		paced.Advance(VerifyRequestPace)
+		late.releaseLate(2 * VerifyRequestPace)
 	}
 
 	arrivals := reads.arrivals()
@@ -143,4 +258,78 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 	if listed := h.readRequests(); len(listed) != 0 {
 		t.Fatalf("the verify pass left read requests unanswered: %+v", listed)
 	}
+}
+
+type answeredInMemory struct{ github *fakeGitHub }
+
+func (a answeredInMemory) RoundTrip(request *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	a.github.serve(recorder, request)
+	return recorder.Result(), nil
+}
+
+func inMemoryGitHub(t *testing.T, pem string) (*fakeGitHub, *githubapp.Client) {
+	t.Helper()
+	github := newFakeGitHub(t)
+	github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem}, "https://github.test",
+		githubapp.WithHTTPClient(&http.Client{Transport: answeredInMemory{github}}))
+	if err != nil || client == nil {
+		t.Fatalf("new client: %v", err)
+	}
+	return github, client
+}
+
+func TestALimitedRequestThatStartsLateSendsNothingToGitHub(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	lookup := "/repos/" + gitHubRepository + "/installation"
+	t.Run("alone, on a repository whose installation is not cached", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			github, client := inMemoryGitHub(t, pem)
+			r := &Reconciler{VerifyPace: VerifyRequestPace}
+			r.verifyTurn(context.Background())
+			late, done := r.requestBudget(context.Background(), time.Now())
+			defer done()
+
+			_, _, err := client.RepositoryTokenWithStatuses(late, gitHubOwner, gitHubName)
+			synctest.Wait()
+
+			if sent := github.received(); len(sent) != 0 {
+				t.Fatalf("a limited request whose first GitHub request came %v after its start-by sent %+v (its error: %v); want nothing sent",
+					VerifyRequestPace, sent, err)
+			}
+			if cause := context.Cause(late); cause != errVerifyStartLate {
+				t.Fatalf("the late request ended with %v, want %v", cause, errVerifyStartLate)
+			}
+		})
+	})
+	t.Run("an on-time request that shares its installation lookup still gets its token", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			github, client := inMemoryGitHub(t, pem)
+			r := &Reconciler{VerifyPace: VerifyRequestPace}
+			r.verifyTurn(context.Background())
+			late, doneLate := r.requestBudget(context.Background(), time.Now())
+			defer doneLate()
+			onTime, doneOnTime := r.requestBudget(context.Background(), time.Time{})
+			defer doneOnTime()
+			lateEnded := make(chan struct{})
+			go func() {
+				defer close(lateEnded)
+				_, _, _ = client.RepositoryTokenWithStatuses(late, gitHubOwner, gitHubName)
+			}()
+			synctest.Wait()
+
+			token, _, err := client.RepositoryTokenWithStatuses(onTime, gitHubOwner, gitHubName)
+			<-lateEnded
+
+			if err != nil || token == "" {
+				t.Fatalf("the on-time request that joined a late request's installation lookup got (%q, %v), want its token: another request's refusal is not its own",
+					token, err)
+			}
+			if got := github.countPath(lookup); got != 1 {
+				t.Fatalf("GitHub answered %d installation lookups, want the on-time request's one", got)
+			}
+		})
+	})
 }

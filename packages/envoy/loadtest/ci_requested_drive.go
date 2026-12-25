@@ -229,36 +229,40 @@ func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crIn
 		wg.Add(1)
 		go func(item crPlannedHead) {
 			defer wg.Done()
-			var release sync.Once
-			free := func() { release.Do(func() { <-sem }) }
-			defer free()
-			a := crArrival{Scheduled: item.at, Started: time.Now().UTC(), Number: item.number, SHA: crHeadSHA(item.number), Kind: string(item.kind)}
-			a.LatenessMs = float64(a.Started.Sub(item.at)) / float64(time.Millisecond)
+			defer func() { <-sem }()
+			a := crArrival{Scheduled: item.at, Number: item.number, SHA: crHeadSHA(item.number), Kind: string(item.kind)}
 			defer func() {
 				arrivals.write(func(at time.Time) any {
 					a.Finished = at
 					return a
 				})
 			}()
+			fake.register(crNewHead(item.kind, item.number, a.SHA, in.shape(), time.Now().UTC()))
+			a.Started = time.Now().UTC()
+			a.LatenessMs = float64(a.Started.Sub(item.at)) / float64(time.Millisecond)
 			if a.Started.Sub(item.at) > maxLate {
-				a.Error = fmt.Sprintf("arrival started %s late, over -max-arrival-lateness %s", a.Started.Sub(item.at), maxLate)
+				a.Error = fmt.Sprintf("arrival's first webhook started %s late, over -max-arrival-lateness %s", a.Started.Sub(item.at), maxLate)
 				note(fmt.Errorf("head %d: %s", item.number, a.Error))
 				return
 			}
-			fake.register(crNewHead(item.kind, item.number, a.SHA, in.shape(), a.Started))
-			if err := crSendHead(ctx, fake, listener, secret, a.SHA, webhooks); err != nil {
+			var answered func(at time.Time)
+			if item.kind.withheld() {
+				answered = func(at time.Time) {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if !sleepUntil(ctx, at.Add(in.WithheldCompleteAfter)) {
+							return
+						}
+						if err := fake.complete(a.SHA); err != nil {
+							note(err)
+						}
+					}()
+				}
+			}
+			if err := crSendHead(ctx, fake, listener, secret, a.SHA, webhooks, answered); err != nil {
 				a.Error = err.Error()
 				note(err)
-				return
-			}
-			if item.kind.withheld() {
-				free()
-				if !sleepUntil(ctx, time.Now().Add(in.WithheldCompleteAfter)) {
-					return
-				}
-				if err := fake.complete(a.SHA); err != nil {
-					note(err)
-				}
 			}
 		}(item)
 		select {
@@ -277,7 +281,7 @@ func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crIn
 	}
 }
 
-func crSendHead(ctx context.Context, fake *crFake, listener, secret, sha string, out *crJSONL) error {
+func crSendHead(ctx context.Context, fake *crFake, listener, secret, sha string, out *crJSONL, answered func(at time.Time)) error {
 	deliveries, err := fake.deliveriesOf(sha)
 	if err != nil {
 		return err
@@ -298,6 +302,7 @@ func crSendHead(ctx context.Context, fake *crFake, listener, secret, sha string,
 		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", strconv.Itoa(crAppID))
 		resp, err := client.Do(req)
+		at, write := out.event()
 		if err == nil {
 			line.Status = resp.StatusCode
 			_, _ = io.Copy(io.Discard, resp.Body)
@@ -305,7 +310,10 @@ func crSendHead(ctx context.Context, fake *crFake, listener, secret, sha string,
 		} else {
 			line.Error = err.Error()
 		}
-		out.write(func(at time.Time) any {
+		if err == nil && line.Status == http.StatusOK && i == len(deliveries)-1 && answered != nil {
+			answered(at)
+		}
+		write(func(at time.Time) any {
 			line.Done = at
 			return line
 		})

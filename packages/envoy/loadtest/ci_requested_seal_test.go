@@ -25,7 +25,7 @@ import (
 
 func crRequireVerifyReports(t *testing.T, cold *crJudgment, dir string, from crSeal) {
 	t.Helper()
-	want, _ := crJudgeCold(crReadSealed(dir, &from, nil))
+	want, _ := crJudgeCold(crReadSealed(dir, &from, nil, nil))
 	verify := func(j *crJudgment) []crWindowVerify {
 		var out []crWindowVerify
 		for _, w := range j.Windows {
@@ -183,7 +183,7 @@ func TestCIRequestedEachSourceDecidesNothingBeyondItsSeal(t *testing.T) {
 				e.ticks = append(e.ticks, e.failed[src.file])
 				e.endBefore(k.Add(25 * time.Minute))
 				e.final = k.Add(26 * time.Minute)
-			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", func(kind string) bool { return kind == crKeyRead }},
+			}, func(*testing.T, string) {}, "holds its rows only up to its writer's failure", func(kind string) bool { return kind == crKeyRead && ofKind(kind) }},
 			{"a missing file", func(*crEvidence) {}, func(t *testing.T, path string) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
@@ -209,14 +209,14 @@ func TestCIRequestedEachSourceDecidesNothingBeyondItsSeal(t *testing.T) {
 			t.Parallel()
 			dir := crStandingColdFailures().sealed(t)
 			o, _ := crSealOf(t, dir, crSealKindCold)
-			before := crReadSealed(dir, &o, nil)
+			before := crReadSealed(dir, &o, nil, nil)
 			path := filepath.Join(dir, src.file)
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			crAppendLine(t, path, string(raw[:bytes.IndexByte(raw, '\n')]))
-			if after := crReadSealed(dir, &o, nil); !reflect.DeepEqual(after, before) {
+			if after := crReadSealed(dir, &o, nil, nil); !reflect.DeepEqual(after, before) {
 				t.Errorf("a copy of the first line of %s, stamped before the seal and written after it, changed what the seal shows", src.file)
 			}
 		})
@@ -345,7 +345,35 @@ func TestCIRequestedARunWithNoOSealIsJudgedFromItsSeals(t *testing.T) {
 		e.final = k.Add(15 * time.Minute)
 		j := crJudged(t, e.sealed(t))
 		if entry := crEntryOf(t, j.Cold, crKeyVerify, stood); entry.Final || len(entry.Excluded) == 0 {
-			t.Errorf("cold entry %+v; the final seal reads no target, so its KV record is whole only to its last row, the request itself, and the request's ten minutes are not judged", entry)
+			t.Errorf("cold entry %+v; the final seal reads no target, so its KV record is whole only to its last row, the request itself, or to the last tick that caught up, five minutes in, and the request's ten minutes are not judged", entry)
+		}
+	})
+	t.Run("a cold failure that stood at a caught-up tick stays final from the wrapper's final seal right after it, with no KV row stored after its deadline", func(t *testing.T) {
+		t.Parallel()
+		e := crSmallEvidence("fixed")
+		tick := e.run.Cold.SignalAt.Add(15 * time.Minute)
+		deadline := tick.Add(-crCatchUpBound)
+		e.request(stood, deadline.Add(-crAnswerBound))
+		e.endBefore(tick)
+		e.final = tick.Add(time.Second)
+		dir := e.sealed(t)
+		for _, row := range crRowsIn[crKVEntry](t, filepath.Join(dir, crFileKV)) {
+			if row.T.After(deadline) {
+				t.Fatalf("KV row %+v is stored after the failure's deadline %s", row, crTimeText(deadline))
+			}
+		}
+		tickSeal, _ := crSealOf(t, dir, crSealKindTick)
+		if kv, _ := crKVAt(crReadSealed(dir, &tickSeal, nil, nil).observers); !tickSeal.At.Equal(tick) || !kv.covers(tick) {
+			t.Fatalf("the newest tick %s holds KV observer %+v; want it at %s, caught up", tickSeal.describe(), kv, crTimeText(tick))
+		}
+		final, _ := crSealOf(t, dir, crSealKindFinal)
+		if ev := crReadSealed(dir, &final, nil, nil); len(ev.sources) != 0 {
+			t.Fatalf("the final seal does not hold every source whole: %+v", ev.sources)
+		}
+		j := crJudged(t, dir)
+		crRequireVerdict(t, j, "FIXED_FAIL", "no O seal: the arm is judged from the seals up to "+final.describe())
+		if entry := crEntryOf(t, j.Cold, crKeyVerify, stood); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+			t.Errorf("cold entry %+v; its deadline is 30 s before the tick, whose KV record is whole to its moment, and the final seal's KV prefix extends the tick's, so it stays final", entry)
 		}
 	})
 }
@@ -714,7 +742,7 @@ func TestCIRequestedAKindIsJudgedWhollyFromItsSelectedSeal(t *testing.T) {
 		tickSeal, _ := crSealOf(t, dir, crSealKindTick)
 		crMoveWarmEnd(t, dir, tickSeal.source(crFileRecord), e.run.WarmEnd, k.Add(10*time.Minute).Truncate(time.Second))
 		o, _ := crSealOf(t, dir, crSealKindCold)
-		if end, _ := crJudgeCold(crReadSealed(dir, &o, nil)); slices.ContainsFunc(end.Entries, func(en crCensusEntry) bool { return en.Head == crFixtureKey(n) }) {
+		if end, _ := crJudgeCold(crReadSealed(dir, &o, nil, nil)); slices.ContainsFunc(end.Entries, func(en crCensusEntry) bool { return en.Head == crFixtureKey(n) }) {
 			t.Fatal("the O seal's own census still holds the request, so the moved warm_end does not reach it")
 		}
 		j := crJudged(t, dir)
@@ -826,42 +854,146 @@ func TestCIRequestedTheMarginBoundsOnlyWhetherAFailureStands(t *testing.T) {
 
 func TestCIRequestedAFailureStandsWhenLoadgenIsKilledDuringABoundarysCatchUp(t *testing.T) {
 	t.Parallel()
-	t.Run("W", func(t *testing.T) {
-		t.Parallel()
-		const head, unflushed = 1_000_066, 1_000_067
-		e := crSmallEvidence("fixed")
-		w := e.run.WarmEnd
-		e.request(head, w.Add(-15*time.Minute))
-		e.request(unflushed, w.Add(-10*time.Minute-20*time.Second))
-		e.record(head+2, w.Add(-time.Second))
-		e.ticks = append(e.ticks, w.Add(-20*time.Minute))
-		e.until, e.final = w.Add(-time.Second), w.Add(10*time.Second)
-		e.run.Completed, e.run.ObservationEnd, e.run.Ended = false, time.Time{}, e.final
-		j := e.judge(t)
-		crRequireVerdict(t, j, "FIXED_FAIL", "no W seal", "cut at")
-		if entry := crEntryOf(t, j.Warm, crKeyVerify, head); !entry.Stands || !entry.Final {
-			t.Errorf("warm entry %+v; it came to stand after the last tick and 5 minutes before W, which the exit's seal cut at W shows, so it stays final", entry)
-		}
-		if entry := crEntryOf(t, j.Warm, crKeyVerify, unflushed); entry.Stands || entry.Final {
-			t.Errorf("warm entry %+v; its deadline is 20 s before W, and the seal cut at W has no catch-up, so it does not stand", entry)
-		}
-	})
-	t.Run("O", func(t *testing.T) {
-		t.Parallel()
-		const stood = crColdArrivalBase + 42
-		e := crSmallEvidence("fixed")
-		o := e.run.ObservationEnd
-		e.request(stood, o.Add(-12*time.Minute))
-		e.record(crColdArrivalBase+35, o.Add(-time.Second))
-		e.calls = append(e.calls, crGitHubRequest{T: o.Add(4 * time.Second), Done: o.Add(5 * time.Second), Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
-		e.until, e.final = o.Add(-time.Second), o.Add(10*time.Second)
-		e.run.Ended = e.final
-		j := e.judge(t)
-		crRequireVerdict(t, j, "FIXED_FAIL", "no O seal")
-		if entry := crEntryOf(t, j.Cold, crKeyVerify, stood); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
-			t.Errorf("cold entry %+v; its deadline passed 2 minutes before O, and a harness-made error 5 s after O is after the cold phase, so it stays final", entry)
-		}
-	})
+	for _, row := range []struct {
+		name string
+		lost bool
+	}{
+		{"", false},
+		{", its marker row lost before the seal", true},
+	} {
+		t.Run("W"+row.name, func(t *testing.T) {
+			t.Parallel()
+			const head, unflushed = 1_000_066, 1_000_067
+			e := crSmallEvidence("fixed")
+			w := e.run.WarmEnd
+			e.request(head, w.Add(-15*time.Minute))
+			e.request(unflushed, w.Add(-10*time.Minute-20*time.Second))
+			e.record(head+2, w.Add(-time.Second))
+			e.ticks = append(e.ticks, w.Add(-20*time.Minute))
+			e.until, e.final, e.lostSave = w.Add(-time.Second), w.Add(10*time.Second), row.lost
+			e.run.Completed, e.run.ObservationEnd, e.run.Ended = false, time.Time{}, e.final
+			dir := e.sealed(t)
+			if final, _ := crSealOf(t, dir, crSealKindFinal); row.lost && !crReadSealed(dir, &final, nil, nil).run.WarmEnd.IsZero() {
+				t.Fatal("the final seal's record holds W; with W's marker row lost it must hold only the record before W")
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "FIXED_FAIL", "no W seal", "cut at")
+			if entry := crEntryOf(t, j.Warm, crKeyVerify, head); !entry.Stands || !entry.Final {
+				t.Errorf("warm entry %+v; it came to stand after the last tick and 5 minutes before W, which the exit's seal cut at W shows, so it stays final", entry)
+			}
+			if entry := crEntryOf(t, j.Warm, crKeyVerify, unflushed); entry.Stands || entry.Final {
+				t.Errorf("warm entry %+v; its deadline is 20 s before W, and the seal cut at W has no catch-up, so it does not stand", entry)
+			}
+		})
+		t.Run("O"+row.name, func(t *testing.T) {
+			t.Parallel()
+			const stood = crColdArrivalBase + 42
+			e := crSmallEvidence("fixed")
+			o := e.run.ObservationEnd
+			e.request(stood, o.Add(-12*time.Minute))
+			e.record(crColdArrivalBase+35, o.Add(-time.Second))
+			e.calls = append(e.calls, crGitHubRequest{T: o.Add(4 * time.Second), Done: o.Add(5 * time.Second), Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
+			e.ticks = append(e.ticks, o.Add(-20*time.Minute))
+			e.until, e.final, e.lostSave = o.Add(-time.Second), o.Add(10*time.Second), row.lost
+			e.run.Ended = e.final
+			dir := e.sealed(t)
+			if final, _ := crSealOf(t, dir, crSealKindFinal); row.lost && !crReadSealed(dir, &final, nil, nil).run.ObservationEnd.IsZero() {
+				t.Fatal("the final seal's record holds O; with O's marker row lost it must hold only the record before O")
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "FIXED_FAIL", "no O seal")
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, stood); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+				t.Errorf("cold entry %+v; its deadline passed 2 minutes before O, and a harness-made error 5 s after O is after the cold phase, so it stays final", entry)
+			}
+		})
+	}
+}
+
+func TestCIRequestedADamagedRecordAfterKWithItsORowLostIsCutAtTheOThatKImplies(t *testing.T) {
+	t.Parallel()
+	const stood = crColdArrivalBase + 63
+	e := crSmallEvidence("fixed")
+	w, k, o := e.run.WarmEnd, e.run.Cold.SignalAt, e.run.ObservationEnd
+	intact := k.Add(-time.Second)
+	e.sent(crColdArrivalBase, crKindSettled, k, &e.coldArrivals)
+	e.request(stood, w.Add(15*time.Second))
+	e.calls = append(e.calls, crGitHubRequest{T: o.Add(4 * time.Second), Done: o.Add(5 * time.Second), Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
+	e.ticks = append(e.ticks, intact, k.Add(15*time.Minute))
+	e.until, e.final, e.lostSave = o.Add(-time.Second), o.Add(10*time.Second), true
+	e.run.Ended = e.final
+	dir := e.sealed(t)
+	seals, _ := crReadSeals(dir)
+	i := slices.IndexFunc(seals, func(s crSeal) bool { return s.Kind == crSealKindTick && s.At.Equal(intact) })
+	if i < 0 {
+		t.Fatalf("no tick at %s among %+v", intact, seals)
+	}
+	crFlipAt(t, filepath.Join(dir, crFileRecord), seals[i].source(crFileRecord).Bytes+2)
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "FIXED_FAIL", "no O seal", "the verify requests are judged from "+seals[i].describe())
+	if entry := crEntryOf(t, j.Cold, crKeyVerify, stood); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+		t.Errorf("cold entry %+v; it stood at the last tick whose record matches, and the 500 on its head came 5 s after the O that K, the cold traffic and the drain give, so it stays final", entry)
+	}
+}
+
+func TestCIRequestedATickThatWonTheSealersLockBeforeALostBoundaryStampIsNotCutAway(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		n     int
+		stamp func(run *crRunRecord) *time.Time
+		phase func(j *crJudgment) *crJudgment
+	}{
+		{"W", 1_000_091, func(run *crRunRecord) *time.Time { return &run.WarmEnd }, func(j *crJudgment) *crJudgment { return j.Warm }},
+		{"O", crColdArrivalBase + 64, func(run *crRunRecord) *time.Time { return &run.ObservationEnd }, func(j *crJudgment) *crJudgment { return j.Cold }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			stamp := row.stamp(&e.run)
+			implied := *stamp
+			tick := implied.Add(4 * time.Millisecond)
+			*stamp = implied.Add(7 * time.Millisecond)
+			e.request(row.n, tick.Add(-crAnswerBound-30*time.Second-2*time.Millisecond))
+			e.record(row.n+1, tick.Add(-time.Millisecond))
+			e.ticks = append(e.ticks, tick)
+			e.until, e.final, e.lostSave = tick, implied.Add(10*time.Second), true
+			e.run.Ended = e.final
+			dir := e.sealed(t)
+			final, _ := crSealOf(t, dir, crSealKindFinal)
+			if run := crReadSealed(dir, &final, nil, nil).run; !row.stamp(&run).IsZero() {
+				t.Fatalf("the final seal's record holds %s; with its marker row lost it must hold only the record before it", row.name)
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "FIXED_FAIL", "no "+row.name+" seal")
+			if entry := crEntryOf(t, row.phase(j), crKeyVerify, row.n); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
+				t.Errorf("entry %+v; its deadline is 30.002 s before a tick that won the sealer's lock 3 ms before the lost %s stamp, so it stands", entry, row.name)
+			}
+		})
+	}
+}
+
+func TestCIRequestedATickAfterALostBoundaryMarkersFailedWriteDoesNotRaiseTheCut(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_093
+	e := crSmallEvidence("fixed")
+	implied := e.run.WarmEnd
+	early, late := implied.Add(4*time.Millisecond), implied.Add(9*time.Millisecond)
+	e.request(head, late.Add(-crAnswerBound-30*time.Second-2*time.Millisecond))
+	e.record(head+1, late.Add(-time.Millisecond))
+	e.run.WarmEnd = time.Time{}
+	e.failed[crFileRecord] = implied.Add(7 * time.Millisecond)
+	e.ticks = append(e.ticks, early, late)
+	e.until, e.final, e.lostSave = late, implied.Add(10*time.Second), true
+	e.run.Ended = e.final
+	dir := e.sealed(t)
+	if tick, _ := crSealOf(t, dir, crSealKindTick); !tick.At.Equal(late) || tick.source(crFileRecord).Error == "" || !tick.source(crFileRecord).Failed.Equal(e.failed[crFileRecord]) {
+		t.Fatalf("the newest tick %s holds record.jsonl %+v; want the tick at %s holding the W marker row's failed write at its stamp", tick.describe(), tick.source(crFileRecord), late)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no W seal")
+	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); entry.Stands || entry.Final {
+		t.Errorf("warm entry %+v; the tick after the W marker row's failed write may follow W, so the cut stays at the tick before that failure, where its deadline is 3 ms too late to stand", entry)
+	}
 }
 
 func TestCIRequestedAnArmNeedsAWAndAnOSeal(t *testing.T) {
@@ -899,7 +1031,7 @@ func TestCIRequestedASealHoldsASourceOnlyWhenItsLinesDecode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if crReadSealed(dir, &s, nil).holds(crOfFiles(row.file)) {
+			if crReadSealed(dir, &s, nil, nil).holds(crOfFiles(row.file)) {
 				t.Errorf("a seal whose %s prefix holds a line that does not decode holds it whole", row.file)
 			}
 		})
@@ -1155,7 +1287,7 @@ func TestCIRequestedAKVGapRowOfTheRunRecordIsNoKVGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kv, _ := crKVAt(crReadSealed(dir, &s, nil).observers); len(kv.Gaps) != 0 {
+	if kv, _ := crKVAt(crReadSealed(dir, &s, nil, nil).observers); len(kv.Gaps) != 0 {
 		t.Errorf("the seal's KV gaps %+v; record.jsonl's KV gap row %+v is no hole between revisions of the seal's kv.jsonl, so it is no gap", kv.Gaps, row)
 	}
 }
@@ -1494,7 +1626,7 @@ func crKVSealed(t *testing.T, at time.Time, rows []crKVEntry, kv crBoundaryObser
 	if len(seals) != 1 || len(problems) != 0 {
 		t.Fatalf("read back %d seals, problems %q; want the one written", len(seals), problems)
 	}
-	return crReadSealed(dir, &seals[0], nil)
+	return crReadSealed(dir, &seals[0], nil, nil)
 }
 
 func crKVRevisions(at time.Time, stored ...time.Duration) []crKVEntry {
@@ -1565,7 +1697,7 @@ func TestCIRequestedAKVWriteIsCreditedOnlyWhenItCompletedByItsSealsDeadline(t *t
 				t.Fatal(err)
 			}
 			seals, _ := crReadSeals(dir)
-			got, _ := crKVAt(crReadSealed(dir, &seals[0], nil).observers)
+			got, _ := crKVAt(crReadSealed(dir, &seals[0], nil, nil).observers)
 			if covered := row.cut == target; got.cut() != row.cut || got.covers(at) != covered || (len(got.problems(at)) == 0) != covered {
 				t.Errorf("observer %+v: cut %d, covers %t, problems %q; its target revision %d was written %s after the tick's bound and the capture ran past it, so the seal takes the last state reached by the bound: want cut %d, covered %t",
 					got, got.cut(), got.covers(at), got.problems(at), target, row.completed, row.cut, covered)
@@ -1712,7 +1844,7 @@ func TestCIRequestedATickCreditsATargetWriteCompletedBetweenItsReadingAndItsCapt
 		t.Fatal(err)
 	}
 	seals, _ := crReadSeals(dir)
-	ev := crReadSealed(dir, &seals[0], nil)
+	ev := crReadSealed(dir, &seals[0], nil, nil)
 	got, _ := crKVAt(ev.observers)
 	if got.cut() != target || !slices.ContainsFunc(ev.kv, func(e crKVEntry) bool { return e.Rev == target }) {
 		t.Errorf("observer %+v cut at %d; its target revision %d was written before the seal captured kv.jsonl, inside the tick's bound, so the seal credits it", got, got.cut(), target)
@@ -1780,7 +1912,7 @@ func TestCIRequestedATickCreditsAKVWriteCompletedInItsBoundAfterItsKVReading(t *
 	if src := seals[0].source(crFileKV); src.Reached.After(deadline) {
 		t.Errorf("kv.jsonl entry %+v; the seal's capture, past the tick's bound %s, takes the last state reached by it", src, crTimeText(deadline))
 	}
-	got, _ := crKVAt(crReadSealed(dir, &seals[0], nil).observers)
+	got, _ := crKVAt(crReadSealed(dir, &seals[0], nil, nil).observers)
 	if got.cut() != target || !got.covers(at) {
 		t.Errorf("observer %+v: cut %d, covers %t; its target write completed inside the tick's bound, after its KV reading and before the capture, so the state the seal took holds it", got, got.cut(), got.covers(at))
 	}
@@ -1872,7 +2004,7 @@ func TestCIRequestedAKVPrefixThatDoesNotVerifyGivesItsWrittenRowNoStoredTime(t *
 	if len(seals) != 1 || len(problems) != 0 {
 		t.Fatalf("read back %d seals, problems %q; want the one written", len(seals), problems)
 	}
-	if got, _ := crKVAt(crReadSealed(dir, &seals[0], nil).observers); got.covers(at) {
+	if got, _ := crKVAt(crReadSealed(dir, &seals[0], nil, nil).observers); got.covers(at) {
 		t.Errorf("observer %+v covers %s; its kv.jsonl prefix does not verify, so the stored time its seal records for revision 2 is not credited", got, crTimeText(at))
 	}
 }
@@ -1917,7 +2049,7 @@ func TestCIRequestedAKVWriteCompletedInBoundDuringTheCapturesWaitIsCredited(t *t
 	if src := seals[0].source(crFileKV); src.Error != "" || src.Reached.After(deadline) {
 		t.Errorf("kv.jsonl entry %+v; its stalled write ended inside the tick's bound %s while the capture waited, so the capture that read its clock past the bound takes the state that write reached, with no stall", src, crTimeText(deadline))
 	}
-	ev := crReadSealed(dir, &seals[0], nil)
+	ev := crReadSealed(dir, &seals[0], nil, nil)
 	got, _ := crKVAt(ev.observers)
 	if got.cut() != target || !got.covers(at) {
 		t.Errorf("observer %+v: cut %d, covers %t; its target write completed inside the tick's bound while the capture waited for it, so the state the seal took holds it", got, got.cut(), got.covers(at))

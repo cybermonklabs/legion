@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -70,29 +69,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
-	if err != nil {
-		return nil, err
-	}
-	var requests []contracts.CIReadRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
-		var request readRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
-			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
-			continue
-		}
-		requests = append(requests, contracts.CIReadRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
-			Revision: entry.Revision(),
-			Created:  entry.Created(),
-		})
-	}
-	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
+	return w.requests.reads.list(ctx, w.store.kv())
 }
 
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {

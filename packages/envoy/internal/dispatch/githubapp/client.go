@@ -216,36 +216,44 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
-	if value, ok := c.fresh(key); ok {
-		return value, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+	for {
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}
-		shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
-		defer cancel()
-		fetched, err := fetch(shared)
-		if err != nil {
-			if shared.Err() != nil {
-				err = fmt.Errorf("the shared GitHub lookup %v ran past its own deadline: %w", key, err)
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		led := false
+		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+			led = true
+			if value, ok := c.fresh(key); ok {
+				return value, nil
 			}
-			return nil, err
+			shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+			defer cancel()
+			fetched, err := fetch(shared)
+			if err != nil {
+				if shared.Err() != nil {
+					err = fmt.Errorf("the shared GitHub lookup %v ran past its own deadline: %w", key, err)
+				}
+				return nil, err
+			}
+			c.remember(key, fetched)
+			return fetched, nil
+		})
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case result := <-results:
+			var refused *restPermitRefusal
+			if !led && errors.As(result.Err, &refused) {
+				continue
+			}
+			if result.Err != nil {
+				return zero, result.Err
+			}
+			return result.Val.(V), nil
 		}
-		c.remember(key, fetched)
-		return fetched, nil
-	})
-	select {
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case result := <-results:
-		if result.Err != nil {
-			return zero, result.Err
-		}
-		return result.Val.(V), nil
 	}
 }
 

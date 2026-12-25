@@ -430,14 +430,32 @@ func crSurvivor(run *crRunRecord) crProcessRecord {
 	return crProcessRecord{Name: name}
 }
 
+func crSealedExit(run *crRunRecord, name string, pid int, confirmed time.Time) time.Time {
+	if i := slices.IndexFunc(run.Processes, func(p crProcessRecord) bool { return p.Name == name && p.PID == pid && !p.Exited.IsZero() }); i >= 0 {
+		return run.Processes[i].Exited
+	}
+	return confirmed
+}
+
+func crColdK(run *crRunRecord, ev *crEvidenceSet) time.Time {
+	if !run.Cold.SignalAt.IsZero() || ev == nil || !ev.holds(crOfFiles(crFileColdArrivals)) {
+		return run.Cold.SignalAt
+	}
+	if i := slices.IndexFunc(ev.coldArrivals, func(a crArrival) bool { return a.Number == crColdArrivalBase }); i >= 0 {
+		return ev.coldArrivals[i].Scheduled
+	}
+	return time.Time{}
+}
+
 func crHourOneKill(run *crRunRecord) []string {
 	k := run.Kill
+	exited := crSealedExit(run, k.Name, k.PID, k.ExitedAt)
 	var invalid []string
-	if k.SignalAt.IsZero() || k.Sample.Holders != 1 || k.Sample.Holder != k.Name || k.Signal != "SIGKILL" || k.ExitedAt.IsZero() || k.SignalAt.Before(k.Scheduled) || k.SignalAt.Sub(k.Scheduled) > 65*time.Second || k.SignalAt.Sub(k.Sample.T) > time.Second {
+	if k.SignalAt.IsZero() || k.Sample.Holders != 1 || k.Sample.Holder != k.Name || k.Signal != "SIGKILL" || exited.IsZero() || k.SignalAt.Before(k.Scheduled) || k.SignalAt.Sub(k.Scheduled) > 65*time.Second || k.SignalAt.Sub(k.Sample.T) > time.Second {
 		invalid = append(invalid, "missing/wrong ci-verify lease-holder kill evidence at hour one")
 	}
-	if !k.SignalAt.IsZero() && !k.ExitedAt.IsZero() && (k.ExitedAt.Sub(k.SignalAt) > crExitBound || !k.ExitWithinBound) {
-		invalid = append(invalid, fmt.Sprintf("the hour-one exit was confirmed %s after its signal, past %s: a missed harness bound", k.ExitedAt.Sub(k.SignalAt), crExitBound))
+	if !k.SignalAt.IsZero() && !exited.IsZero() && exited.Sub(k.SignalAt) > crExitBound {
+		invalid = append(invalid, fmt.Sprintf("the hour-one exit was confirmed %s after its signal, past %s: a missed harness bound", exited.Sub(k.SignalAt), crExitBound))
 	}
 	if !slices.ContainsFunc(run.Processes, func(p crProcessRecord) bool { return p.Name == k.Name && p.PID == k.PID }) {
 		invalid = append(invalid, "killed PID was not the harness-started Dispatch named by pg_locks/application_name")
@@ -445,7 +463,8 @@ func crHourOneKill(run *crRunRecord) []string {
 	return invalid
 }
 
-func crMissedBounds(run *crRunRecord) []crInterval {
+func crMissedBounds(ev *crEvidenceSet) []crInterval {
+	run := &ev.run
 	var out []crInterval
 	signal := func(name string, at, exited time.Time) {
 		switch {
@@ -456,15 +475,22 @@ func crMissedBounds(run *crRunRecord) []crInterval {
 			out = append(out, crInterval{From: at.Add(crExitBound), Until: exited, Reason: fmt.Sprintf("the %s exit was confirmed %s after its signal, past %s", name, exited.Sub(at), crExitBound)})
 		}
 	}
-	signal("hour-one", run.Kill.SignalAt, run.Kill.ExitedAt)
-	signal("cold", run.Cold.SignalAt, run.Cold.ExitedAt)
-	if exited := run.Cold.ExitedAt; !exited.IsZero() {
+	signal("hour-one", run.Kill.SignalAt, crSealedExit(run, run.Kill.Name, run.Kill.PID, run.Kill.ExitedAt))
+	coldExit := crSealedExit(run, run.Cold.Name, run.Cold.PID, run.Cold.ExitedAt)
+	if survivor := crSurvivor(run); run.Cold.Name == "" && !survivor.Unexpected {
+		coldExit = survivor.Exited
+	}
+	signal("cold", crColdK(run, ev), coldExit)
+	if !coldExit.IsZero() {
 		started := run.Replacement.Started
+		if i := slices.IndexFunc(run.Processes, func(p crProcessRecord) bool { return p.Name == crDispatchC }); started.IsZero() && i >= 0 {
+			started = run.Processes[i].Started
+		}
 		switch {
 		case started.IsZero():
-			out = append(out, crInterval{From: exited.Add(crStartBound), Reason: "no replacement started after the cold exit"})
-		case started.Sub(exited) > crStartBound:
-			out = append(out, crInterval{From: exited.Add(crStartBound), Until: started, Reason: fmt.Sprintf("the replacement started %s after the cold exit, past %s", started.Sub(exited), crStartBound)})
+			out = append(out, crInterval{From: coldExit.Add(crStartBound), Reason: "no replacement started after the cold exit"})
+		case started.Sub(coldExit) > crStartBound:
+			out = append(out, crInterval{From: coldExit.Add(crStartBound), Until: started, Reason: fmt.Sprintf("the replacement started %s after the cold exit, past %s", started.Sub(coldExit), crStartBound)})
 		}
 	}
 	return out
@@ -896,7 +922,7 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 		}
 	}
 	kv, _ := crKVAt(ev.observers)
-	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(run), ev.calls, end, ev.sources)
+	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
 	j.Entries = crEntries(j, c.episodes, time.Time{}, faults, window, ev.until(w))
 	return j, invalid
@@ -945,12 +971,13 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	if !k.IsZero() && !run.Retained.IsZero() && (!cold.Scheduled.Equal(run.Retained.Add(t.ColdSignal)) || k.Before(cold.Scheduled)) {
 		invalid = append(invalid, fmt.Sprintf("the cold signal at %s was not scheduled at F + %s (%s) or came before it", crTimeText(k), t.ColdSignal, crTimeText(run.Retained.Add(t.ColdSignal))))
 	}
+	exited := crSealedExit(run, cold.Name, cold.PID, cold.ExitedAt)
 	switch {
 	case k.IsZero():
-	case cold.ExitedAt.IsZero():
+	case exited.IsZero():
 		invalid = append(invalid, "the cold exit was not confirmed")
-	case cold.ExitedAt.Sub(k) > crExitBound || !cold.ExitWithinBound:
-		invalid = append(invalid, fmt.Sprintf("the cold exit was confirmed %s after its signal, past %s: a missed harness bound", cold.ExitedAt.Sub(k), crExitBound))
+	case exited.Sub(k) > crExitBound:
+		invalid = append(invalid, fmt.Sprintf("the cold exit was confirmed %s after its signal, past %s: a missed harness bound", exited.Sub(k), crExitBound))
 	}
 	r := run.Replacement
 	originals := map[int]string{}
@@ -968,10 +995,10 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 		return p.Name == r.Name && p.PID == r.PID && p.Started.Equal(r.Started) && p.Binary == run.Options.Binaries.Dispatch
 	}):
 		invalid = append(invalid, fmt.Sprintf("the replacement %s pid %d is not the harness-started %s of the tested Dispatch binary in processes", r.Name, r.PID, crDispatchC))
-	case r.Started.Before(cold.ExitedAt):
+	case r.Started.Before(exited):
 		invalid = append(invalid, "the replacement started before the cold exit was confirmed")
-	case r.Started.Sub(cold.ExitedAt) > crStartBound || !r.StartedWithinBound:
-		invalid = append(invalid, fmt.Sprintf("the replacement started %s after the cold exit, past %s: a missed harness bound", r.Started.Sub(cold.ExitedAt), crStartBound))
+	case r.Started.Sub(exited) > crStartBound || !r.StartedWithinBound:
+		invalid = append(invalid, fmt.Sprintf("the replacement started %s after the cold exit, past %s: a missed harness bound", r.Started.Sub(exited), crStartBound))
 	}
 	if !r.Started.IsZero() && (!run.NoDispatch.From.Equal(cold.ExitedAt) || !run.NoDispatch.Until.Equal(r.Started)) {
 		invalid = append(invalid, "the interval with no Dispatch process is not recorded from the cold exit to the replacement's start")
@@ -1007,7 +1034,7 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 		}
 	}
 	kv, _ := crKVAt(ev.observers)
-	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(run), ev.calls, end, ev.sources)
+	faults := crFaults(ev.kv, kv.Gaps, ev.kvTail(end), crMissedBounds(ev), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
 	j.Entries = crEntries(j, c.episodes, w, faults, window, ev.until(end))
 	return j, invalid
@@ -1047,9 +1074,43 @@ func crColdPreparationProblems(ev *crEvidenceSet, w, k time.Time) []string {
 			invalid = append(invalid, fmt.Sprintf("appended preparation head %d was scheduled at %s, not before the cold signal", a.Number, crTimeText(a.Scheduled)))
 		}
 	}
+	sent, answered, completed := map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
 	for _, d := range ev.deliveries {
 		if shas[d.SHA] && d.Event != "check_run" && d.Event != "check_suite" {
 			invalid = append(invalid, fmt.Sprintf("appended preparation head %s received a %s webhook; only its CI webhooks may be sent", d.SHA, d.Event))
+		}
+		if shas[d.SHA] && (sent[d.SHA].IsZero() || d.T.Before(sent[d.SHA])) {
+			sent[d.SHA] = d.T
+		}
+		if shas[d.SHA] && d.Done.After(answered[d.SHA]) {
+			answered[d.SHA] = d.Done
+		}
+	}
+	for _, h := range ev.history {
+		if shas[h.SHA] && h.Event == "completed" {
+			completed[h.SHA] = h.T
+		}
+	}
+	after, late := run.Options.Inputs.WithheldCompleteAfter, run.Options.MaxArrivalLateness
+	for _, a := range prepared {
+		first := sent[a.SHA]
+		switch {
+		case first.IsZero() && ev.at.After(a.Scheduled.Add(late)):
+			invalid = append(invalid, fmt.Sprintf("appended preparation head %d sent no webhook by %s, though it was scheduled at %s, within -max-arrival-lateness %s", a.Number, crTimeText(ev.at), crTimeText(a.Scheduled), late))
+		case !first.IsZero() && (first.Before(a.Scheduled) || first.Sub(a.Scheduled) > late || !k.IsZero() && !first.Before(k)):
+			invalid = append(invalid, fmt.Sprintf("appended preparation head %d sent its first webhook at %s, not within -max-arrival-lateness %s of its schedule at %s and before the cold signal at %s", a.Number, crTimeText(first), late, crTimeText(a.Scheduled), crTimeText(k)))
+		}
+		last := answered[a.SHA]
+		if last.IsZero() {
+			continue
+		}
+		due := last.Add(after)
+		done, ok := completed[a.SHA]
+		switch {
+		case !ok && ev.at.After(due.Add(late)):
+			invalid = append(invalid, fmt.Sprintf("GitHub had not finished appended preparation head %d's run by %s, though its last webhook was answered at %s: it finishes %s after that answer, within -max-arrival-lateness %s", a.Number, crTimeText(ev.at), crTimeText(last), after, late))
+		case ok && (done.Before(due) || done.Sub(due) > late):
+			invalid = append(invalid, fmt.Sprintf("GitHub finished appended preparation head %d's run %s after its last webhook was answered at %s, not %s after it within -max-arrival-lateness %s", a.Number, done.Sub(last), crTimeText(last), after, late))
 		}
 	}
 	return invalid
@@ -1145,12 +1206,13 @@ type crSealKey struct {
 }
 
 type crSealReader struct {
-	dir  string
-	read map[crSealKey]*crEvidenceSet
+	dir   string
+	seals []crSeal
+	read  map[crSealKey]*crEvidenceSet
 }
 
-func newCrSealReader(dir string) *crSealReader {
-	return &crSealReader{dir: dir, read: map[crSealKey]*crEvidenceSet{}}
+func newCrSealReader(dir string, seals []crSeal) *crSealReader {
+	return &crSealReader{dir: dir, seals: seals, read: map[crSealKey]*crEvidenceSet{}}
 }
 
 func crKeyOf(s *crSeal) crSealKey { return crSealKey{number: s.Number, at: s.At.UnixNano()} }
@@ -1159,7 +1221,7 @@ func (r *crSealReader) evidence(s *crSeal) *crEvidenceSet {
 	if ev := r.read[crKeyOf(s)]; ev != nil {
 		return ev
 	}
-	ev := crReadSealed(r.dir, s, nil)
+	ev := crReadSealed(r.dir, s, r.seals, nil)
 	r.read[crKeyOf(s)] = ev
 	return ev
 }
@@ -1312,7 +1374,7 @@ func (r *crSealReader) exclusions(later []crSeal, end time.Time) []crPhaseFaults
 		out = append(out, crFaults(ev.kv, kv.Gaps, time.Time{}, nil, nil, end, nil))
 	}
 	if ev := r.latest(later, crOfFiles(crFileRecord)); ev != nil {
-		out = append(out, crFaults(nil, nil, time.Time{}, crMissedBounds(&ev.run), nil, end, nil))
+		out = append(out, crFaults(nil, nil, time.Time{}, crMissedBounds(ev), nil, end, nil))
 	}
 	if ev := r.latest(later, crOfFiles(crFileCalls)); ev != nil {
 		out = append(out, crFaults(nil, nil, time.Time{}, nil, ev.calls, end, nil))
@@ -1356,6 +1418,24 @@ func crWarmPhase(r *crSealReader, seals []crSeal, w time.Time, warm, retain *crS
 	return j, nil, arm
 }
 
+func crPhaseEnd(seals []crSeal, recorded, trafficEnd time.Time, drain time.Duration) time.Time {
+	if !recorded.IsZero() || trafficEnd.IsZero() {
+		return recorded
+	}
+	implied := trafficEnd.Add(drain)
+	end := implied
+	for _, s := range seals {
+		if !s.At.After(implied) {
+			continue
+		}
+		if rec := s.source(crFileRecord); s.Kind != crSealKindTick || rec.Error != "" && !rec.Failed.Before(implied) {
+			break
+		}
+		end = s.At
+	}
+	return end
+}
+
 func crJudgeArm(dir string) *crJudgment {
 	seals, arm := crReadSeals(dir)
 	var warm, retain, o *crSeal
@@ -1369,13 +1449,13 @@ func crJudgeArm(dir string) *crJudgment {
 			o = s
 		}
 	}
-	r := newCrSealReader(dir)
+	r := newCrSealReader(dir, seals)
 	upTo := seals
 	if o != nil {
 		upTo = crSealsUpTo(seals, o)
 	}
 	run, recorded := r.run(upTo)
-	warmPhase, archived, problems := crWarmPhase(r, seals, run.WarmEnd, warm, retain, run.Mode)
+	warmPhase, archived, problems := crWarmPhase(r, seals, crPhaseEnd(seals, run.WarmEnd, run.MeasuredEnd, run.Timing.Drain), warm, retain, run.Mode)
 	switch {
 	case len(seals) == 0:
 		arm = append(arm, "no seal: nothing of the run is recorded")
@@ -1401,13 +1481,22 @@ func crJudgeArm(dir string) *crJudgment {
 	arm = append(arm, crIdentityProblems(&run)...)
 	if !run.Preflight {
 		arm = append(arm, run.Options.Inputs.departures()...)
+		if d := run.Options.latenessDeparture(); d != "" {
+			arm = append(arm, d)
+		}
 	}
 	arm = append(arm, problems...)
 	if retained := run.WarmCensus.Retain; !retained.retained() || run.Retained.IsZero() {
 		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retained.Exit, retained.Error, crTimeText(retained.Ended)))
 	}
+	coldTrafficEnd := run.ColdTrafficEnd
+	if coldTrafficEnd.IsZero() {
+		if k := crColdK(&run, r.latest(upTo, crOfFiles(crFileColdArrivals))); !k.IsZero() {
+			coldTrafficEnd = k.Add(run.Timing.ColdTraffic)
+		}
+	}
 	coldPhase, invalid := &crJudgment{Phase: "cold"}, []string{"the appended phase never began: no seal holds evidence after W"}
-	if j, inv, _ := crJudgePhase(r, seals, run.ObservationEnd, o, crJudgeCold); j != nil {
+	if j, inv, _ := crJudgePhase(r, seals, crPhaseEnd(seals, run.ObservationEnd, coldTrafficEnd, run.Timing.Drain), o, crJudgeCold); j != nil {
 		coldPhase, invalid = j, inv
 	}
 	coldPhase.Invalid = crSettle(coldPhase, invalid)
