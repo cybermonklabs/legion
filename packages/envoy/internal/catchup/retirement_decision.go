@@ -407,7 +407,7 @@ func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a
 		case err != nil:
 			return failed(err)
 		default:
-			if err := reads.readSource(ctx, conn, prefix, records); err != nil {
+			if err := s.readSource(ctx, conn, &reads, prefix, records); err != nil {
 				return failed(err)
 			}
 		}
@@ -428,7 +428,7 @@ func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a
 	return reads, sync, nil
 }
 
-func (r *retirementReads) readSource(ctx context.Context, conn *bus.Client, prefix string, records []headRecord) error {
+func (s *Service) readSource(ctx context.Context, conn *bus.Client, r *retirementReads, prefix string, records []headRecord) error {
 	h := r.history
 	for _, record := range records {
 		r.records = append(r.records, sourcedRecord{seq: record.seq, revision: record.revision, epoch: epochOfHash(record.epoch, h.source), at: record.at, head: record.value})
@@ -436,7 +436,7 @@ func (r *retirementReads) readSource(ctx context.Context, conn *bus.Client, pref
 	commit := commitOf(r.change, r.headRevision)
 	var err error
 	r.sourceFirst, r.atOrAbove, err = sourceAround(r.firstSequence, r.lastSequence, func(from uint64) (sourcedRecord, bool, error) {
-		return h.nextSourced(ctx, conn, prefix, from)
+		return s.nextSourced(ctx, conn, h, prefix, from)
 	}, func(record sourcedRecord) (int, bool) { return h.compareRecord(record, commit) })
 	return err
 }
@@ -500,9 +500,9 @@ func (p *collectionPass) headSubjectRecords(ctx context.Context, conn *bus.Clien
 	}
 }
 
-func (h sourceHistory) nextSourced(ctx context.Context, conn *bus.Client, prefix string, from uint64) (sourcedRecord, bool, error) {
+func (s *Service) nextSourced(ctx context.Context, conn *bus.Client, h sourceHistory, prefix string, from uint64) (sourcedRecord, bool, error) {
 	for {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, native.ContextPrefix+">", from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, native.ContextPrefix+">", from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return sourcedRecord{}, false, nil
 		}
@@ -555,7 +555,7 @@ func sourceAround(from, through uint64, next func(uint64) (sourcedRecord, bool, 
 
 func (s *Service) syncCopied(ctx context.Context, conn *bus.Client, r restoredSync, counts func(revision uint64, hash string) bool) (bool, error) {
 	for from := r.through + 1; ; {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, native.ContextSyncSubject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, native.ContextSyncSubject, from, ReadMissKey)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return false, nil
 		}

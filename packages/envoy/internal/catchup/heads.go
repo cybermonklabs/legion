@@ -246,7 +246,7 @@ func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, api
 // ENVOY_NOTIFICATIONS, passing over each message no source stored.
 func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64, apiPrefix string) (headRecord, bool, error) {
 	for {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return headRecord{}, false, nil
 		}

@@ -437,7 +437,8 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // deletes after its steps once it is older than deleteAge (collectOrphans). A pass that reads a
 // bucket identity its replica's last pass did not read meets every head the bucket's index lists,
 // and a later pass under that identity meets again each context an earlier one did not finish
-// (passMemory). A miss ends either scan; each delete has its own guarded or revision-checked basis.
+// (passMemory). A miss ends either scan, also a key that the leader holds and cannot read, which
+// leaves the keys after it to a later pass; each delete has its own guarded or revision-checked basis.
 // It reads each met context's keys (read), and creates the generation key of the bucket's current
 // generation (generationKey).
 func (c collector) scan(ctx context.Context) (*collectionPass, error) {
@@ -475,9 +476,12 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	}
 	from := status.FirstSequence
 	for from <= status.LastSequence {
-		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
+		msg, err := s.nextStored(ctx, p.scanConn, contextRecordsStream, prefix+">", from, ReadMissKey)
 		if errors.Is(err, bus.ErrNoMessage) {
 			from = status.LastSequence + 1
+			break
+		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
 			break
 		}
 		if err != nil {
@@ -532,8 +536,8 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	}
 	heads := prefix + native.ContextHeadKeyToken + ".*.*"
 	for from <= status.LastSequence {
-		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, heads, from)
-		if errors.Is(err, bus.ErrNoMessage) {
+		msg, err := s.nextStored(ctx, p.scanConn, contextRecordsStream, heads, from, ReadMissKey)
+		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
 			break
 		}
 		if err != nil {
@@ -689,7 +693,7 @@ func (p *collectionPass) readListed(ctx context.Context, a *collection, last uin
 	prefix := keyPrefix()
 	filter := prefix + a.ckey + ".>"
 	for from := uint64(1); from <= last; {
-		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, filter, from)
+		msg, err := p.c.s.nextStored(ctx, p.scanConn, contextRecordsStream, filter, from, ReadMissKey)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return nil
 		}
@@ -1507,7 +1511,7 @@ func (s *Service) recordsEnded(ctx context.Context, conn *bus.Client, h head, id
 	case last.Sequence >= from && last.Sequence <= through:
 		return fmt.Errorf("%s read as none from %d below its newest message %d: %w", subject, from, last.Sequence, errReadMissPersisting)
 	case last.Sequence > through:
-		next, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		next, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if err != nil {
 			return fmt.Errorf("read %s from %d again: %w", subject, from, err)
 		}
@@ -1608,7 +1612,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 	}
 	var reducer contextstate.Reducer
 	for from := uint64(1); from <= last.Sequence; {
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := p.c.s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if err != nil {
 			return fmt.Errorf("read the records of %s from %d, below its last record at %d: %w", subject, from, last.Sequence, err)
 		}

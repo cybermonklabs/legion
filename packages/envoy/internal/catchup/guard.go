@@ -106,7 +106,7 @@ func (s *Service) fencedBatchRefused(ctx context.Context, batch []bus.BatchMessa
 
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares
 // at 0, so an alert on a series' increase sees its first unreadable record: those the guard reads,
-// and ENVOY_MAILBOXES, where a claim's check counts too (settleClaim).
+// and ENVOY_MAILBOXES, where a claim's check (settleClaim) and a page (pageReadError) count too.
 var guardedStreams = []string{contextRecordsStream, budgetStream, positionsStream, bus.Stream, native.MailboxStream, native.ControlStream}
 
 // guardAPI is the JetStream API on conn that every guard read of catch-up goes through.

@@ -402,7 +402,7 @@ func (s *Service) firstRecordTime(ctx context.Context, conn *bus.Client, seq uin
 // sourceFirst is the source revision of the first record of a current epoch of the bucket's source
 // in ENVOY_NOTIFICATIONS at or after from (contextstate.SourceFirst), 0 for none.
 func (s *Service) sourceFirst(ctx context.Context, conn *bus.Client, epoch headEpoch, from uint64) (uint64, error) {
-	revision, err := contextstate.SourceFirst(sourceRecords{ctx: ctx, conn: conn, epoch: epoch}, from)
+	revision, err := contextstate.SourceFirst(sourceRecords{s: s, ctx: ctx, conn: conn, epoch: epoch}, from)
 	if err != nil {
 		return 0, err
 	}
@@ -416,6 +416,7 @@ func (s *Service) sourceFirst(ctx context.Context, conn *bus.Client, epoch headE
 // leader, on the head subjects and the sync subject: each at the revision its source header names,
 // current when an epoch the landing counts stored it. A message no source stored is passed over.
 type sourceRecords struct {
+	s     *Service
 	ctx   context.Context
 	conn  *bus.Client
 	epoch headEpoch
@@ -423,7 +424,7 @@ type sourceRecords struct {
 
 func (r sourceRecords) Next(from uint64) (contextstate.Record, bool, error) {
 	for {
-		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, native.ContextPrefix+">", from)
+		msg, err := r.s.nextStored(r.ctx, r.conn, bus.Stream, native.ContextPrefix+">", from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return contextstate.Record{}, false, nil
 		}
@@ -506,7 +507,7 @@ func (r *headRecords) next(from uint64) recordRead {
 		if counted := r.s.hooks.evidenceRecordReads; counted != nil {
 			counted(r.ctx, r.subject, from)
 		}
-		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, r.subject, from)
+		msg, err := r.s.nextStored(r.ctx, r.conn, bus.Stream, r.subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			if from <= r.last {
 				return recordRead{err: fmt.Errorf("the evidence scan of %s read no message from %d below its known last record %d: %w", r.subject, from, r.last, err)}

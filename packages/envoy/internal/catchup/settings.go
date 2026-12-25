@@ -322,8 +322,8 @@ func (v Values) checkUnder(readWait, drainPast time.Duration) error {
 		return fmt.Errorf("invalid %s %s: want at least the stored read's %s wait bound plus %s (%s), and at most 60s", RequestTimeSetting, v.RequestTime, readWait, LandingWaitSetting, v.LandingWait)
 	}
 	if least := v.RequestTime + drainPast; v.DrainLimit < least {
-		return fmt.Errorf("invalid %s %s: want at least request_time (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
-			DrainLimitSetting, v.DrainLimit, v.RequestTime, drainPast, least)
+		return fmt.Errorf("invalid %s %s: want at least %s (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
+			DrainLimitSetting, v.DrainLimit, RequestTimeSetting, v.RequestTime, drainPast, least)
 	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,

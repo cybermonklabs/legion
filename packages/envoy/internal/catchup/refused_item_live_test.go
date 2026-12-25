@@ -79,7 +79,8 @@ func (l *refusalLog) headerValues(seq uint64, name string) []string {
 // out as frames, the read answers unavailable with its retry interval, no frame or answer passes
 // the item, envoy_catchup_read_misses_total{reader="mailbox",outcome="persisting"} counts it, so
 // the alert on the first persisting miss fires, and the replica logs the stream, the item's
-// sequence and the builder's refusal.
+// sequence, the builder's refusal and the item's Envoy-Marker, the header that the refusal names.
+// The next read answers the same, so no read passes the item before a build that frames it.
 func TestAnOwnMailboxItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	log := &refusalLog{}
 	lr := newLinkRig(t, replicaConfig{logger: slog.New(log)})
@@ -97,6 +98,12 @@ func TestAnOwnMailboxItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	if !log.names(refused) {
 		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
 	}
+	if got, want := log.headerValues(refused, native.HeaderMarker), []string{unknownMarker}; !slices.Equal(got, want) {
+		t.Errorf("%s logged %s as %q, want %q", what, native.HeaderMarker, got, want)
+	}
+	next := "the read after " + what
+	lc.own(0).refused(t, next, copies)
+	requireMisses(t, next, lr.a.service, before, linkMisses{persisting: 2})
 }
 
 // An item of a predecessor P's mailbox that the frame builder refuses ends the successor's
