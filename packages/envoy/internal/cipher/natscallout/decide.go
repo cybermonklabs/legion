@@ -213,7 +213,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 		phase, unknown = deps.Hold.phase(ctx)
 	}
 	switch {
-	case errors.Is(unknown, errHoldUnread):
+	case errors.Is(unknown, errHoldUnread) || errors.Is(unknown, errNoHoldRow):
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
 	case unknown != nil:
 		phase = natsgrant.OperatorPhaseReleased
