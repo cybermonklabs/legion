@@ -142,6 +142,18 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		}
 		sides.patches, sides.patchBase, sides.patchedBase = patches, baseSide, patchedBase
 	}
+	if patches != nil {
+		for _, conflict := range patches.Conflicts {
+			merged.Clean = false
+			merged.Conflicted = append(merged.Conflicted, conflict.Path)
+			for _, stage := range conflict.Stages {
+				if stage.Number > 1 {
+					stage.Number = 5 - stage.Number
+				}
+				merged.Stages = append(merged.Stages, stage)
+			}
+		}
+	}
 	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
 	if err != nil {
 		return result, err
