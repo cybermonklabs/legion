@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/artifacts",
 	Auth:    authAny,
@@ -63,10 +63,13 @@ var _ = declareRoute(routeDecl{
 		"gives 400 KEY_INVALID first.",
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
-	Handler:       (*server).uploadArtifact,
-	Successor:     successorIs(http.MethodPost, "/issues/{key}/artifacts"),
-	WriteClass:    scopeProject,
-	WritesContent: true,
+	Handler:            (*server).uploadArtifact,
+	Replay:             uploadReplayV1,
+	BodyLimit:          uploadBodyLimit,
+	RefusesClosedOwner: true,
+	Successor:          successorIs(http.MethodPost, "/issues/{key}/artifacts"),
+	WriteClass:         scopeProject,
+	WritesContent:      true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},

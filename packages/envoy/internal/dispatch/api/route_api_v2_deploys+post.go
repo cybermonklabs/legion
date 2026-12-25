@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostDeploys = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope: scopeDeployment,
+		Scope:        scopeDeployment,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

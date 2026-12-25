@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/threads", Auth: authAny, Versions: onlyV2,
 		Sight: sightUntilPrivate,
-		Read:  declaredRead("GET /api/v1/me/replies"),
+		Read:  s.declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +

@@ -23,10 +23,10 @@ type approveRoute struct {
 }
 
 // (refuseLimitedToken), so a route added later stays closed to it until its file states
-func approveList(declared []routeDecl) []approveRoute {
+func approveList(declared []registeredDecl) []approveRoute {
 	var list []approveRoute
-	for _, route := range declared {
-		if route.ApproveOnly {
+	for _, declaration := range declared {
+		if route := declaration.decl; route.ApproveOnly {
 			list = append(list, approveRoute{v1: route.Method + " " + route.Pattern, state: route.ApproveState, approvalsOnly: route.ApproveApprovalAsks})
 		}
 	}
@@ -159,7 +159,7 @@ func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerF
 				return
 			}
 			if slices.ContainsFunc(states, func(state string) bool {
-				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
+				return holdsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
 			}) {
 				writeCredentialNeedsBrowser(w, r)
 				return

@@ -9,8 +9,18 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+func TestEachProcessMuxPatternIsDeclaredByOneModule(t *testing.T) {
+	t.Parallel()
+	mux := &routing.RecordingMux{}
+	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
+		t.Fatalf("process mount faults: %q", faults)
+	}
+}
 
 func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {
 	t.Parallel()

@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -12,8 +14,9 @@ var _ = declareRoute(routeDecl{
 	Description: "Read an issue document by slug or unambiguous filename. " + documentRetiredText +
 		" A retired document is read here by its slug; a filename finds only a document the issue still lists." +
 		" Dispatch resolves the slug of a document, file or image within the issue named by key.",
-	Handler:   (*server).getArtifact,
-	Successor: deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
-	Shape:     routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	Handler:      (*server).getArtifact,
+	Successor:    deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
+	Shape:        routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	AbsentFields: asof.DocumentFields(""),
 })

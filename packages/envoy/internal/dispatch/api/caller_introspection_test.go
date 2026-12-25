@@ -125,7 +125,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
-			for _, callerCode := range callerCodes {
+			for _, callerCode := range CallerCodes() {
 				if _, exists := codes[callerCode.Name()]; exists == public {
 					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
 				}
@@ -139,8 +139,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
 		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
-			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
-			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
+			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false)
+			wantDeployRefusal(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -333,7 +333,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(name, route, route.Handler)
+		admitted := served.refuseLimitedToken(route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {

@@ -29,11 +29,12 @@ type requestBody struct {
 }
 
 type routeDecl struct {
-	Method   string
-	Pattern  string
-	Handler  func(*server, http.ResponseWriter, *http.Request)
-	TestHook bool
-	Shape    routeShape
+	Method              string
+	Pattern             string
+	Handler             func(*server, http.ResponseWriter, *http.Request)
+	TestHook            bool
+	Shape               routeShape
+	DecisionBlockExempt string
 }
 
 type routeRow struct {
@@ -43,6 +44,7 @@ type routeRow struct {
 	Versions                 routeVersions
 	OfINFRA979, NoRequestKey bool
 	Body                     requestBody
+	DecisionBlockExempt      string
 }
 
 func declareRoute(route routeDecl) routeDecl { return route }
@@ -80,13 +82,13 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/reason
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/lists", Handler: (*server).postList, Shape: routeShape{Request: listInput{}}})
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks", Handler: (*server).postAsk, Shape: routeShape{Request: commentInput{}}})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks", Handler: (*server).postAsk, Shape: routeShape{Request: commentInput{}}, DecisionBlockExempt: askExemption})
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/handoffs", Handler: s.postHandoff, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
+	return routeRow{Method: http.MethodPost, Pattern: "/handoffs", Handler: s.postHandoff, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}, DecisionBlockExempt: "a handoff's body is " + "JSON"}
 })
 
-var _ = declareRoute(routeDecl{Method: http.MethodGet, Pattern: "/api/v1/comments", Handler: (*server).getComments, Shape: routeShape{Request: commentInput{}}})
+var _ = declareRoute(routeDecl{Method: http.MethodGet, Pattern: "/api/v1/comments", Handler: (*server).getComments, Shape: routeShape{Request: commentInput{}}, DecisionBlockExempt: "a read"})
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodDelete, Pattern: "/drafts/{id}", Handler: s.deleteDraft, OfINFRA979: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
@@ -113,3 +115,12 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins",
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/rank", Handler: s.postRank, NoRequestKey: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
 })
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/exempt-reasons", Handler: (*server).postExemptReason, Shape: routeShape{Request: reasonInput{}}, DecisionBlockExempt: "a reason is left alone"})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPut, Pattern: "/exempt-marks/{id}", Handler: s.putExemptMark, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}, DecisionBlockExempt: "an exempt mark"}
+})
+
+// askExemption is why the ask route leaves an ask block in its body unrefused.
+const askExemption = "asks are left alone"

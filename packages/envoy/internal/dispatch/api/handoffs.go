@@ -22,11 +22,6 @@ var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
 
 const handoffRequestLimit = 6*contracts.DispatchHandoffBodyMax + 4<<10
 
-const (
-	handoffWritePattern = "/api/v1/issues/{key}/handoffs/{phase}"
-	handoffWriteRoute   = http.MethodPost + " " + handoffWritePattern
-)
-
 var errHandoffTooLarge = errorf(apicode.CapExceededTooLarge,
 	"request body exceeds %d bytes: a handoff body is at most %d bytes", handoffRequestLimit, contracts.DispatchHandoffBodyMax)
 
@@ -54,7 +49,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input createHandoffInput
-	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge); err != nil {
+	if err := decodeJSONWithin(r, &input, handoffBodyLimit.Bytes, errHandoffTooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

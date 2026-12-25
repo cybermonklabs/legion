@@ -12,36 +12,36 @@ func TestAMountDeclaredAfterTheFirstReadPanicsNamingThePath(t *testing.T) {
 	var mounts table
 	mounts.all()
 	assertMountPanic(t, "GET /late", func() {
-		mounts.mount(0, RouterMux, http.MethodGet, "/late", "Serves the late path.")
+		mounts.mount(0, "example", RouterMux, http.MethodGet, "/late", "Serves the late path.")
 	})
 }
 
 func TestAMountDeclaredTwiceOnOneMuxPanics(t *testing.T) {
 	var mounts table
-	mounts.mount(0, RouterMux, http.MethodGet, "/duplicate", "Serves the first path.")
+	mounts.mount(0, "example", RouterMux, http.MethodGet, "/duplicate", "Serves the first path.")
 	assertMountPanic(t, "GET /duplicate", func() {
-		mounts.mount(0, RouterMux, http.MethodGet, "/duplicate", "Serves the second path.")
+		mounts.mount(0, "example", RouterMux, http.MethodGet, "/duplicate", "Serves the second path.")
 	})
 }
 
 func TestOnePatternMayStandOnTwoMuxes(t *testing.T) {
 	var mounts table
-	mounts.mount(0, RouterMux, "", "/", "Serves the router.")
-	mounts.mount(0, ProcessMux, "", "/", "Serves the process.")
+	mounts.mount(0, "example", RouterMux, "", "/", "Serves the router.")
+	mounts.mount(0, "example", ProcessMux, "", "/", "Serves the process.")
 	rows := mounts.all()
 	if len(rows) != 2 || rows[0].Mux != ProcessMux || rows[1].Mux != RouterMux || rows[0].Pattern != "/" || rows[1].Pattern != "/" {
 		t.Fatalf("rows = %+v, want / on the process mux followed by / on the router mux", rows)
 	}
 }
 
-func TestAMountRecordsItsCallersPackage(t *testing.T) {
+func TestAMountRecordsItsModuleAndItsCallersPackage(t *testing.T) {
 	const pkg = "internal/dispatch/platform/routing"
 	var mounts table
-	withMethod := mounts.mount(0, RouterMux, http.MethodGet, "/example", "Serves an example.")
-	withoutMethod := mounts.mount(0, RouterMux, "", "/other", "Serves another example.")
+	withMethod := mounts.mount(0, "example", RouterMux, http.MethodGet, "/example", "Serves an example.")
+	withoutMethod := mounts.mount(0, "other", RouterMux, "", "/other", "Serves another example.")
 	wantRows := []Row{
-		{Package: pkg, Mux: RouterMux, Method: http.MethodGet, Pattern: "/example", Serves: "Serves an example."},
-		{Package: pkg, Mux: RouterMux, Pattern: "/other", Serves: "Serves another example."},
+		{Module: "example", Package: pkg, Mux: RouterMux, Method: http.MethodGet, Pattern: "/example", Serves: "Serves an example."},
+		{Module: "other", Package: pkg, Mux: RouterMux, Pattern: "/other", Serves: "Serves another example."},
 	}
 	if rows := mounts.all(); !slices.Equal(rows, wantRows) {
 		t.Fatalf("declared rows = %+v, want %+v", rows, wantRows)
