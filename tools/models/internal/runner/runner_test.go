@@ -285,6 +285,8 @@ func answerSourceBuilds(t *testing.T, s *session) *sourceRuns {
 		switch {
 		case c.Args[0] == test2json:
 			runs.declared = append(runs.declared, c)
+		case slices.Equal(c.Args, []string{"lake", "build"}):
+			return lakeOutput(t, c)
 		case c.Args[0] == "go" && c.Args[1] == "test" && slices.Contains(c.Args, "-list"):
 			runs.listed = append(runs.listed, c)
 			return checker.Output{Text: "TestDeclaredBinaryChild\nok  \t" + goPackage + "\t0.001s\n"}
@@ -428,13 +430,6 @@ func TestDeclaredFaultsAreRefusedForAGoTestThatBuildsFromSource(t *testing.T) {
 			m.GoTests[0].Fuzz = "FuzzDeclaredBinaryChild"
 			file(t, s.Root, "model/lean-toolchain", "leanprover/lean4:test\n")
 			s.PrepareLean = func(context.Context, checker.Env, string) error { return nil }
-			sourceBuild := s.Capture
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if slices.Equal(c.Args, []string{"lake", "build"}) {
-					return lakeOutput(t, c)
-				}
-				return sourceBuild(ctx, c)
-			}
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
@@ -469,13 +464,13 @@ func TestAMalformedDeclarationRefusesATaggedGoTest(t *testing.T) {
 	m.GoTests[0].Tags = []string{"linux_model"}
 	const malformed = `{"model":"fixture"`
 	s.env["MODELS_GO_TEST_BINARY"] = malformed
-	decoded := json.Unmarshal([]byte(malformed), new(declaredGoTest))
-	if decoded == nil {
+	undecodable := json.Unmarshal([]byte(malformed), new(declaredGoTest))
+	if undecodable == nil {
 		t.Fatalf("%s decodes, want a declaration that does not", malformed)
 	}
 	runs := answerSourceBuilds(t, s)
 	s.model(t.Context(), selected(m, "go-tests"), nil)
-	checkDeclaredFaultRows(t, s, runs, "MODELS_GO_TEST_BINARY: "+decoded.Error(), 0, 0)
+	checkDeclaredFaultRows(t, s, runs, "MODELS_GO_TEST_BINARY: "+undecodable.Error(), 0, 0)
 }
 
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
