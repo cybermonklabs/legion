@@ -819,6 +819,14 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var reach automaticFollowReach
+	if input.Body != nil {
+		reach, err = s.prepareAutomaticFollow(r, actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1011,10 +1019,16 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var follow asks.PlannedFollow
 	if plan.thread.AskID != nil {
-		var err error
-		if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
+		followAllowed, err := reach.allowed(tx)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if followAllowed {
+			if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	if err := plan.parentIndex.Write(r.Context(), tx); err != nil {

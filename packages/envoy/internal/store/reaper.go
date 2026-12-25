@@ -91,6 +91,9 @@ func (r *Registry) Reap(ctx context.Context, live func(sessionID string) (bool, 
 	r.mu.RLock()
 	var candidates []candidate
 	for sid, item := range r.cache.All() {
+		if item.scopeUnresolved() {
+			continue
+		}
 		age := now - item.UpdatedAt
 		if (item.Stopped && age > lifetimeMs) || (!item.Stopped && age > allowanceMs) {
 			candidates = append(candidates, candidate{sessionID: sid, updatedAt: item.UpdatedAt, stopped: item.Stopped})
@@ -116,7 +119,9 @@ func (r *Registry) Reap(ctx context.Context, live func(sessionID string) (bool, 
 		if alive {
 			continue
 		}
-		item, ok := r.Cached(c.sessionID)
+		r.mu.RLock()
+		item, ok := r.cache.Get(c.sessionID)
+		r.mu.RUnlock()
 		if !ok || item.UpdatedAt != c.updatedAt || item.Stopped != c.stopped {
 			continue
 		}
@@ -165,7 +170,7 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 	revision := r.cache.FenceFor(epoch, sessionID)
 	cached, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cached.UpdatedAt != judged || cached.Stopped != stopped {
+	if !ok || cached.UpdatedAt != judged || cached.Stopped != stopped || cached.scopeUnresolved() {
 		return false, nil
 	}
 	layout := cached.layout
@@ -176,7 +181,7 @@ func (r *Registry) reapInterest(ctx context.Context, sessionID string, judged in
 			return false, nil
 		case err != nil:
 			return false, err
-		case item.UpdatedAt != judged || item.Stopped != stopped:
+		case item.UpdatedAt != judged || item.Stopped != stopped || item.scopeUnresolved():
 			return false, nil
 		}
 		revision, layout = read, item.layout
@@ -191,7 +196,7 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, s
 		return false, nil
 	case err != nil:
 		return false, err
-	case read.UpdatedAt != judged || read.Stopped:
+	case read.UpdatedAt != judged || read.Stopped || read.scopeUnresolved():
 		return false, nil
 	}
 	item := read.Interest

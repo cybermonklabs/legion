@@ -31,6 +31,7 @@ type API interface {
 	SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
+	SetAskBlockReach(prepare func(context.Context, []string) (AskBlockReachCheck, error))
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error

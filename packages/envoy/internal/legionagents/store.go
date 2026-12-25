@@ -130,6 +130,51 @@ func issuePrefix(issue string) string { return "issue." + issue + "." }
 
 func rolePrefix(token string) string { return "role." + token + "." }
 
+type affiliationRecord struct {
+	Entry
+	ScopeGeneration string `json:"dispatch_reach_generation,omitempty"`
+}
+
+// Affiliation is the role proved by the canonical per-session record.
+type Affiliation struct {
+	RoleToken       string
+	ScopeGeneration string
+}
+
+// ReadAffiliation reads the canonical writer's row without reading an index or a replica's copy.
+func (s *Store) ReadAffiliation(ctx context.Context, sessionID string) (Affiliation, error) {
+	record, _, err := s.readAffiliationRecord(ctx, sessionID)
+	if err != nil {
+		return Affiliation{}, err
+	}
+	return Affiliation{RoleToken: record.RoleToken, ScopeGeneration: record.ScopeGeneration}, nil
+}
+
+func (s *Store) readAffiliationRecord(ctx context.Context, sessionID string) (affiliationRecord, uint64, error) {
+	if err := ValidateSessionID(sessionID); err != nil {
+		return affiliationRecord{}, 0, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+	defer cancel()
+	row, err := s.bucket().ReadFromLeader(callCtx, sessionKey(sessionID))
+	switch {
+	case err != nil:
+		return affiliationRecord{}, 0, err
+	case row.Kind == bus.LeaderAbsent || row.Kind == bus.LeaderMarker:
+		return affiliationRecord{}, 0, ErrNotFound
+	case row.Kind != bus.LeaderPut:
+		return affiliationRecord{}, 0, ErrMalformedRecord
+	}
+	var record affiliationRecord
+	if err := json.Unmarshal(row.Value, &record); err != nil {
+		return affiliationRecord{}, 0, fmt.Errorf("%w: %w", ErrMalformedRecord, err)
+	}
+	if record.SessionID != sessionID || Validate(record.Entry) != nil {
+		return affiliationRecord{}, 0, ErrMalformedRecord
+	}
+	return record, row.Revision, nil
+}
+
 func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
 	if err := ValidateSessionID(sessionID); err != nil {
 		return Agent{}, err
@@ -221,18 +266,22 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 
 const claimAttempts = 3
 
-func (s *Store) Put(ctx context.Context, entry Entry) (Entry, error) {
+// GuardAffiliationWrite holds the recipient scope across the first canonical affiliation write.
+// A metadata refresh passes its existing generation through unchanged and may recover its create.
+type GuardAffiliationWrite func(ctx context.Context, sessionID, existingGeneration string, creating bool, write func(generation string) error) error
+
+func (s *Store) Put(ctx context.Context, entry Entry, guard ...GuardAffiliationWrite) (Entry, error) {
 	if err := Validate(entry); err != nil {
 		return Entry{}, err
 	}
-	next, err := s.prepare(ctx, entry, nil)
+	next, err := s.prepare(ctx, entry, nil, len(guard) != 0)
 	if err != nil {
 		return Entry{}, err
 	}
-	return s.write(ctx, next)
+	return s.write(ctx, next, guard)
 }
 
-func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
+func (s *Store) PutAll(ctx context.Context, entries []Entry, guard ...GuardAffiliationWrite) ([]Entry, error) {
 	if len(entries) > MaxBatch {
 		return nil, fmt.Errorf("%w: this batch holds %d", ErrTooMany, len(entries))
 	}
@@ -244,7 +293,7 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 	batch := make([]prepared, len(entries))
 	earlier := map[string]prepared{}
 	for i, entry := range entries {
-		next, err := s.prepare(ctx, entry, earlier)
+		next, err := s.prepare(ctx, entry, earlier, len(guard) != 0)
 		var conflict *ConflictError
 		switch {
 		case errors.As(err, &conflict):
@@ -256,7 +305,7 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 	}
 	stored := make([]Entry, len(entries))
 	for i, next := range batch {
-		entry, err := s.write(ctx, next)
+		entry, err := s.write(ctx, next, guard)
 		if err != nil {
 			return nil, &PartialWriteError{Written: i, Total: len(entries), Err: &BatchError{Index: i, Err: err}}
 		}
@@ -266,20 +315,31 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 }
 
 type prepared struct {
-	entry    Entry
-	revision uint64
+	entry           Entry
+	revision        uint64
+	scopeGeneration string
 }
 
-func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]prepared) (prepared, error) {
+func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]prepared, fenced bool) (prepared, error) {
 	current, found := earlier[entry.SessionID]
 	if !found {
-		recorded, revision, err := s.read(ctx, entry.SessionID)
+		var recorded Entry
+		var revision uint64
+		var scopeGeneration string
+		var err error
+		if fenced {
+			var canonical affiliationRecord
+			canonical, revision, err = s.readAffiliationRecord(ctx, entry.SessionID)
+			recorded, scopeGeneration = canonical.Entry, canonical.ScopeGeneration
+		} else {
+			recorded, revision, err = s.read(ctx, entry.SessionID)
+		}
 		switch {
 		case errors.Is(err, ErrNotFound):
 		case err != nil:
 			return prepared{}, err
 		default:
-			current, found = prepared{entry: recorded, revision: revision}, true
+			current, found = prepared{entry: recorded, revision: revision, scopeGeneration: scopeGeneration}, true
 		}
 	}
 	if !found {
@@ -290,17 +350,31 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 		return prepared{}, &ConflictError{SessionID: entry.SessionID, Issue: current.entry.Issue, Role: current.entry.Role}
 	}
 	entry.RecordedAt = current.entry.RecordedAt
-	return prepared{entry: entry, revision: current.revision}, nil
+	return prepared{entry: entry, revision: current.revision, scopeGeneration: current.scopeGeneration}, nil
 }
 
-func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
+func (s *Store) write(ctx context.Context, next prepared, guard []GuardAffiliationWrite) (Entry, error) {
 	kv := s.bucket()
 	for attempt := 1; ; attempt++ {
 		value, err := json.Marshal(next.entry)
 		if err != nil {
 			return Entry{}, fmt.Errorf("encode legion agent %s: %w", next.entry.SessionID, err)
 		}
-		err = s.claim(ctx, kv, next, value)
+		write := func(generation string) error {
+			if generation == "" {
+				return s.claim(ctx, kv, next, value)
+			}
+			record, err := json.Marshal(affiliationRecord{Entry: next.entry, ScopeGeneration: generation})
+			if err != nil {
+				return err
+			}
+			return s.claim(ctx, kv, next, record)
+		}
+		if len(guard) != 0 {
+			err = guard[0](ctx, next.entry.SessionID, next.scopeGeneration, next.revision == 0, write)
+		} else {
+			err = write(next.scopeGeneration)
+		}
 		if err == nil {
 			if err := s.putIndexKeys(ctx, kv, next.entry, value); err != nil {
 				return Entry{}, err
@@ -313,7 +387,7 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 		if attempt == claimAttempts {
 			return Entry{}, fmt.Errorf("claim legion agent %s: its key moved under %d claims in a row: %w", next.entry.SessionID, claimAttempts, err)
 		}
-		if next, err = s.prepare(ctx, next.entry, nil); err != nil {
+		if next, err = s.prepare(ctx, next.entry, nil, len(guard) != 0); err != nil {
 			return Entry{}, err
 		}
 	}

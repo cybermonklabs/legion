@@ -15,10 +15,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+type goingPlanBackendFactory func(context.Context, queryer, model.Actor) (*planBackend, error)
+
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	return a.planCallWithBackend(ctx, request, a.s.goingPlanBackend)
+}
+
+func (a *AgentListener) planCallWithBackend(ctx context.Context, request agentwire.CallRequest, backendFor goingPlanBackendFactory) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
+	var reach planFollowerReach
+	for {
+		reach.next = 0
+		body, err := a.keepPlanCall(ctx, request, backendFor, &reach)
+		var unread *planFollowerRead
+		if errors.As(err, &unread) {
+			err = a.s.pinPlanFollowerReach(ctx, &reach, *unread)
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			var refused *agentwire.Error
+			var invalid goingplan.Refusal
+			switch {
+			case errors.As(err, &refused):
+				return agentwire.CallAnswer{}, refused
+			case errors.As(err, &invalid):
+				return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
+			default:
+				return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+	}
+}
+
+func (a *AgentListener) keepPlanCall(ctx context.Context, request agentwire.CallRequest, backendFor goingPlanBackendFactory, reach *planFollowerReach) ([]byte, error) {
 	var (
 		body []byte
 		plan *goingplan.Plan
@@ -33,10 +67,11 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if err != nil {
 			return 0, err
 		}
-		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
+		backend, err := backendFor(ctx, tx, caller.actor)
 		if err != nil {
 			return 0, err
 		}
+		backend.followerReach = reach
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
 			return goingplan.Build(ctx, run, *request.Proposal, backend)
@@ -63,19 +98,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err
 	})
-	if err != nil {
-		var refused *agentwire.Error
-		var invalid goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
-		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
-		default:
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+	return body, err
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {

@@ -10,9 +10,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Unfollow an ask. A session can remove itself; a credential with the person scope can remove a " +
-			"session the person may reach. A bearer without the person scope names its session in actor. " +
-			"An absent follower or inaccessible target answers 404 FOLLOWER_NOT_FOUND.",
+		Description: "Unfollow an ask. A session credential without the person scope can unfollow only for itself and names its session in actor. " +
+			"An unknown or unreachable session, or one that does not follow the ask, answers 404 FOLLOWER_NOT_FOUND.",
 		Handler:  s.unfollowAskV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

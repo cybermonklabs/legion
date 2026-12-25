@@ -1029,29 +1029,35 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
+	actor, project, ok := s.issueSubscriptionRemoverV2(w, r)
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
+}
+
+func (s *server) issueSubscriptionRemoverV2(w http.ResponseWriter, r *http.Request) (model.Actor, string, bool) {
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {
-		return
+		return model.Actor{}, "", false
 	}
 	var project string
 	if person {
 		project, ok = s.subscriberIssueProject(w, r, key)
 		if ok && project == "" {
 			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-			return
+			return model.Actor{}, "", false
 		}
 	} else {
 		project, ok = s.requireSeenIssue(w, r, key)
 	}
 	if !ok {
-		return
+		return model.Actor{}, "", false
 	}
 	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
-	if !ok {
-		return
-	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
+	return actor, project, ok
 }
 
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {

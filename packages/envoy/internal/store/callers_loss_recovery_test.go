@@ -117,7 +117,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				}
 			case "markRoleClaimHandedBack":
 				call = func() error {
-					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
+					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{}, nil)
 				}
 			case "releaseReadExpiredRoleClaim":
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }

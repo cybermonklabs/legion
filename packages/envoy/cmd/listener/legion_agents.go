@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -237,6 +238,53 @@ func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging
 	return project, false
 }
 
+func guardLegionAffiliation(d *listenerDeps) legionagents.GuardAffiliationWrite {
+	return func(ctx context.Context, sessionID, existingGeneration string, creating bool, write func(string) error) error {
+		if d.registry == nil {
+			return errDispatchReachUnread
+		}
+		if !creating {
+			if existingGeneration != "" {
+				pending, err := d.registry.PendingInterestScope(ctx, sessionID)
+				if err != nil {
+					return err
+				}
+				if pending.Kind == store.InterestScopeLegion && pending.Generation == existingGeneration {
+					if err := settleProvedInterestScope(ctx, d, sessionID, pending, nil); err != nil {
+						return err
+					}
+				}
+			}
+			return write(existingGeneration)
+		}
+		if err := recoverPendingInterestScope(ctx, d, sessionID, nil); err != nil {
+			return err
+		}
+		generation, err := d.registry.BeginLegionInterestScope(ctx, sessionID, nil)
+		if err != nil {
+			return err
+		}
+		if generation == "" {
+			return store.ErrInterestScopeChanged
+		}
+		if err := d.registry.ArmInterestScope(ctx, sessionID, generation, nil); err != nil {
+			return errors.Join(err, d.registry.CancelInterestScope(ctx, sessionID, generation, nil))
+		}
+		writeErr := write(generation)
+		pending := store.PendingInterestScope{
+			Generation: generation, Kind: store.InterestScopeLegion, Phase: store.InterestScopeArmed,
+		}
+		proofErr := settleProvedInterestScope(ctx, d, sessionID, pending, nil)
+		if proofErr == nil {
+			return nil
+		}
+		if bus.IsCASConflict(writeErr) {
+			return errors.Join(writeErr, d.registry.CancelInterestScope(ctx, sessionID, generation, nil))
+		}
+		return errors.Join(writeErr, proofErr)
+	}
+}
+
 func refuseOtherProject(w http.ResponseWriter, project, written string) bool {
 	if project == "" || written == project {
 		return false
@@ -323,7 +371,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			if !ok {
 				return
 			}
-			stored, err := registry.Put(r.Context(), entry)
+			stored, err := registry.Put(r.Context(), entry, guardLegionAffiliation(d))
 			if err != nil {
 				writeLegionAgentError(w, err)
 				return
@@ -443,7 +491,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if !ok {
 				return
 			}
-			stored, err := registry.PutAll(r.Context(), body.Entries)
+			stored, err := registry.PutAll(r.Context(), body.Entries, guardLegionAffiliation(d))
 			if err != nil {
 				writeLegionAgentError(w, err)
 				return

@@ -98,6 +98,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.AdmissionToken = id.New()
+	if brokerToken && retained.ReachGeneration() != "" {
+		reach := *retained.ReachRegistration
+		reach.AdmissionToken = entry.AdmissionToken
+		entry.ReachRegistration = &reach
+	}
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {

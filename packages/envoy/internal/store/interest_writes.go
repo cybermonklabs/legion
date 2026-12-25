@@ -3,18 +3,160 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
+
+// ErrLegacyInterestWrite is a change that requires broker-bound self authority.
+var ErrLegacyInterestWrite = errors.New("this interest change requires a broker token bound to the session")
+
+type legacyInterestKey struct{}
+
+type legacyInterestCheck struct {
+	registry    *Registry
+	sessionID   string
+	topics      []string
+	check       func(context.Context, Interest, []string) error
+	reservation string
+}
+
+// WithLegacyInterestCheck carries the ordinary route's authorization through store retries.
+func (r *Registry) WithLegacyInterestCheck(ctx context.Context, sessionID string, topics []string, check func(context.Context, Interest, []string) error) context.Context {
+	return context.WithValue(ctx, legacyInterestKey{}, &legacyInterestCheck{
+		registry: r, sessionID: sessionID, topics: topics, check: check,
+	})
+}
+
+func legacyInterestCheckOf(ctx context.Context, sessionID string) *legacyInterestCheck {
+	check, _ := ctx.Value(legacyInterestKey{}).(*legacyInterestCheck)
+	if check == nil || check.sessionID != sessionID {
+		return nil
+	}
+	return check
+}
+
+func (check *legacyInterestCheck) authorize(ctx context.Context, item Interest) error {
+	if raw, seen := item.unknown[interestScopeKey]; seen {
+		var scope legacyRemovalScope
+		if err := json.Unmarshal(raw, &scope); err != nil || !scope.belongsTo(check.reservation) {
+			return ErrLegacyInterestWrite
+		}
+	}
+	return check.check(ctx, item, check.topics)
+}
+
+func checkLegacyInterestRow(ctx context.Context, sessionID string, item Interest) error {
+	if check := legacyInterestCheckOf(ctx, sessionID); check != nil {
+		return check.authorize(ctx, item)
+	}
+	return nil
+}
+
+// CheckLegacyInterest reads the authorization fence before an ordinary registration or removal.
+func CheckLegacyInterest(ctx context.Context, sessionID string) error {
+	check := legacyInterestCheckOf(ctx, sessionID)
+	if check == nil {
+		return nil
+	}
+	item, _, err := check.registry.FromLeader(ctx, sessionID)
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
+		return err
+	}
+	return check.authorize(ctx, item)
+}
+
+type legacyRemovalScope struct {
+	Generation         string `json:"generation"`
+	Kind               string `json:"kind,omitempty"`
+	RoleKey            string `json:"role_key,omitempty"`
+	Phase              string `json:"phase,omitempty"`
+	Ready              bool   `json:"ready"`
+	PreviousGeneration string `json:"previous_generation,omitempty"`
+}
+
+func (s legacyRemovalScope) belongsTo(token string) bool {
+	return s == (legacyRemovalScope{}) || pendingLegacyRemoval(s) && s.Generation == token
+}
+
+func pendingLegacyRemoval(s legacyRemovalScope) bool {
+	return s.Generation != "" && s.Kind == "legacy_removal" && s.RoleKey == "" && s.Phase == "armed" && !s.Ready && s.PreviousGeneration == ""
+}
+
+func (check *legacyInterestCheck) beforeRelease(ctx context.Context, role string) error {
+	r := check.registry
+	for range interestWriteAttempts {
+		row, revision, err := r.readRow(ctx, check.sessionID, readLeader)
+		if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest) {
+			return ErrLegacyInterestWrite
+		}
+		if err != nil {
+			return err
+		}
+		if err := check.authorize(ctx, row.Interest); err != nil {
+			return err
+		}
+		project, name := contracts.ParseRoleClaimKey(role)
+		if err := check.check(ctx, row.Interest, []string{contracts.RoleSubject(project, name)}); err != nil {
+			return err
+		}
+		if check.reservation != "" {
+			return nil
+		}
+		scope := legacyRemovalScope{Generation: id.New(), Kind: "legacy_removal", Phase: "armed"}
+		item, err := withInterestField(row.Interest, interestScopeKey, scope)
+		if err != nil {
+			return err
+		}
+		stored, err := r.writeInterestValueAt(ctx, row, item, revision, nil)
+		if err != nil {
+			return err
+		}
+		if stored {
+			check.reservation = scope.Generation
+			return nil
+		}
+	}
+	return ErrInterestScopeChanged
+}
+
+func (check *legacyInterestCheck) finishRelease(ctx context.Context) error {
+	if check.reservation == "" {
+		return nil
+	}
+	r := check.registry
+	for range interestWriteAttempts {
+		row, revision, err := r.readRow(ctx, check.sessionID, readLeader)
+		if err != nil {
+			return err
+		}
+		var scope legacyRemovalScope
+		if err := json.Unmarshal(row.unknown[interestScopeKey], &scope); err != nil || !pendingLegacyRemoval(scope) || scope.Generation != check.reservation {
+			return ErrInterestScopeChanged
+		}
+		item, err := withInterestField(row.Interest, interestScopeKey, legacyRemovalScope{})
+		if err != nil {
+			return err
+		}
+		written, err := r.writeInterestValueAt(ctx, row, item, revision, nil)
+		if err != nil || written {
+			return err
+		}
+	}
+	return ErrInterestScopeChanged
+}
 
 func rowOf(sessionID string) func(value []byte) bool {
 	return func(value []byte) bool {
@@ -103,7 +245,7 @@ func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []s
 			read = readLeader
 		}
 		cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
-		absent := errors.Is(getErr, nats.ErrKeyNotFound)
+		absent := errors.Is(getErr, nats.ErrKeyNotFound) || cur.ScopeOnly()
 		if absent && read != readLeader {
 			continue
 		}
@@ -118,6 +260,9 @@ func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []s
 				slog.Any("topics", topics),
 			)
 			return Interest{SessionID: item.SessionID, MachineID: item.MachineID, Topics: []string{}}, nil
+		}
+		if err := checkLegacyInterestRow(ctx, item.SessionID, cur.Interest); err != nil {
+			return Interest{}, err
 		}
 		roles, err := r.controllerLaneRoles(ctx, item.SessionID, cur.Topics, item.Topics, topics)
 		if err != nil {
@@ -149,6 +294,9 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 		return InterestPlan{}, err
 	}
+	if err := checkLegacyInterestRow(ctx, sessionID, cur.Interest); err != nil {
+		return InterestPlan{}, err
+	}
 	roles, err := r.controllerLaneRoles(ctx, sessionID, cur.Topics, requested)
 	if err != nil {
 		return InterestPlan{}, err
@@ -157,7 +305,7 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		Roles:      roles,
 		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
 		Revision:   revision,
-		WasStopped: cur.Stopped,
+		WasStopped: cur.Stopped && !cur.ScopeOnly(),
 		read:       read,
 	}, nil
 }
@@ -227,8 +375,14 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
 		return Interest{}, 0, getErr
 	}
+	if err := checkLegacyInterestRow(ctx, item.SessionID, cur.Interest); err != nil {
+		return Interest{}, 0, err
+	}
 	if revision != plan.Revision {
 		return Interest{}, 0, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
+	}
+	if !cur.permitsScopeMaterialization(plan.scopeGeneration) {
+		return Interest{}, 0, ErrInterestScopeChanged
 	}
 	row, stands, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan, sent)
 	if err != nil {
@@ -349,6 +503,10 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 	requested := item
 	if getErr == nil {
 		item = cur
+		if item.ScopeOnly() {
+			item.unknown = maps.Clone(item.unknown)
+			delete(item.unknown, interestScopeOnlyKey)
+		}
 	}
 	item.MachineID = first(requested.MachineID, cur.MachineID)
 	item.Dir = first(requested.Dir, cur.Dir)
@@ -450,6 +608,13 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 	if kvchunk.IsChunkKey(sessionID) {
 		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
 	}
+
+	if check := legacyInterestCheckOf(ctx, sessionID); check != nil {
+		if err := CheckLegacyInterest(ctx, sessionID); err != nil {
+			return InterestRemoval{}, err
+		}
+		release.beforeWrite = check.beforeRelease
+	}
 	if len(topics) == 0 {
 		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
@@ -457,6 +622,9 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		}
 		superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
 		if err != nil {
+			return InterestRemoval{}, err
+		}
+		if err := finishLegacyRelease(ctx, sessionID); err != nil {
 			return InterestRemoval{}, err
 		}
 		if err := r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
@@ -467,6 +635,9 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
 	if err != nil {
+		return InterestRemoval{}, err
+	}
+	if err := finishLegacyRelease(ctx, sessionID); err != nil {
 		return InterestRemoval{}, err
 	}
 	removed := topicsExcept(topics, kept)
@@ -482,6 +653,18 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{}, err
 	}
 	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+}
+
+func finishLegacyRelease(ctx context.Context, sessionID string) error {
+	if check := legacyInterestCheckOf(ctx, sessionID); check != nil && check.reservation != "" {
+		finish, cancel := clock.WithShownTimeout(check.registry.timerClock(), context.WithoutCancel(ctx), bus.RequestTimeout)
+		defer cancel()
+		if err := check.finishRelease(finish); err != nil {
+			return err
+		}
+		check.reservation = ""
+	}
+	return nil
 }
 
 type InterestRemoval struct {
@@ -556,9 +739,15 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
-		switch {
-		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
+		if from != readLeader && (errors.Is(err, nats.ErrKeyNotFound) || read.ScopeOnly()) {
 			continue
+		}
+		if err == nil || (from == readLeader && (errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest))) {
+			if refusal := checkLegacyInterestRow(ctx, sessionID, read.Interest); refusal != nil {
+				return refusal
+			}
+		}
+		switch {
 		case err == nil && from == readCache && revision == 0:
 			continue
 		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
@@ -575,6 +764,8 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			return nil
 		case err != nil:
 			return err
+		case read.ScopeOnly():
+			return nats.ErrKeyNotFound
 		}
 		item := Remove(read.Interest, topics)
 		roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)

@@ -11,10 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Follow an ask. A session can follow itself; a credential with the person scope can add a session. " +
-			"A bearer without the person scope names its session in actor. An existing follow does not change. " +
-			"The response echoes session_id. For a known session the caller can see, since is the stored follow time. " +
-			"For an unknown session or one the caller cannot see, since is the time of the request.",
+		Description: "Follow an ask. A session credential without the person scope can follow only for itself and names its session in actor. " +
+			"The response echoes session_id. For a reachable session, since is the stored follow time. An existing follow keeps its timestamp. " +
+			"For an unknown or unreachable session, the request leaves the followers unchanged and since is the time of the response.",
 		Handler:  s.followAskV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -101,6 +104,31 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 	}
 }
 
+func knownSessionsReachEndpoint(t *testing.T) string {
+	t.Helper()
+	registered := []string{
+		knownTitled, knownUntitled, knownActivity, knownConversation, knownDelivery,
+		knownMention, knownFile, knownFollower, knownPendingMention, knownGivenUp, knownPersonOnly, knownNever,
+	}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if session, ok := strings.CutPrefix(r.URL.Path, "/v1/legion/agents/sessions/"); ok {
+			WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Error: "unknown legion agent " + session})
+			return
+		}
+		if id, ok := strings.CutPrefix(r.URL.Path, "/v1/registry/"); ok &&
+			r.URL.Query().Get("view") == listenerwire.SessionReachView && slices.Contains(registered, id) {
+			WriteJSON(w, http.StatusOK, listenerwire.SessionReach{
+				SessionID: id, Projects: []string{}, Roles: []string{}, Revision: "registered-" + id,
+				Topics: []string{},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener.URL
+}
+
 func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
@@ -120,7 +148,7 @@ func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []known
 // id no agent ever held and a person's login are absent.
 func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: knownSessionsReachEndpoint(t)})
 	knownSessionsFixture(t, database)
 
 	got := askKnownSessions(t, handler,
@@ -145,7 +173,7 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 // record is answered, and an id with none is answered an empty list rather than refused.
 func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: knownSessionsReachEndpoint(t)})
 	knownSessionsFixture(t, database)
 
 	for record, id := range map[string]string{
@@ -193,7 +221,9 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	knownSessionsFixture(t, database)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: traced, identity: headerIdentity(database), envoyURL: knownSessionsReachEndpoint(t),
+	})
 
 	ids := make([]string, 0, contracts.KnownSessionsMax)
 	ids = append(ids, knownTitled, knownActivity, knownFile, knownFollower)
@@ -225,7 +255,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 // parameter.
 func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: knownSessionsReachEndpoint(t)})
 	knownSessionsFixture(t, database)
 
 	overBound := make([]string, contracts.KnownSessionsMax+1)
@@ -289,7 +319,7 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 // (BROKER_TOKEN_NOT_A_SESSION).
 func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: knownSessionsReachEndpoint(t)})
 	knownSessionsFixture(t, rig.database)
 	caller := newBrokerCaller(t)
 	broker := func(name string, says ciphertoken.Introspection) string {

@@ -191,6 +191,22 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 	})
 }
 
+type automaticFollowReach func(queryer) (bool, error)
+
+func (s *server) prepareAutomaticFollow(r *http.Request, actor model.Actor) (automaticFollowReach, error) {
+	if actor.Kind != "session" || actor.ID == "" || !actor.Proven {
+		return nil, nil
+	}
+	return s.followerMutationReach(r, actor.ID)
+}
+
+func (reach automaticFollowReach) allowed(q queryer) (bool, error) {
+	if reach == nil {
+		return false, nil
+	}
+	return reach(q)
+}
+
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
@@ -250,6 +266,12 @@ func (s *server) openAsk(
 			return model.Ask{}, nil, nil, false
 		}
 		askedOf = &canonical
+	}
+
+	reach, err := s.prepareAutomaticFollow(r, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 
 	tx, err := s.begin(r.Context())
@@ -350,15 +372,22 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
-	var followed graphstore.Uncaused
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
-		return err
-	}); err != nil {
+	followAllowed, err := reach.allowed(tx)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
+	}
+	var followed graphstore.Uncaused
+	if followAllowed {
+		follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			var err error
+			followed, err = follow.Queue(b, graphstore.NoEvent)
+			return err
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
 	}
 	ask.IssueKey = owner.IssueKey
 	ask.ArtifactID = owner.ArtifactID

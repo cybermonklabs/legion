@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -47,7 +48,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, err := s.knownSessionsOf(r, r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -55,7 +56,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
 }
 
-func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
+func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSession, error) {
 	switch {
 	case len(asked) == 0:
 		return nil, errorf(apicode.InvalidQuery,
@@ -82,20 +83,31 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		}
 	}
 
-	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	sessions := []knownSession{}
+	candidates := make([]string, 0, len(ids))
 	for rows.Next() {
 		var session knownSession
 		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
 			return nil, err
 		}
 		sessions = append(sessions, session)
+		candidates = append(candidates, session.SessionID)
 	}
-	return sessions, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	hidden, err := s.hiddenSessionsOf(r.Context(), candidates, func(ctx context.Context) (model.Viewer, error) {
+		return s.callerViewer(r.WithContext(ctx))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sessions, func(session knownSession) bool { return hidden[session.SessionID] }), nil
 }
 
 type knownSessionsV2Query struct {
@@ -108,7 +120,7 @@ func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)
-	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
+	sessions, err := s.knownSessionsOf(r, query.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -78,6 +78,39 @@ func newFollowerReachFixtureWithRoles(t *testing.T, rosterUnavailable bool, priv
 	privateClaimRow := liveRow(publicFollower, fakeSession{})
 	privateClaimRow["roles"] = []string{"PRIV.lead-reviewer"}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Get("view") == listenerwire.SessionReachView {
+			if registryUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			session, ok := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			row := live[session]
+			if session == publicFollower && sessionReadUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if session == publicFollower && publicFollowerClaimsPrivate.Load() {
+				row = privateClaimRow
+			}
+			if row == nil && session != stoppedFollower {
+				WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Code: listenerwire.CodeDispatchReachNotFound, Error: "no proved registration"})
+				return
+			}
+			roles, _ := row["roles"].([]string)
+			projects := []string{privateTestProject}
+			if session == publicFollower && !publicFollowerClaimsPrivate.Load() {
+				projects = []string{"TEST"}
+			}
+			WriteJSON(w, http.StatusOK, listenerwire.SessionReach{
+				SessionID: session, Revision: "registration-" + session, Projects: projects, Roles: append([]string{}, roles...),
+				Topics: []string{},
+			})
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
 			if rosterUnavailable {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -216,42 +249,56 @@ func (f followerReachFixture) state(t *testing.T, session string) (int, int, int
 	return asks, threads, adds, removes
 }
 
-func TestAFollowStoresHiddenAndUnknownSessionsAlike(t *testing.T) {
+func TestAFollowAcknowledgesHiddenAndUnknownSessionsWithoutChangingThem(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t, false)
 	for _, session := range []string{privateFollower, stoppedFollower, claimKeyFollower, publicFollower, unregisteredFollower} {
 		for _, path := range f.writePaths() {
 			f.mustFollow(t, path, session, followerReader)
 		}
-		if a, th, adds, _ := f.state(t, session); a != 2 || th != 1 || adds != 3 {
-			t.Errorf("follow of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
+		want := [3]int{}
+		if session == publicFollower {
+			want = [3]int{2, 1, 3}
+		}
+		if a, th, adds, _ := f.state(t, session); [3]int{a, th, adds} != want {
+			t.Errorf("follow of %s saved ask=%d thread=%d adds=%d; want %v", session, a, th, adds, want)
 		}
 	}
 }
 
-func TestFollowerReaderStillSeesItsOwnSession(t *testing.T) {
+func TestFollowerReaderNeedsRegistrationProofForItsOwnSession(t *testing.T) {
 	t.Parallel()
 	for _, outage := range []bool{false, true} {
-		f := newFollowerReachFixture(t, outage)
-		hidden, err := f.server.hiddenSessionsOf(t.Context(), []string{privateFollower, stoppedFollower}, func(context.Context) (model.Viewer, error) {
-			return model.Viewer{Session: privateFollower, Sees: []string{"TEST"}}, nil
+		f := newFollowerReachFixture(t, false)
+		f.registryUnavailable.Store(outage)
+		hidden, err := f.server.hiddenSessionsOf(t.Context(), []string{privateFollower, unregisteredFollower}, func(context.Context) (model.Viewer, error) {
+			return model.Viewer{Session: privateFollower, Sees: []string{privateTestProject}}, nil
 		})
-		if err != nil || hidden[privateFollower] || !hidden[stoppedFollower] {
-			t.Errorf("hidden followers with roster outage=%t: (%v, %v), want only %s", outage, hidden, err, stoppedFollower)
+		if err != nil || hidden[privateFollower] != outage || !hidden[unregisteredFollower] {
+			t.Errorf("hidden followers with registration outage=%t: (%v, %v)", outage, hidden, err)
 		}
 	}
 }
 
-func TestFollowerWritesContinueWhenTheRegistryCannotAnswer(t *testing.T) {
+func TestFollowerWritesAreAcknowledgedWithoutChangesWhenTheRegistryCannotAnswer(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t, false)
+	for _, path := range f.writePaths() {
+		f.mustFollow(t, path, stoppedFollower, followerOwner)
+		f.mustFollow(t, path, privateFollower, followerOwner)
+	}
+	f.clockOffset.Store(int64(30 * time.Second))
 	f.registryUnavailable.Store(true)
 	for _, path := range f.writePaths() {
 		f.mustFollow(t, path, stoppedFollower, followerReader)
 		f.mustFollow(t, path, privateFollower, followerReader)
+		f.mustFollow(t, path, unregisteredFollower, followerReader)
 	}
 	if a, th, adds, _ := f.state(t, stoppedFollower); a != 2 || th != 1 || adds != 3 {
 		t.Errorf("saved ask=%d thread=%d additions=%d during outage; want 2, 1, 3", a, th, adds)
+	}
+	if a, th, adds, removes := f.state(t, unregisteredFollower); [4]int{a, th, adds, removes} != [4]int{} {
+		t.Errorf("a follow without registration proof wrote ask=%d thread=%d adds=%d removes=%d", a, th, adds, removes)
 	}
 	if got := f.listed(t, f.writePaths()[0]+"/followers", followerReader); len(got) != 0 {
 		t.Errorf("restricted reader sees %v while registry cannot answer", got)
@@ -358,7 +405,7 @@ func TestFollowerWritesUseTheCredentialAndNotABodySuppliedIdentity(t *testing.T)
 			}
 			personal := agentRequest(t, f.handler, http.MethodDelete, url, nil, token)
 			want := http.StatusNotFound
-			if target == unregisteredFollower || strings.Contains(path, "/comments/") {
+			if strings.Contains(path, "/comments/") {
 				want = http.StatusNoContent
 			}
 			if legacy.Code != want || personal.Code != want {
@@ -486,7 +533,7 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 		visible []string
 	}{
 		{name: "live and stopped private agents", visible: []string{publicFollower}},
-		{name: "roster unavailable", outage: true},
+		{name: "roster unavailable", outage: true, visible: []string{publicFollower}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -519,9 +566,11 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t, false)
-	for _, id := range []string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower, daemonFollower} {
+	for _, id := range []string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower} {
 		f.mustFollow(t, f.writePaths()[0], id, followerOwner)
 	}
+	seedExec(t, f.database, "existing follower without registration proof",
+		`insert into ask_followers (ask_id, session_id) values ($1, $2)`, f.askID, daemonFollower)
 	for _, row := range []struct {
 		writer   string
 		newClaim bool

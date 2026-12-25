@@ -1363,3 +1363,67 @@ func TestARunningCopyFollowsTheBucketItsLoopReads(t *testing.T) {
 		t.Errorf("the read of SECRET's role once the bucket was made again with it answered %d, want 403", code)
 	}
 }
+
+func TestOrdinaryInterestWritesRequireBrokerSelfForProtectedRecipient(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	const sessionID = "ses_protected_interest_http"
+	const loose = "ses_loose_interest_http"
+	const kept = "notifications.dispatch.issue.PRIV-7.>"
+	const added = "notifications.team.ordinary-interest-added"
+	const subscribe = "/v1/interests/subscribe"
+	const unsubscribe = "/v1/interests/unsubscribe"
+	token := rig.namedToken(sessionID, "PRIV")
+	other := rig.namedToken(privIntruder, "PRIV")
+	remove := func(id string) string {
+		return fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, id, kept)
+	}
+	requireStatus(t, rig.call(t, http.MethodPost, token, subscribe, consumerRegistration(sessionID, "initial", kept)), http.StatusOK, "broker self registration")
+	requireStatus(t, rig.claimAs(t, token, sessionID, privRole), http.StatusOK, "broker self role claim")
+	before, revision, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil || !slices.Contains(before.Topics, kept) {
+		t.Fatalf("protected interest = %+v (%v), want %q", before, err, kept)
+	}
+	filters := slices.Clone(consumerInfo(t, rig, sessionID).Config.FilterSubjects)
+	if !slices.Contains(filters, kept) {
+		t.Fatalf("protected consumer filters = %v, want %q", filters, kept)
+	}
+	for _, denied := range []struct{ method, path, body string }{
+		{http.MethodPost, subscribe, consumerRegistration(sessionID, "legacy", kept, added)},
+		{http.MethodPost, unsubscribe, remove(sessionID)},
+		{http.MethodPost, unsubscribe, fmt.Sprintf(`{"session_id":%q,"topics":[]}`, sessionID)},
+		{http.MethodDelete, "/v1/interests/" + sessionID, ""},
+	} {
+		requireStatus(t, rig.callShared(t, denied.method, denied.path, denied.body), http.StatusForbidden, "shared credential on "+denied.path)
+	}
+	requireStatus(t, rig.call(t, http.MethodPost, other, unsubscribe, remove(sessionID)), http.StatusForbidden, "another session's broker token")
+	after, now, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil || revision != now || !slices.Equal(after.Topics, before.Topics) {
+		t.Fatalf("denied writes left interest at %d, %v (%v), want %d, %v", now, after.Topics, err, revision, before.Topics)
+	}
+	if got := consumerInfo(t, rig, sessionID).Config.FilterSubjects; !slices.Equal(got, filters) {
+		t.Fatalf("denied writes changed consumer filter from %v to %v", filters, got)
+	}
+	if claim, err := rig.deps.registry.RoleClaimFromLeader(t.Context(), privRole); err != nil || claim.HolderSessionID != sessionID || claim.HandedBack {
+		t.Fatalf("claim after denied writes = %+v (%v), want current holder %s", claim, err, sessionID)
+	}
+	requireStatus(t, rig.call(t, http.MethodPost, token, subscribe, consumerRegistration(sessionID, "refresh", kept, added)), http.StatusOK, "broker self refresh")
+	requireStatus(t, rig.call(t, http.MethodPost, token, unsubscribe, remove(sessionID)), http.StatusOK, "broker self unsubscribe")
+	if filters := consumerInfo(t, rig, sessionID).Config.FilterSubjects; slices.Contains(filters, kept) || !slices.Contains(filters, added) {
+		t.Fatalf("self removal left filters %v, want %q and no %q", filters, added, kept)
+	}
+	requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/interests/"+sessionID, ""), http.StatusNoContent, "broker self delete")
+	requireStatus(t, rig.callShared(t, http.MethodPost, subscribe, consumerRegistration(loose, "loose", added)), http.StatusOK, "shared loose registration")
+	requireStatus(t, rig.callShared(t, http.MethodPost, unsubscribe, fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, loose, added)), http.StatusOK, "shared loose unsubscribe")
+	if filters := consumerInfo(t, rig, loose).Config.FilterSubjects; slices.Contains(filters, added) {
+		t.Fatalf("loose unsubscribe left %q in filter %v", added, filters)
+	}
+	const adminTarget = "ses_admin_interest_http"
+	requireStatus(t, rig.call(t, http.MethodPost, rig.namedToken(adminTarget, "PRIV"), subscribe, consumerRegistration(adminTarget, "admin", kept)), http.StatusOK, "broker registration of the admin target")
+	request := bearerRequest("/v1/interests/"+adminTarget, "Bearer "+rig.issuer.token(t, listenerTestSubject))
+	request.Method = http.MethodDelete
+	answer := httptest.NewRecorder()
+	rig.identity.ServeHTTP(answer, request)
+	requireStatus(t, answer, http.StatusNoContent, "authenticated service admin delete")
+}

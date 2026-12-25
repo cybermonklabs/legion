@@ -74,7 +74,56 @@ type SessionEntry struct {
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
 
+	ReachRegistration *ReachRegistration `json:"reach_registration,omitempty"`
+
 	unknown map[string]json.RawMessage
+}
+
+// ReachRegistration identifies one authenticated registration through its successive heartbeats.
+type ReachRegistration struct {
+	Generation     string `json:"generation"`
+	AdmissionToken string `json:"admission_token"`
+	MachineID      string `json:"machine_id"`
+	InterestScope  string `json:"interest_scope"`
+
+	RoleWitness ReachRoleWitness `json:"role_witness,omitzero"`
+}
+
+// ReachGeneration returns the stable generation only while it proves the current broker admission.
+func (e SessionEntry) ReachGeneration() string {
+	reach := e.ReachRegistration
+	if reach == nil || e.AdmissionToken == "" || reach.AdmissionToken != e.AdmissionToken ||
+		reach.MachineID != e.MachineID || !e.BrokerToken || !e.CredentialRecorded() || e.Projects == nil {
+		return ""
+	}
+	return reach.Generation
+}
+
+// ReachRoleWitness binds a credential rewrite to the exact role claim that landed.
+type ReachRoleWitness struct {
+	InterestScope string `json:"interest_scope"`
+	RoleKey       string `json:"role_key"`
+	GrantID       string `json:"grant_id"`
+}
+
+// ReachRoleWitness returns the latest role credential rewrite on this bound registration.
+func (e SessionEntry) ReachRoleWitness() ReachRoleWitness {
+	if e.ReachGeneration() == "" {
+		return ReachRoleWitness{}
+	}
+	return e.ReachRegistration.RoleWitness
+}
+
+// ReachStopWitness binds known scope to a particular committed stop marker.
+type ReachStopWitness struct {
+	Revision      uint64 `json:"revision"`
+	Tag           string `json:"tag"`
+	InterestScope string `json:"interest_scope,omitempty"`
+}
+
+// MatchesMarker reports whether the registry still holds the stop named in the witness.
+func (w ReachStopWitness) MatchesMarker(marker ReachStopWitness) bool {
+	return w.Revision != 0 && w.Tag != "" && w.Revision == marker.Revision && w.Tag == marker.Tag
 }
 
 // ToldResumePoint names a session's resume point whose gap a registration's answer told
@@ -812,6 +861,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 				return 0, 0, err
 			}
 		}
+		if err := store.CheckLegacyInterest(ctx, sessionID); err != nil {
+			return 0, 0, err
+		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
@@ -1171,12 +1223,24 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
 }
 
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool, witness ...ReachRoleWitness) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
-		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+		bound := false
+		if reach := entry.ReachRegistration; brokerToken && reach != nil && reach.AdmissionToken == entry.AdmissionToken {
+			updated := *reach
+			updated.MachineID = entry.MachineID
+			if len(witness) != 0 && witness[0].InterestScope != "" {
+				updated.RoleWitness = witness[0]
+			}
+			if updated != *reach {
+				entry.ReachRegistration = &updated
+				bound = true
+			}
+		}
+		if !bound && entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
 			return false
 		}
 		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
@@ -1363,6 +1427,39 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
 	return r.applyRead(sessionID, epoch, got, err)
+}
+
+// ReadReachRegistration reads the leader's entry or stop marker, with its exact revision.
+func (r *SessionRegistry) ReadReachRegistration(ctx context.Context, sessionID string) (SessionEntry, uint64, ReachStopWitness, error) {
+	if r == nil || r.watcher == nil {
+		return SessionEntry{}, 0, ReachStopWitness{}, ErrEntryUnbound
+	}
+	kv, epoch := r.watcher.Handle()
+	leader, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return SessionEntry{}, 0, ReachStopWitness{}, err
+	}
+	if r.watcher.Epoch() != epoch {
+		return SessionEntry{}, 0, ReachStopWitness{}, ErrWriteConflict
+	}
+	switch leader.Kind {
+	case bus.LeaderAbsent:
+		return SessionEntry{}, 0, ReachStopWitness{}, nil
+	case bus.LeaderMarker:
+		tag := leader.Header.Get(reachStopHeader)
+		if tag == "" {
+			return SessionEntry{}, leader.Revision, ReachStopWitness{}, nil
+		}
+		return SessionEntry{}, leader.Revision, ReachStopWitness{Revision: leader.Revision, Tag: tag}, nil
+	case bus.LeaderPut:
+		entry, err := DecodeEntry(sessionID, leader.Value)
+		if err == nil && entry.SessionID != sessionID {
+			err = ErrEntryUnbound
+		}
+		return entry, leader.Revision, ReachStopWitness{}, err
+	default:
+		return SessionEntry{}, 0, ReachStopWitness{}, ErrEntryUnbound
+	}
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {

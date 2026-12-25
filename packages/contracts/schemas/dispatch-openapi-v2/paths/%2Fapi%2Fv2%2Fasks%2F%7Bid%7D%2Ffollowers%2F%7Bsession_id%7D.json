@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session. A bearer without the person scope names its session in actor. An existing follow does not change. The response echoes session_id. For a known session the caller can see, since is the stored follow time. For an unknown session or one the caller cannot see, since is the time of the request.",
+    "description": "Follow an ask. A session credential without the person scope can follow only for itself and names its session in actor. The response echoes session_id. For a reachable session, since is the stored follow time. An existing follow keeps its timestamp. For an unknown or unreachable session, the request leaves the followers unchanged and since is the time of the response.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -125,7 +125,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask. A session can remove itself; a credential with the person scope can remove a session the person may reach. A bearer without the person scope names its session in actor. An absent follower or inaccessible target answers 404 FOLLOWER_NOT_FOUND.",
+    "description": "Unfollow an ask. A session credential without the person scope can unfollow only for itself and names its session in actor. An unknown or unreachable session, or one that does not follow the ask, answers 404 FOLLOWER_NOT_FOUND.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {

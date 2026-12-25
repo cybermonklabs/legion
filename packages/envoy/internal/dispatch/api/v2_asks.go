@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -832,92 +830,34 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
-func (s *server) changeAskFollowerV2(
-	w http.ResponseWriter, r *http.Request, follow bool, answer *model.AskFollower,
-) bool {
+func (s *server) askFollowerRequestV2(w http.ResponseWriter, r *http.Request, follow bool) (model.Actor, string, bool) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return false
+		return model.Actor{}, "", false
 	}
 	askID := r.PathValue("id")
 	if !s.requireAskV2(w, r, askID) {
-		return false
+		return model.Actor{}, "", false
 	}
 	sessionID, ok := followerPathSession(w, r, follow)
 	if !ok {
-		return false
+		return model.Actor{}, "", false
 	}
 	actor = actor.Recorded()
 	if !human {
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return false
-		}
+		actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor)
 	}
-	var readBack func(context.Context, queryer) error
-	if answer != nil {
-		if s.canReadFollowSince(r, sessionID) {
-			readBack = func(ctx context.Context, q queryer) error {
-				if err := q.QueryRow(ctx, `select since from ask_followers where ask_id = $1 and session_id = $2`, askID, sessionID).Scan(&answer.Since); err != nil {
-					return fmt.Errorf("load follower %q of ask %q: %w", sessionID, askID, err)
-				}
-				answer.SessionID = sessionID
-				return nil
-			}
-		} else {
-			*answer = freshFollowAnswer(sessionID)
-		}
-	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, readBack)
+	return actor, sessionID, ok
+}
+
+func (s *server) changeAskFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, answer *model.AskFollower) bool {
+	actor, sessionID, ok := s.askFollowerRequestV2(w, r, follow)
+	return ok && s.writeAskFollower(w, r, actor, r.PathValue("id"), sessionID, follow, answer)
 }
 
 func freshFollowAnswer(sessionID string) model.AskFollower {
 	return model.AskFollower{SessionID: sessionID, Since: time.Now().UTC().Truncate(time.Microsecond)}
-}
-
-func (s *server) canReadFollowSince(r *http.Request, sessionID string) bool {
-	if s.deps.Envoy == nil {
-		return true
-	}
-	ctx := r.Context()
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		return false
-	}
-	if viewer.Session == sessionID {
-		return true
-	}
-	roster, err := s.readRouteRoster(ctx)
-	if err != nil || !roster.answered {
-		return false
-	}
-	judge, err := s.followerRoleJudge(ctx, viewer, nil, nil)
-	if err != nil {
-		return false
-	}
-	if judge != nil {
-		if allowed, err := followerRolesReached(judge, followerRosterRoles(roster, sessionID)); err != nil || !allowed {
-			return false
-		}
-	}
-	roles, err := s.deps.Envoy.SessionRolesForReach(ctx, sessionID)
-	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
-		return false
-	}
-	known := err == nil
-	token, err := s.followerRegistryRole(ctx, sessionID)
-	if err != nil || (!known && token == "") {
-		return false
-	}
-	if judge == nil {
-		return true
-	}
-	allowed, err := followerRolesReached(judge, roles)
-	if err != nil || !allowed {
-		return false
-	}
-	allowed, err = judge(token)
-	return err == nil && allowed
 }
 
 func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {

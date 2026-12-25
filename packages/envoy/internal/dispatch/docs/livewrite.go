@@ -44,6 +44,7 @@ type liveWrite struct {
 	edited             bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
+	askBlockIDRepairs  []stampedAsk
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
 	lost               []int

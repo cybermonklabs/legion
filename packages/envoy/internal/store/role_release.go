@@ -18,6 +18,7 @@ type RoleReleaseAuthority struct {
 	HolderEpochs     HolderEpochs
 	HolderShown      HolderShown
 	handsBack        bool
+	beforeWrite      func(context.Context, string) error
 }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
@@ -71,6 +72,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
+		before:   release.beforeWrite,
 		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
 			return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
 		},
@@ -90,14 +92,15 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 	if !release.handsBack {
 		return stands, nil
 	}
-	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated)
+	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated, release.beforeWrite)
 }
 
-func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement) error {
+func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement, before func(context.Context, string) error) error {
 	outcome, _, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
+		before:   before,
 		writes: func(claim RoleClaim) bool {
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
 				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID)

@@ -929,7 +929,23 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 					slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			}
 		}
+		var stopScope string
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
+			if stopping.Entry.ReachGeneration() != "" && stopScope == "" {
+				if err := recoverPendingInterestScope(ctx, d, sessionID, nil); err != nil {
+					return err
+				}
+				generation, err := d.registry.BeginStopInterestScope(ctx, sessionID, nil)
+				if err != nil {
+					return err
+				}
+				stopScope = generation
+				if generation != "" {
+					if err := d.registry.ArmInterestScope(ctx, sessionID, generation, nil); err != nil {
+						return err
+					}
+				}
+			}
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
 			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
@@ -937,7 +953,19 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			return err
 		}
-		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+		witness := func(ctx context.Context, generation string, marker session.ReachStopWitness) error {
+			marker.InterestScope = stopScope
+			if err := d.known.RecordReachStopWitness(ctx, sessionID, generation, marker, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop")); err != nil {
+				return err
+			}
+			if stopScope != "" {
+				return settleProvedInterestScope(ctx, d, sessionID, store.PendingInterestScope{
+					Generation: stopScope, Kind: store.InterestScopeStop, Phase: store.InterestScopeArmed,
+				}, nil)
+			}
+			return nil
+		}
+		outcome, err := d.sessions.StopWithReachWitness(ctx, sessionID, conditions, copyScope, witness)
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
@@ -1607,10 +1635,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeStoppedMoveOwner(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.SessionReachView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeDispatchReach(ctx, w, r, d, sessionID)
+			return
 		case "":
 		default:
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView+
-				", "+listenerwire.LiveMoveRegistrationView+" or "+listenerwire.StoppedMoveOwnerView, "view")
+				", "+listenerwire.LiveMoveRegistrationView+", "+listenerwire.StoppedMoveOwnerView+" or "+listenerwire.SessionReachView, "view")
 			return
 		}
 		accept := sessionIsLive
@@ -1788,8 +1821,11 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
+			if verifiedPrincipal(r) == "" {
+				ctx = ordinaryInterestContext(ctx, r, registry, sessions, known, private, sessionID, nil)
+			}
 			if _, err := registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{Force: true}, sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+				writeOrdinaryInterestError(ctx, w, err)
 				return
 			}
 			if removed != nil {
@@ -2063,9 +2099,42 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// admission token and registration time, and the claim below is stamped at that time
 		// (store.RoleClaimRequest.RegisteredAt says why).
 		_, brokerToken := brokerCaller(r)
+		scopeUnchanged := true
+		roleSent := sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")
+		scopeGeneration, protected, err := beginRoleReach(ctx, d, body.SessionID, body.Role, brokerToken, roleSent)
+		if errors.Is(err, errDispatchRoleReachAuth) {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if err != nil {
+			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			return
+		}
+		defer func() {
+			if scopeGeneration != "" && scopeUnchanged {
+				restore, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), bus.RequestTimeout)
+				defer cancel()
+				if err := d.registry.CancelInterestScope(restore, body.SessionID, scopeGeneration, roleSent); err != nil {
+					logger.Warn("listener could not restore the role claimant's unchanged scope",
+						slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+				}
+			}
+		}()
+		if scopeGeneration != "" {
+			if err := d.registry.ArmInterestScope(ctx, body.SessionID, scopeGeneration, roleSent); err != nil {
+				writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+				return
+			}
+		}
+		scopeUnchanged = false
 		prior, own, registration, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
+			return
+		}
+		scopeUnchanged = !protected || own && prior.MachineID == machineID
+		if protected && (!own || prior.ReachGeneration() == "") {
+			writeStoreError(ctx, w, errDispatchReachUnread, http.StatusServiceUnavailable)
 			return
 		}
 		d.consumers.resumeHeld(r, body.SessionID)
@@ -2181,19 +2250,26 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
+			canRestoreScope := scopeUnchanged
+			scopeUnchanged = false
 			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:         body.SessionID,
-				MachineID:         machineID,
-				ClientInstanceID:  claimantInstanceID,
-				RegisteredAt:      registration.UpdatedAt,
-				Role:              body.Role,
-				PreviousSessionID: previous,
-				Soft:              body.Soft,
-				IfClaimRevision:   ifClaimRevision,
-				Supersedable:      supersedable,
-				BeforeTry:         tries.beforeTry,
-				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
+				SessionID:            body.SessionID,
+				MachineID:            machineID,
+				ClientInstanceID:     claimantInstanceID,
+				RegisteredAt:         registration.UpdatedAt,
+				Role:                 body.Role,
+				PreviousSessionID:    previous,
+				Soft:                 body.Soft,
+				IfClaimRevision:      ifClaimRevision,
+				Supersedable:         supersedable,
+				BeforeTry:            tries.beforeTry,
+				Sent:                 roleSent,
+				ReachScopeGeneration: scopeGeneration,
 			})
+			var stale *store.ErrRoleClaimRevisionMismatch
+			var held *store.ErrRoleHeld
+			mismatch := errors.As(err, &stale)
+			scopeUnchanged = canRestoreScope && (mismatch || errors.As(err, &held) || errors.Is(err, errTakeoverUnrecorded))
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
 				named := true
 				if errors.Is(err, errTakeoverUnrecorded) {
@@ -2210,8 +2286,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
 				return
 			}
-			var stale *store.ErrRoleClaimRevisionMismatch
-			mismatch := errors.As(err, &stale)
 			if mismatch && conditional && ctx.Err() == nil {
 				continue
 			}
@@ -2248,7 +2322,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusConflict, answer)
 				return
 			}
-			var held *store.ErrRoleHeld
 			if errors.As(err, &held) {
 				answer := map[string]any{
 					"error":  err.Error(),
@@ -2270,8 +2343,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			roleWitness := session.ReachRoleWitness{InterestScope: scopeGeneration, RoleKey: body.Role, GrantID: granted.GrantID}
 			if brokerToken || !own {
-				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
+				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken, roleWitness); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
 					return
 				}
@@ -2280,10 +2354,22 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				live := func(ctx context.Context) (session.SessionEntry, bool, error) {
 					return d.sessions.StoredByWriter(ctx, body.SessionID)
 				}
-				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")); err != nil {
+				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, roleSent, roleWitness); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's scope on its known-session record: %w", err), http.StatusServiceUnavailable)
 					return
 				}
+			}
+			if protected {
+				pending := store.PendingInterestScope{
+					Generation: scopeGeneration, Kind: store.InterestScopeRole, RoleKey: body.Role, Phase: store.InterestScopeArmed,
+				}
+				if err := settleProvedInterestScope(ctx, d, body.SessionID, pending, roleSent); err != nil {
+					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					return
+				}
+			} else if err := d.registry.CancelInterestScope(ctx, body.SessionID, scopeGeneration, roleSent); err != nil {
+				writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+				return
 			}
 			handoverWarning, handoverErr := claimHandover(ctx, r, d, logger, body.Role, replaced, body.SessionID, tries.replaced == replaced)
 			startHandover(*d.delivery, body.Role, runTakenRoleDrain)
@@ -2673,6 +2759,25 @@ type registeredSession struct {
 	epochChanged  bool
 	returning     bool
 	leftOut       []filterLeftOut
+
+	reachGeneration string
+}
+
+type registrationReach struct {
+	generation string
+	armed      bool
+	mayWrite   bool
+}
+
+func (r *registrationReach) arm(ctx context.Context, registry *store.Registry, sessionID string) error {
+	if r.generation == "" || r.armed {
+		return nil
+	}
+	if err := registry.ArmInterestScope(ctx, sessionID, r.generation, nil); err != nil {
+		return err
+	}
+	r.armed = true
+	return nil
 }
 
 type sessionEntryWriteError struct {
@@ -2779,7 +2884,11 @@ func (d *listenerDeps) registerSession(
 	notice *registrationGap,
 	move *registrationMove,
 	logger *logging.Logger,
+	reachScope *registrationReach,
 ) (registeredSession, *deliveryRefusal, error) {
+	if err := reachScope.arm(ctx, d.registry, body.SessionID); err != nil {
+		return registeredSession{}, nil, err
+	}
 	gap := false
 	var deliveryWarnings []string
 	filtered := false
@@ -2837,7 +2946,8 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move)
+		plan = plan.WithInterestScope(reachScope.generation)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move, reachScope)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -2910,6 +3020,7 @@ func (d *listenerDeps) registerPass(
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
 	notice *registrationGap,
 	move *registrationMove,
+	reachScope ...*registrationReach,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	var told *session.ToldResumePoint
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
@@ -2938,6 +3049,22 @@ func (d *listenerDeps) registerPass(
 	if !slices.Equal(row.Topics, plan.Topics) {
 		return registered, false, nil, nil
 	}
+	if len(reachScope) != 0 && reachScope[0].generation == "" && brokerToken {
+		generation, err := d.registry.BeginInterestScope(locked, body.SessionID, nil)
+		if err != nil {
+			return registered, false, nil, err
+		}
+		if generation == "" {
+			return registered, false, nil, store.ErrInterestScopeChanged
+		}
+		reachScope[0].generation = generation
+		if err := reachScope[0].arm(locked, d.registry, body.SessionID); err != nil {
+			return registered, false, nil, err
+		}
+		if scoped, revision, found := d.registry.CachedWithRevision(body.SessionID); found {
+			registered.row, registered.rowRevision = scoped, revision
+		}
+	}
 	_, before := d.sessions.Lookup(body.SessionID)
 	registered.returning = before != session.Live
 	if outcome.relayed() {
@@ -2950,6 +3077,16 @@ func (d *listenerDeps) registerPass(
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
+	if len(reachScope) != 0 {
+		reachScope[0].mayWrite = true
+		if brokerToken && reachScope[0].generation != "" {
+			registered.reachGeneration = entry.AdmissionToken
+			entry.ReachRegistration = &session.ReachRegistration{
+				Generation: registered.reachGeneration, AdmissionToken: entry.AdmissionToken,
+				MachineID: machineID, InterestScope: reachScope[0].generation,
+			}
+		}
+	}
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
 	var registeredAt int64
@@ -3124,6 +3261,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
+		ctx = ordinaryInterestContext(ctx, r, d.registry, d.sessions, d.known, d.privateProjects, body.SessionID, body.Topics)
+		if err := store.CheckLegacyInterest(ctx, body.SessionID); err != nil {
+			if errors.Is(err, store.ErrLegacyInterestWrite) {
+				refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, err.Error(), "session_id")
+			} else {
+				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+			}
+			return
+		}
 		hold := newEdgeTopicHold(r, d.repositories, d.privateProjects, body.SessionID, logger, clk, budgetEnds)
 		if hold != nil {
 			hold.checkCounters = d.checkCounters
@@ -3169,16 +3315,50 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
+		var reachScope registrationReach
+		defer func() {
+			if reachScope.generation == "" || reachScope.mayWrite {
+				return
+			}
+			cancelCtx, stop := clock.WithShownTimeout(d.clk(), context.WithoutCancel(r.Context()), knownRecordWriteBound())
+			defer stop()
+			if err := d.registry.CancelInterestScope(cancelCtx, body.SessionID, reachScope.generation, nil); err != nil {
+				logger.Warn("listener registration could not restore Dispatch's reach scope after an early refusal",
+					slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+			}
+		}()
+		beginReachScope := func() error {
+			if !brokerToken {
+				return store.CheckLegacyInterest(ctx, body.SessionID)
+			}
+			if reachScope.generation != "" {
+				return nil
+			}
+			generation, err := beginRegistrationReach(ctx, d, body.SessionID, brokerToken)
+			reachScope.generation = generation
+			return err
+		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
 				if key, _, allowed := held.RegistrationKey(keyThumbprint, presentedProof, false); key != "" && !allowed {
 					return errRegistrationContinuity
 				}
+				if err := beginReachScope(); err != nil {
+					return err
+				}
+				if err := reachScope.arm(ctx, d.registry, body.SessionID); err != nil {
+					return err
+				}
+				reachScope.mayWrite = true
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return nil
 			})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+			if errors.Is(err, store.ErrLegacyInterestWrite) {
+				refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, err.Error(), "session_id")
+				return
+			}
 			if errors.Is(err, errRegistrationContinuity) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
 				return
@@ -3210,6 +3390,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
 		answerFailure := func(err error) {
+			if errors.Is(err, store.ErrLegacyInterestWrite) {
+				refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, err.Error(), "session_id")
+				return
+			}
 			if holdOutage(err) {
 				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
 				return
@@ -3266,6 +3450,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			d.consumers.registrations.mark(body.SessionID)
 			notice.withdrawn()
 		}
+		if err := beginReachScope(); err != nil {
+			answerFailure(err)
+			return
+		}
 		if !admission.ClearTried() {
 			d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 		}
@@ -3274,7 +3462,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger, &reachScope)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3301,10 +3489,19 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		record := session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
 			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
-			Scope: session.NewKnownScope(principal, projects),
+			Scope: session.NewKnownScope(principal, projects).WithReachGeneration(registered.reachGeneration),
 		}
-		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
+		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger, reachScope.generation, registered.reachGeneration != "")
 		accepted = stored
+		if stored && reachScope.generation != "" {
+			scoped, revision, found := d.registry.CachedWithRevision(body.SessionID)
+			generation, ready := scoped.ReachScope()
+			if found && ready && generation == reachScope.generation && scoped.MachineID == machineID && slices.Equal(scoped.Topics, registered.row.Topics) {
+				registered.row, registered.rowRevision = scoped, revision
+			} else {
+				registered.repairSettled = false
+			}
+		}
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
 			d.keepRegistration(body, projects, brokerToken, principal, machineID, generation, registered, uncaptured)
 		}
@@ -3486,7 +3683,7 @@ func knownRecordUnsettled(err error) bool {
 // It reports whether the record was written, which the listener needs before it keeps the
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
 // the two exceptions' 200s included.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) bool {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger, reachScope string, bound bool) bool {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
@@ -3545,6 +3742,21 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		d.registrationRefusals.writeStoreError(answered, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
 		return false
 	}
+	if (err == nil || bound && errors.Is(err, session.ErrRecordStands)) && d.known != nil && reachScope != "" {
+		settleCtx, cancelSettle := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
+		if bound {
+			err = settleProvedInterestScope(settleCtx, d, record.SessionID, store.PendingInterestScope{
+				Generation: reachScope, Kind: store.InterestScopeRegistration, Phase: store.InterestScopeArmed,
+			}, nil)
+		} else {
+			err = d.registry.SettleInterestScope(settleCtx, record.SessionID, reachScope, nil)
+		}
+		cancelSettle()
+		if err != nil {
+			logger.Warn("listener registration did not settle Dispatch's reach scope",
+				slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
+		}
+	}
 	notice.answeredOK()
 	move.answeredOK()
 	if answer.RegistrationProof != "" {
@@ -3556,8 +3768,17 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return err == nil && d.known != nil
 }
 
+func writeOrdinaryInterestError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrLegacyInterestWrite) {
+		writeJSONError(w, http.StatusForbidden, err.Error(), "session_id")
+		return
+	}
+	writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+}
+
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
 	v1.HandleFunc(subscribeRoute, subscribeHandler(d, machineID, logger))
+	v1.HandleFunc(listenerwire.GuardedUnsubscribeRoute, guardedUnsubscribeHandler(d, logger))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -3580,10 +3801,11 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		ctx = ordinaryInterestContext(ctx, r, d.registry, d.sessions, d.known, d.privateProjects, body.SessionID, body.Topics)
 		stated, statedNames := statedHolderEpochs(r, d.privateProjects.holdOf(r), body.HolderEpochs)
 		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
 		if err != nil {
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			writeOrdinaryInterestError(ctx, w, err)
 			return
 		}
 		// The session now follows what is left of its topics: its known-session record says so,

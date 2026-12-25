@@ -92,7 +92,9 @@ func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string)
 func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[string]int {
 	want := map[string]int{
 		"write " + testnats.KVSubject(bus.SessionBucket, sessionID):            1,
-		"leader read " + testnats.KVSubject(bus.KnownSessionBucket, sessionID): 2,
+		"leader read " + testnats.KVSubject(bus.KnownSessionBucket, sessionID): 4,
+		"leader read " + testnats.KVSubject(bus.InterestBucket, sessionID):     1,
+		"leader read " + testnats.KVSubject(bus.SessionBucket, sessionID):      2,
 	}
 	for _, role := range renewed {
 		key := testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))
@@ -126,7 +128,7 @@ func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what 
 		t.Errorf("%s sent %d STREAM.INFO requests, want none: an unchanged heartbeat reads no stream state", what, streams)
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("%s sent %v, want exactly %v: the entry's update, the two leader reads of the known-session record, the read and the write of each held role's claim, and one leader read of each followed controller lane's claim",
+		t.Errorf("%s sent %v, want exactly %v: the entry's update, the leader reads of the registration and interest authorization, the read and the write of each held role's claim, and one leader read of each followed controller lane's claim",
 			what, got, want)
 	}
 	return answer, got

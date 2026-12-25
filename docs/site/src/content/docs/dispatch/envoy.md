@@ -309,7 +309,7 @@ read a thread with the token
 
 Before Dispatch sends a direct event copy or mention, it checks whether the writer can reach the destination.
 A previous follower or route write does not grant later writers access. An answer or reply addressed to a project's controller still reaches it.
-Dispatch can save a follow while the registry is unavailable, but an unchecked unfollow is treated as absent. Follower lists, references, and event reads omit follower identities the reader cannot see.
+Dispatch records a follow only when the listener can prove the recipient's registration and the caller can reach it. A follow of an unreachable or unknown session receives the ordinary acknowledgement. An unfollow or unsubscribe treats either session as absent. Follower and subscriber lists, session lookups, references, and follower events omit session identities the reader cannot see.
 An issue or document topic does not receive a follow receipt if a public-project viewer cannot see the follower. If the registry cannot answer, the outbox retries that receipt and holds later sends for the same issue or document until the topic copy is settled.
 Copies of ask replies list only public followers, except that a direct copy to a session can also name that session. This applies to direct fallback copies too. Role forwards use the public list.
 The roster, confirmed session and agent registry records, and controller role map used by these checks can be up to five seconds old. Redaction does not change stored event payloads.
@@ -387,7 +387,7 @@ All of them are kept in the stream. The following direct copies go only to desti
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
-Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+An older follower entry with no registration proof is treated as absent when unfollowing.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 
 A session reached more than one of these ways gets one copy. A new comment that mentions a session

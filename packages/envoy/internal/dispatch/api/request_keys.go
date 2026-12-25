@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,9 +62,9 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay         keyedReplay
-	resumes        bool
-	followReadback bool
+	replay     keyedReplay
+	resumes    bool
+	reachOwner projectPath
 	// as every route does (refuseKeyed).
 	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread keyedReread
@@ -147,14 +146,15 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 	}
 	if r != nil && s.deps.Store != nil {
+		ctx := s.writeRecipientViewerContext(r)
 		var previous struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		var recipients *model.WriteRecipients
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
-			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+			recipients = s.replayedWriteRecipients(ctx, previous.Recipients)
 		} else {
-			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+			recipients = s.recoveredPostRecipients(ctx, fresh, current)
 		}
 		if recipients != nil {
 			current["write_recipients"], _ = json.Marshal(recipients)
@@ -231,7 +231,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
-	base.followReadback = method == http.MethodPut && pattern == "/api/v2/asks/{id}/followers/{session_id}"
+	switch pattern {
+	case "/api/v2/asks/{id}/followers/{session_id}",
+		"/api/v2/issues/{key}/subscribers/{session_id}",
+		"/api/v2/artifacts/{id}/subscribers/{session_id}":
+		base.reachOwner = mounted.ProjectOf
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -685,8 +690,10 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
-	case route.resumes:
+	case route.resumes && route.replay != nil:
 		return held.resumedState()
+	case route.resumes && held.status == nil && held.lapsed && !held.finished && held.recovery != nil:
+		return keyAbandoned
 	case held.recovery != nil && route.replay != nil && (held.status != nil || held.lapsed):
 		return keyRecovered
 	case held.status != nil:
@@ -880,6 +887,10 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
+	if route.reachOwner != projectPathNone && held.holdsRecipientAnswer(state) &&
+		s.answerUnreachableRecipient(w, r, route.reachOwner, state == keyAnswered) {
+		return true
+	}
 	switch state {
 	case keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
@@ -907,6 +918,91 @@ func (s *server) answerHeldKey(
 		s.writeKeyCommitted(w, r, route, key, held)
 	default:
 		return false
+	}
+	return true
+}
+
+func (held heldRequestKey) holdsRecipientAnswer(state keyState) bool {
+	if state == keyCommitted {
+		return true
+	}
+	if state != keyAnswered {
+		return false
+	}
+	switch *held.status {
+	case http.StatusOK, http.StatusNoContent, http.StatusConflict:
+		return true
+	}
+	return false
+}
+
+func (s *server) answerUnreachableRecipient(w http.ResponseWriter, r *http.Request, kind projectPath, replayed bool) bool {
+	ctx := r.Context()
+	sessionID := r.PathValue("session_id")
+	follow := r.Method == http.MethodPut
+	var actor model.Actor
+	var own owner
+	var ok bool
+	switch kind {
+	case projectPathAsk:
+		actor, sessionID, ok = s.askFollowerRequestV2(w, r, follow)
+	case projectPathIssue:
+		actor, _, ok = s.issueSubscriptionRemoverV2(w, r)
+		own = issueOwner(r.PathValue("key"))
+	case projectPathArtifact:
+		var artifact model.Artifact
+		actor, artifact, ok = s.artifactSubscriptionRemoverV2(w, r)
+		own = documentOwner(artifact.ID)
+	}
+	if !ok {
+		return true
+	}
+	checkReach, err := s.followerMutationReach(r, sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	defer tx.Rollback(ctx)
+	if kind == projectPathAsk {
+		own, err = s.loadAskOwner(ctx, tx, r.PathValue("id"))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return true
+		}
+	}
+	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	reached, err := checkReach(tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if reached {
+		return false
+	}
+	if replayed {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	}
+	switch {
+	case kind != projectPathAsk:
+		writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
+	case !follow:
+		writeAskFollowerNotFound(w, r)
+	default:
+		WriteJSON(w, http.StatusOK, struct {
+			model.AskFollower
+			writeRecipientFields
+		}{
+			AskFollower:          freshFollowAnswer(sessionID),
+			writeRecipientFields: writeRecipientFields{Recipients: s.writeRecipients(ctx, nil)},
+		})
 	}
 	return true
 }
@@ -1052,27 +1148,16 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 		}
-		body = s.refreshWriteRecipients(r.Context(), body)
-		if route.followReadback && *held.status == http.StatusOK && !s.canReadFollowSince(r, r.PathValue("session_id")) {
-			first, last, found := topLevelMember(body, "since")
-			if !found {
-				s.writeHandlerError(w, r, errors.New("stored follow answer has no timestamp"))
-				return
-			}
-			fresh, err := json.Marshal(freshFollowAnswer(r.PathValue("session_id")).Since)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			body = slices.Concat(body[:first], fresh, body[last:])
-			if headers.Get("Content-Length") != "" {
-				headers = headers.Clone()
-				headers.Del("Content-Length")
-			}
+		ctx := s.writeRecipientViewerContext(r)
+		refreshed := s.refreshWriteRecipients(ctx, body)
+		if !bytes.Equal(body, refreshed) && headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
 		}
+		body = refreshed
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
-			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+			recipients = s.replayedWriteRecipients(ctx, recipients)
 		}
 		if err := deliverWriteAnswer(w, r, *held.status, headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
@@ -1311,7 +1396,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | subscriptionRemovalRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((

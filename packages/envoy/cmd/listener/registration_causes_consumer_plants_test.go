@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -364,4 +367,129 @@ func plantDeleteRepairReadFailed(t *testing.T) {
 		}
 		c.fullThenUnchangedAfterRestart(t, s, plant.cause)
 	}
+}
+
+func TestOrdinaryUnsubscribeRechecksInterestAfterCompareAndSwapConflict(t *testing.T) {
+	const kept = "notifications.team.ordinary-interest-raced"
+	const added = "notifications.team.ordinary-interest-new"
+	const role = "ordinary-interest-raced-role"
+	for _, tc := range []struct {
+		name    string
+		broker  bool
+		hasRole bool
+		status  int
+	}{
+		{"topic removal and loose registration", false, false, http.StatusOK},
+		{"topic removal and broker registration", true, false, http.StatusForbidden},
+		{"role release and loose registration", false, true, http.StatusOK},
+		{"role release and broker registration", true, true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCauseSession(t, "ordinary_race", kept)
+			paused := &ordinaryInterestWritePause{key: s.id}
+			c := newCauseCase(t, causeRigConfig{storeOptions: []store.OpenOption{store.WithBucketWrap(paused.wrap)}})
+			b := c.second(t, causeRigConfig{})
+			c.a.postOK(t, subscribeRoute, s.encoded(t, s.body))
+			freezeRegistrationBudgets(c.a.deps, b.deps)
+			ctx := testwait.Context(t)
+			topics := []string{kept}
+			if tc.hasRole {
+				row, claim, err := c.a.deps.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+					SessionID: s.id, Role: role, ClientInstanceID: "first-process",
+				})
+				if err != nil || claim.HolderSessionID != s.id || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+					t.Fatalf("seed the loose role release: %+v, %+v (%v)", row, claim, err)
+				}
+				topics = append(topics, contracts.RoleTopicPrefix+role)
+			}
+			payload := s.encoded(t, causeBody{"session_id": s.id, "topics": topics, "client_instance_id": "first-process"})
+			_, initial, err := c.a.deps.registry.FromLeader(ctx, s.id)
+			if err != nil || initial == 0 {
+				t.Fatalf("initial revision = %d, %v", initial, err)
+			}
+			entered, proceed := make(chan uint64, 1), make(chan struct{})
+			unpause := sync.OnceFunc(func() { close(proceed) })
+			defer unpause()
+			pause := func(revision uint64) {
+				entered <- revision
+				<-proceed
+			}
+			paused.once.Store(&pause)
+			answered := make(chan int, 1)
+			go func() {
+				answered <- c.a.send(http.MethodPost, "/v1/interests/unsubscribe", payload, nil).Code
+			}()
+			select {
+			case revision := <-entered:
+				if revision != initial {
+					t.Fatalf("removal write compared revision %d, want %d", revision, initial)
+				}
+			case status := <-answered:
+				t.Fatalf("removal answered %d before reaching its first interest write", status)
+			case <-ctx.Done():
+				t.Fatalf("waiting for the first interest write: %v", ctx.Err())
+			}
+			if tc.hasRole {
+				claim, err := c.a.deps.registry.RoleClaimFromLeader(ctx, role)
+				if err != nil || claim.HolderSessionID != s.id || claim.HandedBack {
+					t.Fatalf("ordinary request released the role before writing the interest fence: %+v (%v)", claim, err)
+				}
+			}
+			var caller *ciphertoken.Caller
+			if tc.broker {
+				caller = &ciphertoken.Caller{Session: s.id, Person: "person@example.com", Projects: []string{"PRIV"}, ProjectScope: ciphertoken.ProjectScopeNamed}
+			}
+			registration := s.encoded(t, s.body.with("topics", []string{kept, added}).with("delivery.epoch", "epoch-2"))
+			requireStatus(t, b.send(http.MethodPost, subscribeRoute, registration, caller), http.StatusOK, "registration on the second listener")
+			before, advanced, err := b.deps.registry.FromLeader(ctx, s.id)
+			generation, ready := before.ReachScope()
+			if err != nil || advanced <= initial || ready != tc.broker || (generation != "") != tc.broker || !slices.Contains(before.Topics, added) {
+				t.Fatalf("racing registration left interest %+v at %d, scope %q ready %t (%v)", before, advanced, generation, ready, err)
+			}
+			unpause()
+			if status := testwait.Receive(t, "ordinary removal to answer after the conflict", answered); status != tc.status {
+				t.Fatalf("removal answered %d, want %d", status, tc.status)
+			}
+			after, revision, err := b.deps.registry.FromLeader(ctx, s.id)
+			if err != nil || !slices.Contains(after.Topics, added) || slices.Contains(after.Topics, kept) != tc.broker || (revision == advanced) != tc.broker {
+				t.Fatalf("interest after removal = %+v at %d (%v), racing registration had revision %d", after, revision, err, advanced)
+			}
+			if tc.hasRole {
+				claim, err := b.deps.registry.RoleClaimFromLeader(ctx, role)
+				if err != nil || (claim.HolderSessionID == s.id) != tc.broker || claim.HandedBack {
+					t.Fatalf("role after raced removal = %+v (%v), want held = %t", claim, err, tc.broker)
+				}
+			}
+			info, err := b.harness.client.JS().ConsumerInfo(bus.Stream, s.consumer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filters := info.Config.FilterSubjects; !slices.Contains(filters, added) || slices.Contains(filters, kept) != tc.broker {
+				t.Fatalf("filters after raced removal = %v", filters)
+			}
+		})
+	}
+}
+
+type ordinaryInterestWritePause struct {
+	key  string
+	once atomic.Pointer[func(uint64)]
+}
+
+func (p *ordinaryInterestWritePause) wrap(kv bus.KeyValue) bus.KeyValue {
+	return bus.NewKeyValue(kv.Legacy(), ordinaryInterestWritePauseJS{KeyValue: kv.WatchHandle(), pause: p}, kv.Streams())
+}
+
+type ordinaryInterestWritePauseJS struct {
+	jetstream.KeyValue
+	pause *ordinaryInterestWritePause
+}
+
+func (j ordinaryInterestWritePauseJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.pause.key {
+		if pause := j.pause.once.Swap(nil); pause != nil {
+			(*pause)(revision)
+		}
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
 }

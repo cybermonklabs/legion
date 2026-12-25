@@ -71,8 +71,10 @@ func (r *Registry) RefreshAtLeader(ctx context.Context, sessionID string) (Inter
 	return interest, revision, err
 }
 
+// FromLeader reads the complete interest record, including an internal scope-only row.
 func (r *Registry) FromLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
-	return r.getWithRevision(ctx, sessionID, readLeader)
+	stored, revision, err := r.readRow(ctx, sessionID, readLeader)
+	return stored.Interest, revision, err
 }
 
 func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string) (Interest, error) {
@@ -90,6 +92,9 @@ const (
 
 func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read interestRead) (Interest, uint64, error) {
 	stored, revision, err := r.readRow(ctx, sessionID, read)
+	if err == nil && stored.ScopeOnly() {
+		return Interest{}, revision, nats.ErrKeyNotFound
+	}
 	return stored.Interest, revision, err
 }
 
@@ -191,14 +196,17 @@ func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	item, ok := r.cache.Get(sessionID)
-	return item.Interest, ok
+	if !ok || item.ScopeOnly() {
+		return Interest{}, false
+	}
+	return item.Interest, true
 }
 
 func (r *Registry) CachedWithRevision(sessionID string) (Interest, uint64, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	item, ok := r.cache.Get(sessionID)
-	if !ok {
+	if !ok || item.ScopeOnly() {
 		return Interest{}, 0, false
 	}
 	_, epoch := r.watcher.Handle()
@@ -293,7 +301,9 @@ func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 	if subject == "" {
 		out = make([]Interest, 0, r.cache.Len())
 		for _, item := range r.cache.All() {
-			out = append(out, item.Interest)
+			if !item.ScopeOnly() {
+				out = append(out, item.Interest)
+			}
 		}
 	} else {
 		out = r.matchLocked(func(visit func(string)) {
@@ -331,7 +341,7 @@ func (r *Registry) CountInterests(stopped bool) (int, error) {
 	defer r.mu.RUnlock()
 	count := 0
 	for _, row := range r.cache.All() {
-		if row.Stopped == stopped {
+		if !row.ScopeOnly() && row.Stopped == stopped {
 			count++
 		}
 	}

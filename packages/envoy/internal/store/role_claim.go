@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -29,6 +31,27 @@ type RoleClaimRequest struct {
 	Supersedable      []string
 	BeforeTry         func(ctx context.Context, read RoleClaim) error
 	Sent              bus.Sent
+
+	ReachScopeGeneration string
+}
+
+const roleReachCommitKey = "dispatch_reach_claim"
+
+type roleReachCommit struct {
+	Generation string `json:"generation"`
+	GrantID    string `json:"grant_id"`
+	SessionID  string `json:"session_id"`
+}
+
+// ReachScopeGeneration identifies the interest transition that wrote this exact role grant.
+func (claim RoleClaim) ReachScopeGeneration() string {
+	var commit roleReachCommit
+	if claim.GrantID == "" || claim.HolderSessionID == "" ||
+		json.Unmarshal(claim.unknown[roleReachCommitKey], &commit) != nil ||
+		claim.GrantID != commit.GrantID || claim.HolderSessionID != commit.SessionID {
+		return ""
+	}
+	return commit.Generation
 }
 
 func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, supersedable ...string) (Interest, RoleClaim, error) {
@@ -127,6 +150,15 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		if req.Soft {
 			claim.PreviousSessionID = req.PreviousSessionID
 		}
+		if req.ReachScopeGeneration != "" {
+			commit, err := json.Marshal(roleReachCommit{Generation: req.ReachScopeGeneration, GrantID: claim.GrantID, SessionID: req.SessionID})
+			if err != nil {
+				return Interest{}, RoleClaim{}, err
+			}
+			claim.unknown = make(map[string]json.RawMessage, len(oldClaim.unknown)+1)
+			maps.Copy(claim.unknown, oldClaim.unknown)
+			claim.unknown[roleReachCommitKey] = commit
+		}
 		data, err := encodeRoleClaim(claim)
 		if err != nil {
 			return Interest{}, RoleClaim{}, err
@@ -182,7 +214,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		heldBySession := holderErr == nil && holder == req.SessionID
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
-		if heldByClaimant && !conditionalLoss {
+		sameOperation := req.ReachScopeGeneration == "" || current.ReachScopeGeneration() == req.ReachScopeGeneration
+		if heldByClaimant && !conditionalLoss && sameOperation {
 			return item, current, nil
 		}
 		if holderErr != nil {

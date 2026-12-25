@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 const (
@@ -391,6 +393,41 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 		slog.String("request_session", session),
 		slog.String("path", r.URL.Path))
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
+}
+
+func ordinaryInterestContext(ctx context.Context, r *http.Request, registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, private *privateProjects, sessionID string, topics []string) context.Context {
+	if caller, proved := brokerCaller(r); proved && caller.Session == sessionID {
+		return ctx
+	}
+	return registry.WithLegacyInterestCheck(ctx, sessionID, topics, func(ctx context.Context, row store.Interest, requested []string) error {
+		if private != nil {
+			hold := privateHold{source: private}
+			refused, _, err := hold.refusedTopics(sessionID, slices.Concat(row.Topics, requested))
+			if err != nil || len(refused) != 0 {
+				return store.ErrLegacyInterestWrite
+			}
+		}
+		if sessions != nil {
+			entry, _, stopped, err := sessions.ReadReachRegistration(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			if entry.BrokerToken || len(entry.Projects) != 0 || stopped.Revision != 0 {
+				return store.ErrLegacyInterestWrite
+			}
+		}
+		if known != nil && !known.BucketMissing() {
+			record, _, err := known.ReadReachRecord(ctx, sessionID)
+			if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+				return err
+			}
+			if len(record.ScopeProjects()) != 0 || record.KeyThumbprint != "" ||
+				(record.PrincipalRecorded && record.Principal != "" && !strings.HasPrefix(record.Principal, "oidc:")) {
+				return store.ErrLegacyInterestWrite
+			}
+		}
+		return nil
+	})
 }
 
 func registryWriteRule(r *http.Request, logger *logging.Logger) (refusal, project string) {

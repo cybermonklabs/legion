@@ -39,16 +39,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 
 	ctx := r.Context()
-	reached := true
-	var reachErr error
-	if !follow && s.checkFollowerReach(actor, sessionID) {
-		comment, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		reached, reachErr = s.followerReached(r, ownerOf(comment.IssueKey, comment.ArtifactID), sessionID)
-	}
+	checkReach, reachErr := s.followerMutationReach(r, sessionID)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -86,6 +77,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 	if reachErr != nil {
 		s.writeHandlerError(w, r, reachErr)
+		return
+	}
+	reached, err := checkReach(tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !reached {

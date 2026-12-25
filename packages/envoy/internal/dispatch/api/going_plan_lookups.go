@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,13 +21,14 @@ import (
 )
 
 type planBackend struct {
-	server     *server
-	q          queryer
-	viewer     model.Viewer
-	visibility []byte
-	writer     issueWriter
-	lookups    goingplan.Lookups
-	issues     map[string]model.Issue
+	server        *server
+	q             queryer
+	viewer        model.Viewer
+	visibility    []byte
+	writer        issueWriter
+	lookups       goingplan.Lookups
+	issues        map[string]model.Issue
+	followerReach *planFollowerReach
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -283,7 +285,7 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		if kind == "ask" {
 			return json.Marshal(ask)
 		}
-		followers, err := asks.Followers(ctx, b.q, ask.ID)
+		followers, err := b.readAskFollowers(ctx, ask)
 		if err != nil {
 			return nil, err
 		}
@@ -293,6 +295,84 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 	default:
 		return nil, fmt.Errorf("unknown plan lookup %q", kind)
 	}
+}
+
+type planFollowerRead struct {
+	askID, issue string
+	followers    []model.AskFollower
+}
+
+func (read *planFollowerRead) Error() string {
+	return "the plan needs listener facts for its ask followers"
+}
+
+type planFollowerReach struct {
+	pins  []planFollowerRead
+	next  int
+	facts map[string]sessionReachFact
+}
+
+func (s *server) pinPlanFollowerReach(ctx context.Context, reach *planFollowerReach, read planFollowerRead) error {
+	var sessions []string
+	for _, follower := range read.followers {
+		if _, ok := reach.facts[follower.SessionID]; !ok {
+			sessions = append(sessions, follower.SessionID)
+		}
+	}
+	facts, err := s.readSessionReachFacts(ctx, sessions)
+	if err != nil {
+		return err
+	}
+	if reach.facts == nil {
+		reach.facts = make(map[string]sessionReachFact, len(facts))
+	}
+	for _, fact := range facts {
+		reach.facts[fact.sessionID] = fact
+	}
+	reach.pins = append(reach.pins, read)
+	return nil
+}
+
+func (b *planBackend) readAskFollowers(ctx context.Context, ask goingPlanAsk) ([]model.AskFollower, error) {
+	followers, err := asks.Followers(ctx, b.q, ask.ID)
+	if err != nil {
+		return nil, err
+	}
+	read := planFollowerRead{askID: ask.ID, followers: followers}
+	if ask.IssueKey != nil {
+		read.issue = *ask.IssueKey
+	}
+	reach := b.followerReach
+	if reach == nil {
+		return nil, &read
+	}
+	facts := make([]sessionReachFact, 0, len(followers))
+	if reach.next < len(reach.pins) {
+		pin := reach.pins[reach.next]
+		sameFollower := func(a, b model.AskFollower) bool {
+			return a.SessionID == b.SessionID && a.Since.Equal(b.Since)
+		}
+		if pin.askID != read.askID || pin.issue != read.issue || !slices.EqualFunc(pin.followers, followers, sameFollower) {
+			return nil, goingplan.Refusal{Reason: "the ask or its followers changed while preparing the plan; propose it again"}
+		}
+	}
+	for _, follower := range followers {
+		fact, ok := reach.facts[follower.SessionID]
+		if !ok {
+			return nil, &read
+		}
+		facts = append(facts, fact)
+	}
+	if reach.next == len(reach.pins) {
+		read.followers = slices.Clone(followers)
+		reach.pins = append(reach.pins, read)
+	}
+	reach.next++
+	hidden, err := hiddenSessionsFromReachFacts(ctx, b.q, facts, b.viewer)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(followers, func(follower model.AskFollower) bool { return hidden[follower.SessionID] }), nil
 }
 
 func (b *planBackend) project(ctx context.Context, ref string) (string, error) {

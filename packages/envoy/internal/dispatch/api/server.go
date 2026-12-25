@@ -1436,6 +1436,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	if deps.Docs != nil {
+		deps.Docs.SetAskBlockReach(s.prepareDocumentAskReach)
+	}
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()

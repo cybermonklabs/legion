@@ -150,8 +150,15 @@ type InterestPlan struct {
 	// included. A plan with none leaves the merge as it is. A row or a known-session record that
 	// still holds one, until the session's next registration, counts the session as no recipient
 	// for it (cmd/listener's recipientCounts).
-	LeftOut    []string
-	Revision   uint64
-	WasStopped bool
-	read       interestRead
+	LeftOut         []string
+	Revision        uint64
+	WasStopped      bool
+	read            interestRead
+	scopeGeneration string
+}
+
+// WithInterestScope identifies the registration's armed reservation when it creates a real interest row.
+func (plan InterestPlan) WithInterestScope(generation string) InterestPlan {
+	plan.scopeGeneration = generation
+	return plan
 }

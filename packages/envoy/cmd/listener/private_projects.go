@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -72,7 +73,7 @@ import (
 // writes its own scope after it. Its credential fence protects a registration admitted meanwhile
 // and a role claim that recorded different projects; a claim naming the same projects is narrowed
 // with them. No field used by the hold's state judgement or the relay's ownership read changes.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (narrowing refusedNarrowing, refusal func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
@@ -80,6 +81,24 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
 		}
 	}
+	if err := recoverPendingInterestScope(ctx, d, sessionID, nil); err != nil {
+		return unavailable("recover the registration scope fence", err)
+	}
+	generation, err := d.registry.BeginRefusedInterestScope(ctx, sessionID, nil)
+	if err != nil || generation == "" {
+		return unavailable("reserve the registration scope fence", cmp.Or(err, store.ErrInterestScopeChanged))
+	}
+	if err := d.registry.ArmInterestScope(ctx, sessionID, generation, nil); err != nil {
+		return unavailable("arm the registration scope fence", errors.Join(err, d.registry.CancelInterestScope(ctx, sessionID, generation, nil)))
+	}
+	defer func() {
+		if refusal != nil {
+			return
+		}
+		if err := d.registry.SettleInterestScope(ctx, sessionID, generation, nil); err != nil {
+			narrowing, refusal = unavailable("settle the registration scope fence", err)
+		}
+	}()
 	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -90,7 +109,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
 	switch {
-	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest), err == nil && stored.ScopeOnly():
 		topics, _, read, cause, delivery, err := d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		if err != nil {
 			return unavailable("judge the missing interest row", err)
