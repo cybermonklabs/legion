@@ -98,8 +98,10 @@ var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
 // once.
 func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests %s links in %s", issueKey, repoFull),
-		a.mergeInRead, issueKey, repoFull)
+		mergeInRead, issueKey, repoFull)
 }
+
+var mergeInRead = newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 
 // LandingOf is every merged pull request of repo whose head was branch, newest merge first: the
 // pull requests that landed branch on the base each merged into. A reader that follows an
@@ -247,7 +249,7 @@ func pairFailure(err error) bool {
 }
 
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing

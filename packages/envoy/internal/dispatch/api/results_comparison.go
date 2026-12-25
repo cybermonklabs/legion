@@ -51,7 +51,7 @@ type comparisonReader struct {
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]heldAnswer[delivery.HoldAnswer]
 	readThroughs      map[[3]string]struct{}
-	commits           map[[3]string]heldAnswer[delivery.BranchAnswer]
+	commits           map[[3]string]comparedBranchCommit
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	fills             *mergeTimeFills
@@ -145,9 +145,18 @@ func (a defaultBranchAnswer) cause(repo string) readCause {
 	return readCause{key: causeKey{dependency: dependencyDefaultBranch, repo: repo}, err: cmp.Or(err, errRepositoryReadFailed)}
 }
 
+type comparedBranchCommit struct {
+	answer delivery.BranchAnswer
+	stored delivery.StoredBranchObservation
+	cause  *readCause
+}
+
+type readOnlyCheckDiscoveryKey struct{}
+
 func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer, log *slog.Logger) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, log: log, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
+		server: s, log: log, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -162,7 +171,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		mergeCauses:    map[[3]string][]readCause{},
 		holdAnswers:    map[[3]string]heldAnswer[delivery.HoldAnswer]{},
 		readThroughs:   map[[3]string]struct{}{},
-		commits:        map[[3]string]heldAnswer[delivery.BranchAnswer]{},
+		commits:        map[[3]string]comparedBranchCommit{},
 		fills:          &mergeTimeFills{log: log},
 		askedPulls:     map[[2]string][]readCause{},
 		spellings:      map[string]string{},
@@ -1395,11 +1404,11 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		if c.readOnly {
 			carry = &c.carried
 		}
-		answer, err := c.server.branches.ApplyCommitOnBranch(
+		answer, stored, err := c.server.branches.ObserveCommitOnBranch(
 			c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 			carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 		delete(c.branchFetches, memo)
-		held = heldAnswer[delivery.BranchAnswer]{answer: answer}
+		held = comparedBranchCommit{answer: answer, stored: stored}
 		if err != nil {
 			held.cause = &readCause{key: causeKey{dependency: dependencyOnBranch, repo: repo, branch: branch, commit: sha}, err: err}
 		}

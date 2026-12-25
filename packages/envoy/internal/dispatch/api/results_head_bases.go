@@ -45,7 +45,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers)
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers, nil)
 	if err != nil {
 		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
 		return heads, err

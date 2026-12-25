@@ -829,7 +829,7 @@ func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 	}
 	var answers HeadAnswers
 	answers.Add(read)
-	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers)
+	laid, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil)
 	if err != nil {
 		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
 	}
@@ -843,7 +843,7 @@ func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 	if linkReadOwed(t, ctx, pool, deliveryRepo, 988) {
 		t.Error("the writer's refresh of #988, which its stored keys judged, owes the merge window a read")
 	}
-	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatalf("the writer's read of %s's heads: %v", issue, err)
 	}

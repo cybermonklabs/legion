@@ -1034,7 +1034,7 @@ func storedStamp(t *testing.T, rig *diagnosticsRig, number int) headStamp {
 		from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&stamp.complete, &stamp.by); err != nil {
 		t.Fatalf("read the stamp of %s#%d: %v", parityRepo, number, err)
 	}
-	heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), pool, rig.issue, delivery.HeadAnswers{})
+	heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), pool, rig.issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", rig.issue, err)
 	}

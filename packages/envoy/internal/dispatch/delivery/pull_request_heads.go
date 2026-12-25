@@ -996,6 +996,8 @@ type AttributedHead struct {
 	Number          int
 	HeadSHA         string
 	HeadRef         string
+	BaseRef         string
+	MergeCommitSHA  string
 	InRepo          bool
 	Open            bool
 	CheckedAt       *time.Time
@@ -1515,15 +1517,16 @@ func (m moments) clone() moments {
 }
 
 var headsAttributedQuery = `
-	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, proven,
-		refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at,
+	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at,
+		attribution_rule, proven, refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
 		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
-			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, proven,
-			refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at,
+			attribution_rule, proven, refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at
 		from (
-			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open,
+			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha,
+				h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule,
 				` + headProven("h") + ` as proven, ` + headRefused("h") + ` as refused,
@@ -1531,7 +1534,8 @@ var headsAttributedQuery = `
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
-			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at, l.repo, '',
+			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at,
+				h.event_at, l.repo, '',
 				h.merged_at, h.attribution_rule, true, ` + headRefused("h") + `,
 				h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at
 			from linked_pulls l
@@ -1573,14 +1577,38 @@ var (
 // leading column, one repository's rows for each linked pull request.
 //
 // answers is the caller's request's answers (HeadAnswers), which the read lays on the stored rows.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]AttributedHead, error) {
+// A proposed basis instead previews the edit against stored heads only.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
-	if answers.empty() {
+	switch {
+	case proposed != nil:
+		var urls []string
+		if proposed.Links != nil {
+			urls = *proposed.Links
+		}
+		rows, err = q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
+	case answers.empty():
 		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
-	} else {
+	default:
 		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
+	return scanAttributedHeads(rows, err, issueKey)
+}
+
+var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
+	union all
+	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
+	",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
+
+// ProposedHeadBasis previews a repository or link edit against stored pull request heads.
+// A nil Links field keeps the issue's stored links.
+type ProposedHeadBasis struct {
+	Repo  *string
+	Links *[]string
+}
+
+func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}
@@ -1590,7 +1618,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 		var head AttributedHead
 		var by, cause *string
 		var at *time.Time
-		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
+		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.Proven, &head.Refused, &by, &cause, &at,
 			&head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
@@ -2067,7 +2095,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, logger *slog.Logger, pool *
 
 func markHeadChecked(ctx context.Context, logger *slog.Logger, pool *store.Pool, stamp, repoFull string, number int, now time.Time, cause error, more ...any) error {
 	var named bool
-	err := pool.QueryRow(ctx, stamp+"\n\treturning "+stampNamesRead,
+	err := pool.QueryRow(store.WithoutBeforeCommit(ctx), stamp+"\n\treturning "+stampNamesRead,
 		append([]any{repoFull, number, now, AttributionRuleVersion, ReadIDOf(ctx), causeText(cause)}, more...)...).Scan(&named)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -2084,7 +2112,7 @@ func markHeadChecked(ctx context.Context, logger *slog.Logger, pool *store.Pool,
 func stampRefusedWindowHead(ctx context.Context, logger *slog.Logger, pool *store.Pool, repoFull string, number int, now time.Time, cause error) error {
 	var named bool
 	var notified int64
-	err := pool.QueryRow(ctx, `
+	err := pool.QueryRow(store.WithoutBeforeCommit(ctx), `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key, `+stampNamesRead+` as named
 		), owed as (
@@ -2249,7 +2277,7 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	if held {
 		return nil
 	}
-	unread, owed := a.oweWindowReads(ctx, pool, read.head.Repo, read.head.Number, false)
+	unread, owed := a.oweWindowReads(store.WithoutBeforeCommit(ctx), pool, read.head.Repo, read.head.Number, false)
 	return errors.Join(errors.Join(err, unread), owed)
 }
 
@@ -2751,7 +2779,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
+	if err := UpsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head); err != nil {
 		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
@@ -3246,6 +3274,7 @@ func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error
 // is not sent again: the commits a read stores name the same pull requests over and over, with
 // the same facts. It still counts.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, written *ReadScope) (int, error) {
+	ctx = store.WithoutBeforeCommit(ctx)
 	count := 0
 	for _, head := range pulls.Heads {
 		if !written.wrote(head) {
