@@ -470,11 +470,12 @@ type Histories struct {
 	mu       sync.Mutex
 	readings map[string]catchup.ProfileReading
 	failures map[string]error
+	reads    map[string]int
 }
 
 // NewHistories is a Histories that answers every session as one created native.
 func NewHistories() *Histories {
-	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}}
+	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}, reads: map[string]int{}}
 }
 
 // HistoryHead is the verified head every reading CreatedNative builds names.
@@ -502,10 +503,29 @@ func (h *Histories) Fail(sid string, err error) {
 	h.failures[sid] = err
 }
 
+// Reading is the reading h answers for session sid: the one a test set, or CreatedNative's where none
+// is set or every read fails. It counts no read.
+func (h *Histories) Reading(sid string) catchup.ProfileReading {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if reading, ok := h.readings[sid]; ok {
+		return reading
+	}
+	return CreatedNative()
+}
+
+// Reads is how many times a service has read session sid's history from h (ReadProfile).
+func (h *Histories) Reads(sid string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads[sid]
+}
+
 // ReadProfile answers session sid's reading, or its error.
 func (h *Histories) ReadProfile(_ context.Context, sid string) (catchup.ProfileReading, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads[sid]++
 	if err, ok := h.failures[sid]; ok {
 		return catchup.ProfileReading{}, err
 	}

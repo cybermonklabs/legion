@@ -37,9 +37,7 @@ func TestAnOpenTransferActivatesBesideAnEarlierTransfersAgedHead(t *testing.T) {
 	newer := id.New()
 	move := transition(catchup.ProfileNative, 9, moveReason(t, newer))
 	histories.Set(sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
-	key := g.key(native.TransferOpen, newer, "")
-	key.Commit.Transition.Place = move.Place
-	key = g.put(key)
+	key := g.put(g.key(native.TransferOpen, newer, ""))
 	second, answer := g.register(1, nil)
 	g.activation(second, answer, key)
 	if activated := activationsOf(r, newer, first, second); len(activated) != 1 || activated[0] != second.ctx {

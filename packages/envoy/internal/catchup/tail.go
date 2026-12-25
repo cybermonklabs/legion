@@ -107,7 +107,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 			result.Registration.NewestChange = c.head.change()
 			reg := c.head.value.Registration
 			if reg.Transfer != nil {
-				result.Registration.Transfer = reg.Transfer
+				result.Registration.Transfer, result.Registration.Place = reg.Transfer, reg.Place
 				result.Registration.Accepted = sortedDigests(reg.Accepted)
 			}
 			slots, _, err := s.readSlots(ctx, conn, sid)
@@ -115,7 +115,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 			}
 			if slots.Latch != nil {
-				result.Registration.SessionTransfer = slots.Latch.Transfer
+				result.Registration.SessionTransfer, result.Registration.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
 			}
 			if result.Registration.Transfer != nil || result.Registration.SessionTransfer != "" {
 				follows := append(make([]string, 0, len(c.head.value.Follows)), c.head.value.Follows...)
@@ -176,19 +176,22 @@ func (s *Service) tailChallengeSet(ctx context.Context, conn *bus.Client, c clas
 	if err != nil {
 		return err
 	}
-	if slots.Latch != nil {
-		answer.SessionTransfer = slots.Latch.Transfer
-	}
-	if c.class.Kind == ClassRetired && c.head.value != nil && c.head.value.Registration.Transfer != nil {
-		reg := c.head.value.Registration
-		answer.Transfer, answer.Accepted = reg.Transfer, sortedDigests(reg.Accepted)
-	}
-	if answer.SessionTransfer == "" || answer.Transfer != nil {
-		return nil
-	}
 	key, held, err := s.transferKey(ctx, conn, c.head.sid)
 	if err != nil {
 		return err
+	}
+	if slots.Latch != nil {
+		answer.SessionTransfer, answer.SessionPlace = slots.Latch.Transfer, &slots.Latch.Place
+	}
+	if held && restoresLatch(key, slots.Latch) {
+		answer.SessionTransfer, answer.SessionPlace, answer.Restored = key.TransferID, &key.Commit.Transition.Place, new(true)
+	}
+	if c.class.Kind == ClassRetired && c.head.value != nil && c.head.value.Registration.Transfer != nil {
+		reg := c.head.value.Registration
+		answer.Transfer, answer.Place, answer.Accepted = reg.Transfer, reg.Place, sortedDigests(reg.Accepted)
+	}
+	if answer.SessionTransfer == "" || answer.Transfer != nil {
+		return nil
 	}
 	if held && key.TransferID == answer.SessionTransfer && key.Commit != nil &&
 		(key.State == native.TransferCommitted || key.State == native.TransferOpen || key.State == native.TransferActivated) {
@@ -196,4 +199,11 @@ func (s *Service) tailChallengeSet(ctx context.Context, conn *bus.Client, c clas
 		slices.Sort(answer.TransferTopics)
 	}
 	return nil
+}
+
+func restoresLatch(key native.Transfer, latch *listenerwire.CatchupSlotLatch) bool {
+	if key.State != native.TransferActivated || key.Commit == nil {
+		return false
+	}
+	return latch == nil || latch.Transfer != key.TransferID && latch.Place < key.Commit.Transition.Place
 }
