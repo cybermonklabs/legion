@@ -27,6 +27,7 @@ type Inputs struct {
 	Tx           pgx.Tx
 	Store        record.Store
 	Project      string
+	Paused       bool
 	Issue        string
 	Cap          int
 	Steps        []record.DesignStep
@@ -70,6 +71,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
+	}
+	var goals map[string]record.GoalCheck
+	if !in.Paused {
+		goals, err = in.Store.GoalChecks(ctx, in.Tx, in.Project)
+		if err != nil {
+			return api.State{}, err
+		}
 	}
 	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
 	if err != nil {
@@ -247,6 +255,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
+			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
+		}
 
 		rows := phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]

@@ -41,21 +41,22 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
 	repair := contracts.DispatchStatusCommentRepairPrefix
 	repairLine := starts("line.text", repair)
 	repairKey := `substring(substr(line.text, ` + strconv.Itoa(len(repair)+1) + `) collate "C" from ` + introKeyPattern + `)`
-	intro := `line.text`
-	var joins strings.Builder
+	var intro strings.Builder
+	intro.WriteString("with intro0 as materialized (select line.text)")
 	for index, phrase := range contracts.DispatchStatusCommentIntroPhrases() {
-		n := index + 1
-		fmt.Fprintf(&joins, `
-    cross join lateral (select strpos(%[1]s, %[2]s) as at) phrase%[3]d
-    cross join lateral (select case when phrase%[3]d.at > 0 then phrase%[3]d.at + %[4]d end as at) key%[3]d
-    cross join lateral (select substring(substr(%[1]s, key%[3]d.at) collate "C" from %[5]s) as name) match%[3]d
-    cross join lateral (select case when %[6]s
-      then overlay(%[1]s placing %[7]s from key%[3]d.at for char_length(match%[3]d.name))
-      else %[1]s end as text offset 0) intro%[3]d`, intro, literal(phrase), n, len(phrase),
-			introKeyPattern,
-			hidden(fmt.Sprintf("match%d.name", n)), literal(contracts.DispatchStatusCommentHiddenIssue))
-		intro = fmt.Sprintf("intro%d.text", n)
+		fmt.Fprintf(&intro, `,
+    intro%[1]d as materialized (
+      select case when %[6]s
+        then overlay(i.text placing %[7]s from key.at for char_length(m.name))
+        else i.text end as text
+      from intro%[2]d i
+      cross join lateral (select strpos(i.text, %[3]s) as at) p
+      cross join lateral (select case when p.at > 0 then p.at + %[4]d end as at) key
+      cross join lateral (select substring(substr(i.text, key.at) collate "C" from %[5]s) as name) m
+    )`, index+1, index, literal(phrase), len(phrase), introKeyPattern,
+			hidden("m.name"), literal(contracts.DispatchStatusCommentHiddenIssue))
 	}
+	fmt.Fprintf(&intro, " select text from intro%d", len(contracts.DispatchStatusCommentIntroPhrases()))
 	return `(select coalesce(string_agg(case
     when ` + repairLine + ` then case when ` + hidden("b.key") + `
       then ` + literal(contracts.DispatchStatusCommentHiddenRepair) + ` else line.text end
@@ -64,7 +65,7 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
       when ` + starts(verb, contracts.DispatchStatusCommentUnlinkPrefix) + ` then ` + literal(contracts.DispatchStatusCommentHiddenUnlink) + `
       else ` + literal(contracts.DispatchStatusCommentHiddenBullet) + ` end
     when ` + starts("line.text", contracts.DispatchStatusCommentIntroPrefix) + ` then
-      (select ` + intro + ` from (select line.text) intro_source` + joins.String() + `)
+      (` + intro.String() + `)
     else line.text end, chr(10) order by line.n), ` + body + `)
     from string_to_table(` + body + `, chr(10)) with ordinality line(text, n)
     cross join lateral (select case

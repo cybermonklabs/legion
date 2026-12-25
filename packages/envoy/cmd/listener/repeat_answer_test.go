@@ -268,7 +268,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
 	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
-	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
+	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.KeyedMsgID(sameKey, sameKeyTopic))
 	if err != nil {
 		t.Fatalf("publish the copy under its message id: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	subject := contracts.LegacyAgentSubject(holder)
 	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
 	forward := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "a comment"}, contracts.RoleTopicPrefix+"stored-copy-role", send.DedupeKey)
-	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject))
+	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.KeyedMsgID(forward, subject))
 	if err != nil {
 		t.Fatalf("store the forward on %s: %v", subject, err)
 	}

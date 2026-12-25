@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestARoleMarkedSendKeptForTheRoleAnswersTheKeptCopy(t *testing.T) {
@@ -104,7 +105,7 @@ func TestARoleMarkedSendKeptForTheRoleAnswersTheKeptCopy(t *testing.T) {
 		}
 	})
 
-	t.Run("case: an agent's copy kept under the send's key is answered with its ids, times and expects_reply alone, with duplicate", func(t *testing.T) {
+	t.Run("case: an agent's copy kept under Dispatch's send key leaves Dispatch's marked send kept as its own message, with no duplicate", func(t *testing.T) {
 		role, key := "marked-send-other-"+id.New(), uuid.NewString()
 		words := "alice's own words " + id.New()
 		planted := held(t, serveLimited(t, rig.mux, rig.harness.logs.String, postJSON("/v1/messages/publish", messageJSON(t, map[string]any{
@@ -112,15 +113,31 @@ func TestARoleMarkedSendKeptForTheRoleAnswersTheKeptCopy(t *testing.T) {
 			"dedupe_key": contracts.AgentSendDedupeKey(target, key),
 		}, nil))))
 		planted.requireStatus(t, "the agent's publish to the role nobody claims", http.StatusAccepted)
-		kept := heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
+		agents := heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
 		heldLive(t, role)
 		answer := send(t, role, key, "dispatch's words", "required")
-		answer.requireKeyTaken(t, "the marked send under the agent's key", http.StatusAccepted, kept, words)
-		if got := expectsReply(t, answer); got != "optional" {
-			t.Fatalf("the marked send under the agent's key answered expects_reply %q, want the kept copy's %q", got, "optional")
+		answer.requireStatus(t, "the marked send under the agent's key", http.StatusAccepted)
+		if answer.Duplicate || !answer.Kept || answer.envelope.EventID == agents.EventID || answer.envelope.Source != "dispatch" {
+			t.Fatalf("the marked send under the agent's key answered %s, want Dispatch's own envelope, kept, with no duplicate, not the agent's copy %s", answer.raw, agents.EventID)
 		}
-		if answer.line["event_id"] != kept.EventID || answer.line["source"] != "dispatch" {
-			t.Fatalf("the marked send under the agent's key wrote the line %v, want the copy's event_id %s and Dispatch as the asker", answer.line, kept.EventID)
+		if got := expectsReply(t, answer); got != "required" {
+			t.Fatalf("the marked send under the agent's key answered expects_reply %q, want its own %q", got, "required")
+		}
+		if answer.line["event_id"] != answer.envelope.EventID || answer.line["source"] != "dispatch" {
+			t.Fatalf("the marked send under the agent's key wrote the line %v, want its own event_id %s and Dispatch as the asker", answer.line, answer.envelope.EventID)
+		}
+		stored, err := readStored(testwait.Context(t), rig.harness.client, bus.KeptRoleSubject(role))
+		if err != nil {
+			t.Fatalf("read the role's kept lane: %v", err)
+		}
+		lane := make([]contracts.Envelope, len(stored))
+		for i, message := range stored {
+			if err := json.Unmarshal(message.Data, &lane[i]); err != nil {
+				t.Fatalf("decode copy %d of the role's kept lane: %v", i, err)
+			}
+		}
+		if len(lane) != 2 || !reflect.DeepEqual(lane[0], agents) || lane[1].EventID != answer.envelope.EventID {
+			t.Fatalf("the role's kept lane holds %+v, want the agent's copy %s and then Dispatch's %s", lane, agents.EventID, answer.envelope.EventID)
 		}
 	})
 }

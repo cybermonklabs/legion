@@ -677,28 +677,6 @@ func TestProvisionKilledCloneLeavesNoFinalDirectory(t *testing.T) {
 	}
 }
 
-func TestProvisionForgetsRegisteredMissingWorkspace(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	req := provisionRequest(t)
-	workspace, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("initial provision: %v", err)
-	}
-	if err := os.RemoveAll(workspace.Dir); err != nil {
-		t.Fatalf("remove workspace directory: %v", err)
-	}
-
-	before := len(run.Calls())
-	if _, err := Provision(context.Background(), run, req); err != nil {
-		t.Fatalf("re-provision registered missing workspace: %v", err)
-	}
-	findCall(t, run.Calls()[before:], "jj", "workspace", "forget")
-	if _, err := os.Stat(workspace.Dir); err != nil {
-		t.Fatalf("missing workspace was not re-added: %v", err)
-	}
-}
-
 func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

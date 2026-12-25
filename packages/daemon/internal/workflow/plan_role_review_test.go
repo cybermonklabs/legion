@@ -77,6 +77,38 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 	}
 }
 
+func TestAReviewStepOfARoleOfAPlanInASHA256RepositoryGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
+	t.Parallel()
+	commitW, commitX, commitY := strings.Repeat("a1", 32), strings.Repeat("b2", 32), strings.Repeat("c3", 32)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+	given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+	mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", commitW, 0)
+	first := roleEntryRowOf(t, pool, engine, key, "critic")
+	reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", commitX, first.Entry)
+	row := rowNowOf(t, pool, key, "critic")
+	kept := false
+	for _, read := range row.Reviews {
+		kept = kept || read.Head == commitX
+	}
+	if row.ReviewedHead != commitX || !kept {
+		t.Fatalf("the critic's step after its fail at the 64-digit %s holds reviewed head %q and history %+v, want that commit in both", commitX, row.ReviewedHead, row.Reviews)
+	}
+	reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", commitY, 0)
+	second := roleEntryRowOf(t, pool, engine, key, "critic")
+	if second.Entry <= first.Entry {
+		t.Fatalf("the critic stands on entry %d after the implementer's second pass, want one above %d", second.Entry, first.Entry)
+	}
+	if says := reviewedPartOf(commitX); !strings.Contains(second.EntryTask, says) {
+		t.Fatalf("the critic's second task = %q, want it to say %q", second.EntryTask, says)
+	}
+}
+
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
 	const stepCommitZ = "4444444444444444444444444444444444444444"

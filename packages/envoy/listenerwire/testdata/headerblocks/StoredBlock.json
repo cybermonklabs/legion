@@ -1,0 +1,112 @@
+{
+  "description": "Raw header blocks as a stream stores them, fed as they stand to listenerwire.ParseStoredHeaderBlock alone, which judges a block's form and no key set. An accepted row gives the lines the parser reads, in order; an empty block is a message with no header and reads as no line. A row with no refused field is accepted.",
+  "rows": [
+    { "name": "an empty block, a message with no header", "block": "", "lines": [] },
+    { "name": "a block with no header line", "block": "NATS/1.0\r\n\r\n", "lines": [] },
+    {
+      "name": "a canonical block of one line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "lines": [{ "key": "Nats-Msg-Id", "value": "5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91" }]
+    },
+    {
+      "name": "a canonical block whose keys the stored-block checks refuse, read in order with the key held twice",
+      "block": "NATS/1.0\r\nNats-Msg-Id: a1\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\nNats-Msg-Id: a2\r\n\r\n",
+      "lines": [
+        { "key": "Nats-Msg-Id", "value": "a1" },
+        { "key": "Nats-Stream", "value": "ENVOY_NOTIFICATIONS" },
+        { "key": "Nats-Msg-Id", "value": "a2" }
+      ]
+    },
+    {
+      "name": "an empty value",
+      "block": "NATS/1.0\r\nX-Empty: \r\n\r\n",
+      "lines": [{ "key": "X-Empty", "value": "" }]
+    },
+    {
+      "name": "a value holding a colon and a space",
+      "block": "NATS/1.0\r\nX-Note: a: b\r\n\r\n",
+      "lines": [{ "key": "X-Note", "value": "a: b" }]
+    },
+    {
+      "name": "one byte after its first empty line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\nx",
+      "refused": true
+    },
+    {
+      "name": "a planted empty line before the four direct-get headers",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\nNats-Subject: notifications.example\r\nNats-Sequence: 7\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a second empty line after the first",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "no closing empty line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n",
+      "refused": true
+    },
+    { "name": "an empty line alone", "block": "\r\n\r\n", "refused": true },
+    {
+      "name": "a line with no colon",
+      "block": "NATS/1.0\r\nNats-Msg-Id 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a block that does not open with NATS/1.0",
+      "block": "NATS/1.1\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a status line with a status",
+      "block": "NATS/1.0 503\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an empty key, which nats.go skips",
+      "block": "NATS/1.0\r\n: x\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a key after a leading tab, which nats.go keeps in the key and nats-server does not find",
+      "block": "NATS/1.0\r\n\tNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a key holding a space",
+      "block": "NATS/1.0\r\nNats-Msg-Id : 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare-LF status line",
+      "block": "NATS/1.0\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare LF inside a line, where nats.go reads a second line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\nNats-Stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare CR inside a value",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\rx\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a second space after the colon, which nats.go trims",
+      "block": "NATS/1.0\r\nNats-Msg-Id:  5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a tab after the colon's space, which nats.go trims",
+      "block": "NATS/1.0\r\nNats-Msg-Id: \t5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "no space after the colon",
+      "block": "NATS/1.0\r\nNats-Msg-Id:5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    }
+  ]
+}

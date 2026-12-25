@@ -100,7 +100,7 @@ func (c *Client) PublishEnrolledDirectSend(ctx context.Context, item contracts.E
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	return c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.publishAckOnAs(ctx, item, true, header, KeyedMsgID(item, item.Topic))
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {

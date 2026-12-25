@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -346,29 +345,15 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	faults, err := v.faults(ctx, m, props)
+	faults, err := v.faults(ctx, m, props, dir)
 	if err != nil {
 		return err
 	}
 	facts := modelFacts{dir: dir, kind: kind, config: config, fuzz: fuzz, props: props, faults: faults}
-	tests, _ := m.get("go_tests").([]any)
-	for _, item := range tests {
-		test := item.(object)
-		if !test.has("fuzz") {
-			continue
-		}
-		for i, p := range props {
-			raw := m.get("properties").([]any)[i].(object)
-			if raw.text("go_test") == test.text("name") && p.routing().ChecksAt("deep") {
-				facts.deepFuzz++
-				break
-			}
-		}
-	}
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
-	if err := v.inputs(m, &facts); err != nil {
+	if err := v.inputs(m, facts); err != nil {
 		return err
 	}
 	if kind == "quint" {
@@ -379,7 +364,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.legs(m, facts); err != nil {
 		return err
 	}
-	return v.budget(m.obj("depths").obj("deep"), &facts)
+	return v.fits(m)
 }
 
 func (v validator) code(m object, dir string) error {
@@ -542,7 +527,10 @@ type property struct {
 	temporal, goTest           bool
 	depths                     []string
 }
-type fault struct{ name, violates, stage, timeout string }
+type fault struct {
+	name, violates, stage, timeout string
+	tests                          []string
+}
 
 func (p property) routing() Property {
 	goTest := ""
@@ -550,6 +538,10 @@ func (p property) routing() Property {
 		goTest = "go"
 	}
 	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths}
+}
+
+func (f fault) routing() Fault {
+	return Fault{Name: f.name, Violates: f.violates, Stage: f.stage, Timeout: f.timeout, Tests: f.tests}
 }
 
 func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
@@ -628,8 +620,13 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 		}
 		if p.has("stage") {
 			prop.stage = p.text("stage")
-			if !slices.Contains(searchStages, prop.stage) || kind != "quint" || prop.goTest || prop.temporal && prop.stage == "simulate" {
-				return nil, v.error(field+".stage", "expected simulate or exhaustive on a Quint definition, exhaustive for a temporal one")
+			switch {
+			case prop.stage == "inductive":
+				if kind != "quint" || prop.goTest || prop.kind != "hold" || prop.temporal {
+					return nil, v.error(field+".stage", "inductive decides only a non-temporal hold of a Quint definition")
+				}
+			case !slices.Contains(searchStages, prop.stage) || kind != "quint" || prop.goTest || prop.temporal && prop.stage == "simulate":
+				return nil, v.error(field+".stage", "expected simulate, exhaustive or inductive on a Quint definition, exhaustive for a temporal one")
 			}
 		}
 		if kind == "quint" && !prop.goTest {
@@ -647,6 +644,8 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				return nil, v.error(field+".timeout", "a Go or Lean property has no TLC run")
 			case prop.stage == "simulate":
 				return nil, v.error(field+".timeout", "a property checked only in simulate has no TLC run")
+			case prop.stage == "inductive":
+				return nil, v.error(field+".timeout", "an inductive hold has no TLC run; depths.<depth>.inductive.timeout bounds its check")
 			case prop.kind == "hold" && !prop.temporal:
 				return nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
 			}
@@ -666,7 +665,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	return props, nil
 }
 
-func (v validator) faults(ctx context.Context, m object, props []property) ([]fault, error) {
+func (v validator) faults(ctx context.Context, m object, props []property, dir string) ([]fault, error) {
 	items, err := v.array(m, "faults", "faults")
 	if err != nil {
 		return nil, err
@@ -680,7 +679,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage timeout")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout tests")
 		if err != nil {
 			return nil, err
 		}
@@ -692,7 +691,12 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 			return nil, v.error(field+".violates", "must name a hold or witness property of this model")
 		}
 		p := props[slices.IndexFunc(props, func(p property) bool { return p.name == name })]
-		if p.kind == "witness" && p.stage == "simulate" {
+		var tests []string
+		if f.has("tests") {
+			if tests, err = v.faultTests(m, f, field, dir, p); err != nil {
+				return nil, err
+			}
+		} else if p.kind == "witness" && p.stage == "simulate" {
 			return nil, v.error(field+".violates", "witness fault "+f.text("name")+" requires exhaustive, but property "+name+" permits only simulate")
 		}
 		if f.has("stage") {
@@ -709,6 +713,9 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 			bound := p.stage
 			if p.temporal {
 				bound = "exhaustive"
+			}
+			if bound == "inductive" {
+				bound = ""
 			}
 			if bound != "" && bound != stage {
 				return nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
@@ -741,9 +748,73 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout"), tests: tests})
 	}
 	return faults, nil
+}
+
+func (v validator) faultTests(m object, f object, field, dir string, p property) ([]string, error) {
+	if m.text("kind") != "quint" || p.goTest {
+		return nil, v.error(field+".tests", "a fault with tests runs the Quint tests of a Quint property")
+	}
+	for _, key := range []string{"stage", "timeout"} {
+		if f.has(key) {
+			return nil, v.error(field+"."+key, "a fault with tests runs in the test stage, with no search to bound")
+		}
+	}
+	items, err := v.array(f, "tests", field+".tests")
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, v.error(field+".tests", "expected a non-empty array")
+	}
+	declared := make(set)
+	files, _ := m.obj("quint").get("tests").([]any)
+	for _, file := range files {
+		path, ok := file.(string)
+		if !ok {
+			continue
+		}
+		source, err := ReadSource(filepath.Join(dir, path))
+		if err != nil {
+			return nil, v.error("quint.tests", err.Error())
+		}
+		for name := range QuintRuns(source) {
+			declared[name] = true
+		}
+	}
+	seen := make(set)
+	tests := make([]string, 0, len(items))
+	for j, item := range items {
+		if err := v.unique(item, seen, fmt.Sprintf("%s.tests[%d]", field, j), identPattern); err != nil {
+			return nil, err
+		}
+		name := item.(string)
+		if !declared[name] {
+			return nil, v.error(fmt.Sprintf("%s.tests[%d]", field, j), name+" is not a run declared in quint.tests")
+		}
+		tests = append(tests, name)
+	}
+	return tests, nil
+}
+
+// QuintRuns names the runs that Quint source declares at the top level of its modules. Like
+// quintDefinitions, it reads declarations offline and is no substitute for Quint's parser.
+func QuintRuns(source []byte) map[string]bool {
+	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
+	runs, scope := map[string]bool{}, 0
+	for i, token := range tokens {
+		switch {
+		case token == "{":
+			scope++
+		case token == "}":
+			scope--
+		case scope == 1 && token == "run" && i+1 < len(tokens) && identPattern.matches(tokens[i+1]):
+			runs[tokens[i+1]] = true
+		}
+	}
+	return runs
 }
 
 func (v validator) checkPatch(ctx context.Context, path string) error {
@@ -763,7 +834,7 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	return err
 }
 
-func (v validator) inputs(m object, facts *modelFacts) error {
+func (v validator) inputs(m object, facts modelFacts) error {
 	inputs, err := v.array(m, "inputs", "inputs")
 	if err != nil {
 		return err
@@ -775,7 +846,6 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 			if err := v.family(in, facts.kind, field, families); err != nil {
 				return err
 			}
-			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
 			continue
 		}
 		in, err := v.fields(item, field, "path depth use", "")
