@@ -162,6 +162,32 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 	return seq, nil
 }
 
+type DispatchHoldProgress struct {
+	Seq          int64
+	Dependencies []string
+}
+
+func (s *Postgres) DispatchHoldProgress(ctx context.Context, tx pgx.Tx, keys []string) (map[string]DispatchHoldProgress, error) {
+	rows, err := tx.Query(ctx, `select i.key, least(i.last_dispatch_seq, d.applied_seq),
+		array_remove(array[i.parent, i.tree, d.parent] || i.ancestry || d.blockers, null)
+		from issues i join dispatch_issues d on d.key = i.key
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	progress := make(map[string]DispatchHoldProgress, len(keys))
+	for rows.Next() {
+		var key string
+		var row DispatchHoldProgress
+		if err := rows.Scan(&key, &row.Seq, &row.Dependencies); err != nil {
+			return nil, err
+		}
+		progress[key] = row
+	}
+	return progress, rows.Err()
+}
+
 func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	var holder string
 	err := tx.QueryRow(ctx, `select claimed_by from dispatch_claims where key = $1`, key).Scan(&holder)

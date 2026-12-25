@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    After a restart, a held issue can resume admission as soon as the daemon applies its own
+    Dispatch events and any held parent or blocker has caught up. Unrelated events can still be
+    waiting in the stream.
+time: 2026-12-25T06:02:14Z
+custom:
+    Issue: INFRA-3570

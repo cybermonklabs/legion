@@ -572,6 +572,12 @@ func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	HoldProof      *DispatchHoldProof
+}
+
+type DispatchHoldProof struct {
+	Target int64
+	Stamps map[string]uint64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }

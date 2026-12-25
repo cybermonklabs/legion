@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -80,6 +83,53 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestAHeldRootWhoseOwnEventsCaughtUpIsAdmittedBelowTheStreamPosition(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	putIssue(t, pool, record.Issue{Key: "LEGION-BACK", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-BACK", Tree: "LEGION-BACK", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-BACK", ResolvedRepo: "acme/widgets", Title: "LEGION-BACK", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 3},
+	}, 100, 10, false)
+	if !admission.HoldsIssue("LEGION-BACK") {
+		t.Fatal("HoldsIssue(LEGION-BACK) = false after a listing at 3 over a record at 1 with the consumer at 10 of 100, want it held")
+	}
+	assertSlots(t, pool, nil)
+
+	handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+	for _, event := range []struct {
+		id  string
+		seq int64
+	}{{id: "back-2", seq: 2}, {id: "back-3", seq: 3}} {
+		fact := testRepositories.prepared(intake.DispatchIssue{Key: "LEGION-BACK", ResolvedRepo: "acme/widgets", Seq: event.seq, Type: "issue.updated", Status: "todo", Title: "LEGION-BACK", Rank: "A", HandedOver: true})
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", event.id, fact, handlers...); err != nil {
+			t.Fatalf("ApplyFact %s: %v", event.id, err)
+		}
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		applied, err := record.NewStore().DispatchIssueApplied(context.Background(), tx, "LEGION-BACK")
+		if err != nil || applied != 3 {
+			t.Fatalf("the applied issue fact of LEGION-BACK = (%d, %v), want 3: both events of its pending history applied", applied, err)
+		}
+	})
+	if got := issue(t, pool, "LEGION-BACK"); got.LastDispatchSeq != 3 || got.Status != "todo" || !got.HandedOver {
+		t.Fatalf("LEGION-BACK after its events = %#v, want a labelled todo record at 3", got)
+	}
+
+	proof := caughtUpProof(t, pool, admission)
+	if _, named := proof.Stamps["LEGION-BACK"]; !named || proof.Target != 100 {
+		t.Fatalf("the caught-up keys = %+v, want LEGION-BACK named against the target 100: its record and applied events reached 3", proof)
+	}
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof}, handlers...); err != nil {
+		t.Fatalf("ApplyFact position-below-target: %v", err)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-BACK", Index: 0, AdmittedAt: fixedNow}})
+	if got := issue(t, pool, "LEGION-BACK"); got.Status != "in_progress" {
+		t.Fatalf("LEGION-BACK = %#v, want in_progress: its own events reached the listing's sequence 3 with the consumer at 50 of 100", got)
+	}
 }
 
 func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp(t *testing.T) {
@@ -414,5 +464,232 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
 			assertWaiting(t, pool, []string{"LEGION-NEXT"})
 		})
+	}
+}
+
+func applyHeld(t *testing.T, pool *pgxpool.Pool, handlers []intake.Handler, id string, fact intake.Fact) {
+	t.Helper()
+	if event, ok := fact.(intake.DispatchIssue); ok {
+		fact = testRepositories.prepared(event)
+	}
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, handlers...); err != nil {
+		t.Fatalf("ApplyFact %s: %v", id, err)
+	}
+}
+
+func appliedOf(t *testing.T, pool *pgxpool.Pool, key string) int64 {
+	t.Helper()
+	var applied int64
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if applied, err = record.NewStore().DispatchIssueApplied(context.Background(), tx, key); err != nil {
+			t.Fatalf("read the applied issue fact of %s: %v", key, err)
+		}
+	})
+	return applied
+}
+
+func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intake.DispatchHoldProof {
+	t.Helper()
+	var proof intake.DispatchHoldProof
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if proof, err = admission.CaughtUpKeys(context.Background(), tx); err != nil {
+			t.Fatalf("read the held keys whose events applied: %v", err)
+		}
+	})
+	return proof
+}
+
+func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64) {
+	t.Helper()
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		ctx, settle := intake.OpenSettlers(ctx, admission)
+		if _, err := admission.Reconcile(ctx, tx, listed, target, intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream}); err != nil {
+			return err
+		}
+		return settle(ctx, tx)
+	}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	drainRank(t, pool, admission)
+}
+
+func TestAStaleRedeliveryAfterAHeldRootsReleaseMovesNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+	putIssue(t, pool, record.Issue{Key: "LEGION-BACK", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-BACK", Tree: "LEGION-BACK", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 2})
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-BACK", ResolvedRepo: "acme/widgets", Title: "LEGION-BACK", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 4},
+	}, 100, 10, false)
+	third := intake.DispatchIssue{Key: "LEGION-BACK", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-BACK", Rank: "A", HandedOver: true}
+	fourth := third
+	fourth.Seq = 4
+	applyHeld(t, pool, handlers, "back-3", third)
+	applyHeld(t, pool, handlers, "back-4", fourth)
+	proof := caughtUpProof(t, pool, admission)
+	if _, named := proof.Stamps["LEGION-BACK"]; !named {
+		t.Fatalf("the caught-up keys = %+v, want LEGION-BACK named: its record and applied events reached 4", proof)
+	}
+	applyHeld(t, pool, handlers, "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})
+
+	stands := func(after string) {
+		t.Helper()
+		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-BACK", Index: 0, AdmittedAt: fixedNow}})
+		got := issue(t, pool, "LEGION-BACK")
+		if held := admission.HoldsIssue("LEGION-BACK"); got.Status != "in_progress" || !got.HandedOver || got.Generation != 1 || held {
+			t.Fatalf("LEGION-BACK after %s = %#v (held %t), want it admitted once, in generation 1, with its label and no hold", after, got, held)
+		}
+	}
+	stands("the release")
+
+	applyHeld(t, pool, handlers, "back-3", third)
+	stands("the redelivery of its event at 3")
+
+	applyHeld(t, pool, handlers, "back-1", intake.DispatchIssue{Key: "LEGION-BACK", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "backlog", Title: "LEGION-BACK", Rank: "A"})
+	stands("an older event at 1 that shows it in backlog without the label")
+}
+
+func TestALevelListingReleasesNothingBeforeTheRootsOwnEventsApply(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+	putIssue(t, pool, record.Issue{Key: "LEGION-LEVEL", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-LEVEL", Tree: "LEGION-LEVEL", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	summary := dispatch.IssueSummary{Key: "LEGION-LEVEL", ResolvedRepo: "acme/widgets", Title: "LEGION-LEVEL", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 3}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, []dispatch.IssueSummary{summary}); err != nil {
+			t.Fatalf("mirror the boot listing: %v", err)
+		}
+	})
+	listed := intake.ListedIssue(summary)
+	listed.LinksKnown = true
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{listed}, 100, 10)
+	if got, applied := issue(t, pool, "LEGION-LEVEL"), appliedOf(t, pool, "LEGION-LEVEL"); got.LastDispatchSeq != 3 || applied != 0 || !admission.HoldsIssue("LEGION-LEVEL") {
+		t.Fatalf("LEGION-LEVEL after a level listing at 3 = %#v (applied %d, held %t), want the listing's 3 recorded, no issue fact applied and the key held", got, applied, admission.HoldsIssue("LEGION-LEVEL"))
+	}
+
+	early := caughtUpProof(t, pool, admission)
+	if _, named := early.Stamps["LEGION-LEVEL"]; named {
+		t.Fatalf("the caught-up keys = %+v name LEGION-LEVEL, want it left out: its record reached 3 from the listing alone, with no issue fact applied", early)
+	}
+	applyHeld(t, pool, handlers, "position-before-events", intake.DispatchConsumerPosition{AckFloorStream: 20, HoldProof: &early})
+	assertSlots(t, pool, nil)
+	if !admission.HoldsIssue("LEGION-LEVEL") {
+		t.Fatal("HoldsIssue(LEGION-LEVEL) = false with the record at 3 from the listing alone and no issue fact applied, want it held")
+	}
+
+	event := intake.DispatchIssue{Key: "LEGION-LEVEL", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-LEVEL", Rank: "A", HandedOver: true}
+	applyHeld(t, pool, handlers, "level-2", event)
+	event.Seq = 3
+	applyHeld(t, pool, handlers, "level-3", event)
+	if applied := appliedOf(t, pool, "LEGION-LEVEL"); applied != 3 {
+		t.Fatalf("the applied issue fact of LEGION-LEVEL = %d, want 3: both of its events applied", applied)
+	}
+
+	proof := caughtUpProof(t, pool, admission)
+	if _, named := proof.Stamps["LEGION-LEVEL"]; !named {
+		t.Fatalf("the caught-up keys = %+v, want LEGION-LEVEL named: its record and applied events reached 3", proof)
+	}
+	applyHeld(t, pool, handlers, "position-after-events", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LEVEL", Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestACaughtUpChildStaysHeldWhileItsHeldParentHasAnUnappliedEvent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+	home := "LEGION-HOME"
+	putIssue(t, pool, record.Issue{Key: home, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: home, Tree: home, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	putIssue(t, pool, record.Issue{Key: "LEGION-KID", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-KID", Tree: home, Parent: &home, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1})
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: home, ResolvedRepo: "acme/widgets", Title: home, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 3},
+		{Key: "LEGION-KID", ResolvedRepo: "acme/widgets", Title: "LEGION-KID", Status: "todo", Rank: "B", Parent: &home, LastSeq: 3},
+	}, 100, 10, false)
+	if !admission.HoldsIssue(home) || !admission.HoldsIssue("LEGION-KID") {
+		t.Fatal("the reconcile left LEGION-HOME or LEGION-KID unheld, want both held behind their listings at 3")
+	}
+
+	parent := intake.DispatchIssue{Key: home, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: home, Rank: "A", HandedOver: true}
+	child := intake.DispatchIssue{Key: "LEGION-KID", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-KID", Rank: "B", Parent: home}
+	applyHeld(t, pool, handlers, "home-2", parent)
+	applyHeld(t, pool, handlers, "kid-2", child)
+	child.Seq = 3
+	applyHeld(t, pool, handlers, "kid-3", child)
+	if kid, kidApplied, homeApplied := issue(t, pool, "LEGION-KID"), appliedOf(t, pool, "LEGION-KID"), appliedOf(t, pool, home); kid.LastDispatchSeq != 3 || kidApplied != 3 || homeApplied != 2 {
+		t.Fatalf("LEGION-KID = %#v (applied %d) and LEGION-HOME applied %d, want the child caught up to 3 and its parent at 2", kid, kidApplied, homeApplied)
+	}
+
+	if behind := caughtUpProof(t, pool, admission); len(behind.Stamps) != 0 {
+		t.Fatalf("the caught-up keys = %+v, want none: LEGION-HOME has not applied its event at 3, and LEGION-KID waits for its held parent", behind)
+	}
+	applyHeld(t, pool, handlers, "position-parent-behind", intake.DispatchConsumerPosition{AckFloorStream: 50})
+	if !admission.HoldsIssue(home) || !admission.HoldsIssue("LEGION-KID") {
+		t.Fatalf("held after the parent's event at 3 stayed unapplied: LEGION-HOME %t, LEGION-KID %t, want both held", admission.HoldsIssue(home), admission.HoldsIssue("LEGION-KID"))
+	}
+	assertSlots(t, pool, nil)
+
+	parent.Seq = 3
+	applyHeld(t, pool, handlers, "home-3", parent)
+	proof := caughtUpProof(t, pool, admission)
+	_, homeNamed := proof.Stamps[home]
+	kidStamp, kidNamed := proof.Stamps["LEGION-KID"]
+	if !homeNamed || !kidNamed {
+		t.Fatalf("the caught-up keys = %+v, want LEGION-HOME and LEGION-KID named: both records and their applied events reached 3", proof)
+	}
+	childOnly := intake.DispatchHoldProof{Target: proof.Target, Stamps: map[string]uint64{"LEGION-KID": kidStamp}}
+	applyHeld(t, pool, handlers, "position-child-confirmed", intake.DispatchConsumerPosition{AckFloorStream: 55, HoldProof: &childOnly})
+	if !admission.HoldsIssue(home) || !admission.HoldsIssue("LEGION-KID") {
+		t.Fatalf("held after a proof that confirmed LEGION-KID alone: LEGION-HOME %t, LEGION-KID %t, want both held: the transport left its parent unconfirmed", admission.HoldsIssue(home), admission.HoldsIssue("LEGION-KID"))
+	}
+	assertSlots(t, pool, nil)
+
+	applyHeld(t, pool, handlers, "position-parent-caught-up", intake.DispatchConsumerPosition{AckFloorStream: 60, HoldProof: &proof})
+	if admission.HoldsIssue(home) || admission.HoldsIssue("LEGION-KID") {
+		t.Fatalf("held after both caught up to 3 with the consumer at 60 of 100: LEGION-HOME %t, LEGION-KID %t, want both released", admission.HoldsIssue(home), admission.HoldsIssue("LEGION-KID"))
+	}
+}
+
+func TestAHeldRootTakesAnEarlierParentChangeBeforeItsListedParent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+	putIssue(t, pool, record.Issue{Key: "LEGION-MOVED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-MOVED", Tree: "LEGION-MOVED", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: "LEGION-MOVED", ResolvedRepo: "acme/widgets", Title: "LEGION-MOVED", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 3},
+	}, 100, 10, false)
+	cut := func(after, parent string, seq int64) {
+		t.Helper()
+		got := issue(t, pool, "LEGION-MOVED")
+		if held := admission.HoldsIssue("LEGION-MOVED"); intake.ParentKey(got.Parent) != parent || got.LastDispatchSeq != seq || got.Tree != "LEGION-MOVED" || !held {
+			t.Fatalf("LEGION-MOVED after %s = %#v (held %t), want it held as its own tree at %d under parent %q", after, got, held, seq, parent)
+		}
+		assertSlots(t, pool, nil)
+	}
+	cut("the reconcile of its listing at 3", "", 1)
+
+	moved := intake.DispatchIssue{Key: "LEGION-MOVED", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-MOVED", Rank: "A", HandedOver: true, Parent: "LEGION-AWAY"}
+	applyHeld(t, pool, handlers, "moved-2", moved)
+	cut("its move under LEGION-AWAY at 2", "LEGION-AWAY", 2)
+
+	moved.Seq, moved.Parent = 3, ""
+	applyHeld(t, pool, handlers, "moved-3", moved)
+	cut("its move back to the top at 3", "", 3)
+
+	proof := caughtUpProof(t, pool, admission)
+	if _, named := proof.Stamps["LEGION-MOVED"]; !named {
+		t.Fatalf("the caught-up keys = %+v, want LEGION-MOVED named: its record and applied events reached 3", proof)
+	}
+	applyHeld(t, pool, handlers, "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-MOVED", Index: 0, AdmittedAt: fixedNow}})
+	if got := issue(t, pool, "LEGION-MOVED"); intake.ParentKey(got.Parent) != "" || got.Status != "in_progress" {
+		t.Fatalf("LEGION-MOVED after its release = %#v, want it in_progress at the top of its own tree", got)
 	}
 }
