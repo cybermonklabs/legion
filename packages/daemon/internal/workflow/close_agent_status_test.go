@@ -182,3 +182,51 @@ func TestTheControllersTodoLeavesAParkedVerifyingRootParked(t *testing.T) {
 		})
 	}
 }
+
+func TestAPersonsTodoResumesAParkedVerifyingRoot(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-root", waitRootMerge)))
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: status, Title: waitRoot,
+				Rank: "V", ActorSession: "session-controller", Requester: claim.RoleController, StatusChanged: true})
+			rig.stands(waitRoot, phase.Verifying, status)
+
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitRoot,
+				Rank: "V", StatusChanged: true})
+
+			rig.stands(waitRoot, phase.Verifying, PhaseStatus(phase.Verifying))
+			if got := rig.reassertions(waitRoot, PhaseStatus(phase.Verifying)); got != 1 {
+				t.Fatalf("%s holds %d re-assertions of its verifying status after the person's todo, want one: a person's own move resumes a parked root", waitRoot, got)
+			}
+		})
+	}
+}
+
+func TestTheControllersTodoResumesAParkedVerifyingChild(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Merging, "retro")
+			rig.mergeChild()
+			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: status, Title: waitChild,
+				Parent: waitRoot, Rank: "V", ActorSession: "session-controller", Requester: claim.RoleController, StatusChanged: true})
+			rig.stands(waitChild, phase.Verifying, status)
+
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitChild,
+				Parent: waitRoot, Rank: "V", ActorSession: "session-controller", Requester: claim.RoleController, StatusChanged: true})
+
+			rig.stands(waitChild, phase.Verifying, PhaseStatus(phase.Verifying))
+			if got := rig.reassertions(waitChild, PhaseStatus(phase.Verifying)); got != 1 {
+				t.Fatalf("%s holds %d re-assertions of its verifying status after the controller's todo, want one: a parked child resumes on it", waitChild, got)
+			}
+		})
+	}
+}
