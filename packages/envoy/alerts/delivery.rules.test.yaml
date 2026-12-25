@@ -1086,6 +1086,34 @@ tests:
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
 
+  - name: retirement_record_fault
+    interval: 30s
+    input_series:
+      - series: &retirement_fault 'envoy_catchup_retirement_record_fault_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &retirement_faults 'sum(increase(envoy_catchup_retirement_record_fault_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: [{exp_annotations: {owner: catchup, summary: "A store fault removed a retirement's record from ENVOY_NOTIFICATIONS before its age."}}]}
+
+  - name: retirement_record_fault_threshold
+    interval: 30s
+    input_series:
+      - {series: *retirement_fault, values: '0x2'}
+    promql_expr_test:
+      - {expr: *retirement_faults, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+
+  - name: retirement_record_fault_first_sample_at_one_is_not_an_increase
+    interval: 30s
+    input_series:
+      - {series: *retirement_fault, values: '_ _ 1'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+
   - name: lease_store_refused
     interval: 30s
     input_series:
@@ -1450,6 +1478,7 @@ tests:
       - {eval_time: 2m, alertname: EnvoySessionHoldOver15Minutes, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}

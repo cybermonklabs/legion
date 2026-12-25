@@ -324,13 +324,22 @@ export const CATCHUP_RECOVERY_RECORD_MAX_BYTES =
   2 * STREAM_ID_MAX_BYTES +
   String(JSON_SEQUENCE_MAX).length;
 
-/** The bucket adds a positive decimal epoch and sync_completed; false is the longer boolean.
+/** The bucket adds a positive decimal epoch and sync_completed, and the four optional fields that
+ * date a retirement: a native stream identity, a native JSON integer, a canonical RFC 3339 UTC time
+ * with nine fraction digits and a boolean. false is the longer boolean.
  * Epochs use native JSON integers, matching envoy_context_heads_<epoch>'s decimal suffix. */
 export const CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES =
   CATCHUP_RECOVERY_RECORD_MAX_BYTES +
   ',"epoch":'.length +
   String(JSON_SEQUENCE_MAX).length +
-  ',"sync_completed":false'.length;
+  ',"sync_completed":false'.length +
+  ',"replaced_stream_id":""'.length +
+  STREAM_ID_MAX_BYTES +
+  ',"landed_through":'.length +
+  String(JSON_SEQUENCE_MAX).length +
+  ',"started_at":""'.length +
+  "2999-12-31T23:59:59.999999999Z".length +
+  ',"chain_cut":false'.length;
 
 /** The protocol version every versioned catch-up record carries; a decoder refuses any other. */
 export const CATCHUP_RECORD_PROTOCOL = 1;

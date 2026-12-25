@@ -673,15 +673,22 @@ func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch 
 // writeBucketRecoveryRecord is writeBucketRecovery with the record's sync_completed set to synced.
 func writeBucketRecoveryRecord(t *testing.T, r *rig, previous string, boundary, epoch uint64, synced bool) {
 	t.Helper()
+	writeBucketRecords(t, r, listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: fmt.Sprintf("test-written-bucket-epoch-%d", epoch), RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
+		ReplacedStreamID: r.writer.ContextRecordsIdentity(), StartedAt: time.Now().UTC(),
+	})
+}
+
+func writeBucketRecords(t *testing.T, r *rig, records ...listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
 	}
-	identity := fmt.Sprintf("test-written-bucket-epoch-%d", epoch)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
-	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(encode(t, listenerwire.CatchupBucketRecoveryRecord{
-		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
-	}))
+	for _, record := range records {
+		config.Metadata[bus.StreamIDMetadataKey] = record.StreamID
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(encode(t, record))
+	}
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}

@@ -1410,7 +1410,7 @@ func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq 
 			if after.FirstSequence >= seq {
 				return false, nil
 			}
-			return false, recordsEnded(ctx, conn, status.ID, seq-1, subject, from)
+			return false, s.recordsEnded(ctx, conn, h, status.ID, seq-1, subject, from)
 		}
 		if record.seq >= seq {
 			return false, nil

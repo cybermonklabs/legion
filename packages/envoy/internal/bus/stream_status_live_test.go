@@ -95,6 +95,41 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	}
 }
 
+// A status carries, as its source's Progress, the origin sequence of the last message the stream
+// stored from it, a message past one the source's filter leaves out, and keeps it once no message of
+// the source is held.
+func TestStreamStatusCarriesItsSourcesProgress(t *testing.T) {
+	t.Parallel()
+	const origin, sourced = "STATUS_ORIGIN", "STATUS_SOURCED"
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: origin, Subjects: []string{"origin.>"}, Storage: jetstream.MemoryStorage})
+	ctx := testwait.Context(t)
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: sourced, Storage: jetstream.MemoryStorage, Sources: []*jetstream.StreamSource{{Name: origin, FilterSubject: "origin.kept.>"}},
+	})
+	if err != nil {
+		t.Fatalf("create stream %s: %v", sourced, err)
+	}
+	storeMessage(t, js, "origin.kept.a", nil, "a")
+	storeMessage(t, js, "origin.left", nil, "b")
+	last := storeMessage(t, js, "origin.kept.c", nil, "c")
+	progress := func() (uint64, bool) {
+		status, err := client.StreamStatus(ctx, sourced, "")
+		if err != nil || len(status.Sources) != 1 || status.Sources[0].Name != origin {
+			t.Fatalf("StreamStatus(%s) = %+v, %v; want the one source %s", sourced, status, err, origin)
+		}
+		return status.Sources[0].Progress, status.Sources[0].Progress >= last
+	}
+	if got := testwait.Until(t, "the source to store its last message", progress); got != last {
+		t.Fatalf("the source's progress is %d, want its last message's sequence %d", got, last)
+	}
+	if err := stream.Purge(ctx); err != nil {
+		t.Fatalf("purge %s: %v", sourced, err)
+	}
+	if got, _ := progress(); got != last {
+		t.Errorf("the source's progress once the stream holds none of its messages is %d, want %d", got, last)
+	}
+}
+
 // ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
 // stream sequences of its last delivery and of its ack floor, beside how it delivers (pulled, with
 // an explicit acknowledgement, from the first message and with no filter here); a durable the

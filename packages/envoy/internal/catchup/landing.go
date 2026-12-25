@@ -393,13 +393,22 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 // Otherwise it puts a sync conditional on the revision it read, a settling write, sent once more on
 // the same condition when its answer does not come; a refused put means another sync came first, so
 // it reads h.sync again and waits for that one. The wait is syncLanded's, at most landing_wait, and
-// landed is false once that passed.
-func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration) (landed bool, err error) {
+// landed is false once that passed. Where restored names a restore of ENVOY_NOTIFICATIONS that no
+// sync has landed since, a sync proves nothing until a copy of it lands in the epoch that restore
+// began or a later one, so it puts within the window too where the sync it finds has a copy of an
+// earlier epoch alone, and waits for one of those epochs.
+func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration, restored restoredSync) (landed bool, err error) {
 	revision, at, err := s.syncKey(ctx, conn)
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= window+s.clockSkew {
+	put := revision == 0 || s.now().Sub(at) >= window+s.clockSkew
+	if !put && restored.epoch != 0 {
+		if put, err = s.syncCopiedBefore(ctx, conn, restored, revision); err != nil {
+			return false, err
+		}
+	}
+	if put {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}
@@ -410,6 +419,11 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window tim
 	}
 	waited := s.hooks.collectorWaits(ctx, 3, s.settings.LandingWait)
 	landed, err = s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+		if restored.epoch != 0 {
+			return s.syncCopied(wait, conn, restored, func(copied uint64, hash string) bool {
+				return copied >= revision && epoch.current(headRecord{epoch: hash})
+			})
+		}
 		anchor, err := s.syncLanded(wait, conn, epoch, revision)
 		return anchor.seq != 0, err
 	})

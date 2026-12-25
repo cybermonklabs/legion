@@ -37,7 +37,7 @@ var fenceClock collectionClock
 
 func latchHistories(c *catchup.Config) { c.ProfileHistory = fenceHistories }
 
-func fenceClockNow(c *catchup.Config) { c.Now = fenceClock.now }
+func fenceClockNow(c *catchup.Config) { catchup.SetClock(c, fenceClock.now) }
 
 // restoreEveryStep has step 2 store again each text and part it relies on, whatever its age.
 func restoreEveryStep(c *catchup.Config) { catchup.SetTextRestoreAge(c, time.Nanosecond) }

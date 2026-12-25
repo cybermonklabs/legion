@@ -19,8 +19,9 @@ import (
 )
 
 // The program, started and scraped before any fault, exports each kind of
-// envoy_catchup_budget_faults_total, envoy_catchup_transfer_latch_written_back_total,
-// envoy_catchup_transfer_key_missing_total and envoy_catchup_transfer_key_latch_place_total at 0,
+// envoy_catchup_budget_faults_total, envoy_catchup_retirement_record_fault_total,
+// envoy_catchup_transfer_latch_written_back_total, envoy_catchup_transfer_key_missing_total and
+// envoy_catchup_transfer_key_latch_place_total at 0,
 // and the gauge envoy_catchup_transfer_key_missing_held at 0, so each counter's first count is a rise
 // that a rule on its increase reads, and the gauge's first sample at 1 follows one at 0.
 func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing.T) {
@@ -49,7 +50,7 @@ func TestTheProgramExportsItsFaultCountersAndTheMissingKeyGaugeAtZero(t *testing
 	for _, kind := range []string{"unanswered_counted", "refund_unknown", "store_unanswered", "refund_late", "refund_dropped", "refunded"} {
 		zeros = append(zeros, `envoy_catchup_budget_faults_total{kind="`+kind+`"} 0`)
 	}
-	for _, series := range []string{catchup.TransferLatchWrittenBackSeries, catchup.TransferKeyMissingSeries, catchup.TransferKeyMissingHeldSeries, catchup.TransferKeyLatchPlaceSeries} {
+	for _, series := range []string{catchup.RetirementRecordFaultsSeries, catchup.TransferLatchWrittenBackSeries, catchup.TransferKeyMissingSeries, catchup.TransferKeyMissingHeldSeries, catchup.TransferKeyLatchPlaceSeries} {
 		zeros = append(zeros, series+" 0")
 	}
 	for _, want := range zeros {
