@@ -35,6 +35,8 @@ export const receiptSchema = selectionSchema.safeExtend({
   // How the response counts each session's work, as plain text for a person to read.
   workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
+  // How old the data may get in normal running, in seconds after `publishedAt`.
+  ageLimitSeconds: z.number().int().positive().optional(),
 });
 export const errorSchema = z.strictObject({
   error: z.strictObject({

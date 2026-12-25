@@ -60,11 +60,32 @@ export interface Model extends ReadModel {
     sources: Sources,
     range: TimeRange,
     signal: AbortSignal,
-    steps?: readonly RefreshStep[]
+    steps?: readonly RefreshStep[],
+    /** Called with each stage's name as the refresh starts it, in `refreshOperations` order. */
+    onOperation?: (operation: string) => void
   ): Promise<Generation>;
 }
 
 type ObservedCut = ReadCut & { observedAt: number };
+
+/** The stages of a refresh, in the order a refresh starts them. Some stages can be skipped. */
+export const refreshOperations: readonly string[] = [
+  "validating the refresh cut",
+  "preparing the read model",
+  "reading issues",
+  "reading memberships",
+  "reading experiment memberships",
+  "reading classifier revisions",
+  "reading session changes",
+  "reading markers",
+  "reading coverage",
+  "reading activity",
+  "reading transcript spans",
+  "reading classifier intervals",
+  "certifying measured sessions",
+  "preparing surface data",
+  "publishing the generation",
+];
 
 const refreshFailure = "The activity data refresh failed.";
 const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
@@ -373,12 +394,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
-    async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = []) {
+    async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = [], onOperation) {
       if (refreshing) throw new Error("A refresh is already in progress.");
       refreshing = true;
       publishMs = null;
       let previous: Generation | null = null;
-      let operation = "validating the refresh cut";
+      const stage = (name: string) => {
+        onOperation?.(name);
+        return name;
+      };
+      let operation = stage("validating the refresh cut");
       try {
         previous = reader.current();
         if (![from, to, observedAt].every(Number.isSafeInteger) || from >= to || to > observedAt)
@@ -387,14 +412,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
         const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
-        operation = "preparing the read model";
+        operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
         db.query("DELETE FROM stage_work_hours").run();
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         let sessionCut = cut;
-        operation = "reading issues";
+        operation = stage("reading issues");
         let unknownSnapshots = 0;
         for await (const row of sources.issues(cut, signal)) {
           signal.throwIfAborted();
@@ -402,7 +427,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           if (row.ancestors === null) unknownSnapshots++;
           else for (const key of row.ancestors) ancestor.run(key, row.key);
         }
-        operation = "reading memberships";
+        operation = stage("reading memberships");
         for await (const row of sources.memberships(cut, signal)) {
           signal.throwIfAborted();
           membership.run(
@@ -419,7 +444,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             claimPeriod.run(row.issueKey, row.host, row.sessionId, period.from, period.to);
         }
         if (sources.experiments) {
-          operation = "reading experiment memberships";
+          operation = stage("reading experiment memberships");
           for await (const row of sources.experiments(cut, signal)) {
             signal.throwIfAborted();
             putExperiment.run(
@@ -455,7 +480,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
-          operation = "reading classifier revisions";
+          operation = stage("reading classifier revisions");
           for await (const row of sources.intervalRevisions(cut, signal)) {
             signal.throwIfAborted();
             revision.run(
@@ -493,7 +518,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? { ...cut, previousTo: previous.to }
             : null;
         if (delta && sources.changedSessions) {
-          operation = "reading session changes";
+          operation = stage("reading session changes");
           for await (const row of sources.changedSessions(delta, signal)) {
             signal.throwIfAborted();
             changed.run(row.host, row.sessionId);
@@ -525,7 +550,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             WHERE new.experiment_id IS NULL`).run(delta.previousTo, delta.to);
           sessionCut = { ...delta, sessions: readChanges.all() };
         }
-        operation = "reading markers";
+        operation = stage("reading markers");
         for await (const row of sources.markers(sessionCut, signal)) {
           signal.throwIfAborted();
           marker.run(
@@ -545,7 +570,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           issue.run(key, key.slice(0, separator), null, null);
           unknownSnapshots++;
         }
-        operation = "reading coverage";
+        operation = stage("reading coverage");
         for (const row of await sources.coverage(cut, signal)) {
           const completeThrough =
             row.completeThrough ?? (row.state === "complete" ? row.through : null);
@@ -564,7 +589,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (delta === null && experimentSessions.length > 0)
           sessionCut = { ...cut, sessions: allSessionKeys.all() };
         if (sessionCut.sessions?.length !== 0) {
-          operation = "reading activity";
+          operation = stage("reading activity");
           for await (const row of sources.activity(sessionCut, signal)) {
             signal.throwIfAborted();
             activity.run(row.host, row.sessionId, row.at, row.count);
@@ -572,7 +597,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const observe = createSpanStager(db);
           const spans = new Map<string, TranscriptSpan>();
           if (sources.transcriptSpans) {
-            operation = "reading transcript spans";
+            operation = stage("reading transcript spans");
             for await (const row of sources.transcriptSpans(sessionCut, signal)) {
               signal.throwIfAborted();
               const key = `${row.host}\u0000${row.sessionId}`;
@@ -582,7 +607,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               observe(row.host, row.sessionId, row.from, row.to + 1);
             }
           }
-          operation = "reading classifier intervals";
+          operation = stage("reading classifier intervals");
           const stageWork = createWorkStager(db, from, to);
           const seen = new Set<string>();
           // The extent of each session's intervals joins its observed span only once the
@@ -614,7 +639,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             if (first < last) extents.set(key, [group.host, group.sessionId, first, last]);
           }
         }
-        operation = "certifying measured sessions";
+        operation = stage("certifying measured sessions");
         certifySessions.run(delta === null ? 0 : 1);
         if (extents.size > 0) {
           const observe = createSpanStager(db);
@@ -625,10 +650,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           extents.clear();
         }
         const apply: WriteGeneration[] = [];
-        operation = "preparing surface data";
+        operation = stage("preparing surface data");
         for (const step of steps) apply.push(await step.prepare(cut, signal));
         signal.throwIfAborted();
-        operation = "publishing the generation";
+        operation = stage("publishing the generation");
         const started = performance.now();
         let published: Generation;
         try {

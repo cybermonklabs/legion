@@ -1,5 +1,7 @@
 import { Button } from "@legion/design/ui";
+import { useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
+import { dataAge } from "./data-age";
 
 const receiptTime = new Intl.DateTimeFormat("en-GB", {
   month: "short",
@@ -33,6 +35,27 @@ export function LoadError({
   );
 }
 
+/** The clock, read again every `intervalMs`, so an age on the page grows while it is open. */
+function useNow(intervalMs: number) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+/** The data's age against the limit the server states for its generation. */
+function DataAge({ receipt }: { receipt: Receipt }) {
+  const age = dataAge(receipt, useNow(30_000));
+  if (!age) return null;
+  return age.old ? (
+    <strong className="data-old">{age.text}</strong>
+  ) : (
+    <span className="data-age">{age.text}</span>
+  );
+}
+
 export function CoverageNotice({
   receipt,
   selectionIncomplete,
@@ -55,6 +78,7 @@ export function CoverageNotice({
             {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
           </time>
         </span>
+        <DataAge receipt={receipt} />
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (

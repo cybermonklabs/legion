@@ -1,0 +1,21 @@
+/** The wait between the end of one refresh and the start of the next, unless the deployment sets
+ * `ACTIVITY_REFRESH_SECONDS`. */
+export const defaultRefreshSeconds = 300;
+
+export function refreshSeconds(env: Record<string, string | undefined> = process.env): number {
+  const value = Number(env.ACTIVITY_REFRESH_SECONDS ?? defaultRefreshSeconds);
+  return Number.isSafeInteger(value) && value > 0 ? value : defaultRefreshSeconds;
+}
+
+/**
+ * How old the data may get in normal running, in seconds after its generation was published:
+ * the wait before the next refresh plus the time the last refresh took (from its cut to its
+ * publication). This is the one place the page's age limit comes from.
+ */
+export function ageLimitSeconds(
+  generation: { observedAt: number; publishedAt: number },
+  env: Record<string, string | undefined> = process.env
+): number {
+  const refreshMs = Math.max(0, generation.publishedAt - generation.observedAt);
+  return refreshSeconds(env) + Math.ceil(refreshMs / 1_000);
+}

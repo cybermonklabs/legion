@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt, Scope, Selection } from "../shared/contract";
+import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import type { ReadModel } from "./model";
 import { belongingPeriods } from "./model/session-spans";
@@ -263,6 +264,7 @@ function resolveSelection(
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,
+      ageLimitSeconds: ageLimitSeconds(generation),
       coverage,
     },
     observedAt: generation.observedAt,

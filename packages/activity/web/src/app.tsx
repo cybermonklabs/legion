@@ -11,6 +11,7 @@ import {
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
+import { WarmingNotice } from "./warming-notice";
 
 function currentAddress() {
   const { pathname, search } = location;
@@ -319,6 +320,7 @@ export function App() {
           </div>
         )}
       </header>
+      <WarmingNotice />
       {selection && View ? (
         <View
           selection={selection}

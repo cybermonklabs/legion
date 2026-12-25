@@ -158,6 +158,21 @@ button:disabled {
 .form-error {
   color: var(--color-danger);
 }
+.warming-notice {
+  margin: 0;
+  padding: 10px clamp(14px, 3.5vw, 52px);
+  border-bottom: 1px solid color-mix(in oklab, var(--color-attention) 50%, var(--color-border));
+  background: var(--color-attention-tint);
+  color: var(--color-attention-text);
+  font-size: 13px;
+}
+.data-age {
+  color: var(--color-text-muted);
+}
+.data-old {
+  color: var(--color-attention-text);
+  font-weight: 650;
+}
 .text-link {
   color: var(--activity-link);
   text-decoration: underline;

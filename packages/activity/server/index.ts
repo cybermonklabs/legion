@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
+import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
+import { defaultRefreshSeconds } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
@@ -26,7 +28,7 @@ const config = z.object({
   ACTIVITY_REVISION: z.string().min(1).optional(),
   ACTIVITY_DISPATCH_URL: z.url({ protocol: /^https?$/ }).optional(),
   ACTIVITY_REFRESH_HOURS: positiveInteger.default(192),
-  ACTIVITY_REFRESH_SECONDS: positiveInteger.default(300),
+  ACTIVITY_REFRESH_SECONDS: positiveInteger.default(defaultRefreshSeconds),
   ACTIVITY_REFRESH_TO: z.iso.datetime().optional(),
   ACTIVITY_READ_WORKERS: positiveInteger.default(2),
 });
@@ -52,6 +54,15 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
   }
   registry.openWriter(dbPath).close();
+  // Until the first generation is published, health and data reads say warming with its stage.
+  const firstGeneration = firstGenerationWatch(() => {
+    const model = openReadModel(dbPath);
+    try {
+      return model.current() !== null;
+    } finally {
+      model.close();
+    }
+  });
 
   const lifetime = new AbortController();
   const children = new Set<SurfaceChild>();
@@ -135,7 +146,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     if (reads === undefined || lifetime.signal.aborted) return;
     const pool = reads;
     server.reload({
-      fetch: createHandler([main, pool], { ...handlerOptions, health: pool.health }),
+      fetch: firstGenerationGate(
+        createHandler([main, pool], { ...handlerOptions, health: pool.health }),
+        firstGeneration
+      ),
     });
     // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event
     // loop.
@@ -149,7 +163,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
             env,
             stdio: ["ignore", "inherit", "inherit"],
             // The channel closes when the service exits, even by SIGKILL, so the writer stops too.
-            ipc: () => undefined,
+            ipc: (message) => firstGeneration.observe(message),
           }),
       },
       lifetime.signal
@@ -227,7 +241,9 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
         const generation = await model.refresh(
           sources,
           { from: to - retainedMs, to },
-          lifetime.signal
+          lifetime.signal,
+          // The service shows the first build's stage until a generation serves.
+          (operation) => process.send?.({ kind: "refresh-operation", operation })
         );
         console.info(
           "Activity published generation",
