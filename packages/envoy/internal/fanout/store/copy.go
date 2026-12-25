@@ -145,6 +145,9 @@ type CopyWriter struct {
 	tips       map[string]mailboxTip
 	unanswered map[string][]string
 
+	newestIdentity string
+	newest         uint64
+
 	foreignDuplicates     atomic.Uint64
 	unconfirmedDuplicates atomic.Uint64
 	msgIDRefused          atomic.Uint64
@@ -187,6 +190,22 @@ func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return w.identity, nil
+}
+
+// NewestWrite is the identity of ENVOY_MAILBOXES the writer last stored under and the sequence of
+// the newest copy or marker it stored, or confirmed as its own, under that identity; 0 before any.
+// A writer that takes another identity after a restore starts again from 0.
+func (w *CopyWriter) NewestWrite() (string, uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.newestIdentity, w.newest
+}
+
+func (w *CopyWriter) noteWriteLocked(seq uint64) {
+	if w.newestIdentity != w.identity {
+		w.newestIdentity, w.newest = w.identity, 0
+	}
+	w.newest = max(w.newest, seq)
 }
 
 // ForeignDuplicates counts duplicate answers whose exact read found another subject or identity.
@@ -470,6 +489,7 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 	}
 	if !ack.Duplicate {
 		w.tips[mw.mailbox] = w.acknowledgedTip(ack.Sequence, published)
+		w.noteWriteLocked(ack.Sequence)
 		return ack.Sequence, nil
 	}
 	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
@@ -485,6 +505,7 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		if ack.Sequence >= tip.seq {
 			w.tips[mw.mailbox] = mailboxTip{seq: ack.Sequence, unixMs: predecessorMillis(msg.Time)}
 		}
+		w.noteWriteLocked(ack.Sequence)
 		return ack.Sequence, nil
 	}
 	w.foreignDuplicates.Add(1)

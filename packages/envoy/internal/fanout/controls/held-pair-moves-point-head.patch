@@ -1,0 +1,19 @@
+Control held-pair-moves-point-head of the recovery points: a held session's lowest held source
+lowers the point's head, so a hold that stands moves every restore's start back to it.
+It must fail TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFirstOfEachHourFourDays and TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPointsHead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFirstOfEachHourFourDays$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPointsHead$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point.go
++++ b/packages/envoy/internal/fanout/store/point.go
+@@ -63,6 +63,10 @@
+ 	if c.CoveredCopySeq != nil {
+ 		head.covered = *c.CoveredCopySeq
+ 	}
++	// Control held-pair-moves-point-head: a held session's lowest held source lowers the point's head.
++	if c.LowestHeldSeq != nil && c.LowestHeldStreamID == head.source && *c.LowestHeldSeq-1 < head.value.SourceStart {
++		head.value.SourceStart = *c.LowestHeldSeq - 1
++	}
+ 	if open := c.OpenRebuild; open != nil {
+ 		start := open.After
+ 		if open.Progress != nil && *open.Progress > start {

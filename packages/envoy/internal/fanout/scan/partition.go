@@ -126,6 +126,11 @@ type Partition struct {
 	rec        *store.Recovery
 	rebuild    *store.Rebuilding
 	storedOpen *listenerwire.FanoutOpenRebuild
+
+	coveredIdentity      string
+	covered              uint64
+	rebuildFloorIdentity string
+	rebuildFloor         uint64
 	// kept is what a commit names while a rebuild in place runs (RecoverAfterHold), nil outside
 	// one: the source the owner had reached when it recovered in place and its state as of that
 	// source, under the identities before the restore. The checkpoint moves to that source, as the
@@ -174,6 +179,7 @@ type keptCheckpoint struct {
 	through           uint64
 	state             snapshot
 	source, mailboxes string
+	covered           *uint64
 }
 
 // snapshot is a state of the core and the presence reader's position the state holds, which a
@@ -506,6 +512,10 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		}
 	}
 	p.rec, p.rebuilding = rec, true
+	if err := p.seedCoverage(ctx, rec.Checkpoint); err != nil {
+		return nil, err
+	}
+	p.startRebuildFloor(rec.Checkpoint)
 	if err := p.storeOpenRebuild(ctx, rec); err != nil {
 		return nil, err
 	}
@@ -664,6 +674,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	case len(p.queue) > 0:
 		reached = max(reached, p.queue[len(p.queue)-1].src.Seq)
 	}
+	covered := p.coverage(p.checkpoint.MailboxStreamID)
 	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
 	if err != nil {
 		return err
@@ -672,7 +683,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	if p.held != nil && p.held.before != nil {
 		state = *p.held.before
 	}
-	kept := &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID}
+	kept := &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered}
 	var waiting []protocol.Source
 	if p.held != nil {
 		waiting = append(waiting, p.held.src)
@@ -702,6 +713,10 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
+	if err := p.seedCoverage(ctx, nil); err != nil {
+		return err
+	}
+	p.startRebuildFloor(nil)
 	if rec.OpenRebuild() != nil {
 		if err := p.commitProgress(ctx); err != nil {
 			return err
@@ -1004,6 +1019,11 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // reached in place, and the first commit after the rebuild carries none. Each commit names the
 // lowest source a held session holds back (lowestHeld), and none once no hold stands; a change of
 // that pair alone is committed too, so the batch that ends a hold on a quiet stream rewrites it.
+// Each commit covers the newest write of the partition in ENVOY_MAILBOXES under the identity it
+// names (store.CopyWriter.NewestWrite), from the activation's on, which starts at the newer of the
+// recovered checkpoint's coverage under that identity and the term's mailbox-fence version, and,
+// while a rebuild is open, names as its open-copy floor the coverage under that identity when the
+// rebuild began, or the recovered checkpoint's floor of the rebuild it resumes where that is lower.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
@@ -1066,6 +1086,14 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
 	checkpoint.OpenRebuild = open
 	checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq = held.StreamID, heldSeq
+	checkpoint.CoveredCopySeq = p.coverage(mailboxes)
+	if k := p.kept; k != nil && k.covered != nil && (checkpoint.CoveredCopySeq == nil || *checkpoint.CoveredCopySeq < *k.covered) {
+		checkpoint.CoveredCopySeq = k.covered
+	}
+	if open != nil && p.rebuildFloorIdentity == mailboxes {
+		floor := p.rebuildFloor
+		checkpoint.OpenCopyFloorSeq = &floor
+	}
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}
@@ -1082,6 +1110,42 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	p.window, p.lowSettledAt = p.window[passed:], time.Time{}
 	p.aboveCheckpoint.Set(len(p.window))
 	return nil
+}
+
+func (p *Partition) coverage(mailboxes string) *uint64 {
+	covered := uint64(0)
+	if p.coveredIdentity == mailboxes {
+		covered = p.covered
+	}
+	if identity, newest := p.cw.NewestWrite(); identity == mailboxes {
+		covered = max(covered, newest)
+	}
+	if covered == 0 {
+		return nil
+	}
+	return &covered
+}
+
+func (p *Partition) seedCoverage(ctx context.Context, recovered *listenerwire.FanoutCheckpoint) error {
+	mailboxes, err := p.cw.MailboxStreamID(ctx)
+	if err != nil || mailboxes == p.coveredIdentity {
+		return err
+	}
+	p.coveredIdentity, p.covered = mailboxes, p.owner.MailboxFence().Seq
+	if recovered != nil && recovered.MailboxStreamID == mailboxes && recovered.CoveredCopySeq != nil {
+		p.covered = max(p.covered, *recovered.CoveredCopySeq)
+	}
+	return nil
+}
+
+func (p *Partition) startRebuildFloor(recovered *listenerwire.FanoutCheckpoint) {
+	p.rebuildFloorIdentity, p.rebuildFloor = p.coveredIdentity, p.covered
+	if covered := p.coverage(p.coveredIdentity); covered != nil {
+		p.rebuildFloor = *covered
+	}
+	if recovered != nil && recovered.OpenRebuild != nil && recovered.MailboxStreamID == p.coveredIdentity && recovered.OpenCopyFloorSeq != nil {
+		p.rebuildFloor = min(p.rebuildFloor, *recovered.OpenCopyFloorSeq)
+	}
 }
 
 // maxStateKeys is the most state keys commit gives one Advance: below the 999 one state batch

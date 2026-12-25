@@ -95,6 +95,10 @@ type Owner struct {
 	missed      uint64
 	missedFirst time.Time
 
+	head        *pointHead
+	pointMinute int64
+	pointed     bool
+
 	retirementMu         sync.Mutex
 	retirements          map[retirementKey]keptRetirement
 	resolveRetirementsAt time.Time
@@ -110,6 +114,7 @@ type progress struct {
 	sourceSeq    uint64
 	sourceStream string
 	state        map[string][]byte
+	head         *pointHead
 }
 
 // Delivery is one delivery of a partition's durable as its owner holds it: Ack acknowledges it,
@@ -257,7 +262,8 @@ const maxBatchMessages = 1000
 // at or below it that the partition's durable delivers again. Advance commits the pending progress
 // first where adding state would carry the batch past the largest atomic batch a stream takes.
 // The checkpoint carries the fields this release does not know of the one it replaces (unknown),
-// whatever checkpoint's Unknown holds.
+// whatever checkpoint's Unknown holds. The checkpoint's head (Recovery points in the package
+// comment) is the partition's recovery point from its commit on.
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -308,19 +314,24 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 		o.pending = &progress{state: map[string][]byte{}}
 	}
 	o.pending.checkpoint, o.pending.sourceSeq, o.pending.sourceStream = encoded, checkpoint.SourceSeq, checkpoint.SourceStreamID
+	o.pending.head = nil
+	if head, ok := headOf(checkpoint); ok && o.cfg.Partition != listenerwire.RouterSlot {
+		o.pending.head = &head
+	}
 	maps.Copy(o.pending.state, state)
 	return nil
 }
 
 // checkStateKey refuses key unless a state batch may write it: a key of envoy_fanout that is not
 // the owner key, which only the owner's compare-and-set writes, nor a checkpoint, which the batch
-// writes itself, nor a nonce key, which only the copy writer's re-store creates (nonce.go).
+// writes itself, nor a nonce key, which only the copy writer's re-store creates (nonce.go), nor a
+// recovery point, which the owner writes from its checkpoint.
 func (o *Owner) checkStateKey(key string) error {
 	switch {
 	case !validKey(key):
 		return fmt.Errorf("store: %q is no key of %s", key, stateStream)
-	case strings.HasPrefix(key, "owner."), strings.HasPrefix(key, "checkpoint."), strings.HasPrefix(key, "nonce."):
-		return fmt.Errorf("store: a state batch writes no owner key, checkpoint nor nonce key, not %q", key)
+	case strings.HasPrefix(key, "owner."), strings.HasPrefix(key, "checkpoint."), strings.HasPrefix(key, "nonce."), strings.HasPrefix(key, "point."):
+		return fmt.Errorf("store: a state batch writes no owner key, checkpoint, nonce key nor recovery point, not %q", key)
 	}
 	return nil
 }
@@ -387,16 +398,18 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 
 // Checkpoint commits the pending progress as one state batch, then acknowledges the held sources
 // the committed checkpoint covers, in the order held, up to the first it does not cover; with no
-// pending progress it writes nothing. The batch is one NATS atomic batch on envoy_fanout's stream
-// (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
-// conditional on the owner key's last sequence being the owner's revision, so the stream commits
-// all of it only while the owner key is the owner's, and none of it otherwise (commitOwnedLocked).
-// A batch that fails stops the owner (ErrStateWriteRefused) only where a read of the owner key
-// finds another writer's record there; while the key holds the owner's revision, or where the read
-// cannot decide, it answers ErrWriteUnavailable, stops nothing, acknowledges nothing past the last
-// committed checkpoint and leaves the progress pending. One the replica's clock skew holds
-// (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending too. Then it purges
-// each nonce key whose source the committed checkpoint has settled (purgeSettledNoncesLocked).
+// pending progress it writes only the partition's recovery point where one is due, alone in a batch
+// of its own (Recovery points in the package comment). The batch is one NATS atomic batch on
+// envoy_fanout's stream (commitBatch): the changed state keys, in ascending order, the recovery
+// point where one is due, then the checkpoint, each message conditional on the owner key's last
+// sequence being the owner's revision, so the stream commits all of it only while the owner key is
+// the owner's, and none of it otherwise (commitOwnedLocked). A batch that fails stops the owner
+// (ErrStateWriteRefused) only where a read of the owner key finds another writer's record there;
+// while the key holds the owner's revision, or where the read cannot decide, it answers
+// ErrWriteUnavailable, stops nothing, acknowledges nothing past the last committed checkpoint and
+// leaves the progress pending. One the replica's clock skew holds (ClockSkew.Held) is not sent,
+// stops nothing, and leaves the progress pending too. Then it purges each nonce key whose source
+// the committed checkpoint has settled (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -408,7 +421,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		return stop
 	}
 	if o.pending == nil {
-		return nil
+		return o.storePointLocked(ctx)
 	}
 	if err := o.cfg.ClockSkew.Held(); err != nil {
 		return err
@@ -425,9 +438,20 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		}
 		entries = append(entries, batchEntry{key: key, value: value})
 	}
+	now := o.clock.Now()
+	point, due := o.pointLocked(o.pending.head, now)
+	if due = due && len(entries)+2 <= maxBatchMessages; due {
+		entries = append(entries, point)
+	}
 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
 	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {
 		return err
+	}
+	if due {
+		o.notePointLocked(now)
+	}
+	if o.pending.head != nil {
+		o.head = o.pending.head
 	}
 	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
 	o.pending = nil
