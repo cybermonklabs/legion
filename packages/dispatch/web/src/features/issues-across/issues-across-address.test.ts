@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import {
   acrossParams,
   changeIssuesAcrossAddress,
@@ -79,4 +80,26 @@ test("search caps the request at the server's character limit without splitting 
   const q = `${"🔎".repeat(200)}a`;
   const params = readIssuesAcrossAddress(new URLSearchParams({ q }));
   expect(acrossParams(params)).toEqual({ open: true, q: "🔎".repeat(200), sort: "rank" });
+});
+
+test("shared label filters drop blanks and count length in UTF-16 units", () => {
+  const allowed = "🔎".repeat(ISSUE_LABEL_MAX / 2);
+  const simpleTooLong = "x".repeat(ISSUE_LABEL_MAX + 1);
+  const params = new URLSearchParams([
+    ["label", " "],
+    ["label", `\u0085${allowed}\u0085`],
+    ["label", `${allowed}🔎`],
+    ["label", simpleTooLong],
+    ["label", "docs / review"],
+  ]);
+  const address = readIssuesAcrossAddress(params);
+  expect(address.label).toEqual(["docs / review", allowed]);
+  expect(acrossParams(address).label).toEqual(["docs / review", allowed]);
+});
+
+test("a shared address sends at most the server's label count and preserves repository labels", () => {
+  const labels = Array.from({ length: MAX_ISSUE_LABELS - 1 }, (_, index) => `tag-${index}`);
+  const repo = `repo:owner/${"r".repeat(ISSUE_LABEL_MAX)}`;
+  const params = new URLSearchParams([...labels, repo, "zzz"].map((label) => ["label", label]));
+  expect(acrossParams(readIssuesAcrossAddress(params)).label).toEqual([repo, ...labels.sort()]);
 });

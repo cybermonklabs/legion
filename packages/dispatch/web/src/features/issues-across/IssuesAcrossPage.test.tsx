@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { ISSUE_LABEL_MAX } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -186,4 +187,46 @@ test("changing the shared controls sends fresh reads and replaces the hierarchy 
     "project=BB&status=done&priority=none&label=reviewable&parent=AA-1&q=Launch+report"
   );
   expect(await screen.findByText("2 issues in board order.")).toBeVisible();
+});
+
+test.each(["Enter", "Space", "click"] as const)(
+  "Triage keeps Status closed and focused on %s",
+  async (input) => {
+    const user = userEvent.setup();
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    const reads = renderPage("/issues?view=triage");
+    await screen.findByText("2 issues in board order.");
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const status = within(await screen.findByRole("dialog", { name: "Filter" })).getByRole(
+      "button",
+      { name: "Status" }
+    );
+    expect(status).toHaveAttribute("aria-disabled", "true");
+    act(() => status.focus());
+    if (input === "click") await user.click(status);
+    else await user.keyboard(input === "Enter" ? "{Enter}" : " ");
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(status).toHaveFocus();
+    expect(reads).toEqual(["?limit=100&offset=0&status=triage&sort=rank"]);
+  }
+);
+
+test("an overlong typed label stays in the picker without narrowing the List", async () => {
+  const user = userEvent.setup();
+  const tooLong = "a".repeat(ISSUE_LABEL_MAX + 1);
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const reads = renderPage();
+  await screen.findByText("2 open issues in board order.");
+  await user.click(screen.getByRole("button", { name: "Filter" }));
+  const panel = within(await screen.findByRole("dialog", { name: "Filter" }));
+  await user.click(panel.getByRole("button", { name: "Has label" }));
+  const entry = await screen.findByRole("combobox", { name: "Label name" });
+  await user.click(entry);
+  await user.paste(tooLong);
+  await user.keyboard("{Enter}");
+  expect(reads).toEqual(["?limit=100&offset=0&open=true&sort=rank"]);
+  expect(entry).toHaveValue(tooLong);
+  expect(entry).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByRole("option", { name: `Add label "${tooLong}"` })).toBeNull();
 });

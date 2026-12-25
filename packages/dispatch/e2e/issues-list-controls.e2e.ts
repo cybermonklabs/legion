@@ -1,7 +1,9 @@
 /** @stack real The cross-project filters read and narrow the server list. */
+import { ISSUE_LABEL_MAX } from "@legion/contracts/dispatch-api-constants";
 import { createIssue, createProject, patchIssue, putIssueState } from "./api";
 import { openFilterPanel, pickFromList } from "./filters";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 
 async function enableIssuesAcross(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -64,6 +66,16 @@ test("Triage and Pinned narrow the Issues list and All restores the open list", 
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveAttribute("data-issue-row", triage.key);
   await expect(page.getByText("1 issue in board order.")).toBeVisible();
+  const triageFilters = await openFilterPanel(page);
+  const status = triageFilters.getByRole("button", { name: "Status", exact: true });
+  await expect(status).toHaveAttribute("aria-disabled", "true");
+  await status.press("Enter");
+  await expect(status).toHaveAttribute("aria-expanded", "false");
+  await status.click({ force: true });
+  await expect(status).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(status).toBeFocused();
+  await page.keyboard.press("Escape");
 
   await listRead(page, "/issues?view=pinned", "open=true&pinned=true", () =>
     view.getByRole("button", { name: "Pinned", exact: true }).click()
@@ -127,14 +139,31 @@ test("project, status, priority, label and search compose in the address and sur
   await listRead(page, `/issues?${address}`, address, () => pickFilter(page, "Status", "Todo"));
   address += "&priority=1";
   await listRead(page, `/issues?${address}`, address, () => pickFilter(page, "Priority", "P1"));
+  const beforeLabel = page.url();
+  const traffic = watchApiRequests(page);
+  const tooLong = "x".repeat(ISSUE_LABEL_MAX + 1);
   address += "&label=reviewable";
   await listRead(page, `/issues?${address}`, address, async () => {
     const panel = await openFilterPanel(page);
     await panel.getByRole("button", { name: "Has label", exact: true }).click();
-    await page.getByRole("combobox", { name: "Label name", exact: true }).fill("reviewable");
+    const entry = page.getByRole("combobox", { name: "Label name", exact: true });
+    await entry.fill(tooLong);
+    await entry.press("Enter");
+    await expect(entry).toHaveAttribute("aria-invalid", "true");
+    await expect(entry).toHaveValue(tooLong);
+    await expect(
+      page.getByRole("option", { name: `Add label "${tooLong}"`, exact: true })
+    ).toHaveCount(0);
+    await expect(page).toHaveURL(beforeLabel);
+    await entry.fill("reviewable");
     await page.getByRole("option", { name: 'Add label "reviewable"', exact: true }).click();
     await page.keyboard.press("Escape");
   });
+  expect(
+    traffic.requests.filter(({ path }) =>
+      new URL(path, page.url()).searchParams.getAll("label").includes(tooLong)
+    )
+  ).toEqual([]);
   address += "&q=Selected+issue";
   await listRead(page, `/issues?${address}`, address, () =>
     page.getByRole("searchbox", { name: "Search issues", exact: true }).fill("Selected issue")

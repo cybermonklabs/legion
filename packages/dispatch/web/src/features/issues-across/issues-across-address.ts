@@ -1,3 +1,5 @@
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { stepCharacters } from "@legion/contracts/text-cut";
 import { useCallback, useMemo } from "react";
 import type { Query } from "../../api/paths";
@@ -19,6 +21,8 @@ const TEXT = textParam();
 const ROOTS = flagParam();
 const FILTERS = ["project", "status", "priority", "label"] as const;
 const SEARCH_LIMIT = 200;
+const REPO_LABEL_PREFIX = "repo:";
+const REPO_LABEL_MAX = REPO_LABEL_PREFIX.length + 39 + 1 + 100;
 
 export const issuePriorityFilters: readonly string[] = ["0", "1", "2", "3", "none"];
 
@@ -37,6 +41,19 @@ function distinctValues(values: readonly string[]): string[] {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort();
 }
 
+export function normalizeLabelFilter(value: string): string | undefined {
+  const label = goTrimSpace(value);
+  const limit = label.toLowerCase().startsWith(REPO_LABEL_PREFIX)
+    ? REPO_LABEL_MAX
+    : ISSUE_LABEL_MAX;
+  return label.length > 0 && label.length <= limit ? label : undefined;
+}
+
+function labelFilters(values: readonly string[]): string[] {
+  const labels = values.map(normalizeLabelFilter).filter((label) => label !== undefined);
+  return [...new Set(labels)].sort().slice(0, MAX_ISSUE_LABELS);
+}
+
 export function readIssuesAcrossAddress(params: URLSearchParams): IssuesAcrossParams {
   const view = VIEW.read(params, "view");
   const roots = ROOTS.read(params, "roots");
@@ -51,7 +68,7 @@ export function readIssuesAcrossAddress(params: URLSearchParams): IssuesAcrossPa
     priority: distinctValues(REPEATED.read(params, "priority")).filter((value) =>
       issuePriorityFilters.includes(value)
     ),
-    label: distinctValues(REPEATED.read(params, "label")),
+    label: labelFilters(REPEATED.read(params, "label")),
     q: q.slice(0, stepCharacters(q, 0, SEARCH_LIMIT)),
     roots,
     parent: roots ? "" : TEXT.read(params, "parent").trim(),
@@ -63,7 +80,11 @@ export function writeIssuesAcrossAddress(address: IssuesAcrossParams): URLSearch
   VIEW.write(result, "view", address.view);
   for (const field of FILTERS) {
     if (field === "status" && address.view === "triage") continue;
-    REPEATED.write(result, field, distinctValues(address[field]));
+    REPEATED.write(
+      result,
+      field,
+      field === "label" ? labelFilters(address.label) : distinctValues(address[field])
+    );
   }
   TEXT.write(result, "q", address.q.slice(0, stepCharacters(address.q, 0, SEARCH_LIMIT)));
   ROOTS.write(result, "roots", address.roots);

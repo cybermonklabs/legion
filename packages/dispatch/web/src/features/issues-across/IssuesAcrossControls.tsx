@@ -1,3 +1,5 @@
+import { MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
@@ -9,7 +11,11 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { issueStatuses, statusText } from "../project/board-model";
-import { type IssuesAcrossParams, issuePriorityFilters } from "./issues-across-address";
+import {
+  type IssuesAcrossParams,
+  issuePriorityFilters,
+  normalizeLabelFilter,
+} from "./issues-across-address";
 
 const VIEWS = [
   { label: "All", value: "all" },
@@ -43,14 +49,14 @@ function ParentFilter({ parent, change }: { parent: string; change: Change }) {
   return (
     <form
       aria-label="Parent filter"
-      className="flex min-w-0 flex-wrap items-center gap-2"
+      className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         change({ parent: draft.key });
       }}
     >
       <SearchBox
-        className="w-48 max-w-full"
+        className="flex-1"
         label="Parent"
         onChange={(key) => setDraft({ applied: parent, key })}
         placeholder="Issue key"
@@ -64,7 +70,6 @@ function ParentFilter({ parent, change }: { parent: string; change: Change }) {
   );
 }
 
-/** Groups, in order, are search, the view, and filters. */
 export function IssuesAcrossControls({
   address,
   change,
@@ -78,6 +83,21 @@ export function IssuesAcrossControls({
     [projects]
   );
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [labelDraft, setLabelDraft] = useState("");
+  const labelAtLimit = address.label.length >= MAX_ISSUE_LABELS;
+  const typedLabel = goTrimSpace(labelDraft);
+  const labelInvalid = typedLabel !== "" && normalizeLabelFilter(typedLabel) === undefined;
+  const labelError = labelInvalid
+    ? "This label is too long."
+    : typedLabel && labelAtLimit
+      ? `Filter by at most ${MAX_ISSUE_LABELS} labels.`
+      : null;
+  const addLabel = (value: string) => {
+    const next = normalizeLabelFilter(value);
+    if (next === undefined || labelAtLimit) return;
+    change({ label: [...address.label, next] });
+    setLabelDraft("");
+  };
   const nested = useNestedPanels<FilterField>(filtersOpen);
   const fields: readonly FilterDefinition[] = [
     {
@@ -144,30 +164,39 @@ export function IssuesAcrossControls({
       }}
       trigger={{
         count: chips.length,
-        onOpenChange: setFiltersOpen,
+        onOpenChange: (open) => {
+          setFiltersOpen(open);
+          if (!open) setLabelDraft("");
+        },
         open: filtersOpen,
         stacked: true,
         children: () => (
           <div className="flex min-w-0 flex-col items-start gap-2">
             {fields.map(({ field, label, options, optionLabel }) => {
               const fixed = field === "status" && address.view === "triage";
+              const panel = nested(field);
+              const labelPicker = field === "label";
               return (
                 <MultiSelect
-                  {...nested(field)}
+                  open={!fixed && panel.open}
+                  onOpenChange={(open) => {
+                    if (fixed && open) return;
+                    if (labelPicker && !open) setLabelDraft("");
+                    panel.onOpenChange(open);
+                  }}
                   ariaDisabled={fixed}
-                  createLabel={field === "label" ? (value) => `Add label "${value}"` : undefined}
-                  emptyMessage={field === "label" ? "No matching labels." : "No matching options."}
+                  createLabel={labelPicker ? (value) => `Add label "${value}"` : undefined}
+                  emptyMessage={labelPicker ? "No matching labels." : "No matching options."}
+                  error={labelPicker ? labelError : undefined}
                   key={field}
                   label={label}
                   onChange={(values) => change({ [field]: values })}
-                  onCreate={
-                    field === "label"
-                      ? (value) => change({ label: [...address.label, value] })
-                      : undefined
-                  }
+                  onCreate={labelPicker && !labelInvalid && !labelAtLimit ? addLabel : undefined}
+                  onQueryChange={labelPicker ? setLabelDraft : undefined}
                   optionLabel={optionLabel}
                   options={options}
-                  searchLabel={field === "label" ? "Label name" : `Search ${label.toLowerCase()}`}
+                  searchInvalid={labelPicker && labelInvalid}
+                  searchLabel={labelPicker ? "Label name" : `Search ${label.toLowerCase()}`}
                   selected={fixed ? ["triage"] : address[field]}
                   size="toolbar"
                   triggerAriaLabel={label}
