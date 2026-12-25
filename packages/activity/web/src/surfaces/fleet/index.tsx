@@ -183,8 +183,8 @@ function Roster({
 }
 
 const orderLabels: Record<(typeof rosterOrders)[number], string> = {
-  silence: "Longest without a record",
-  latest: "Newest record",
+  silence: "Oldest record first",
+  latest: "Newest record first",
 };
 
 function FleetView({
@@ -276,8 +276,9 @@ function FleetView({
             <CoverageNotice receipt={first.receipt} />
           </div>
           <p className="fleet-explainer">
-            A session's last record shows only what was imported. Data after the host's read time is
-            not known.
+            A session's last record is the newest one imported. An import can hold a file only up to
+            an earlier time, so a session can have newer records than this page shows. Oldest record
+            first counts from each host's newest imported record.
           </p>
           <p className="fleet-explainer">
             Tool repeats count earlier identical calls from{" "}

@@ -24,7 +24,7 @@ const address = "http://localhost";
 const recent = cut.to - 60_000;
 const recorded = Date.parse("2026-12-23T16:55:50.886Z");
 const older = cut.to - 7_200_000;
-const readThrough = Date.parse("2026-12-23T17:50:23.629Z");
+const importStarted = Date.parse("2026-12-23T17:50:23.629Z");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const bucket = (at: number) => Math.floor(at / spendBucketMs);
 
@@ -94,7 +94,7 @@ function session(id: string, fields: Partial<FleetTranscript> = {}): FleetTransc
 }
 
 const noSpend = { pass: "full", members: [], buckets: [] } satisfies FleetSpend;
-const freshImport = [{ host, readThrough: cut.to, newestRecord: recent }];
+const freshImport = [{ host, importStarted: cut.to, newestRecord: recent }];
 
 async function publish(
   model: Model,
@@ -138,7 +138,7 @@ test("a row shows its last record and its host's read time, and a host whose dat
         session("recent", {
           activity: null,
           call: {
-            at: readThrough - 1_000,
+            at: importStarted - 1_000,
             firstAt: older,
             repeats: 2,
             tool: "bash",
@@ -147,7 +147,7 @@ test("a row shows its last record and its host's read time, and a host whose dat
         }),
       ],
       spend: noSpend,
-      imports: [{ host, readThrough, newestRecord: readThrough - 1_000 }],
+      imports: [{ host, importStarted, newestRecord: importStarted - 1_000 }],
       coverage: [],
     },
     async (fetch) => {
@@ -157,8 +157,8 @@ test("a row shows its last record and its host's read time, and a host whose dat
       expect(roster.hosts).toEqual([
         {
           host,
-          readThrough: new Date(readThrough).toISOString(),
-          newestRecord: new Date(readThrough - 1_000).toISOString(),
+          importStarted: new Date(importStarted).toISOString(),
+          newestRecord: new Date(importStarted - 1_000).toISOString(),
           behind: true,
           sessions: 3,
         },
@@ -173,12 +173,11 @@ test("a row shows its last record and its host's read time, and a host whose dat
       const witness = roster.sessions.rows.find(({ id }) => id === staleId);
       expect(witness).toMatchObject({
         activity: { at: "2026-12-23T16:55:50.886Z", kind: "tool_result" },
-        readThrough: new Date(readThrough).toISOString(),
         starter: null,
         firstEvent: { at: new Date(cut.from).toISOString(), kind: "assistant" },
       });
       expect(roster.sessions.rows.find(({ id }) => id === "recent")).toMatchObject({
-        activity: { at: new Date(readThrough - 1_000).toISOString(), kind: "tool_call" },
+        activity: { at: new Date(importStarted - 1_000).toISOString(), kind: "tool_call" },
         call: { tool: "bash", repeats: 2 },
       });
       expect(roster.counts).toEqual({ total: 4, noTranscript: 1 });
@@ -389,7 +388,7 @@ test("another host's copy supplies a placement's record only through the reader'
         session(linked, { host: box, placementHost: host }),
       ],
       spend: noSpend,
-      imports: [{ host: box, readThrough: cut.to, newestRecord: older }],
+      imports: [{ host: box, importStarted: cut.to, newestRecord: older }],
       coverage: [],
     },
     async (fetch) => {
@@ -397,15 +396,11 @@ test("another host's copy supplies a placement's record only through the reader'
       expect(response.status).toBe(200);
       const { sessions } = fleetSchema.parse(await response.json());
       const rows = new Map(sessions.rows.map((row) => [row.id, row]));
-      expect(rows.get(copied)).toMatchObject({
-        importHost: null,
-        activity: null,
-        readThrough: null,
-      });
+      expect(rows.get(copied)).toMatchObject({ importHost: null, activity: null });
       expect(rows.get(linked)).toMatchObject({
         importHost: box,
         host,
-        readThrough: new Date(cut.to).toISOString(),
+        activity: { at: new Date(older).toISOString(), kind: "assistant" },
       });
     }
   );

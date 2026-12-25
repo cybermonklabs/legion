@@ -32,7 +32,7 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
   return (
     <section className="fleet-freshness" aria-labelledby="fleet-freshness-heading">
       <div>
-        <h2 id="fleet-freshness-heading">How far each host's data was read</h2>
+        <h2 id="fleet-freshness-heading">How far each host's data was imported</h2>
         <p className="fleet-muted">
           Roster observed <Utc at={observedAt} />
         </p>
@@ -43,24 +43,24 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
             {hosts.length} {hosts.length === 1 ? "host" : "hosts"}
             <span className="fleet-muted">{behind.length} behind</span>
           </summary>
-          <ul aria-label="Data read by host">
-            {hosts.map(({ host, readThrough, newestRecord, sessions }) => (
+          <ul aria-label="Imported data by host">
+            {hosts.map(({ host, importStarted, newestRecord, sessions }) => (
               <li key={host}>
                 <strong>{host}</strong>
                 <span>
                   {sessions} {sessions === 1 ? "session" : "sessions"}
                 </span>
                 <span>
-                  Read through <Utc at={readThrough} />
-                </span>
-                <span>
                   {newestRecord === null ? (
-                    "No record"
+                    "No imported record"
                   ) : (
                     <>
                       Newest record <Utc at={newestRecord} />
                     </>
                   )}
+                </span>
+                <span>
+                  Newest import started <Utc at={importStarted} />
                 </span>
               </li>
             ))}
@@ -69,15 +69,15 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
       ) : (
         <p className="fleet-muted">No session in this scope has an imported transcript.</p>
       )}
-      {behind.map(({ host, readThrough, newestRecord }) => (
+      {behind.map(({ host, importStarted, newestRecord }) => (
         <p key={host} className="fleet-behind" role="note">
           Data from <strong>{host}</strong> is behind.{" "}
           {newestRecord !== null && (
             <>
-              Its newest record is from <Utc at={newestRecord} />.{" "}
+              Its newest imported record is from <Utc at={newestRecord} />.{" "}
             </>
           )}
-          Its data was read through <Utc at={readThrough} />.
+          Its newest import started <Utc at={importStarted} />.
         </p>
       ))}
     </section>
@@ -96,7 +96,7 @@ const recordLabels: Record<string, string> = {
 const recordLabel = (kind: string) => recordLabels[kind] ?? kind.replaceAll("_", " ");
 
 export function ActivityEvidence({ row }: { row: FleetRow }) {
-  const { activity, readThrough, importHost } = row;
+  const { activity, importHost } = row;
   if (!activity)
     return (
       <div className="fleet-evidence">
@@ -107,14 +107,7 @@ export function ActivityEvidence({ row }: { row: FleetRow }) {
     <>
       <div className="fleet-primary">{recordLabel(activity.kind)}</div>
       <div className="fleet-evidence">
-        No record since <Utc at={activity.at} />
-        {readThrough === null ? (
-          ", data read time unknown"
-        ) : (
-          <>
-            , data read through <Utc at={readThrough} />
-          </>
-        )}
+        Last imported record <Utc at={activity.at} />
       </div>
     </>
   );

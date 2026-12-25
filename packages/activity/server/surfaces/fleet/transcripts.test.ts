@@ -119,7 +119,7 @@ test("keeps the first event apart from the recorded parent and reads activity on
   });
 });
 
-test("reports how far each host's data was read and its newest record", async () => {
+test("reports each host's newest import start and newest record, and dates coverage by the record", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
     if (read === "imports") {
@@ -134,12 +134,12 @@ test("reports how far each host's data was read and its newest record", async ()
     [placement("session")],
     readSignal
   );
-  expect(imports).toEqual([{ host: "box", readThrough: 18_000, newestRecord: 9_000 }]);
+  expect(imports).toEqual([{ host: "box", importStarted: 18_000, newestRecord: 9_000 }]);
   expect(coverage).toContainEqual(
     expect.objectContaining({
       source: "Fleet transcript imports",
       host: "box",
-      through: new Date(18_000).toISOString(),
+      through: new Date(9_000).toISOString(),
       state: "partial",
     })
   );
