@@ -2376,10 +2376,12 @@ An approved head that is behind can advance to the merger. If GitHub reports a r
 or the repository requires an up-to-date head, the merger updates the branch. A clean base
 merge preserves the approval. GitHub still enforces the repository's rules.
 
-The pull request's state as the daemon sees it:
+The issue's top-level `pullRequest` is a summary for the whole issue.
+To read a task's pull request, select the task by ID and read its `tasks[].pullRequest` entry.
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["<KEY>"].pullRequest'
+legion state --config legion.yaml --json \
+  | jq --arg task '<TASK_ID>' '.issues["<KEY>"].tasks[]? | select(.id == $task) | .pullRequest'
 ```
 
 The daemon reads the checks GitHub reports and judges none of them, so no state there holds work

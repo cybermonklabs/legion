@@ -30,7 +30,12 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+import {
+  type HandoffReporter,
+  handoffRecordFields,
+  type StepCopy,
+  stepCopy,
+} from "./handoff-record";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -354,6 +359,7 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
+    "The top-level `pullRequest` is an issue summary. For a task's pull request, select its row by ID and read `tasks[].pullRequest`. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
     "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
@@ -452,13 +458,14 @@ export function legionToolDescription(host: {
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. " +
+    "and sends `commit`, the head your report names. For implementation work, push the reported `@-` to your task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch). " +
+    "For a reported implementation on an issue with several tasks, the daemon checks the pull request head for the entry your claim serves, even if the task has moved on. " +
+    "Check that the report still matches your local `@-` before sending it. The daemon reads the pull request and has no view of newer local work. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
     "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
-    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
-    "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
-    "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
+    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, or an implement report naming no head. ` +
+    "When the issue has one task or supplies no task list, the tool checks a current implementation's working copy. It refuses an `@-` that is not on the branch at origin or a report naming another commit. " +
+    "If the daemon records the pull request merged and GitHub deleted its branch, the local check accepts a completion whose working copy and report both name that merged head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
     "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
@@ -489,6 +496,7 @@ export function legionToolDescription(host: {
     "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
     "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
     "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
+    "HANDOFF_PULL_REQUEST_UNAVAILABLE (the daemon could not read pull requests or could not identify one for a late report: follow the refusal's instructions to send the same report again), " +
     "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
     "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
     "completing), " +
@@ -986,7 +994,13 @@ async function completeHandoff(
     });
   }
   const report = await runtime.handoffReport(
-    record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
+    handoffRecordFields(
+      runtime.env ?? { LEGION_ISSUE: claim.issue },
+      record,
+      claim.claimToken,
+      claim.role,
+      args.report
+    ),
     claim.role,
     args.report
   );
