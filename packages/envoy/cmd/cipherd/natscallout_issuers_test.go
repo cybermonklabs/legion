@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -50,7 +51,8 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	hub := testnats.StartWithCallout(t, keys)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys), giveUp,
 		"BROKER_NATS_URLS="+hub,
 		"BROKER_NATS_SERVICES=daemon/-/*="+namingNone+" daemon/-/*="+namingBoth+"=a,b"+
 			" stepdown/-/*="+steppingB+"=b jsread/-/*="+steppingB,
@@ -60,6 +62,18 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	tokenOf := map[string]func(t *testing.T, account string) string{
 		"A": func(t *testing.T, account string) string { return natsToken(t, a, aKey, account) },
 		"B": func(t *testing.T, account string) string { return natsToken(t, b, bKey, account) },
+	}
+
+	// A callout decision reads a key set within natscallout's 1.5 s decideBudget, so a token login
+	// of each issuer reads its keys first, on the test's give-up.
+	client := namedClient{t: t, base: "http://" + broker.Addr}
+	for _, issuer := range []struct{ name, token string }{
+		{"A", clusterToken(t, a, aKey, stranger, "")},
+		{"B", clusterToken(t, b, bKey, stranger, "")},
+	} {
+		if got, _ := client.tokenLogin(issuer.token, proofKey(t)); got.status != http.StatusForbidden || got.code != "ACCOUNT_NOT_LISTED" {
+			t.Fatalf("a token login of %s's token = %s, want 403 ACCOUNT_NOT_LISTED once %s's keys verify it", issuer.name, got, issuer.name)
+		}
 	}
 
 	refused := 0

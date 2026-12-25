@@ -31,6 +31,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
@@ -110,6 +111,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "cipherd_test_time_unit_in_cluster",
+    testonly = True,
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
+)
+
+# keep
+go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
@@ -154,13 +164,24 @@ _CIPHERD_BINARIES = [
         "command": "broker",
     },
     {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                "cipher_test_time_unit",
-            ],
-            "path": "$(rlocationpath :cipherd_test_time_unit)",
-        }],
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
+            },
+        ],
         "command": "cipherd-test-time-unit",
     },
 ]
@@ -287,6 +308,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
@@ -301,6 +323,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

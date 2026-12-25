@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The secrets broker takes a test-only `BROKER_TEST_GIVE_UP`, an RFC 3339 moment or `none`, which ends the bounds of its reads of a test's issuers, and the bounds its API server arms on its clock, at the test's give-up in place of their production durations: the approval page's sign-in, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set and the token exchange's keys deadline. Only a build with `-tags cipher_test_time_unit` takes it, a tag whose name says time unit and which now carries this setting too. Every ordinary `cipherd` refuses it at start, and every `cipherd` refuses it on a production store and in a cluster, but for a test-only link of `cmd/cipherd`'s tests that lifts the cluster refusal alone. `approval.Config.WaitArm` carries a test's arm to the page's code flow, and `cmd/cipherd`'s `checkSignInClient` takes an arm. Production sets none of them, so production bounds do not change.
+time: 2026-12-23T12:00:00Z
+custom:
+  Issue: INFRA-8088

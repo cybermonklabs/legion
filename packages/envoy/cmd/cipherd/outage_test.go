@@ -99,7 +99,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	brokerBinary := buildBrokerWithTestTimeUnit(t)
+	brokerBinary, giveUp := brokerGivingUp(t)
 	cli := buildAgentSecrets(t)
 	renewCLI := buildAgentSecretsWithTestTimeUnit(t)
 	front := startForwarder(t)
@@ -116,6 +116,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		"BROKER_TEST_SECOND=" + unit.String(),
 		"BROKER_LEASE_SECONDS=" + strconv.Itoa(int(lease/unit)),
 		"BROKER_SWEEP_SECONDS=" + strconv.Itoa(int(sweep/unit)),
+		giveUp,
 	}
 	serve := func() *brokerProcess {
 		t.Helper()
