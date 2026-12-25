@@ -125,6 +125,7 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileWithPosition(t, pool, admission, listed, 1, 1, true)
+	applyProvedBootListing(t, pool, admission)
 	row, err := client.IssueRow(ctx, before)
 	if err != nil {
 		t.Fatal(err)

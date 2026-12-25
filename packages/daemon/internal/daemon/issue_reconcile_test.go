@@ -511,6 +511,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		if err := rig.w.reconcile(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
+		applyGivenUpBootSnapshots(t, rig.w, map[string]int64{reconcileRunning: 2})
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
 }

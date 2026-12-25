@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -136,7 +137,9 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	consumerName := "legion-go-" + r.cfg.Project + "-dispatch"
 	var target uint64
 	r.restart(func() {
-		r.listVerifyingChild(personRoundTrip, server.URL)
+		updates := r.listVerifyingChild(personRoundTrip, server.URL)
+		seedBootDispatchWatermark(t, r.st.Pool(), r.child, 1)
+		giveUpBootDispatchUpdates(t, r.js, r.st.Pool(), r.board, updates...)
 		subject := "notifications.dispatch.issue." + blocker + ".issue.updated"
 		r.publishDispatch(subject, map[string]any{
 			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
@@ -220,7 +223,7 @@ func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, par
 	return r, before, mark
 }
 
-func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) {
+func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) []json.RawMessage {
 	r.t.Helper()
 	child, _ := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Verifying || child.Status != "testing" || child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 {
@@ -228,14 +231,15 @@ func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatch
 	}
 	r.dispatchCaughtUp()
 	r.seq = 2
-	r.board.retainStatusChange(r.child, 2, "testing", r.key, true)
+	updates := []json.RawMessage{r.board.retainStatusChange(r.child, 2, "testing", r.key, true).raw}
 	if personRoundTrip {
-		r.board.retainStatusChange(r.child, 3, "in_progress", r.key, false)
-		r.board.retainStatusChange(r.child, 4, "testing", r.key, false)
+		updates = append(updates, r.board.retainStatusChange(r.child, 3, "in_progress", r.key, false).raw,
+			r.board.retainStatusChange(r.child, 4, "testing", r.key, false).raw)
 		r.seq = 4
 	}
 	r.board.listing()
 	r.cfg.DispatchURL = dispatchURL
+	return updates
 }
 
 func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {

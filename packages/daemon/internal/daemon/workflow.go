@@ -606,6 +606,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
+	if boot && w.admission.Held() {
+		if err := w.releaseCaughtUpKeys(ctx, position); err != nil {
+			w.log.Warn("release caught-up Dispatch issues after reconcile failed", "error", err)
+		}
+	}
 	return refused, leftOut, nil
 }
 

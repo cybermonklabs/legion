@@ -361,6 +361,8 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 
 	before := membersStarted(t, pool)
 	registerApprovedSpec(t, pool, admission, "root-gate")
+	applyMirrored(t, pool, admission, "root-todo-at-listing", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 4,
+		Type: "issue.updated", Status: "todo", Title: "root", Rank: "B", HandedOver: handed, Labels: []string{dispatch.LegionLabel}}, admission.engine)
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members while the consumer holds their root = %#v, want them as the re-admission left them, %#v", got, before)
 	}
@@ -368,7 +370,8 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 		t.Fatalf("the held %s = %#v, want its members still owed their return", rmRoot, got)
 	}
 
-	applyFact(t, pool, admission, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10})
+	proof := caughtUpProof(t, pool, admission)
+	applyFact(t, pool, admission, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10, HoldProof: &proof})
 	if admission.held(rmRoot) {
 		t.Fatalf("%s is still held once the consumer reached the listing's position", rmRoot)
 	}

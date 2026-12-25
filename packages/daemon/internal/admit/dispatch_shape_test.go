@@ -187,6 +187,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 					t.Fatalf("list the issues: %d issues, %v; want the one row", len(listed), err)
 				}
 				reconcileWithPosition(t, pool, admission, listed, listed[0].LastSeq, listed[0].LastSeq, true)
+				applyProvedBootListing(t, pool, admission)
 				check(t, pool, "the listing")
 			})
 			t.Run("a row read", func(t *testing.T) {
