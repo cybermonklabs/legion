@@ -199,8 +199,8 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 
 type noIdentity struct{ KeptLaneReader }
 
-func (noIdentity) StreamEnd(context.Context) (string, uint64, time.Time, error) {
-	return "", 0, time.Time{}, bus.ErrNoStreamID
+func (noIdentity) StreamEnd(context.Context) (string, uint64, uint64, time.Time, error) {
+	return "", 0, 0, time.Time{}, bus.ErrNoStreamID
 }
 
 func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {

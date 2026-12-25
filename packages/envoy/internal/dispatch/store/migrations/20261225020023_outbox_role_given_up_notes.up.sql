@@ -26,7 +26,7 @@
 -- when a forward to the holder of a copy in the stretch began and no walk confirmed it. kind
 -- expiry_unread and given_up_unread is a stretch of the stream the outbox did not read for the
 -- expiry or given-up notices because it lies below the read floor, noted for each role the stream
--- holds such notices of at or past the stretch's start. The outbox posts one direct message to the
+-- lists such notices of. The outbox posts one direct message to the
 -- role's live holder naming every unposted stretch of the role, writes holder, posted_at and
 -- message_id, and waits for a live holder otherwise; next_attempt_at and attempt_count are that
 -- wait and the post's backoff.

@@ -114,17 +114,13 @@ func (reader keptNoticeReader) failed(ctx context.Context, err error, what strin
 	return true
 }
 
-// keptUnreadSubjectSpacing is the least time between two of passUnread's reads of a subject's
-// last message: each loads one block under the stream's read lock, and a stretch passed unread
-// can have one for each role whose notices the stream holds.
-const keptUnreadSubjectSpacing = 200 * time.Millisecond
-
 // passUnread passes the stretch of the stream from past the cursor after to below the read floor
-// unread: it notes the stretch for each role whose notices of reader's kind the stream holds at or
-// past the stretch's start, which the stretch may hold, and moves the cursor to the end of the
-// stretch, in one holder transaction, then counts the stretch and logs it. The roles come from the
-// stream's per-subject index and each subject's last message, read keptUnreadSubjectSpacing apart,
-// which load no block of the stretch.
+// unread: it notes the stretch for each role whose notices of reader's kind the stream lists, any
+// of which the stretch may hold, and moves the cursor to the end of the stretch, in one holder
+// transaction, then counts the stretch and logs it. The roles come from the stream's per-subject
+// index alone, which loads no block: the pass runs in the outbox's serve loop, which publishes no
+// event while it runs, so it reads no subject's own messages, and a role whose notices all lie
+// outside the stretch is told it may have missed one.
 func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instance uuid.UUID, stream keptStreamRead, after uint64) error {
 	from, through := after+1, stream.floor-1
 	subjects, err := deps.KeptLanes.StoredSubjects(ctx, stream.id, stream.last, reader.filter)
@@ -132,27 +128,8 @@ func (reader keptNoticeReader) passUnread(ctx context.Context, deps Deps, instan
 		return fmt.Errorf("list the subjects of the %s: %w", reader.notices, err)
 	}
 	var held []string
-	read := false
 	for _, subject := range subjects {
-		role, ok := strings.CutPrefix(subject, reader.prefix)
-		if !ok || !roles.Valid(role) {
-			continue
-		}
-		if read {
-			spaced := time.NewTimer(keptUnreadSubjectSpacing)
-			select {
-			case <-spaced.C:
-			case <-ctx.Done():
-				spaced.Stop()
-				return ctx.Err()
-			}
-		}
-		read = true
-		last, err := deps.KeptLanes.LastStoredSequence(ctx, subject)
-		if err != nil {
-			return fmt.Errorf("read the last of role %s's %s: %w", role, reader.notices, err)
-		}
-		if last >= from {
+		if role, ok := strings.CutPrefix(subject, reader.prefix); ok && roles.Valid(role) {
 			held = append(held, role)
 		}
 	}
@@ -222,7 +199,7 @@ func (reader keptNoticeReader) start(ctx context.Context, deps Deps, instance uu
 			stream.checked[reader.cursor] = stream.at
 			return uint64(cursor), true, false
 		}
-		reason = "no longer stands in the stream (it lies past the stream's last sequence, or the stream holds another message where the cursor read one: its sequences went back)"
+		reason = "no longer stands in the stream (it lies past the stream's last sequence, or the stream holds another message or none where the cursor read one: its sequences went back)"
 	}
 	tag, err := deps.Store.Pool.Exec(ctx, `
 		update `+reader.cursor+` set sequence = 0, stream_id = $3, stands_sequence = null, stands_at = null
@@ -247,19 +224,19 @@ func (reader keptNoticeReader) start(ctx context.Context, deps Deps, instance uu
 // stands reports whether the stream still holds what a cursor at cursor read past: a cursor at or
 // below the stream's last sequence whose message at standsSeq, when it names one, is stored at
 // standsAt. A stream restored under the same identity numbers its messages again from below the
-// cursor, so it ends before the cursor or holds another message there. A message the stream no
-// longer holds left by age or deletion, which moves no sequence back, so it tells nothing.
+// cursor, so it ends before the cursor, holds another message there, or none. A message below the
+// stream's first sequence left at its age, which moves no sequence back, so it tells nothing.
 // Postgres keeps standsAt to the microsecond.
 func (reader keptNoticeReader) stands(ctx context.Context, deps Deps, stream keptStreamRead, cursor uint64, standsSeq *int64, standsAt *time.Time) (bool, error) {
 	if cursor > stream.last {
 		return false, nil
 	}
-	if standsSeq == nil || standsAt == nil || *standsSeq <= 0 {
+	if standsSeq == nil || standsAt == nil || *standsSeq <= 0 || uint64(*standsSeq) < stream.first {
 		return true, nil
 	}
 	stored, err := deps.KeptLanes.StoredMessageAt(ctx, uint64(*standsSeq))
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return true, nil
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -285,12 +262,13 @@ func (reader keptNoticeReader) advance(ctx context.Context, tx pgx.Tx, seq uint6
 	return err
 }
 
-// keptStreamRead is the stream as the expiry pass last read it, at at: its identity, its last
-// sequence and that message's store time, and the read floor of the notices' reads, floored when
-// the stream held a message. checked is, for each reader's cursor table, the read at which the
-// reader last found its cursor standing in the stream (keptNoticeReader.stands).
+// keptStreamRead is the stream as the expiry pass last read it, at at: its identity, its first
+// and last sequences and the last one's store time, and the read floor of the notices' reads,
+// floored when the stream held a message. checked is, for each reader's cursor table, the read at
+// which the reader last found its cursor standing in the stream (keptNoticeReader.stands).
 type keptStreamRead struct {
 	id      string
+	first   uint64
 	last    uint64
 	lastAt  time.Time
 	floor   uint64
@@ -307,7 +285,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) err
 	if !force && !r.at.IsZero() && time.Since(r.at) < keptExpiryReadEvery {
 		return nil
 	}
-	id, last, lastAt, err := deps.KeptLanes.StreamEnd(ctx)
+	id, first, last, lastAt, err := deps.KeptLanes.StreamEnd(ctx)
 	if err != nil {
 		return err
 	}
@@ -315,7 +293,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, deps Deps, force bool) err
 	if err != nil {
 		return err
 	}
-	*r = keptStreamRead{id: id, last: last, lastAt: lastAt, floor: floor, floored: floored, at: time.Now(), checked: map[string]time.Time{}}
+	*r = keptStreamRead{id: id, first: first, last: last, lastAt: lastAt, floor: floor, floored: floored, at: time.Now(), checked: map[string]time.Time{}}
 	return nil
 }
 

@@ -1156,20 +1156,18 @@ type KeptLaneReader interface {
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
 	// StreamEnd is the stream's identity (bus.StreamIDMetadataKey), and bus.ErrNoStreamID for a
-	// stream that carries none, with its last sequence and that message's store time
-	// (bus.Client.StreamEnd): what tells a notices' cursor to start again in a stream created or
-	// restored since it was written, and how far a read that found no notice read
+	// stream that carries none, with its first and last sequences and the last message's store
+	// time (bus.Client.StreamEnd): what tells a notices' cursor to start again in a stream created
+	// or restored since it was written, and how far a read that found no notice read
 	// (keptNoticeReader.start, readKeptNotices).
-	StreamEnd(ctx context.Context) (string, uint64, time.Time, error)
+	StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error)
 	// ReadFloor is the lowest sequence a read by subject may start at, and its store time, for the
 	// stream's newest window and maxBytes (bus.Client.ReadFloor).
 	ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error)
 	// StoredSubjects lists the subjects under filter the stream named stream holds through
-	// through, from its per-subject index (bus.Client.StoredSubjects), and LastStoredSequence the
-	// sequence of subject's last message, 0 for none (bus.Client.LastStoredSequence): how a read
-	// that passes a stretch unread finds the roles whose notices it may hold (passUnread).
+	// through, from its per-subject index (bus.Client.StoredSubjects): the roles a read that
+	// passes a stretch unread tells (passUnread).
 	StoredSubjects(ctx context.Context, stream string, through uint64, filter string) ([]string, error)
-	LastStoredSequence(ctx context.Context, subject string) (uint64, error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -1205,7 +1203,7 @@ func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (
 	return b.reader.ReadKeptRoleCursor(ctx, role)
 }
 
-func (b boundedKeptLanes) StreamEnd(ctx context.Context) (string, uint64, time.Time, error) {
+func (b boundedKeptLanes) StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error) {
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.StreamEnd(ctx)
@@ -1221,12 +1219,6 @@ func (b boundedKeptLanes) StoredSubjects(ctx context.Context, stream string, thr
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.StoredSubjects(ctx, stream, through, filter)
-}
-
-func (b boundedKeptLanes) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
-	defer cancel()
-	return b.reader.LastStoredSequence(ctx, subject)
 }
 
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one

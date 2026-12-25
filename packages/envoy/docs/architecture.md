@@ -2264,8 +2264,8 @@ with one Error line, and reads its notices from the first. No read starts below 
 since a read by subject loads every block from its start to its next match under the stream's
 read lock and every publish waits behind it: a cursor below the floor first passes the stretch up
 to the floor unread, in one holder transaction that notes the stretch (`expiry_unread` or
-`given_up_unread`) for each role whose last notice of that kind lies at or past the stretch's
-start, read from the stream's per-subject index and each subject's last message, 200 ms apart,
+`given_up_unread`) for each role whose notices of that kind the stream lists, from its per-subject
+index alone, since the pass runs in the outbox's serve loop and publishes nothing while it runs,
 and moves the cursor to below the floor; the stretch is counted on
 `envoy_dispatch_outbox_kept_notices_unread_total` by reader and logged at WARN. A read that finds
 no notice moves its cursor to the stream's last sequence as last read, so a cursor means every
@@ -2273,8 +2273,9 @@ notice through it was read, and an outbox that reads every 30 seconds never fall
 floor. Each cursor keeps a message it read past and that message's store time
 (`stands_sequence`, `stands_at`); at each read of the stream's end the outbox sets a cursor back
 to the stream's start, as a cursor of another stream, when it lies past the stream's last
-sequence or the stream holds another message there, which a stream restored under the same
-identity does. It passes over a notice whose role is no valid role name, that was stored
+sequence or the stream holds another message there, or none though that sequence is at or past
+the stream's first, which a stream restored under the same identity does. It passes over a
+notice whose role is no valid role name, that was stored
 on another role's expiry subject, whose event was never routed to that role, or that does not
 name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
 message there that no read can decode, or another copy than Dispatch's copy of that event under
