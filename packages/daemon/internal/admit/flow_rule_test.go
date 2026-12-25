@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,7 +292,7 @@ func TestFlowConfirmedRenameSharesTheLimit(t *testing.T) {
 
 func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
 	t.Parallel()
-	db, a, _, _ := flowReadmittedTree(t, rmMerging, true)
+	db, a, _, _, _ := flowReadmittedTree(t, rmMerging, true)
 	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
 	before := issue(t, db, rmReopened)
 	openRootGate(t, db)
@@ -311,7 +313,7 @@ func TestFlowReenteredMemberDoesNotStartAtLimit(t *testing.T) {
 
 func TestFlowHandedOverRootContinuesItsRunAtTheLimit(t *testing.T) {
 	t.Parallel()
-	db, a, _, continued := flowReadmittedTree(t, rmMerging, true)
+	db, a, _, continued, _ := flowReadmittedTree(t, rmMerging, true)
 	ctx := t.Context()
 	if _, err := db.Exec(ctx, `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
 		t.Fatal(err)
@@ -354,11 +356,81 @@ func TestFlowHandedOverRootContinuesItsRunAtTheLimit(t *testing.T) {
 	}
 }
 
-func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.Pool, *Admission, string, int64) {
+// A re-admitted tree's gate opens while its root waits for the one slot, before its promotion, and the members' return
+// opens one new run: the merging member's, whose run ended at the park, or the root's own.
+func TestFlowReturningMemberRecordsItsStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, dbMember, opens string }{
+		{name: "member", dbMember: rmMerging, opens: rmMerging},
+		{name: "root", dbMember: rmReopened, opens: rmRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, a, _, _, lines := flowReadmittedTree(t, tc.dbMember, true)
+			a.cap = 1
+			ctx := t.Context()
+			if tc.opens == rmRoot {
+				if _, err := db.Exec(ctx, `delete from flow_unseeded where project=$1 and issue=$2`, testProject, rmRoot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mark := lines.Len()
+			registerApprovedSpec(t, db, a, "root-gate")
+			if holdsSlot(t, db, rmRoot) {
+				t.Fatalf("the slots = %#v, want %s on none: its gate opens before its promotion", slots(t, db), rmRoot)
+			}
+			run := openMemberFlowRun(t, db, tc.opens)
+			if run == 0 {
+				t.Fatalf("%s after the members' return: got no open run, want the run the return opens", tc.opens)
+			}
+			type startEntry struct {
+				Run                 int64
+				Repo                string
+				InFlight, Delivered int
+				Target, Limit       string
+				HoldsOn, Known      bool
+				Force, Resume       bool
+				WithTheRun          bool
+			}
+			rows, err := db.Query(ctx, `select coalesce(e.run_id,0), lower(e.repo), e.in_flight, e.delivered, coalesce(e.target_hours,''),
+				coalesce(e.flow_limit,''), e.holds_on, e.known, e.force, e.resume, coalesce(e.xmin::text = r.xmin::text, false)
+				from admission_flow_entries e left join flow_runs r on r.id=e.run_id
+				where e.project=$1 and e.issue=$2 and e.kind='start' order by e.id`, testProject, tc.opens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (startEntry, error) {
+				var e startEntry
+				err := row.Scan(&e.Run, &e.Repo, &e.InFlight, &e.Delivered, &e.Target, &e.Limit, &e.HoldsOn, &e.Known, &e.Force, &e.Resume, &e.WithTheRun)
+				return e, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []startEntry{{Run: run, Repo: flowRepoA, InFlight: 1, Delivered: 1, Target: "48", Limit: "2", HoldsOn: true, Known: true, WithTheRun: true}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("start entries of %s, whose run %d the members' return opened: got %+v, want %+v (one entry, in the transaction that opened the run, with the pass's in flight 1, delivered 1, T 48, limit 2, holds on, reading known)",
+					tc.opens, run, got, want)
+			}
+			var logged []string
+			for line := range strings.SplitSeq(lines.String()[mark:], "\n") {
+				if strings.Contains(line, `msg="admit: flow start"`) && strings.Contains(line, " issue="+tc.opens+" ") {
+					logged = append(logged, line)
+				}
+			}
+			values := " in_flight=1 delivered=1 target_hours=48 flow_limit=2 holds_on=true known=true reasons=[] force=false resume=false"
+			if len(logged) != 1 || !strings.Contains(logged[0], fmt.Sprintf(" run_id=%d ", run)) || !strings.HasSuffix(logged[0], values) {
+				t.Fatalf("admit: flow start lines of %s: got %q, want one line with run_id=%d and%s", tc.opens, logged, run, values)
+			}
+		})
+	}
+}
+
+func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.Pool, *Admission, string, int64, *strings.Builder) {
 	t.Helper()
 	const higher = "LEGION-752"
 	db := migratedPool(t)
-	a, _ := readmittedAdmission(t, 1)
+	a, lines := readmittedAdmission(t, 1)
 	readmittedTree(t, db, a, false)
 	var continued int64
 	if err := db.QueryRow(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
@@ -388,7 +460,7 @@ func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.
 		flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
 	}
 	seedFixtureRank(t, db, a)
-	return db, a, higher, continued
+	return db, a, higher, continued, lines
 }
 
 func openMemberFlowRun(t *testing.T, db *pgxpool.Pool, key string) int64 {
