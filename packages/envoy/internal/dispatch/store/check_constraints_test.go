@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -153,6 +154,7 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_state_check": reserving(
 		words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
 		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
+	"workflow_run_reports.workflow_run_reports_state_check": words("report.Receipt.Status", enumWords[report.Receipt]("Status"), false),
 	"writing_check_events.writing_check_events_outcome_check": reserving(
 		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
 		"Migrations 20261119050001 and 20261119050002 reserve writing-check and automated-reviewer outcomes; only Rewrite requests have a writer.",
@@ -450,6 +452,10 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

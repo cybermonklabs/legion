@@ -190,6 +190,9 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if input.TeamRun != "" {
+		return bindTaskLaunch(write, input, number, id)
+	}
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
@@ -335,19 +338,33 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	run, err := write.currentRun()
-	if err != nil {
-		return nil, err
-	}
-	latest, err := run.LatestLaunch(ctx, write.tx)
-	if err != nil {
-		return nil, err
-	}
-	if latest != launch || launch.Retired {
-		return nil, errReportStale
-	}
-	if refused := report.Validate(run.Role, !slices.Contains(legionclaim.Roles, run.Role), input.Facts); refused != nil {
-		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+	var taskReport *taskReportWrite
+	var role string
+	if launch.Placement == nil {
+		run, err := write.currentRun()
+		if err != nil {
+			return nil, err
+		}
+		latest, err := run.LatestLaunch(ctx, write.tx)
+		if err != nil {
+			return nil, err
+		}
+		if latest != launch || launch.Retired {
+			return nil, errReportStale
+		}
+		role = run.Role
+		if refused := report.Validate(role, !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
+			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+		}
+	} else {
+		taskReport, err = taskReportFor(write, launch, input.Facts)
+		if err != nil {
+			return nil, err
+		}
+		if taskReport.historical {
+			return write.historicalTaskReport(launch, input, taskReport)
+		}
+		role = taskReport.attempt.Definition.Role
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
 		return nil, errReportHeld
@@ -358,7 +375,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	if input.Body != "" {
-		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(run.Role), input.Body, author, &launch.Session)
+		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
 		if err != nil {
 			return nil, err
 		}
@@ -368,6 +385,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt)
 	if err != nil {
 		return nil, err
+	}
+	if taskReport != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
+			return nil, err
+		}
 	}
 	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {
 		return nil, err
@@ -503,6 +525,16 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, int64(receipt.Launch))
 	if err != nil {
 		return report.Receipt{}, err
+	}
+	if launch.Placement != nil {
+		if state != report.Applied || launch.Retired {
+			return report.Receipt{}, errReportStale
+		}
+		if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, state, reason); err != nil {
+			return report.Receipt{}, err
+		}
+		receipt.Status = state
+		return receipt, nil
 	}
 	run, err := write.projectedRun()
 	if err != nil {

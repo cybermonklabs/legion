@@ -10,10 +10,12 @@ import (
 )
 
 const (
-	Accepted = "accepted"
-	Applied  = "applied"
-	Returned = "returned"
-	Event    = "workflow.report.accepted"
+	Accepted         = "accepted"
+	Applied          = "applied"
+	Returned         = "returned"
+	Historical       = "historical"
+	Event            = "workflow.report.accepted"
+	TaskChangedEvent = "workflow.task.changed"
 )
 
 type Facts struct {
@@ -26,9 +28,27 @@ type Facts struct {
 }
 
 type Binding struct {
-	Session   string `json:"session" required:"true"`
-	Start     int64  `json:"start" required:"true" minimum:"1"`
-	BindingID string `json:"binding_id" required:"true"`
+	Session           string `json:"session,omitempty"`
+	Start             int64  `json:"start,omitempty" minimum:"1"`
+	BindingID         string `json:"binding_id" required:"true"`
+	TeamRun           string `json:"team_run,omitempty"`
+	AgentKey          string `json:"agent_key,omitempty"`
+	Repository        string `json:"repository,omitempty"`
+	Revision          string `json:"revision,omitempty"`
+	PullRequest       int    `json:"pull_request,omitempty"`
+	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
+}
+
+type Placement struct {
+	Workspace   string `json:"workspace" enum:"issue,worktree,pod"`
+	PlaceKey    string `json:"place_key"`
+	Repository  string `json:"repository,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	PullRequest int    `json:"pull_request,omitempty"`
+}
+
+type Confirmation struct {
+	Placement *Placement `json:"placement,omitempty"`
 }
 
 type Submission struct {
@@ -46,7 +66,7 @@ type Receipt struct {
 	Session        string `json:"session"`
 	HandoffID      string `json:"handoff_id,omitempty"`
 	HandoffVersion int    `json:"handoff_version,omitempty"`
-	Status         string `json:"status" enum:"accepted,returned,applied"`
+	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
 	Facts
 }
@@ -62,6 +82,10 @@ type Retirement struct {
 type Wake struct {
 	Run     string `json:"run"`
 	Receipt string `json:"receipt"`
+}
+
+type TaskChanged struct {
+	Task string `json:"task"`
 }
 
 type Refusal struct {

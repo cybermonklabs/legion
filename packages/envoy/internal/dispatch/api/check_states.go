@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -926,12 +927,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err != nil {
 		return nil, err
 	}
-	serial, err := checkStatesSerial(ctx, tx, issue)
+	var serial int64
+	var taskWorkflow bool
+	err = tx.QueryRow(ctx, `
+		select coalesce((select serial from check_state_serials where issue_key = $1), 0),
+		       exists(select 1 from workflow_task_slots where issue_key = $1)`, issue).Scan(&serial, &taskWorkflow)
 	if err != nil {
 		return nil, err
 	}
 	artifact := computed.artifact
 	var events []model.Event
+	var taskStates []model.CheckStateChangedEventPayload
 	appendState := func(payload model.CheckStateChangedEventPayload) (int64, error) {
 		if payload.Repo == "" {
 			return 0, fmt.Errorf("publish check states for %s at %s: the head names no repository", issue, payload.Head)
@@ -941,6 +947,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		event, err := c.events.Append(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, payload))
 		if err != nil {
 			return 0, err
+		}
+		if taskWorkflow {
+			taskStates = append(taskStates, payload)
 		}
 		events = append(events, event)
 		return int64(event.Seq), nil
@@ -1056,6 +1065,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				select 1 from check_states_owed owed
 				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
+		}
+	}
+	if taskWorkflow && len(taskStates) > 0 {
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if workflow.Plan.TaskForm() {
+			if err := workflow.SettleTaskChecks(ctx, tx, taskStates); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

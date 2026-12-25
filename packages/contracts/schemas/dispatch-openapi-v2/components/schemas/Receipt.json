@@ -45,7 +45,8 @@
       "enum": [
         "accepted",
         "returned",
-        "applied"
+        "applied",
+        "historical"
       ],
       "type": "string"
     },
