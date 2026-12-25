@@ -72,32 +72,32 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newUpgradeRun(t)
 	defer r.writeReport()
-	r.step("boot-with-the-first-image", func(s *upgradeStep) { r.boot(s, r.images[0]) })
-	r.step("prepare-the-first-pod", r.startTask)
-	r.step("boot-with-the-new-image", r.upgrade)
-	if r.fixture == "ordinary" {
-		r.step("ordinary-image-drift-keeps-the-pod", r.ordinaryDrift)
-		r.step("no-checkout-records", r.noCheckoutRecords)
-		return
+	runs := r.stepRuns()
+	for _, name := range upgradeStepPlan(r.fixture, r.fault) {
+		run, ok := runs[name]
+		if !ok {
+			t.Fatalf("the step plan names %s, which the driver has no step for", name)
+		}
+		r.step(name, run)
 	}
-	r.step("replace-the-"+r.fixture+"-pod", r.replace)
-	if r.fault == "replacement-dirty-old-hold" && r.fixture == "published" {
-		return
+}
+
+func (r *upgradeRun) stepRuns() map[string]func(*upgradeStep) {
+	return map[string]func(*upgradeStep){
+		"boot-with-the-first-image":          func(s *upgradeStep) { r.boot(s, r.images[0]) },
+		"prepare-the-first-pod":              r.startTask,
+		"boot-with-the-new-image":            r.upgrade,
+		"ordinary-image-drift-keeps-the-pod": r.ordinaryDrift,
+		"replace-the-" + r.fixture + "-pod":  r.replace,
+		"resume-the-task-in-the-new-pod":     r.resumedAfterRound,
+		"create-dirty-work-in-the-child-pod": r.startChild,
+		"close-the-child-pod":                r.closeChild,
+		"prepare-the-project-release":        r.prepareRelease,
+		"dry-run-the-project-release":        r.dryRunRelease,
+		"release-the-project":                r.releaseProject,
+		"no-controller-took-a-turn":          r.noController,
+		"no-checkout-records":                r.noCheckoutRecords,
 	}
-	if r.fixture == "stale" {
-		r.step("no-checkout-records", r.noCheckoutRecords)
-		return
-	}
-	r.step("resume-the-task-in-the-new-pod", r.resumedAfterRound)
-	if r.fixture == "dirty" {
-		r.step("create-dirty-work-in-the-child-pod", r.startChild)
-		r.step("close-the-child-pod", r.closeChild)
-		r.step("prepare-the-project-release", r.prepareRelease)
-		r.step("dry-run-the-project-release", r.dryRunRelease)
-		r.step("release-the-project", r.releaseProject)
-	}
-	r.step("no-controller-took-a-turn", r.noController)
-	r.step("no-checkout-records", r.noCheckoutRecords)
 }
 
 func (r *upgradeRun) noCheckoutRecords(s *upgradeStep) {
@@ -690,6 +690,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		if r.podGone(s, r.pod1) {
 			if r.fixture == "turn" && c.UpdateSignalledAt != nil && r.model.holding() != 0 {
 				r.requireKubeReplacement(s, firstOp, r.pod1)
+				r.requireReplacedBeforeTheBound(s, round)
 				s.fail("Kubernetes removed pod %s with its active turn still running", r.pod1.UID)
 			}
 			s.fail("pod %s was removed before its worker answered %s", r.pod1.UID, round)
@@ -700,6 +701,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 	if r.fixture != "turn" {
 		r.model.let()
 	}
+	var writerStoppedAt time.Time
 	switch r.fixture {
 	case "turn":
 		r.holdActivity(s, firstOp, "active turn", func() bool {
@@ -711,6 +713,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 			c := r.storedWorker(s)
 			if r.podGone(s, r.pod1) && c.ActivityBackground && !c.ActivityAt.Before(c.LastTurnStart) {
 				r.requireKubeReplacement(s, firstOp, r.pod1)
+				r.requireReplacedBeforeTheBound(s, round)
 				s.fail("Kubernetes removed pod %s with its background writer still running", r.pod1.UID)
 			}
 			return r.listed(r.implementer)["inTurn"] == false && c.ActivityBackground &&
@@ -725,6 +728,7 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		if last := r.podExec(s, r.pod1, `cat `+upgradeWriterHeartbeat); last == heartbeat {
 			s.fail("the real writer did not make progress during the hold")
 		}
+		writerStoppedAt = time.Now().UTC()
 		r.podExec(s, r.pod1, `touch `+upgradeWriterStop)
 	}
 	if r.fixture == "stale" {
@@ -750,7 +754,13 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		}
 		s.fail("the old checkout-dependent hold kept %s after finding the tracked README.md edit", r.pod1.UID)
 	}
+	var quietAt time.Time
 	s.await(5*time.Minute, "a replacement pod on the new image", func() (bool, string) {
+		if r.fixture == "background" && quietAt.IsZero() {
+			if c := r.storedWorker(s); c.ActivityAt.After(writerStoppedAt) && !c.ActivityBackground {
+				quietAt = c.ActivityAt
+			}
+		}
 		pods := r.livePods(s, r.issue)
 		if len(pods) == 1 && pods[0].UID != r.pod1.UID && pods[0].Phase == string(corev1.PodRunning) &&
 			slices.Contains(pods[0].Images, r.images[1]) && r.podGone(s, r.pod1) {
@@ -760,7 +770,14 @@ func (r *upgradeRun) replace(s *upgradeStep) {
 		return false, fmt.Sprintf("pods: %+v", pods)
 	})
 	s.note("Kubernetes removed pod %s and started %s on %s", r.pod1.UID, r.pod2.UID, r.images[1])
-	r.requireKubeReplacement(s, firstOp, r.pod1)
+	suspendedAt := r.requireKubeReplacement(s, firstOp, r.pod1)
+	if r.fixture == "background" {
+		if quietAt.IsZero() || quietAt.After(suspendedAt) {
+			s.fail("the daemon suspended pod %s at %s with no report after the writer's stop at %s that no background work runs (first such report: %s)",
+				r.pod1.UID, suspendedAt, writerStoppedAt, quietAt)
+		}
+		r.requireReplacedBeforeTheBound(s, round)
+	}
 	if r.fault == "replacement-dirty-old-hold" && r.fixture == "published" {
 		if r.kubeCalls.count("exec") == 0 {
 			s.fail("the hold control's published fixture replaced without exercising the old inspection")
@@ -792,6 +809,7 @@ func (r *upgradeRun) holdActivity(s *upgradeStep, firstOp int, name string, acti
 	s.await(3*upgradeTick, "two update sweeps while the acknowledged round still has an "+name, func() (bool, string) {
 		if r.podGone(s, r.pod1) {
 			r.requireKubeReplacement(s, firstOp, r.pod1)
+			r.requireReplacedBeforeTheBound(s, round)
 			s.fail("Kubernetes removed pod %s with its %s still running", r.pod1.UID, name)
 		}
 		if !active() {
@@ -1515,7 +1533,7 @@ func (r *upgradeRun) requireKubeAct(s *upgradeStep, first int, pod upgradePod) {
 		pod.UID, pod.Name, pod.Sandbox, ops)
 }
 
-func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgradePod) {
+func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgradePod) time.Time {
 	r.kubeMu.Lock()
 	ops := slices.Clone(r.kubeOperations[first:])
 	r.kubeMu.Unlock()
@@ -1523,10 +1541,27 @@ func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgra
 		if op.Status >= 200 && op.Status < 300 && op.Action == "suspend" &&
 			strings.HasSuffix(op.Path, "/sandboxes/"+pod.Sandbox) && op.RoundPodUID == pod.UID {
 			s.note("Kubernetes accepted a Sandbox suspension naming pod UID %s", pod.UID)
-			return
+			return op.At
 		}
 	}
 	s.fail("Kubernetes did not accept a round suspension of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
+	return time.Time{}
+}
+
+func (r *upgradeRun) requireReplacedBeforeTheBound(s *upgradeStep, round string) {
+	early := false
+	s.await(2*upgradeTick, "the daemon's record that it replaced the pod of "+round, func() (bool, string) {
+		raw, err := os.ReadFile(filepath.Join(r.evidence, "boot-2", "daemon.log"))
+		if err != nil {
+			s.fail("read the daemon's record of the round: %v", err)
+		}
+		var ended bool
+		ended, early = roundReplacedBeforeItsBound(r.t, string(raw[:bytes.LastIndexByte(raw, '\n')+1]), r.issue, round)
+		return ended, round
+	})
+	if !early {
+		s.fail("the daemon replaced the pod of %s at the round's bound, not once its roles had finished", round)
+	}
 }
 
 func (r *upgradeRun) roundSuspensionsSince(first int, sandbox string) []string {
