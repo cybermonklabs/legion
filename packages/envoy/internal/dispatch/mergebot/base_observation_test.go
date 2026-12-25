@@ -36,6 +36,7 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
+	w.h.CI.Failed(nextHead, "pr-title", "private-names")
 	w.h.Settle(1, nextHead)
 	w.h.Reconcile()
 	w.h.Pass()
@@ -133,7 +134,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 		t.Helper()
 		registration, err := processes.Register(t.Context(), w.h.Store.Pool, processes.Instance{
 			Commit: name, SigningKeys: []string{"same-test-fingerprint"}, MergeableReadSince: since,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

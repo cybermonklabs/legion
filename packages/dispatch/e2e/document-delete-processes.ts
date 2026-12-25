@@ -1,11 +1,3 @@
-/**
- * What the two-process specs of a document's delete share
- * (`e2e/document-delete-outlived-room.multiprocess.e2e.ts` and
- * `e2e/document-delete-stale-readers.multiprocess.e2e.ts`): a person's browser context pinned to
- * one process, the pid of Dispatch A, which they stop while the delete and the restore run on B,
- * the stored text of a document as one process reads it, and the wait that each spec takes before
- * it stops A, until A is quiet.
- */
 import { readdirSync, readFileSync } from "node:fs";
 
 import { baseUrl, getArtifactText } from "./api";
@@ -15,8 +7,6 @@ import { sql } from "./psql";
 import { type Browser, type BrowserContext, expect, type Page } from "./test";
 import { signIn } from "./users";
 
-/** A browser context of `login`, every request of which - websocket upgrades included - reaches
- *  `target`. */
 export async function pinnedUser(
   browser: Browser,
   login: string,
@@ -28,13 +18,11 @@ export async function pinnedUser(
   return context;
 }
 
-/** The pid of Dispatch A of this worker's stack: the one server process whose own port
- *  (`DISPATCH_PORT`, which run-server.sh hands it) is the stack's `DISPATCH_E2E_PORT_A`. */
 export function pidOfDispatchA(): number {
   const port = stackValue(process.env, harnessVariables.dispatchA);
   expect(port, "this stack's DISPATCH_E2E_PORT_A").toMatch(/^[0-9]+$/);
   const found: number[] = [];
-  for (const entry of readdirSync("/proc")) {
+  for (const entry of new Set(readdirSync("/proc"))) {
     if (!/^[0-9]+$/.test(entry)) continue;
     let environ: string[];
     try {
@@ -53,8 +41,6 @@ export function pidOfDispatchA(): number {
   return found[0] as number;
 }
 
-/** The stored markdown of the document at `textUrl`, read on `target`, once it owes no
- *  settlement, or null while it does. */
 export async function storedText(
   page: Page,
   textUrl: string,
@@ -66,23 +52,10 @@ export async function storedText(
   return body.unsettled ? null : body.markdown;
 }
 
-/** The application_name a settlement's transaction shows in pg_stat_activity while it runs, on a
- *  server with the test hooks on, as every harness process is (`docs.SettlementApplicationName`). */
 const SETTLEMENT_APPLICATION_NAME = "dispatch-settlement";
 
-/** How long the database must show no settlement in flight, with the stored text settled, before A
- *  counts as quiet: longer than the harness's settle delay (250 ms, `e2e/run-server.sh`), so a
- *  change made before the window began has started its settlement inside it. */
 const QUIET_MS = 750;
 
-/** How many settlements run on this run's database now, on any process and of any document.
- *
- *  The quiet wait reads this, and not only the document's text, because the text read settled
- *  does not show that A is quiet. A settlement of any document of the issue holds the issue's
- *  owner lock (`lockArtifactOwner`), the lock the delete on B waits on, while this document's
- *  text can read settled. A wait on the settled text alone let the outlived-room row time out at
- *  its delete in 2 of 28 runs and 1 of 9 runs; with this read, none of 20 runs of that row and
- *  none of 40 of the stale-readers file did. */
 async function settlementsInFlight(): Promise<number> {
   return Number(
     await sql(
@@ -92,15 +65,6 @@ async function settlementsInFlight(): Promise<number> {
   );
 }
 
-/** Waits until A is quiet on the document `id`: the update an editor makes on its own as it first
- *  opens the document - an id for each heading, which changes the document's token and none of its
- *  text - is stored, and then, for QUIET_MS in a row, the stored text at `textUrl` owes no
- *  settlement as B reads it and no settlement runs on the database. `created` is the token B
- *  answered before the editor opened the document. A spec takes this wait right before each stop
- *  of A: a settlement holds its issue's owner lock in its transaction, whichever of the issue's
- *  documents it settles (`lockArtifactOwner`, internal/dispatch/docs/service.go), and a stop inside
- *  that transaction makes each write of the issue on B, the delete among them, wait on the lock
- *  until A runs again. */
 export async function awaitOpeningWriteSettled(
   page: Page,
   id: string,
@@ -113,6 +77,10 @@ export async function awaitOpeningWriteSettled(
       "the heading ids the editor gave"
     )
     .not.toBe(created);
+  await awaitQuiet(page, textUrl);
+}
+
+export async function awaitQuiet(page: Page, textUrl: string): Promise<void> {
   let quietSince: number | undefined;
   await expect
     .poll(
@@ -129,4 +97,68 @@ export async function awaitOpeningWriteSettled(
       { intervals: [100], message: "no settlement in flight and the stored text settled" }
     )
     .toBe(true);
+}
+
+const OWNER_LOCK_NAMESPACE = 0x4f574e52;
+
+const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
+
+const OWNER_LOCK_DUTY_LEASES = [
+  "block-index",
+  "refs-forms-result",
+  "reference-excerpts",
+  "edit-notices",
+  "issue-ask-repair",
+] as const;
+
+async function issueOwnerLocksHeld(issue: string): Promise<number> {
+  return Number(
+    await sql(
+      `select count(*) from pg_locks
+       where locktype = 'advisory' and objsubid = 2 and granted
+         and database = (select oid from pg_database where datname = current_database())
+         and classid = (${OWNER_LOCK_NAMESPACE}::bigint & 4294967295)::oid
+         and objid = (hashtext('issue:${issue}')::bigint & 4294967295)::oid`
+    )
+  );
+}
+
+export async function freezeDispatchAWithoutOwnerLock(
+  issue: string
+): Promise<{ release: () => Promise<void> }> {
+  for (const lease of OWNER_LOCK_DUTY_LEASES) {
+    await sql(`select pg_advisory_lock(${DUTY_LEASE_NAMESPACE}, hashtext('${lease}'))`);
+  }
+  const freeLeases = async (): Promise<void> => {
+    for (const lease of OWNER_LOCK_DUTY_LEASES) {
+      await sql(`select pg_advisory_unlock(${DUTY_LEASE_NAMESPACE}, hashtext('${lease}'))`);
+    }
+  };
+  try {
+    expect(await settlementsInFlight(), "a settlement in flight before A is stopped").toBe(0);
+    expect(
+      await issueOwnerLocksHeld(issue),
+      "A holds the issue's owner lock before it is stopped, with the owner-lock duty leases held"
+    ).toBe(0);
+    const pid = pidOfDispatchA();
+    process.kill(pid, "SIGSTOP");
+    try {
+      expect(
+        await issueOwnerLocksHeld(issue),
+        "A holds the issue's owner lock while stopped, so a delete on B would wait on it until A runs again"
+      ).toBe(0);
+    } catch (error) {
+      process.kill(pid, "SIGCONT");
+      throw error;
+    }
+    return {
+      release: async (): Promise<void> => {
+        process.kill(pid, "SIGCONT");
+        await freeLeases();
+      },
+    };
+  } catch (error) {
+    await freeLeases();
+    throw error;
+  }
 }

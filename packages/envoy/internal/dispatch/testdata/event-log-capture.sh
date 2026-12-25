@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2034 # the capture scripts read url, token_file, work and redact
+# shellcheck shell=bash
 # packages/envoy/internal/dispatch/testdata/event-log-capture.sh
 #
 # The part of a capture from a Dispatch deployment's event log (GET /api/v1/events/log) that every
@@ -17,6 +17,14 @@
 #     a TSV of payload shapes with the columns type, first_id, first_at, events and payload_keys,
 #     one row per event type and top-level key set of its payload, first_id the id of the first
 #     event of that shape. A line whose first_id is not a number, such as the header, is skipped.
+#
+#   fetch_event TYPE FIRST_ID
+#     fetches a page of one event into $work/event.json, failing unless it holds FIRST_ID of
+#     type TYPE.
+#
+#   write_redacted KEYS NAME OUT
+#     reads the one event in $work/event.json, warns (naming NAME) when its payload's key set
+#     is not KEYS, and writes the event to OUT, redacted.
 #
 #   capture_first_event TYPE FIRST_ID KEYS NAME OUT
 #     fetches the event FIRST_ID, fails unless the log holds it with type TYPE, warns (naming NAME)
@@ -128,17 +136,26 @@ shape_rows() {
   ' "$inventory" | LC_ALL=C sort -t $'\t' -k1,1 -k2,2n
 }
 
-capture_first_event() {
-  local type=$1 first_id=$2 keys=$3 name=$4 out=$5 answered
+fetch_event() {
+  local type=$1 first_id=$2
   fetch "$((first_id - 1))" 1 "$work/event.json"
   jq -e --arg type "$type" --argjson id "$first_id" \
     'length == 1 and .[0].id == $id and .[0].type == $type' "$work/event.json" >/dev/null || {
     echo "capture.sh: the log holds no $type event $first_id" >&2
     exit 1
   }
+}
+
+write_redacted() {
+  local keys=$1 name=$2 out=$3 answered
   jq --arg keys "$keys" -r '.[0].payload | keys | join(",") | select(. != $keys)' "$work/event.json" |
     while read -r answered; do
       echo "capture.sh: $name: the inventory names the keys $keys, the event carries $answered" >&2
     done
   jq ".[0] | $redact" "$work/event.json" >"$out"
+}
+
+capture_first_event() {
+  fetch_event "$1" "$2"
+  write_redacted "$3" "$4" "$5"
 }

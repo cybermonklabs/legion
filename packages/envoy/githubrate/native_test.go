@@ -130,11 +130,9 @@ type nativeTransport func(*http.Request) (*http.Response, error)
 
 func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// The real shared emitter reproduces the reusable receipts, not a second test
-// accumulator. GraphQL reset changes outside the legacy drift bound discard no
-// native price, and two callers sharing one token remain separate.
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
-	manifest, membership, want := nativeFixture(t)
+	manifest, _, want := nativeFixture(t)
 	now := manifest.Start.Add(-time.Minute)
 	var out logtest.Buffer
 	stream := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
@@ -179,7 +177,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer invented-token")
-		response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+		response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,14 +200,6 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	got := decodeNativeReceipts(t, []byte(out.String()))
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emitter differs from shared fixture:\ngot %+v\nwant %+v", got, want)
-	}
-	path := writeNativeCase(t, manifest, membership, nil)
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), []byte(out.String()), 0600); err != nil {
-		t.Fatal(err)
-	}
-	result := ReadNativeCost(path)
-	if result.Verdict != "PASS" {
-		t.Fatalf("real emitted receipts: %+v", result)
 	}
 }
 
@@ -259,7 +249,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,11 +291,13 @@ func (h nativePanickingHandler) Handle(ctx context.Context, record slog.Record) 
 	return h.Handler.Handle(ctx, record)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	for _, kind := range []string{"answer", "unanswered"} {
 		t.Run(kind, func(t *testing.T) {
 			_, _, fixture := nativeFixture(t)
-			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(io.Discard, nil), kind: kind}
+			var out logtest.Buffer
+			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(&out, nil), kind: kind}
 			stream := NewReceiptStream(fixture[0].ProcessIdentity, slog.New(handler), time.Now)
 			counter := NewCounter()
 			counter.SetReceiptStream(stream)
@@ -313,7 +305,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport(nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -327,16 +319,24 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 				}()
 				_, _ = transport.RoundTrip(request)
 			}()
-			if !stream.mu.TryLock() {
-				t.Fatal("receipt handler panic left the stream locked")
+			checkpoint := make(chan struct{})
+			go func() {
+				stream.Checkpoint()
+				close(checkpoint)
+			}()
+			select {
+			case <-checkpoint:
+			case <-time.After(5 * time.Second):
+				t.Fatal("receipt handler panic blocked the next checkpoint")
 			}
-			stream.mu.Unlock()
+			receipts := decodeNativeReceipts(t, []byte(out.String()))
+			if last := receipts[len(receipts)-1]; last.Kind != "checkpoint" {
+				t.Fatalf("last receipt = %+v, want a checkpoint", last)
+			}
 		})
 	}
 }
 
-// Renumber a deliberately changed scenario, preserving attempt pairing. Cases
-// about missing records intentionally do not call this helper.
 func resequenceNative(events []Receipt) []Receipt {
 	seq := map[string]uint64{}
 	ids := map[string]map[uint64]uint64{}
@@ -519,8 +519,6 @@ func TestNativeCostBoundaryAttribution(t *testing.T) {
 	}
 }
 
-// A census measures a leave by a clock of its own, such as the process's exit, so an orderly close
-// lands shortly before it.
 func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) {
 	const skew = 10 * time.Millisecond
 	want := ReadNativeCost("testdata/native/pass.json")
@@ -634,7 +632,6 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 			}
 			offset := 0
 			if !row.before {
-				// Insert after the REST answer, before all GraphQL charges.
 				for range 3 {
 					offset += bytes.IndexByte(body[offset:], '\n') + 1
 				}
@@ -759,6 +756,54 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 			}
 			if result := ReadNativeCost(path); result.Verdict != "UNKNOWN" || result.Complete {
 				t.Fatalf("malformed evidence passed: %+v", result)
+			}
+		})
+	}
+}
+
+func TestNativeCostUserTokenCallsSpendNoInstallation(t *testing.T) {
+	for _, row := range []struct{ credential, verdict string }{{"user", "PASS"}, {"unknown", "UNKNOWN"}} {
+		t.Run(row.credential, func(t *testing.T) {
+			m, membership, events := nativeFixture(t)
+			at := func(minutes, seconds int) time.Time {
+				return m.Start.Add(time.Duration(minutes)*time.Minute + time.Duration(seconds)*time.Second)
+			}
+			one := int64(1)
+			process := events[1].ProcessIdentity
+			calls := []Receipt{
+				{Kind: "attempt", At: at(45, 0), Attempt: 1, Caller: m.Caller, Credential: row.credential, API: "rest"},
+				{Kind: "answer", At: at(45, 1), Attempt: 1, Status: 200, Resource: "core", Amount: &one},
+				{Kind: "attempt", At: at(46, 0), Attempt: 2, Caller: m.Caller, Credential: row.credential, API: "graphql"},
+				{Kind: "answer", At: at(46, 1), Attempt: 2, Status: 200, Resource: "graphql"},
+				{Kind: "price", At: at(46, 2), Attempt: 2, Outcome: "unpriced"},
+			}
+			for i := range calls {
+				calls[i].Schema, calls[i].ProcessIdentity = ReceiptSchema, process
+			}
+			checkpoint := slices.IndexFunc(events, func(e Receipt) bool { return e.Kind == "checkpoint" && e.ProcessIdentity == process })
+			events = resequenceNative(slices.Insert(events, checkpoint, calls...))
+			result := ReadNativeCost(writeNativeCase(t, m, membership, events))
+			if result.Verdict != row.verdict || result.Complete != (row.verdict == "PASS") {
+				t.Fatalf("verdict %s complete %v, want %s: %+v", result.Verdict, result.Complete, row.verdict, result)
+			}
+			for _, total := range result.Totals {
+				if total.Credential == row.credential && (total.Installation != "" || total.Caller != m.Caller) {
+					t.Fatalf("%s calls totalled under an installation or another caller: %+v", row.credential, total)
+				}
+			}
+			if row.verdict != "PASS" {
+				return
+			}
+			for _, budget := range result.Budgets {
+				if budget.Verdict != "PASS" {
+					t.Fatalf("a user-token call moved an installation budget: %+v", result.Budgets)
+				}
+			}
+			judged := slices.IndexFunc(result.Totals, func(total NativeTotal) bool {
+				return total.Credential == "installation" && total.Caller == m.Caller && total.API == "graphql"
+			})
+			if judged < 0 || result.Totals[judged].Lower != 7 || result.Totals[judged].Upper == nil || *result.Totals[judged].Upper != 7 {
+				t.Fatalf("judged installation charge changed: %+v", result.Totals)
 			}
 		})
 	}

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A paused project's daemon keeps no repository cache under the Kubernetes runtime. While the
+  project is paused, the orphan sweep makes no cache and deletes each cache it made, with its
+  volume and Secret, without waiting for `runtime.kubernetes.repository_cache.retain_hours`; a
+  cache whose pod still sends a tar is deleted at the first sweep after the tar ends. The first
+  sweep after the resume makes the cache of each repository a live record names again, and an
+  issue pod's launch still makes its own repository's cache when there is none.
+time: 2026-12-15T18:06:06Z
+custom:
+    Issue: INFRA-9177

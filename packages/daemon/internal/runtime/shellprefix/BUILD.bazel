@@ -12,4 +12,5 @@ go_test(
     srcs = ["shellprefix_test.go"],
     embed = [":shellprefix"],
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

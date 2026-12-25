@@ -8,6 +8,7 @@ import (
 )
 
 func TestTwoChecksOfOneIssueStandSideBySide(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
@@ -19,7 +20,7 @@ func TestTwoChecksOfOneIssueStandSideBySide(t *testing.T) {
 	second.OpenedAt, second.MergeSHA = at.Add(time.Minute), "second"
 	first.Task, second.Task = "first-task", "second-task"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutProductionCheck(ctx, tx, first))
 		must(t, records.PutProductionCheck(ctx, tx, second))
 		first.Looks++

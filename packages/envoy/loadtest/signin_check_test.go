@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+func headerRequestLines(at time.Time) string {
+	return "time=" + at.UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: request" method=GET route=/api/v1/references/questions caller_kind=user caller=caller-a@example.test user_agent=curl/8.14.1 status=200 elapsed_ms=8 db_ms=8 db_wait_ms=0` + "\n"
+}
+
 // signInCheckFixtures are the capture-only scenario step's files that signin_check_test.go reads,
 // each cut with the command its first lines name: its dispatch.log, signins.json and
 // scenario-summary.json, and the people rows its stack's Postgres held after it.
@@ -187,12 +191,6 @@ func holding(parts ...string) func(string) bool {
 	}
 }
 
-// TestSignInCheckReadsCapturedCookieRequestLines holds loadgen signin-check to the capture-only
-// scenario step's dispatch.log (testdata/signin-check-cookie.log, a cut of it), its signins.json
-// and scenario-summary.json, and the people rows its stack's Postgres held after it, each cut with
-// the command its first lines name: the captured step passes, and each fault fails naming the
-// condition it breaks and its first line or address. The stack's header fixture
-// (testdata/request-lines-stack.txt), whose callers the identity header named, fails.
 func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	fx := readSignInCheckFixtures(t)
 	ws := fx.windowStart
@@ -328,7 +326,7 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	})
 
 	t.Run("the stack's header request lines fail", func(t *testing.T) {
-		dir := signInCheckStep(t, readTestdata(t, "request-lines-stack.txt"), nil, time.Date(2026, 12, 3, 17, 0, 0, 0, time.UTC))
+		dir := signInCheckStep(t, headerRequestLines(ws), nil, ws)
 		r := signInCheckOver(t, dir, fx.scenarioAt, nil)
 		r.wantFail(t, map[string][]string{
 			"unsigned callers": {"caller=caller-a@example.test"},

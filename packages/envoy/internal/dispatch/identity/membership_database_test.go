@@ -11,26 +11,22 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain gives the package's Postgres-backed tests a database each (storetest.Main).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 const (
-	fixedClockSchema = "fixed_clock"
-	// fixedClockSearchPath puts the test's own schema before pg_catalog, so a pool on it reads the
-	// now() fixDatabaseClock creates in place of the database's.
+	fixedClockSchema     = "fixed_clock"
 	fixedClockSearchPath = fixedClockSchema + ", public, pg_catalog"
 )
 
-// fixDatabaseClock creates in database a now() that returns at, which every pool whose search path
-// is fixedClockSearchPath reads, so the test can set a database time behind the process clock
-// without letting confirmations age between statements.
 func fixDatabaseClock(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(testwait.Context(t), fmt.Sprintf(`
@@ -41,15 +37,12 @@ func fixDatabaseClock(t *testing.T, database *store.Store, at time.Time) {
 	}
 }
 
-// fixedDatabaseClock fixes database's clock at at (fixDatabaseClock) and opens a pool that reads it.
 func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Pool {
 	t.Helper()
 	fixDatabaseClock(t, database, at)
 	return onFixedClock(t, database)
 }
 
-// onFixedClock opens a pool of its own on database that reads the clock fixDatabaseClock fixed, as
-// another Dispatch process on the same database does.
 func onFixedClock(t *testing.T, database *store.Store) *store.Pool {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -57,23 +50,25 @@ func onFixedClock(t *testing.T, database *store.Store) *store.Pool {
 	}).Pool
 }
 
-// A confirmation's age comes from the database. With its clock fixed two hours behind the test's
-// start, a confirmation a minute short of MembershipMaxAge still stands, and one a minute past
-// that age lapses. A process clock would see both as lapsed.
 func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 	databaseNow := time.Now().Add(-2 * time.Hour)
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	pool := fixedDatabaseClock(t, database, databaseNow)
-	people := store.NewPgPeopleStore(pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(pool)
+	if _, err := sessions.EnsureSession(ctx, memberEmail); err != nil {
+		t.Fatalf("establish the session: %v", err)
+	}
 	if err := people.SignIn(ctx, memberEmail, "refresh-1", ""); err != nil {
 		t.Fatalf("sign in: %v", err)
 	}
 	var refreshes atomic.Int32
 	membership := &Membership{
 		People:   people,
-		Sessions: &testSessionStore{generations: map[string]int64{memberEmail: 0}},
+		Sessions: sessions,
 		Rule:     GroupRule{Group: memberGroup},
+		Cache:    NewCache(clocktest.New(time.Now())),
 		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
 			refreshes.Add(1)
 			return oidc.Session{}, fmt.Errorf("oidc: refresh: %w: the test answers none", oidc.ErrIssuerUnavailable)
@@ -86,40 +81,32 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 		}
 	}
 
-	if err := membership.Confirm(ctx, memberEmail); err != nil || refreshes.Load() != 0 {
-		t.Fatalf("Confirm right after the sign-in: err=%v refreshes=%d, want nil and none", err, refreshes.Load())
+	if stands, err := membership.Confirm(ctx, memberEmail); err != nil || stands != MembershipMaxAge || refreshes.Load() != 0 {
+		t.Fatalf("Confirm right after the sign-in: stands %s, err=%v refreshes=%d, want %s, nil and none", stands, err, refreshes.Load(), MembershipMaxAge)
 	}
 	confirmedAgo(MembershipMaxAge - time.Minute)
-	if err := membership.Confirm(ctx, memberEmail); err != nil || refreshes.Load() != 0 {
-		t.Fatalf("Confirm of a confirmation the database dates %s old: err=%v refreshes=%d, want nil and none", MembershipMaxAge-time.Minute, err, refreshes.Load())
+	if stands, err := membership.Confirm(ctx, memberEmail); err != nil || stands != time.Minute || refreshes.Load() != 0 {
+		t.Fatalf("Confirm of a confirmation the database dates %s old: stands %s, err=%v refreshes=%d, want a minute, nil and none", MembershipMaxAge-time.Minute, stands, err, refreshes.Load())
 	}
 	confirmedAgo(MembershipMaxAge + time.Minute)
-	if err := membership.Confirm(ctx, memberEmail); !errors.Is(err, ErrSignInUnavailable) || refreshes.Load() != 1 {
+	if _, err := membership.Confirm(ctx, memberEmail); !errors.Is(err, ErrSignInUnavailable) || refreshes.Load() != 1 {
 		t.Fatalf("Confirm of a confirmation the database dates %s old: err=%v refreshes=%d, want ErrSignInUnavailable after one refresh", MembershipMaxAge+time.Minute, err, refreshes.Load())
 	}
 }
 
-// Login judges a cookie on real rows by one read of its session with its person's membership
-// (store.PgPeopleStore.SessionMembership), and sends nothing more where the confirmation stands. A
-// session that is missing, or of another generation, is refused before any membership fact is used,
-// so even a lapsed confirmation is not refreshed; a session at generation zero is a session. A
-// missing person, one who never signed in through the issuer, and one whose refresh token does not
-// open are refused once the refresh has read the membership again under its flight, without asking
-// the issuer. The database's clock decides the hour: a confirmation a microsecond short of it stands,
-// and one exactly an hour old is refreshed. No row writes anything. Another replica, with stores,
-// pool and Membership of its own, that ends the sign-in refuses the cookie on this one at its next
-// request, with no clock moved.
-func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
+func TestCookieIdentityUsesSessionAndMembershipRows(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	fixDatabaseClock(t, database, time.Now().Add(-2*time.Hour))
 	statements := &storetest.StatementRecorder{}
 	pool := storetest.Traced(t, database.Pool, statements, map[string]string{"search_path": fixedClockSearchPath})
-	people := store.NewPgPeopleStore(pool, testSigningKey, nil)
-	sessions := store.NewPgSessionStore(pool)
+	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(pool)
 	var refreshes atomic.Int32
-	login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Reader: people, Membership: &Membership{
-		People: people, Sessions: sessions, Rule: GroupRule{Group: memberGroup},
+	fake := clocktest.New(time.Now())
+	cache := NewCache(fake)
+	login := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache, Membership: &Membership{
+		People: people, Sessions: sessions, Rule: GroupRule{Group: memberGroup}, Cache: cache,
 		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
 			refreshes.Add(1)
 			return oidc.Session{}, fmt.Errorf("oidc: refresh: %w: the test answers none", oidc.ErrIssuerUnavailable)
@@ -162,11 +149,9 @@ func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
 	}
 
 	for index, row := range []struct {
-		name string
-		// arrange writes the rows of email, the row's own person.
+		name       string
 		arrange    func(t *testing.T, email string)
 		generation int64
-		// want is Login's error, nil where it names the person.
 		want       error
 		statements int
 		refreshes  int32
@@ -178,7 +163,7 @@ func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
 		{"a session at generation zero", func(t *testing.T, email string) {
 			signIn(t, email)
 			session(t, email, 0)
-		}, 0, nil, 1, 0},
+		}, 0, nil, 2, 0},
 		{"a session of another generation", func(t *testing.T, email string) {
 			signIn(t, email)
 			confirmedAgo(t, email, 2*time.Hour)
@@ -186,33 +171,33 @@ func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
 		}, 0, ErrNoIdentity, 1, 0},
 		{"a missing person", func(t *testing.T, email string) {
 			session(t, email, 0)
-		}, 0, ErrNoIdentity, 2, 0},
+		}, 0, ErrNoIdentity, 3, 0},
 		{"a person who never signed in through the issuer", func(t *testing.T, email string) {
 			if err := people.Record(ctx, email); err != nil {
 				t.Fatalf("record %s: %v", email, err)
 			}
 			session(t, email, 0)
-		}, 0, ErrNoIdentity, 2, 0},
+		}, 0, ErrNoIdentity, 3, 0},
 		{"a fresh membership", func(t *testing.T, email string) {
 			signIn(t, email)
 			session(t, email, 2)
-		}, 2, nil, 1, 0},
+		}, 2, nil, 2, 0},
 		{"a refresh token sealed under another signing key", func(t *testing.T, email string) {
-			if err := store.NewPgPeopleStore(pool, auth.SingleSigningKey("rotated-signing-key"), nil).SignIn(ctx, email, "refresh-"+email, ""); err != nil {
+			if err := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey("rotated-signing-key"), nil).SignIn(ctx, email, "refresh-"+email, ""); err != nil {
 				t.Fatalf("sign %s in under another key: %v", email, err)
 			}
 			session(t, email, 0)
-		}, 0, ErrNoIdentity, 2, 0},
+		}, 0, ErrNoIdentity, 3, 0},
 		{"a confirmation a microsecond short of the hour", func(t *testing.T, email string) {
 			signIn(t, email)
 			confirmedAgo(t, email, MembershipMaxAge-time.Microsecond)
 			session(t, email, 0)
-		}, 0, nil, 1, 0},
+		}, 0, nil, 2, 0},
 		{"a confirmation exactly an hour old", func(t *testing.T, email string) {
 			signIn(t, email)
 			confirmedAgo(t, email, MembershipMaxAge)
 			session(t, email, 0)
-		}, 0, ErrSignInUnavailable, 2, 1},
+		}, 0, ErrSignInUnavailable, 3, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			email := fmt.Sprintf("person-%d@d.example", index)
@@ -236,26 +221,92 @@ func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
 			if after := state(t, email); after != before {
 				t.Errorf("Login changed the rows: %s before, %s after", before, after)
 			}
+			if row.want == nil {
+				sent := len(statements.Statements())
+				if got, err := login.Login(cookieRequest(t, email, row.generation)); err != nil || got != email {
+					t.Fatalf("the warm cookie names %q, %v, want %s", got, err, email)
+				}
+				if ran := statements.Statements()[sent:]; len(ran) != 0 {
+					t.Fatalf("the warm cookie sent statements: %q, want none", ran)
+				}
+			}
 		})
 	}
+
+	t.Run("a real confirmation shortens the cache entry", func(t *testing.T) {
+		const email = "confirmation-bound@d.example"
+		signIn(t, email)
+		session(t, email, 0)
+		confirmedAgo(t, email, MembershipMaxAge-time.Second)
+		if got, err := login.Login(cookieRequest(t, email, 0)); err != nil || got != email {
+			t.Fatalf("one second before the confirmation ends: %q, %v, want %s", got, err, email)
+		}
+		confirmedAgo(t, email, MembershipMaxAge)
+		fake.Advance(time.Second - time.Nanosecond)
+		sent := len(statements.Statements())
+		if got, err := login.Login(cookieRequest(t, email, 0)); err != nil || got != email {
+			t.Fatalf("just before the confirmation's remaining second ends: %q, %v, want %s", got, err, email)
+		}
+		if ran := statements.Statements()[sent:]; len(ran) != 0 {
+			t.Fatalf("the warm cookie sent statements: %q, want none", ran)
+		}
+		fake.Advance(time.Nanosecond)
+		sent, refreshed := len(statements.Statements()), refreshes.Load()
+		if got, err := login.Login(cookieRequest(t, email, 0)); got != "" || !errors.Is(err, ErrSignInUnavailable) {
+			t.Fatalf("at the confirmation's expiry, before the five-second cache limit: %q, %v, want ErrSignInUnavailable", got, err)
+		}
+		if ran := statements.Statements()[sent:]; len(ran) != 3 || refreshes.Load()-refreshed != 1 {
+			t.Fatalf("the expired confirmation sent %q and asked the issuer %d times, want generation plus two membership reads and one refresh", ran, refreshes.Load()-refreshed)
+		}
+	})
+
+	t.Run("an expired cache entry rechecks a lapsed real confirmation", func(t *testing.T) {
+		const email = "expired@d.example"
+		signIn(t, email)
+		session(t, email, 0)
+		if got, err := login.Login(cookieRequest(t, email, 0)); err != nil || got != email {
+			t.Fatalf("the fresh sign-in names %q, %v, want %s", got, err, email)
+		}
+		confirmedAgo(t, email, MembershipMaxAge)
+		fake.Advance(IdentityCacheTTL - time.Nanosecond)
+		sent := len(statements.Statements())
+		if got, err := login.Login(cookieRequest(t, email, 0)); err != nil || got != email {
+			t.Fatalf("just before the entry ends: %q, %v, want %s", got, err, email)
+		}
+		if ran := statements.Statements()[sent:]; len(ran) != 0 {
+			t.Fatalf("the warm cookie sent statements: %q, want none", ran)
+		}
+		fake.Advance(time.Nanosecond)
+		for range 2 {
+			sent, refreshed := len(statements.Statements()), refreshes.Load()
+			if got, err := login.Login(cookieRequest(t, email, 0)); got != "" || !errors.Is(err, ErrSignInUnavailable) {
+				t.Fatalf("after the entry ends: %q, %v, want ErrSignInUnavailable", got, err)
+			}
+			if ran := statements.Statements()[sent:]; len(ran) != 3 || refreshes.Load()-refreshed != 1 {
+				t.Fatalf("a refused refresh sent %q and asked the issuer %d times, want generation plus two membership reads and one refresh", ran, refreshes.Load()-refreshed)
+			}
+		}
+	})
 
 	t.Run("another replica's revocation", func(t *testing.T) {
 		const email = "replicated@d.example"
 		signIn(t, email)
 		session(t, email, 0)
-		replica := func(refresh func() (oidc.Session, error)) CookieIdentity {
+		endingClock, servingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+		replica := func(c *clocktest.Fake, refresh func() (oidc.Session, error)) CookieIdentity {
 			pool := onFixedClock(t, database)
-			people, sessions := store.NewPgPeopleStore(pool, testSigningKey, nil), store.NewPgSessionStore(pool)
-			return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Reader: people, Membership: &Membership{
-				People: people, Sessions: sessions, Rule: GroupRule{Group: memberGroup},
+			people, sessions := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), peoplestore.NewPgSessionStore(pool)
+			cache := NewCache(c)
+			return CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache, Membership: &Membership{
+				People: people, Sessions: sessions, Rule: GroupRule{Group: memberGroup}, Cache: cache,
 				SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) { return refresh() }),
 			}}
 		}
-		ending := replica(func() (oidc.Session, error) {
+		ending := replica(endingClock, func() (oidc.Session, error) {
 			return oidc.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, oidc.ErrGrantRefused)
 		})
 		var asked atomic.Int32
-		serving := replica(func() (oidc.Session, error) {
+		serving := replica(servingClock, func() (oidc.Session, error) {
 			asked.Add(1)
 			return oidc.Session{}, errors.New("the serving replica asked the issuer")
 		})
@@ -266,6 +317,10 @@ func TestCookieIdentityUsesLiveSessionMembershipFacts(t *testing.T) {
 		if _, err := ending.Login(cookieRequest(t, email, 0)); !errors.Is(err, ErrNoIdentity) {
 			t.Fatalf("the other replica's Login once the issuer refuses the refresh token: %v, want ErrNoIdentity", err)
 		}
+		if got, err := serving.Login(cookieRequest(t, email, 0)); err != nil || got != email || asked.Load() != 0 {
+			t.Fatalf("the other process's still-warm cookie: %q, %v after %d refreshes, want %s without refreshing", got, err, asked.Load(), email)
+		}
+		servingClock.Advance(IdentityCacheTTL)
 		if got, err := serving.Login(cookieRequest(t, email, 0)); !errors.Is(err, ErrNoIdentity) || asked.Load() != 0 {
 			t.Fatalf("the serving replica reads the cookie the other replica ended as %q, %v after asking the issuer %d times; want ErrNoIdentity without asking", got, err, asked.Load())
 		}

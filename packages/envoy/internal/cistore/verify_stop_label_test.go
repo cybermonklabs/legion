@@ -13,15 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// afterLeaderKV is a legacy handle whose reads from the stream's leader (bus.LeaderReads) go
-// through leader, the bucket's own handle, and run after once each read has answered.
 type afterLeaderKV struct {
 	natsgo.KeyValue
-	leader bus.KeyValue
-	after  func(key string)
+	leader        bus.KeyValue
+	before, after func(key string)
 }
 
 func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.before != nil {
+		kv.before(key)
+	}
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
 	if kv.after != nil {
 		kv.after(key)
@@ -29,11 +30,6 @@ func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (nats
 	return entry, err
 }
 
-// CarriesHead labels the stop it answers with the stream it read before its leader read of the
-// record, so a bucket deleted and created again just after that leader read, whose new stream
-// holds the same stopped record at the same revision, cannot be cleared by the old read: the
-// clear meets the old stream's identity and refuses. A reader that takes the stream after the
-// leader read labels the old stop with the new stream, and its clear empties the new stream's stop.
 func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing.T) {
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)

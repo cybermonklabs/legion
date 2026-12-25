@@ -11,16 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// refusedWrite is the code and sentence a refused write answers.
 type refusedWrite struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 }
 
-// blankCreatePath is the upload route of issue key.
 func blankCreatePath(key string) string { return "/api/v1/issues/" + key + "/artifacts" }
 
-// createWithNoContent posts body, which carries a name and no content, to the issue's uploads.
 func createWithNoContent(t *testing.T, handler http.Handler, key string, body map[string]any) refusedWrite {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, blankCreatePath(key), body, "alice")
@@ -31,12 +28,6 @@ func createWithNoContent(t *testing.T, handler http.Handler, key string, body ma
 	return refusal
 }
 
-// A person makes a document by typing a title: a JSON body carrying a name and no content, and
-// one whose content is blank, each make a new document holding nothing, which he then writes in
-// Dispatch. Under the name or the slug of a document the owner already holds, such a body is
-// refused and writes nothing, so a title typed a second time never empties the document that
-// holds it. The refusals a write already read - a closed issue, an artifact of another kind -
-// stand ahead of it, and a multipart body still needs its file.
 func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -109,8 +100,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		}
 	}
 
-	// A closed issue refuses the write before it reaches the document: the refusal is the
-	// issue's, not ARTIFACT_INPUT, and the document it names is untouched.
 	closedResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "TEST", "title": "A closed issue",
 	}, "alice")
@@ -132,7 +121,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		t.Fatalf("the closed issue's document after the refusal: status=%d body=%s", closedText.Code, closedText.Body.String())
 	}
 
-	// An artifact of another kind reads the kind refusal, as any upload under its name does.
 	file := multipartRequest(t, handler, path, map[string]string{"name": "report.bin"}, "report.bin", "application/octet-stream", []byte("report"), "alice")
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload report.bin: status=%d body=%s", file.Code, file.Body.String())
@@ -148,7 +136,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		t.Fatalf("the file after the refusal = %#v with %d versions, want one version of kind file", document, len(document.Versions))
 	}
 
-	// A multipart body carries its bytes as its file part, and still needs one.
 	noFile := multipartRequest(t, handler, path, map[string]string{"name": "No file"}, "", "", nil, "alice")
 	refusal := decodeBody[refusedWrite](t, noFile)
 	if noFile.Code != http.StatusBadRequest || refusal.Code != "INVALID_ARTIFACT" {
@@ -156,10 +143,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	}
 }
 
-// The documents Dispatch makes itself are its own: a create with no content whose minted slug is
-// one of them is refused, however the title is spelled, because the slug decides and not the
-// title. A title that gives another slug makes a document that plays no role, and the role
-// document written with content is still the issue's.
 func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -204,9 +187,6 @@ func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 	}
 }
 
-// A document made with no content is a document from the moment it is made: a node of the graph
-// attached to its issue, on the issue's document list, with the row and the event an uploaded
-// document has. Only its content differs, and a person writes that in Dispatch.
 func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -257,20 +237,6 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		t.Fatalf("the issue's document list does not hold %s: %s", empty.Artifact.ID, list.Body.String())
 	}
 
-	// The two rows differ in what the documents hold and in nothing else. Each row is read as
-	// JSON without the columns that name it (its id, slug, name, reference key and time) and
-	// without the content: a version's markdown and the search vector built from it.
-	//
-	// Two of the render stamp's four columns carry two facts at once
-	// (20261103085452_artifact_versions_render_stamp.up.sql). Their values name the write and
-	// the document: doc_update_row is the transaction that wrote the head's doc_updates row,
-	// Postgres's xmin, and document_token hashes the tree, whose block ids are this document's
-	// own, so two rows written by two transactions never hold the same value there. Their
-	// presence says something else, because both are nullable with no default and a version its
-	// writer left unstamped reads null: whether the create path stamped the row at all. So each
-	// is compared as `set` or `null` rather than dropped, and a create that leaves the stamp
-	// null where an upload writes one fails here. The stamp's other two, head_version and
-	// renderer_version, name no row, so they are compared as values with the rest.
 	rowOf := func(what, query, id string) string {
 		t.Helper()
 		var row string

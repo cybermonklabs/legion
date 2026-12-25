@@ -9,7 +9,7 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    srcs = ["placement_test.go"],
+    size = "small",
+    srcs = ["place_test.go"],
     embed = [":testtmp"],
-    tags = ["x86_64"],
 )

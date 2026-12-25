@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
   A question-map read sends its read-only snapshot's BEGIN with its first statements and its COMMIT
-  with its last, so it holds its pooled connection for fewer round trips: a comment, ask or message
-  source takes three where it took four, and a document with a copy three where it took five. The
-  statements, the one snapshot they read, the answer and its ETag are the same; a document with no
-  copy is still read in one statement, and a read at a past time keeps its own transaction.
+  with its last, reducing transport round trips while scope, revisions, map and copy sources stay
+  in one snapshot. Current caller-access checks remain separate. A document with no copies needs
+  no map snapshot; reads at a past time and contexts with commit hooks keep the pool's transaction
+  wrapper. Unchanged validators still compare kept revisions, and warm reads reuse parsed blocks.
 time: 2026-12-14T03:05:00Z
 custom:
     Issue: pr9237

@@ -11,32 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The restore is the rollback of the pass (RestoreSpecVectors, which envoy-dispatch
-// keyword-versions-restore runs): it writes each issue version the pass narrowed whole again and
-// deletes every mark, so a build before processes.KeywordSpecVectors, which reads each row's stored
-// search as its whole vector and knows no mark, reads every version as it reads it today. It works
-// in batches bounded as the pass's are (filler.maxSweepRows, filler.maxSweepBytes,
-// sweepBoundsQuery, statementTimeout), each one READ COMMITTED transaction of its own that locks
-// the fill's cursor row as a batch of the pass does, over the rows search_text_versions_spec marks
-// 'version' in its primary key's order from a keyset cursor, and rests after each as long as it
-// ran, as the pass does. Each batch writes a row whole again and deletes its mark in one statement
-// (restoreQuery), so no snapshot sees a narrowed row without its mark. A mark whose token is not
-// the cursor row's names a row of a table a reset has since emptied (lockedCursor): the batch
-// deletes it and writes no row. A row whose spec vector is gone or whose parts reach the size
-// guard (specVectorBoundSQL) keeps its narrowed vector and its mark, and is counted; once the
-// batches have read the last mark, the restore deletes every 'row' mark.
-const (
-	// restoreFromQuery reads a batch's keys: the rows search_text_versions_spec marks 'version'
-	// after the key ($1, $2) in its primary key's order, at most $3 of them, each with the bytes of
-	// its vectors (filler.maxSweepBytes), its own stored search and its spec version's
-	// artifact_versions.search, as pg_column_size gives them of the stored values, which reads no
-	// TOAST value; 0 for a mark whose row is gone.
+var (
 	restoreFromQuery = `
 	select s.id, s.event_seq,
 	       coalesce(pg_column_size(v.search), 0)
-	       + coalesce((select pg_column_size(a.search) from public.artifact_versions a
+	       + coalesce((select ` + versions.SearchSizeOf("a") + ` from public.artifact_versions a
 	                    where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 0)
 	  from public.search_text_versions_spec s
 	  left join public.search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
@@ -44,34 +27,16 @@ const (
 	 order by s.id, s.event_seq
 	 limit $3`
 
-	// restoreRowMarksQuery deletes every 'row' mark, the last statement of a restore, and answers
-	// how many of them carried another token than the cursor row's, which it reads once
-	// (lockedCursor): marks of a table a reset emptied.
 	restoreRowMarksQuery = `
 	with deleted as (delete from public.search_text_versions_spec where spec_vector = 'row' returning fill_token)
 	select count(*) filter (where fill_token is distinct from (select f.token from public.search_text_versions_fill f where f.id = 1))
 	  from deleted`
 )
 
-// restoreQuery writes the rows ($1, $2: their ids and event_seqs) that search_text_versions_spec
-// marks 'version' whole again, ts_filter(search, '{a}') || setweight(av.search, 'C')
-// (specVectorWholeSQL), which is the search the relation answers for each (store.TextVersions,
-// which spells it from the same text, store.TextVersionParts), and in the one statement deletes
-// their marks. A mark counts only while its token is the cursor row's, which the statement reads
-// once (lockedCursor): a mark of another token, which a fill of an earlier build leaves where it
-// empties the table for a reset log, names a row of the table it emptied, and the statement
-// deletes it and writes no row, as the relation reads it as no mark. It deletes the mark of a row
-// that is gone too, which such a fill leaves the same way. It leaves a row and its mark as they
-// stand where the row's spec vector is gone (av.search null), and where the parts of its whole
-// vector pass the size guard (specVectorBoundSQL), which only a change of the spec version's
-// stored vector since the pass compared it makes: an update of its markdown, which the trigger
-// artifact_versions_search follows, or a write of the vector past that trigger. It answers how
-// many rows it wrote, how many marks of another token it deleted, and the keys of the rows it
-// left, in the key's order.
 var restoreQuery = `
 	with taken as materialized (
 	  select r.id, r.event_seq, v.id is not null as held, c.stands,
-	         case when c.stands and av.search is not null and not (` + specVectorBoundSQL + `) then ` + specVectorWholeSQL + ` end as whole
+	         case when c.stands and ` + versions.SearchOf("av") + ` is not null and not (` + specVectorBoundSQL + `) then ` + specVectorWholeSQL + ` end as whole
 	    from unnest($1::text[], $2::integer[]) as r (id, event_seq)
 	    join public.search_text_versions_spec s on s.id = r.id and s.event_seq = r.event_seq and s.spec_vector = 'version'
 	    cross join lateral (
@@ -97,17 +62,10 @@ var restoreQuery = `
 	       coalesce((select array_agg(t.id order by t.id, t.event_seq) from taken t where t.held and t.stands and t.whole is null), '{}'),
 	       coalesce((select array_agg(t.event_seq order by t.id, t.event_seq) from taken t where t.held and t.stands and t.whole is null), '{}')`
 
-// RestoreRefusedError is a batch of the restore that wrote nothing because a live server process
-// of a build that narrows the keyword table's issue versions serves (Processes, the oldest first)
-// while no process of a build before processes.KeywordSpecVectors is in the fleet: that process's
-// pass would narrow again each version the restore writes whole, since a row whole and unmarked
-// is one the pass examines. A process of the earlier build in the fleet holds every pass
-// (processes.EarlierKeywordSpecVectors), and so does a fleet of no process.
 type RestoreRefusedError struct {
 	Processes []processes.Process
 }
 
-// Error names each process by its instance id, its build and when it started.
 func (e *RestoreRefusedError) Error() string {
 	named := make([]string, len(e.Processes))
 	for index, process := range e.Processes {
@@ -117,33 +75,15 @@ func (e *RestoreRefusedError) Error() string {
 		"no narrowed version is in the fleet to hold their pass: " + strings.Join(named, "; ")
 }
 
-// SpecVectorRestore is what a restore did: the rows marked 'version' it wrote whole again, whose
-// marks it deleted; the rows it could not write, whose spec vector is gone or whose parts reach
-// the size guard (restoreQuery), which
-// keep their narrowed vector and their mark, with the first changedShown of them as
-// "<key>/<event_seq>"; and the marks of a table a reset emptied, whose token is not the cursor
-// row's, that it deleted and wrote no row for, of both kinds.
 type SpecVectorRestore struct {
 	Written, Failed, Stale int
 	FailedRows             []string
 }
 
-// RestoreSpecVectors writes each issue version of the keyword table that the pass narrowed whole
-// again and deletes its mark, in batches from the first mark to the last, and then deletes every
-// 'row' mark, and answers what it did: the rollback before a build that reads no narrowed version.
-// Each batch, and the last statement, first locks the fill's cursor row, so it waits for a batch
-// of the pass under way (for sweepBoundsQuery's 1 s at most, and fails after it), then reads the
-// fleet and writes nothing while a process of this build would narrow again
-// (*RestoreRefusedError, with what it did before). A run stopped anywhere leaves each row whole
-// and unmarked or narrowed and marked, so it can be run again at any time, and a run over a table
-// with no mark writes nothing.
 func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
-	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin).restoreSpecVectors(ctx)
+	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm).restoreSpecVectors(ctx)
 }
 
-// restoreSpecVectors is the restore RestoreSpecVectors runs, over f's pool, in batches within f's
-// bounds (maxSweepRows, maxSweepBytes) with f's rest after each: newFiller's bounds and rest are
-// production's, and a test lowers the bounds so that a few rows take several batches.
 func (f *filler) restoreSpecVectors(ctx context.Context) (SpecVectorRestore, error) {
 	var restore SpecVectorRestore
 	var after sweepKey
@@ -179,9 +119,6 @@ func (f *filler) restoreSpecVectors(ctx context.Context) (SpecVectorRestore, err
 	return restore, err
 }
 
-// restoreResult is what one batch of the restore did: the rows it wrote whole again, the marks of
-// another token than the cursor row's it deleted, the keys of the rows it left, in order, the key
-// its next batch reads after, whether it read the last mark, and how long it took.
 type restoreResult struct {
 	written, stale int
 	failed         []sweepKey
@@ -190,14 +127,6 @@ type restoreResult struct {
 	took           time.Duration
 }
 
-// restoreBatch writes one batch of the restore: it reads at most maxSweepRows marks 'version'
-// after the key after, in the primary key's order (restoreFromQuery), and takes of them the rows
-// within the bounds of a batch of the pass (filler.batchFull), of which only maxSweepBytes can cut
-// a read of maxSweepRows marks, the first whatever its bytes, so a row whose vectors pass the bound
-// alone is a batch alone; bounds its statement by their bytes (statementTimeout); and writes them
-// whole again and deletes their marks (restoreQuery). It stops reading at the first mark past
-// maxSweepBytes. Its next is the last key it took; it is done where it read fewer marks than
-// maxSweepRows and took every one.
 func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResult, error) {
 	started := f.clock.Now()
 	var result restoreResult
@@ -254,22 +183,12 @@ func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResul
 	return result, nil
 }
 
-// restoreTx runs write in one READ COMMITTED transaction bounded as a batch of the pass is
-// (sweepBoundsQuery), after a lock of the fill's cursor row (lockCursorRow) and a read of the
-// fleet that answers *RestoreRefusedError, having written nothing, while a live process of a build
-// that narrows issue versions serves and no process of an earlier build is in the fleet; and
-// commits. The lock comes before the read of the fleet, as in a batch of the pass (filler.sweep),
-// so the two take turns: a batch of the pass under way, which may have read the fleet just before
-// a process of an earlier build registered, commits its marks before this transaction reads the
-// fleet and the marks, never on keys the restore's keyset cursor has already passed, and a batch
-// of the pass that follows reads the fleet after this transaction has.
 func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("keyword spec vector restore: begin a batch: %w", err)
 	}
-	// On the batch's context, as a fill batch rolls back (filler.batch).
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, sweepBoundsQuery, statementTimeout(0)); err != nil {
 		return fmt.Errorf("keyword spec vector restore: bound the batch: %w", err)
@@ -293,14 +212,9 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 	return nil
 }
 
-// lockCursorRow locks the fill's cursor row for tx as a batch of the fill or of the pass does
-// (lockCursorQuery), within sweepBoundsQuery's lock_timeout, and creates none where none is: a
-// database whose fill never wrote has no mark to restore, and a restore writes nothing there. A row
-// a reset emptied and wrote again while the lock waited is gone from the lock's snapshot, so it is
-// locked again once, as lockCursor reads it again.
 func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
 	for attempt := 0; ; attempt++ {
-		tag, err := tx.Exec(ctx, lockCursorQuery)
+		tag, err := store.ExecLockWaitTag(ctx, tx, lockCursorQuery)
 		switch {
 		case err != nil:
 			return fmt.Errorf("keyword spec vector restore: lock the keyword fill's cursor: %w", err)
@@ -310,10 +224,6 @@ func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
 	}
 }
 
-// narrowingProcesses answers the live server processes whose pass would narrow again a version
-// the restore writes whole (processes.NarrowingKeywordVersions): none while a process of a build
-// before processes.KeywordSpecVectors is in the fleet (processes.EarlierKeywordSpecVectors), since
-// every batch of the pass then writes nothing.
 func narrowingProcesses(ctx context.Context, tx pgx.Tx) ([]processes.Process, error) {
 	earlier, err := processes.EarlierKeywordSpecVectors(ctx, tx)
 	if err != nil {

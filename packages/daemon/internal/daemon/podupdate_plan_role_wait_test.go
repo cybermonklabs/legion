@@ -5,23 +5,21 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The walk judges a legacy/injected alias start of a plan role by its actual slot, as the
-// outbox does (roleWaitsForItsPod). This fixture deliberately puts prober on implementer's claim,
-// rather than the prober claim a new `implementer:a prober:a` transition creates.
-// A pod holding that alias slot needs no round; a missing slot names only the actual slot.
-// Otherwise a replacement could cause a second round for resources the alias does not need.
 func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 	t.Parallel()
 	slot := claim.Agent(claim.RoleImplementer)
@@ -43,13 +41,13 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
-			seedKeyedPlanRole(t, &outbox{pool: pool, records: records}, issue)
+			seedKeyedPlanRole(t, &outbox{pool: pool, records: records, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: tc.lacks}}
 			sup.deps.Store, sup.store = st, st
 			implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			if _, _, err := sup.Create(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 				t.Fatalf("create the claim of %s: %v", implementer, err)
 			}
@@ -91,15 +89,6 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 	}
 }
 
-// Two starts of the checker wait on a pod built before the deployment defined it: one in the
-// checker's own slot, and a keyed agent's in the implementer's slot. The walk cannot read whether
-// the issue's plan defines the checker. The keyed start is judged by nothing in that reading, so it
-// adds no reason; the start in the checker's own slot needs no read, since its slot is its role, so
-// it is judged by its role as on any reading and gives its reason of runtime.DriftRoles.
-//
-// The fault it guards: a failed read of a role's plan, made for a wait in another slot, hides the
-// waits of that role in its own slot, which no plan can change, so the round they would open waits
-// on a read that does not concern them.
 func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 	t.Parallel()
 	own := claim.Agent(checkerRole)
@@ -109,29 +98,102 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 		asked = append(asked, role)
 		return record.PlanRole{}, false, errors.New("the store did not answer")
 	}
-	plans := readPodPlanRoles(context.Background(), read, podUpdateIssue, waiting)
+	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, made: belowReviewCommits(podUpdatePod)}}
+	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read}
+	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
 	if plans.err() == nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 		t.Fatalf("the reading asked the plan for %v and failed with %v, want one read of the checker, which fails", asked, plans.err())
 	}
-	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}
-	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
 	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
 	}
 }
 
-// A round found open at the boot over drift that only drains, where a keyed agent's start of the
-// checker waits on the pod in the implementer's slot, is not ended while the walk cannot read
-// whether the issue's plan defines the checker: that read decides whether the start waits on the
-// pod (runtime.JudgedRole), so the reading, by claim or by issue, decides nothing of the round
-// (podDrift.plans, errBootPlanUnread), and the round keeps the reasons it recorded. Once the read
-// answers that no plan defines the checker, the next sweep reads the start's reason and writes the
-// round's reasons again with it.
-//
-// The fault it guards: a failed read is counted as no wait, so the boot's first reading ends the
-// round as one over drift that drains, and the next sweep opens a new round over the same pod
-// that asks every role to push again; by the issue, nothing opens a round again.
+func TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits(t *testing.T) {
+	t.Parallel()
+	var unread error
+	_, read := planRolesFixture(podUpdateIssue,
+		map[claim.Role]stepplan.Type{"critic": stepplan.TypeReview, "prober": stepplan.TypeTesting}, &unread)
+	waiting := []record.WaitingStart{{Role: "critic", Slot: "critic"}, {Role: "prober", Slot: "prober"}}
+	made := belowReviewCommits(podUpdatePod)
+	s := &supervision{log: quietLogger(), runtime: podRolesRuntime{Runtime: fake.NewRuntime(), podFacts: podFacts{made: made}}, supervisor: &supervisor{},
+		planRole: read}
+	reasonOf := func(role claim.Role) runtime.DriftReason {
+		reason, _ := sandboxContracts().ReviewRolesGap(made, role)
+		return reason
+	}
+	for _, tc := range []struct {
+		issue string
+		want  runtime.DriftReasons
+	}{
+		{podUpdateIssue, runtime.DriftReasons{reasonOf("critic")}},
+	} {
+		plans := s.readPodPlanRoles(t.Context(), tc.issue, waiting, nil)
+		if err := plans.err(); err != nil {
+			t.Fatalf("the reading of %s failed: %v", tc.issue, err)
+		}
+		if got := s.waitingStartDrift(tc.issue, podUpdatePod, waiting, plans); !slices.Equal(got, tc.want) {
+			t.Errorf("the waiting starts of %s give %+v, want %+v", tc.issue, got, tc.want)
+		}
+	}
+	unread = errors.New("the store did not answer")
+	plans := s.readPodPlanRoles(t.Context(), podUpdateIssue, waiting, nil)
+	if err := plans.err(); !errors.Is(err, unread) {
+		t.Errorf("the reading with the plan unread failed with %v, want %v", err, unread)
+	}
+	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); len(got) != 0 {
+		t.Errorf("the waiting starts with the plan unread give %+v, want none", got)
+	}
+}
+
+func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
+	t.Parallel()
+	numbered := readyWorker("critic")
+	numbered.agent = "critic-2"
+	for _, tc := range []struct {
+		name     string
+		critic   podUpdateRole
+		launched stepplan.Type
+	}{
+		{name: "a numbered agent of the plan's review role", critic: numbered},
+		{name: "a role the plan makes a review role after its launch", critic: readyWorker("critic"), launched: stepplan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			made := belowReviewCommits(podUpdatePod)
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), tc.critic)
+			var typ atomic.Value
+			typ.Store(stepplan.TypeReview)
+			if tc.launched != "" {
+				typ.Store(tc.launched)
+			}
+			rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+				if issue != podUpdateIssue || role != "critic" {
+					return record.PlanRole{}, false, nil
+				}
+				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
+			}
+			if tc.launched != "" {
+				rig.sweepsSettled(2)
+				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
+				typ.Store(stepplan.TypeReview)
+				rig.clock.advance(time.Minute)
+			}
+			rig.sweepsSettled(1)
+			reason, lacks := sandboxContracts().ReviewRolesGap(made, "critic")
+			if !lacks {
+				t.Fatalf("a pod made at %s lacks no review commits, so the case proves nothing", made.Recorded)
+			}
+			for _, role := range []claim.Role{claim.RoleImplementer, "critic"} {
+				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
+					t.Errorf("the %s records round %q for %q, want the round %s for %q", role, c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
+				}
+			}
+		})
+	}
+}
+
 func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.T) {
 	t.Parallel()
 	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
@@ -145,9 +207,6 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift  func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep once the plan reads
-		// does not replace the pod by issue and end the round in the same tick after
-		// podlessBootReading writes the round's reasons again.
 		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
@@ -186,30 +245,14 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 	}
 }
 
-// A decline of the pod read after a keyed agent's start of the checker was queued, in the
-// implementer's slot, and before the checker's own claim began to wait on the pod: once the walk
-// reads the plan, the start dates the oldest wait, so the decline holds the round back. While the
-// walk cannot read whether the plan defines the checker, that start is dated nowhere, so the walk
-// reads no decline against the waits and decides nothing: no round opens and nobody is told. Once
-// the read answers, the sweep decides on the decline as usual: no round opens, and the walk tells
-// the controller once of the waits the decline holds back (tellWaitHeld). The checker's claim
-// records the pod, so the walk owns it (walkOwnsPod): a try of the start at its fence, in the
-// implementer's slot and with the idle release on, reads the plan, waits on the pod and tells
-// nothing of the wait (outbox's podlessWaitNotice), though the decline holds the pod against that
-// release, so the controller is still told once.
-//
-// The fault it guards: a failed read leaves the start out of the waits the decline is read
-// against, so the claim's later wait reads as the oldest, the decline as read before every wait,
-// and the walk opens a round that asks every role to push while a decline read after the start's
-// wait still stands.
 func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
 	keyed := rig.startWaitsClaim(checkerRole, rig.tokens[claim.RoleImplementer], checkerWaits, true)
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.clock.advance(time.Minute)
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	read := rig.s.planRole
 	rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 		return record.PlanRole{}, false, errors.New("the store did not answer")
@@ -234,8 +277,6 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
 }
 
-// podWaitHeldReasons is the reason of each pod-wait-held controller notice the rig's sweeps wrote,
-// oldest first.
 func (r *podUpdateRig) podWaitHeldReasons() []string {
 	r.t.Helper()
 	var reasons []string

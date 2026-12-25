@@ -7,14 +7,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// signOffWakeVersion is the migration that adds the owed sign-off and the merger's mark of it.
 const signOffWakeVersion = 20261206053940
 
-// signOffSeed writes, in SQL, the records an issue's run left before the migration.
+func migrateSignOffWake(t *testing.T, st *Store) (int, error) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	through := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > signOffWakeVersion })
+	if through < 0 {
+		through = len(all)
+	}
+	return st.migrate(t.Context(), all[:through])
+}
+
 type signOffSeed struct {
 	t  *testing.T
 	st *Store
@@ -27,15 +39,12 @@ func (s signOffSeed) exec(sql string, args ...any) {
 	}
 }
 
-// issue records key standing in at, at generation, held from heldFrom for reason where it is held.
 func (s signOffSeed) issue(key, at string, generation int, heldFrom, reason any) {
 	s.t.Helper()
 	s.exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from, hold_reason)
 		values ($1, $1, 'LEGION', 'root', $2, $3, 'in_progress', 'A', 1, $4, $5)`, key, at, generation, heldFrom, reason)
 }
 
-// plan gives key at generation the plan of one task, a, that merges and walks roles, standing in
-// state (held for holdReason) at the place of kind and position.
 func (s signOffSeed) plan(key string, generation int, state, holdReason, kind string, position int, roles ...string) {
 	s.t.Helper()
 	s.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -48,17 +57,22 @@ func (s signOffSeed) plan(key string, generation int, state, holdReason, kind st
 	}
 }
 
-// start is the row of key's starts of task at kind and place: the latest start's run and moment,
-// and the role and generation its record names.
 func (s signOffSeed) start(key, task, kind string, place int, run, role string, generation int, at any) {
 	s.t.Helper()
+	worker := claim.Role(role)
+	if role == "acceptance" {
+		worker = claim.RoleArchitect
+	}
+	agent, err := claim.NewToken("legion", key, worker)
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
-		values ($1, $2, $3, $4, 1, '', $5, $6::timestamptz, jsonb_build_object('role', $7::text, 'generation', $8::bigint))`,
-		key, task, kind, place, run, at, role, generation)
+		values ($1, $2, $3, $4, 1, $9, $5, $6::timestamptz,
+			jsonb_build_object('role', $7::text, 'generation', $8::bigint, 'agent', $9::text))`,
+		key, task, kind, place, run, at, role, generation, string(agent))
 }
 
-// entry is role's phases row of key at task and place, whose entry a move from from raised, back
-// or forward, and whose task was given at given, the generation the raise stamps.
 func (s signOffSeed) entry(key, role, task string, place int, from string, movedBack bool, given int) {
 	s.t.Helper()
 	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry, entry_from,
@@ -66,26 +80,34 @@ func (s signOffSeed) entry(key, role, task string, place int, from string, moved
 		values ($1, $2, '', '', 0, '', $3, $4, 3, $5, $6, 3, $7)`, key, role, task, place, from, movedBack, given)
 }
 
-// signOffsOwed is each owed sign-off, "<issue> <generation>", in issue order.
 func signOffsOwed(t *testing.T, st *Store) []string {
 	t.Helper()
-	return rowsAsText(t, st, `select issue || ' ' || sign_off_generation::text from step_starts
-		where sign_off_generation is not null and sign_off_unproved is null order by issue`)
+	return signOffRows(t, st, false)
 }
 
-// signOffsUnproved is each sign-off the backfill could prove neither owed nor used,
-// "<issue> <generation>", in issue order.
 func signOffsUnproved(t *testing.T, st *Store) []string {
 	t.Helper()
-	return rowsAsText(t, st, `select issue || ' ' || sign_off_generation::text from step_starts
-		where sign_off_unproved is not null and sign_off_unproved <> '' order by issue`)
+	return signOffRows(t, st, true)
 }
 
-// After a rollback to a release before step_starts, whose roll forward runs again before this
-// migration, an issue that release moved from the acceptance into a merge held for children is
-// unproved, since that release may have started a merger the store never counted; one it moved
-// into the retro is still owed, since a merger's start and the move back to the retro would have
-// raised the pass that roll forward reads.
+func signOffRows(t *testing.T, st *Store, unproved bool) []string {
+	t.Helper()
+	var separate bool
+	if err := st.Pool().QueryRow(t.Context(), `select to_regclass('step_sign_offs') is not null`).Scan(&separate); err != nil {
+		t.Fatal(err)
+	}
+	source, generation, reason := "step_starts", "sign_off_generation", "sign_off_unproved"
+	if separate {
+		source, generation, reason = "step_sign_offs", "generation", "unproved"
+	}
+	condition := reason + " is null"
+	if unproved {
+		condition = reason + " is not null and " + reason + " <> ''"
+	}
+	return rowsAsText(t, st, `select issue || ' ' || `+generation+`::text from `+source+
+		` where `+generation+` is not null and `+condition+` order by issue`)
+}
+
 func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -95,7 +117,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	earlier := accepted.Add(-time.Hour)
 	before := []string{"implementer", "acceptance", "reviewer"}
 
-	// Plans whose acceptance is step 2 of 3, or 3 of 3.
 	s.issue("LEGION-301", "reviewing", 1, nil, nil)
 	s.plan("LEGION-301", 1, "running", "", "step", 3, before...)
 	s.start("LEGION-301", "a", "step", 2, "ended", "acceptance", 1, accepted)
@@ -150,7 +171,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	s.start("LEGION-318", "a", "step", 2, "ended", "acceptance", 1, accepted)
 	s.start("LEGION-318", "a", "merge", 0, "uncounted", "merger", 0, earlier)
 
-	// Runs with no plan rows walk today's line, whose acceptance is step 5 of the task default.
 	s.issue("LEGION-310", "retro", 1, nil, nil)
 	s.start("LEGION-310", "default", "step", 5, "ended", "acceptance", 1, accepted)
 
@@ -200,7 +220,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	s.issue("LEGION-323", "retro", 1, nil, nil)
 	s.start("LEGION-323", "default", "step", 5, "uncounted", "acceptance", 1, accepted)
 
-	// An acceptance row naming another role or none proves no sign-off.
 	s.issue("LEGION-324", "retro", 1, nil, nil)
 	s.start("LEGION-324", "default", "step", 5, "ended", "reviewer", 1, accepted)
 
@@ -210,6 +229,11 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if got := rowsAsText(t, st, `select concat_ws(' ', generation, quote_literal(role), claim,
+		record->>'role', record->>'generation') from step_starts where issue = 'LEGION-306'`); !slices.Equal(got,
+		[]string{"1 '' legion-legion-legion-306-architect acceptance 1"}) {
+		t.Fatalf("the earlier acceptance whose plan is gone migrated as %v; want its recorded generation and architect's claim with no guessed role", got)
 	}
 	want := []string{"LEGION-301 1", "LEGION-302 1", "LEGION-305 2", "LEGION-308 1", "LEGION-310 1", "LEGION-311 1",
 		"LEGION-312 1", "LEGION-314 1", "LEGION-317 1"}
@@ -221,8 +245,9 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	if got := signOffsUnproved(t, st); !slices.Equal(got, unproved) {
 		t.Fatalf("the backfill could not prove the sign-offs %v; want %v", got, unproved)
 	}
-	if got := rowsAsText(t, st, `select starts::text || ' ' || run from step_starts where issue = 'LEGION-322'`); !slices.Equal(got, []string{"0 ended"}) {
-		t.Fatalf("the backfill wrote the acceptance of LEGION-322 as %v; want one row at the count 0, ended", got)
+	if got := rowsAsText(t, st, `select generation::text || ' ' || unproved from step_sign_offs where issue = 'LEGION-322'`); !slices.Equal(got,
+		[]string{"1 the store counted no run of the acceptance"}) {
+		t.Fatalf("the missing acceptance of LEGION-322 keeps the obligations %v; want its unproved obligation at generation 1", got)
 	}
 
 	t.Run("after a rollback to a release before step_starts", func(t *testing.T) {
@@ -234,9 +259,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 			s.issue(key, "accepting", 1, nil, nil)
 			s.start(key, "default", "step", 5, "open", "acceptance", 1, accepted)
 		}
-		// The rollback keeps its witnesses and re-arms the roll forward of the release that records
-		// each step. The earlier release signs both off: LEGION-331 goes on into merging, may start a
-		// merger it counts nowhere, and is held there for children; LEGION-332 stands in its retro.
 		wayBack, err := migrations.WayBack(20261117064152)
 		if err != nil {
 			t.Fatal(err)
@@ -244,8 +266,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 		execAll(t, st, wayBack,
 			`update issues set phase = 'held', held_from = 'merging', hold_reason = 'children' where key = 'LEGION-331'`,
 			`update issues set phase = 'retro' where key = 'LEGION-332'`)
-		// The roll forward also applies each migration stamped above this one, which the store
-		// migrated only below it never held.
 		all, err := migrations.All()
 		if err != nil {
 			t.Fatal(err)
@@ -272,17 +292,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	})
 }
 
-// The migration marks no claim it finds. Its way back, which an operator runs before a release
-// from before it starts, takes the key afterSignOff off every supervise row and leaves every other
-// key, so that release, which decodes a payload strictly, decodes the merger's start the workflow
-// marked; it clears every claim's mark, every owed sign-off and every one the backfill could not
-// prove, which that release would leave standing for the roll forward to read as still waiting;
-// and it deletes the migration's version row, so the roll forward runs the file again. A
-// supervise row with no such key stays as it is.
-// Under the earlier release LEGION-402 is signed off, which it records as it always did, and
-// LEGION-401, owed its sign-off at the upgrade, enters merging and is sent back to its retro. The
-// roll forward then owes LEGION-402's sign-off and not LEGION-401's, and keeps the claim's other
-// columns and the outbox rows as the earlier release left them.
 func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -298,7 +307,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-merger', 'legion', 'LEGION-208', 'LEGION-208', 'merger', 1,
 		'session', '/session.jsonl', 'queued', 0, 0, 0, 0)`)
-	if _, err := st.Migrate(ctx); err != nil {
+	if _, err := migrateSignOffWake(t, st); err != nil {
 		t.Fatal(err)
 	}
 	read := func(query string) bool {
@@ -366,8 +375,6 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		t.Fatal("the way back left the migration's version row, so the roll forward would run no backfill")
 	}
 
-	// The earlier release: its sign-off of LEGION-402 ends the acceptance's run and starts the
-	// retro from accepting; LEGION-401's retro moves it into merging, whose merger sends it back.
 	execAll(t, st,
 		`update step_starts set run = 'ended' where issue = 'LEGION-402'`,
 		`update issues set phase = 'retro' where key = 'LEGION-402'`,
@@ -377,7 +384,7 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	s.entry("LEGION-402", "implementer", "", 0, "accepting", false, 1)
 	s.entry("LEGION-401", "implementer", "", 0, "merging", true, 1)
 
-	applied, err := st.Migrate(ctx)
+	applied, err := migrateSignOffWake(t, st)
 	if err != nil {
 		t.Fatalf("the roll forward: %v", err)
 	}

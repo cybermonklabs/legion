@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cipherclient",
     srcs = [
+        "accountsession.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -10,22 +11,33 @@ go_library(
         "dpop.go",
         "environment.go",
         "github_actions.go",
+        "github_repository_grant.go",
         "githubactions.go",
+        "lifetimebound.go",
+        "podsession.go",
+        "policy_retry.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
         "signinstore.go",
         "source.go",
+        "testhooks.go",  # keep
+        "tokenfile.go",
         "tokentransport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
@@ -34,6 +46,7 @@ go_library(
         "//packages/envoy/internal/serverwait",
         "@com_github_coreos_go_oidc_v3//oidc",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
         "@com_github_googleapis_enterprise_certificate_proxy//client/util",
         "@com_google_cloud_go_auth//credentials",
         "@org_golang_x_oauth2//:oauth2",
@@ -42,8 +55,12 @@ go_library(
 
 go_test(
     name = "cipherclient_test",
+    size = "small",  # keep
     srcs = [
+        "accountsession_policy_retry_test.go",
+        "accountsession_test.go",
         "airlock_placeholder_test.go",
+        "compact_test.go",
         "connproof_test.go",
         "detect_test.go",
         "device_test.go",
@@ -56,10 +73,10 @@ go_test(
         "githubactions_test.go",
         "googleprinted_test.go",
         "issuer_ended_test.go",
+        "lifetimebound_test.go",
         "machine_identities_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
-        "parallel_rule_test.go",
         "pool_printed_test.go",
         "pool_test.go",
         "printed_test.go",
@@ -72,6 +89,8 @@ go_test(
         "signinauthority_test.go",
         "signinstore_test.go",
         "stub_test.go",
+        "testhooks_test.go",
+        "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
         "wire_test.go",
@@ -79,16 +98,16 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cipherclient"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    embedsrcs = ["testhooks.go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -98,9 +117,7 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",
@@ -108,7 +125,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -120,5 +136,12 @@ exports_files(
     visibility = [
         "//packages/cipher-client:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/cipher/identity/boot:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/gcloud-credential-case-distinct-headers.json"],
+    visibility = ["//packages/envoy/internal/cipher/secretstore/gcp:__pkg__"],
 )

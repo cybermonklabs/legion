@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Keep questions in Dispatch short and make each real choice selectable. The asking-well skill
+  caps standalone question text at 1,000 UTF-16 code units and reserves the final list in a
+  document ask for choices, not facts.
+time: 2026-12-21T07:12:59Z
+custom:
+  Issue: INFRA-9392

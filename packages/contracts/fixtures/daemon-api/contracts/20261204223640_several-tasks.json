@@ -1,0 +1,15 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.added",
+        "plan.added.*",
+        "plan.tasks.*.needs"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

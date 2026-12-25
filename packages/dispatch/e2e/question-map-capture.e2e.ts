@@ -12,13 +12,8 @@
  *  directory the trace is copied into. DISPATCH_E2E_QUESTION_MAP_SHAPE is `ci` or unset: the
  *  graph is written in the CI shape alone.
  *
- *  Its times are Chromium's own: each request's send, its answer's end or its failure, and each
- *  socket's handshake, on the browser's monotonic clock (the Network domain's `timestamp`), in
- *  milliseconds from the page's own document request. The page clock is never paused, and no wait
- *  is a fixed time: the row waits for the four texts' links, for every question-map answer to be
- *  read, and for the load to go quiet (`expectLoadSettled`). The cache stays on, as the page has
- *  it: a request Chromium answered from its own HTTP cache is in the trace with `from_cache`, so
- *  the scenario builder can tell it reached no server.
+ *  Request and socket times use Chromium's monotonic clock. The browser clock and HTTP cache
+ *  must stay unchanged so the trace preserves the page's request timing and cached responses.
  *
  *  Beside the graph's ids, the trace's `ids` names the two actors a request may name: the
  *  signed-in login as `me`, and the session the seed writes as (`WRITER_SESSION`) as `writer`.
@@ -43,15 +38,12 @@ import {
   shownTexts,
 } from "./question-map-fixture";
 import { type BrowserContext, expect, type Page, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 
-/** The page the sign-in lands on, which the row waits for before it closes that page. */
 const SIGN_IN_NEXT = "/settings";
 
 const MAP_PATH = "/api/v1/references/questions";
 
-/** The agent session every write of the seed names as its actor: e2e/api.ts's own seeding
- *  session, named here so the trace can map it to `writer`. */
 const WRITER_SESSION = "e2e-seed";
 
 /** What the row reads from its environment, checked before it writes anything. */
@@ -255,8 +247,7 @@ function carriesSignIn(traced: string, signIn: SignIn): boolean {
   );
 }
 
-// SLOW(>=2s): signs in through the issuer, seeds the CI-shape graph and waits for its four block
-// asks to settle, then holds the page until its load has been quiet for 1.5 s.
+// SLOW(>=2s): the real OIDC flow, question settlement and quiet window need a running stack.
 test("captures the retained question page with production cookie membership", async ({
   browser,
 }) => {
@@ -302,15 +293,23 @@ test("captures the retained question page with production cookie membership", as
     const traffic = watchApiRequests(page);
     const path = `/issues/${world.a.key}/conversation`;
     await page.goto(path);
-    await shownTexts(page, world.texts);
-    for (const text of world.texts) {
-      await expect
-        .poll(() => drawnHref(page, `${text.kind}:${text.id}`, text.reference), {
-          message: `${text.kind} #${text.block} draws its settled ask link`,
-        })
-        .toBe(text.href);
-    }
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, async () => {
+      await shownTexts(page, world.texts);
+      for (const text of world.texts) {
+        await expect
+          .poll(() => drawnHref(page, `${text.kind}:${text.id}`, text.reference), {
+            message: `${text.kind} #${text.block} draws its settled ask link`,
+          })
+          .toBe(text.href);
+      }
+    });
+    await expect
+      .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
+        message: "the captured page never went quiet, so its load has no settled cost",
+        intervals: [100],
+        timeout: 30_000,
+      })
+      .toBe(true);
     await expect
       .poll(() => maps.filter((request) => !request.answered).length, {
         message: "a question-map request the page sent has no answer read",

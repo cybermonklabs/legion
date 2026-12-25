@@ -29,7 +29,7 @@ type mapStandInAnswer struct {
 // qmap_doc_plain document answered with one, and a page source answered with another document
 // than map-page-seed.json binds it to.
 func TestPollsMapsCheckRefusesAMapTheReaderCannotSee(t *testing.T) {
-	ps := pollsTestSeedFixture(t)
+	ps := readPollFixture(t)
 	graph, err := parsePageGraph(pageGraphJSON)
 	if err != nil {
 		t.Fatal(err)

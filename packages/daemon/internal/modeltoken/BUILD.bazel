@@ -22,5 +22,5 @@ go_test(
     srcs = ["modeltoken_test.go"],
     embed = [":modeltoken"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

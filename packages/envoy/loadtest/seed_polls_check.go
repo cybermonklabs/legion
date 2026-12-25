@@ -1,10 +1,5 @@
 package main
 
-// The waits and the read-back of loadgen seed-polls (seed_polls.go): the waits for Dispatch's
-// settlement to index the block asks and the copied_from tuples, which share awaitPollsSettled, and
-// the read-back of every fixture class through Dispatch's API before polls-seed.json is written;
-// then the question page's own wait for its block asks and its check of its anchored comments.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,10 +14,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// awaitPollsSettled asks settled of each pending item, then, every pollsSettlePoll, again of those
-// it has not yet settled, until every one is. It stops at the first error settled answers, when ctx
-// ends, and once pollsSettleTimeout has passed with items still pending, with the error timedOut
-// makes of them.
 func awaitPollsSettled[T any](ctx context.Context, pending []T, settled func(T) (bool, error), timedOut func(pending []T) error) error {
 	deadline := time.Now().Add(pollsSettleTimeout)
 	for len(pending) > 0 {
@@ -135,7 +126,6 @@ type pollsAnswersResp struct {
 }
 
 func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSeed) ([]pollsSessionWindow, error) {
-	// 1. Block asks across all 300 block specs.
 	wantBlockAsks := 0
 	for _, bs := range plan.blockSpecs {
 		wantBlockAsks += len(bs.questions)
@@ -178,12 +168,10 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, fmt.Errorf("read back block asks = %d, want at least %d", gotBlockAsks.Load(), wantBlockAsks)
 	}
 
-	// 2. Copied documents via question map.
 	if err := awaitPollsCopyTuples(ctx, a, ps.CopiedDocs); err != nil {
 		return nil, fmt.Errorf("read back copy docs: %w", err)
 	}
 
-	// 3. Reply chains via issue comments list.
 	var gotChainComments atomic.Int64
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)
@@ -216,7 +204,6 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, err
 	}
 
-	// 4. Unanchored and anchored asks.
 	if len(ps.UnanchoredAsks) < pollsUnanchoredAskCount || len(ps.AnchoredAsks) < pollsAnchoredAskCount {
 		return nil, fmt.Errorf("recorded asks: %d unanchored, %d anchored, want %d and %d",
 			len(ps.UnanchoredAsks), len(ps.AnchoredAsks), pollsUnanchoredAskCount, pollsAnchoredAskCount)
@@ -253,7 +240,6 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, err
 	}
 
-	// 5. Issue messages.
 	if len(ps.QmapMessage) < pollsMessageCount {
 		return nil, fmt.Errorf("recorded messages = %d, want %d", len(ps.QmapMessage), pollsMessageCount)
 	}
@@ -286,8 +272,6 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, err
 	}
 
-	// 6. All 200 full-window sessions: wait until outbox has published every person comment so
-	// GET /api/v1/agents/{session_id}/answers?max_chars=8000 serves them.
 	windows := make([]pollsSessionWindow, len(plan.fullWindows))
 	deadline := time.Now().Add(pollsSettleTimeout)
 	var mu sync.Mutex
@@ -368,7 +352,6 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 			passingCount, pollsAnswersMaxChars, pollsPassingWindowMin)
 	}
 
-	// 7. All 200 empty-window sessions must answer 0 items.
 	minEmptyBody := 0
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)

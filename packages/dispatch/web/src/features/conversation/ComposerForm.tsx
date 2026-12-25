@@ -15,23 +15,20 @@ export function ComposerForm({
   heldSend,
   late,
   outlined,
+  pillsHold,
   pressCapture,
   submit,
 }: {
   readonly ariaLabel: string;
   readonly children: ReactNode;
   readonly className: string;
-  /** The form's ref, a callback that tracks the form so the Inbox can land the focus if the form
-   *  goes while the reader's own send is out, as when another write takes its row away
-   *  (`useSendFormRef`); the reader's own reply keeps its row. */
   readonly formRef: Ref<HTMLFormElement>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
-  /** Arms the form's focus hand-off on a press (`MentionComposerProps.heldSend`). */
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
-  /** Keeps the press that submits the form, for the timed comment's mark (`usePressCapture`). */
+  readonly pillsHold: RefObject<(() => void) | undefined>;
   readonly pressCapture: Pick<
     ReturnType<typeof usePressCapture>,
     "onClickCapture" | "onKeyDownCapture"
@@ -52,6 +49,7 @@ export function ComposerForm({
         if (heldSend) ARM_ON_PRESS.onKeyDownCapture(event);
         pressCapture.onKeyDownCapture(event);
       }}
+      onPointerDownCapture={() => pillsHold.current?.()}
       onSubmit={submit}
       ref={formRef}
     >
@@ -60,11 +58,6 @@ export function ComposerForm({
     </form>
   );
   if (frame === undefined) return form;
-  // A frame that holds the composer at the foot of the screen scrolls it past its bound
-  // (`FOOT_COMPOSER_FRAME_BOUND`). Firefox makes a box that scrolls and holds controls a Tab stop
-  // of its own, which Chromium and WebKit do not: -1 takes that stop away, while the composer's
-  // field and controls still take the focus by Tab and are scrolled into view. Every other frame
-  // a host hands (a card's, a block's, a margin) does not scroll and keeps no tab index.
   return (
     <div
       className={frame}

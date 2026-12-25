@@ -23,29 +23,25 @@ go_library(
 
 go_test(
     name = "boot_test",
+    size = "small",
     srcs = [
-        "boundary_test.go",
         "config_kinds_test.go",
         "config_variables_test.go",
-        "contract_run_test.go",
         "fatal_reads_test.go",
         "nats_audiences_test.go",
         "omit_test.go",
         "open_refusals_test.go",
         "open_test.go",
-        "refusal_text_test.go",
+        "open_tokens_test.go",
+        "servicebindings_test.go",
         "stored_principals_test.go",
+        "typed_claims_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:tree",  # keep
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",  # keep
     ],
     embed = [":boot"],
-    # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
-    # runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
@@ -57,10 +53,9 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/testcheckout",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

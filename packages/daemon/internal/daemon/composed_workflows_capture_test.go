@@ -2,9 +2,6 @@
 
 package daemon
 
-// This file is also the test-only overlay for the pinned producer. It uses that producer's
-// unchanged Dispatch and daemon code. No progress, claim, plan or scheduler table is seeded.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -31,11 +28,6 @@ const composedPinnedWriter = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
 
 var composedContentToken = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// composedRig reuses the actual public-admission rig, not ownerStepsRig's seeded fixture.
-// Only agents/runtime, the listener and GitHub's external API are stood in for. Git is real.
-//
-// board is a scratch Dispatch its caller already started. With nil, the rig starts the Dispatch
-// of the checkout under test, with only the options the pinned producer's scratch helper has too.
 func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	t.Helper()
 	nats := os.Getenv(liveNATSURLEnv)
@@ -50,6 +42,12 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
 	rig.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if repository.Handler(w, r) {
+			return
+		}
+		const rolePath = "/repos/acme/widgets/contents/.legion/roles"
+		if r.Method == http.MethodGet && (r.URL.Path == rolePath || strings.HasPrefix(r.URL.Path, rolePath+"/")) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
@@ -86,8 +84,6 @@ func composedEvidence(t *testing.T) string {
 	return dir
 }
 
-// Keep actual response shapes, with credentials, run-local addresses and the host's name removed.
-// Captures contain only the neutral ACME project created by the test, never a deployed service.
 func composedCapture(t *testing.T, name string, value any, replacements ...string) {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -160,12 +156,8 @@ func composedHTTP(t *testing.T, r *personHandoverRig, name, method, path string,
 	return answer
 }
 
-// TestComposedWorkflowsCaptureWriter is compiled in the requested producer's archive with this
-// file alone overlaid. It refuses every form that producer could not write.
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs, its captures and its database dumps into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsCaptureWriter(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
-	// and the daemon's logs, its captures and its database dumps into the one directory
-	// LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 	producer := os.Getenv("LEGION_E2E_COMPOSED_WRITER")
 	if producer == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh --capture-writer supplies the producer")
@@ -252,28 +244,36 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 	}
 }
 
-// Dumps are full runtime evidence outside the repository. pg_dump takes its own consistent
-// snapshot; it never writes the producer's database. The connection is isolated test input and
-// is passed through the child's private environment, never an argument or a capture.
 func composedDump(t *testing.T, name, dsn string) {
+	t.Helper()
+	composedPostgresTool(t, "pg_dump", dsn, "--format=custom", "--no-owner", "--no-acl", "--no-password",
+		"--file", filepath.Join(composedEvidence(t), name))
+}
+
+func composedPostgresTool(t *testing.T, tool, dsn string, args ...string) {
 	t.Helper()
 	config, err := pgconn.ParseConfig(dsn)
 	if err != nil {
-		t.Fatalf("capture %s: pgx refuses the test database connection", name)
+		t.Fatalf("%s: pgx refuses the test database connection", tool)
 	}
 	if config.Database == "" {
-		t.Fatalf("capture %s: the test connection names no database", name)
+		t.Fatalf("%s: the test connection names no database", tool)
 	}
-	// Database returns a pool URL, while scratch Dispatch uses PlainDatabase. This shared
-	// normalization removes pool-only keys from either without moving the connection.
 	plain, err := testdb.DatabaseURL(dsn, config.Database)
 	if err != nil {
-		t.Fatalf("capture %s: normalize the test database connection: %v", name, err)
+		t.Fatalf("%s: normalize the test database connection: %v", tool, err)
 	}
-	command := exec.CommandContext(t.Context(), "python3", "-c", composedDumpRunner,
-		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"),
-		"--format=custom", "--no-owner", "--no-acl", "--no-password",
-		"--file", filepath.Join(composedEvidence(t), name))
+	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
+	python := strings.TrimSpace(string(resolved))
+	if err != nil || !filepath.IsAbs(python) {
+		t.Fatalf("%s: python3 on PATH named no interpreter by its absolute path (sys.executable %q): %v", tool, resolved, err)
+	}
+	if _, err := os.Stat(python); err != nil {
+		t.Fatalf("%s: the interpreter python3 named: %v", tool, err)
+	}
+	command := exec.CommandContext(t.Context(), python, "-c", composedDumpRunner, tool,
+		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"))
+	command.Args = append(command.Args, args...)
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	for _, variable := range os.Environ() {
 		if strings.HasPrefix(variable, "PG") {
@@ -292,41 +292,38 @@ func composedDump(t *testing.T, name, dsn string) {
 				message = strings.ReplaceAll(message, secret, "<redacted>")
 			}
 		}
-		t.Fatalf("capture %s with pg_dump: %v: %s", name, err, message)
+		t.Fatalf("run %s on the scratch database: %v: %s", tool, err, message)
 	}
 }
 
-// Reuse the loopback guard's libpq loader and option metadata, not another URI grammar.
-// Each keyword goes to the environment variable libpq declares for it, including SSL and
-// options. A keyword with no environment representation is refused, never silently dropped.
-// The normalized DSN is removed before pg_dump starts, and credential values mask its output.
 const composedDumpRunner = `
 import ctypes
 import os
 import runpy
 import sys
 
-guard = runpy.run_path(sys.argv[1])
+tool = sys.argv[1]
+guard = runpy.run_path(sys.argv[2])
 try:
     library = guard["libpq"]()
 except guard["Refusal"]:
-    sys.exit("pg_dump: cannot load libpq to read the test connection")
+    sys.exit(tool + ": cannot load libpq to read the test connection")
 dsn = os.environ.pop("LEGION_E2E_COMPOSED_DUMP_DSN")
 message = ctypes.c_char_p()
 options = library.PQconninfoParse(os.fsencode(dsn), ctypes.byref(message))
 if not options:
-    sys.exit("pg_dump: libpq refuses the normalized test connection")
+    sys.exit(tool + ": libpq refuses the normalized test connection")
 try:
     index = 0
     while options[index].keyword:
         option = options[index]
         if option.val is not None:
             if not option.envvar:
-                sys.exit("pg_dump: no environment variable for libpq option " + option.keyword.decode())
+                sys.exit(tool + ": no environment variable for libpq option " + option.keyword.decode())
             value = os.fsdecode(option.val)
             os.environ[option.envvar.decode()] = value
         index += 1
 finally:
     library.PQconninfoFree(options)
-os.execvpe("pg_dump", ["pg_dump", *sys.argv[2:]], os.environ)
+os.execvpe(tool, [tool, *sys.argv[3:]], os.environ)
 `

@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "ghrepo_test",
+    size = "small",
     srcs = [
         "ghrepo_test.go",
         "renames_test.go",

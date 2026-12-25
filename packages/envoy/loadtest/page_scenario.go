@@ -29,8 +29,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // pageGraphJSON is testdata/map-page-seed.json, the graph `loadgen seed-polls` seeds and records
@@ -1202,11 +1200,6 @@ func pageReplayOpenings(s *pageScenario, window time.Duration) []pageReplayOpeni
 type pageReplay struct {
 	setup    *pageReplaySetup
 	openings []pageReplayOpening
-	// clock is what every time of the replay is read and waited on: each opening's time and each
-	// request's delay, the window's end, the moment a request ended and the moment a client opened
-	// the page, which its lateness and actual_offset_s read. A step's is clock.Real(); a test hands
-	// a clocktest.Fake and moves it past each wait once the replay has armed it.
-	clock clock.Clock
 	// lg is the step's log: the replay logs each opening once every client is done with it (run),
 	// and its record's totals (write).
 	lg *log.Logger
@@ -1231,11 +1224,9 @@ type pageReplayOutcome struct {
 	status  int
 }
 
-// newPageReplay is the replay of setup's scenario at the given openings (pageReplayOpenings), on
-// clk, logging to lg.
-func newPageReplay(setup *pageReplaySetup, openings []pageReplayOpening, clk clock.Clock, lg *log.Logger) *pageReplay {
+func newPageReplay(setup *pageReplaySetup, openings []pageReplayOpening, lg *log.Logger) *pageReplay {
 	clients, requests := len(setup.scenario.Clients), len(setup.scenario.Requests)
-	r := &pageReplay{setup: setup, openings: openings, clock: clk, lg: lg,
+	r := &pageReplay{setup: setup, openings: openings, lg: lg,
 		opened: make([][]time.Time, clients), missed: make([][]bool, clients), outcomes: make([][][]pageReplayOutcome, clients)}
 	for c := range clients {
 		r.opened[c], r.missed[c] = make([]time.Time, len(openings)), make([]bool, len(openings))
@@ -1259,7 +1250,7 @@ func (r *pageReplay) run(ctx context.Context, a *api, inflight *atomic.Int64, wi
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ctx, cancel := r.clock.WithDeadline(ctx, winEnd)
+		ctx, cancel := context.WithDeadline(ctx, winEnd)
 		defer cancel()
 		var openings sync.WaitGroup
 		for o := range r.openings {
@@ -1285,8 +1276,8 @@ func (r *pageReplay) run(ctx context.Context, a *api, inflight *atomic.Int64, wi
 // open replays client c's page at opening o: each request on a goroutine of its own, which waits
 // for its after request to end (for the opening, for -1), then delay_ms more, then sends it.
 func (r *pageReplay) open(ctx context.Context, a *api, inflight *atomic.Int64, c, o int) {
-	reached := r.waitUntil(ctx, r.winStart.Add(r.openings[o].at))
-	opened := r.clock.Now()
+	reached := sleepUntil(ctx, r.winStart.Add(r.openings[o].at))
+	opened := time.Now()
 	r.opened[c][o], r.missed[c][o] = opened, !reached
 	if !reached {
 		return
@@ -1313,27 +1304,16 @@ func (r *pageReplay) open(ctx context.Context, a *api, inflight *atomic.Int64, c
 	wg.Wait()
 }
 
-// waitUntil waits on the replay's clock until the moment at, false when ctx ended first. It arms
-// at itself, a deadline on the clock, rather than the span from a reading of the clock's present,
-// so a clock that moves between that reading and the arm, as a test's fake does, still ends the
-// wait at at. A moment already reached ends it at once.
-func (r *pageReplay) waitUntil(ctx context.Context, at time.Time) bool {
-	wait, cancel := r.clock.WithDeadline(ctx, at)
-	defer cancel()
-	<-wait.Done()
-	return ctx.Err() == nil
-}
-
 // send sends client c's request i at due and records its outcome in out, unless the window ends
-// first or the in-flight cap refuses it, and answers when the request ended on the replay's clock:
-// at its answer or its failure, at the cap's refusal, or at the window's end.
+// first or the in-flight cap refuses it, and answers when the request ended: at its answer or its
+// failure, at the cap's refusal, or at the window's end.
 func (r *pageReplay) send(ctx context.Context, a *api, inflight *atomic.Int64, c, i int, due time.Time, out *pageReplayOutcome) time.Time {
-	if !r.waitUntil(ctx, due) {
-		return r.clock.Now()
+	if !sleepUntil(ctx, due) {
+		return time.Now()
 	}
 	if inflight.Load() >= maxRequestsInFlight {
 		out.dropped = true
-		return r.clock.Now()
+		return time.Now()
 	}
 	inflight.Add(1)
 	defer inflight.Add(-1)
@@ -1345,8 +1325,7 @@ func (r *pageReplay) send(ctx context.Context, a *api, inflight *atomic.Int64, c
 		contentType, body = "application/json", pageReplayBody
 	}
 	res := a.callRaw(ctx, req.Method, r.setup.paths[c][i], who{person: client.Name, userAgent: client.UserAgent}, contentType, body)
-	end := r.clock.Now()
-	// A client never signed in sends nothing (personAuth.apply), and the step fails naming it.
+	end := time.Now()
 	out.sent = !errors.Is(res.err, errNotSignedIn)
 	if res.err == nil && end.Before(r.winEnd) {
 		out.status = res.status

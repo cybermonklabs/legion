@@ -6,38 +6,75 @@ import (
 	"strings"
 )
 
-const noAttributionReason = "no source names an issue Dispatch holds"
+const noAttributionReason = "no source names an issue of the pull request's repository"
 
-// reason describes the candidate's actual input, not merely its shared source name. The facts
-// are the same read that produced inputs, so trailer lines and commit positions are still known.
-// Quoted trailer literals keep controls visible and NUL representable in an event's JSONB text.
-func (candidate attributionCandidate) reason(facts attributionFacts, inputs AttributionInputs) string {
+func attributedTo(repo, headRepo string, picked *attributionCandidate) (*string, attributionSource) {
+	if picked == nil || !headInOwnRepository(repo, headRepo) {
+		return nil, sourceNone
+	}
+	return &picked.key, picked.source
+}
+
+func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandidate, describe func(attributionCandidate) string) string {
+	if !headInOwnRepository(repo, headRepo) {
+		if headRepo == "" {
+			return "the head branch names no repository"
+		}
+		return "the head branch is in " + headRepo + ", not " + repo
+	}
+	switch {
+	case picked != nil:
+		return describe(*picked)
+	case passed != nil:
+		return describe(*passed) + ", but " + passed.key + " is not an issue of " + repo
+	}
+	return noAttributionReason
+}
+
+func (candidate attributionCandidate) decidingInput(url, headRef string, cited []string, texts *attributionFacts) string {
 	key := candidate.key
 	switch candidate.rank {
 	case rankExternalLink:
-		return "the external link " + facts.URL + " on " + key
+		return "the external link " + url + " on " + key
 	case rankCitedIssue:
-		return "the body cites " + inputs.CitedIssues[candidate.n-1] + ", which " + key + " links"
+		return "the body cites " + cited[candidate.n-1] + ", which " + key + " links"
 	case rankBranch:
-		return "the head branch " + facts.HeadRef
+		if headRef != "" {
+			return "the head branch " + headRef
+		}
+		return "the head branch names " + key
+	case rankSingleTitle:
+		return key + " mentioned in the title"
 	case rankBodyTrailer:
-		return fmt.Sprintf("the body's trailer %q", decidingTrailer(facts.Body, key))
+		if texts == nil {
+			return "a Dispatch: trailer of the body names " + key
+		}
+		return fmt.Sprintf("the body's trailer %q", decidingTrailer(texts.Body, key))
 	case rankCommitTrailer:
-		for i, message := range facts.CommitMessages {
+		if texts == nil {
+			return "a Dispatch: trailer of a commit names " + key
+		}
+		for i, message := range texts.CommitMessages {
 			_, below, _ := strings.Cut(message, "\n")
 			if line := decidingTrailer(below, key); line != "" {
-				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(facts.CommitMessages))
+				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
 			}
 		}
 	case rankTitleBodyMention:
-		if mentionsIssue(facts.Title, key) {
+		switch {
+		case texts == nil:
+			return key + " mentioned in the title or the body"
+		case mentionsIssue(texts.Title, key):
 			return key + " mentioned in the title"
 		}
 		return key + " mentioned in the body"
 	case rankCommitMention:
-		for i, message := range facts.CommitMessages {
+		if texts == nil {
+			return key + " mentioned in a commit message"
+		}
+		for i, message := range texts.CommitMessages {
 			if mentionsIssue(message, key) {
-				return fmt.Sprintf("%s mentioned in commit %d of %d", key, i+1, len(facts.CommitMessages))
+				return fmt.Sprintf("%s mentioned in commit %d of %d", key, i+1, len(texts.CommitMessages))
 			}
 		}
 	}
@@ -48,9 +85,6 @@ func mentionsIssue(text, key string) bool {
 	return slices.Contains(issueKeyCandidate.FindAllString(text, -1), key)
 }
 
-// decidingTrailer keeps the first line that names key, trimmed of surrounding spaces, tabs and
-// carriage returns: dispatchTrailer's `.` matches a `\r`, so a line of a text with CRLF line
-// endings (GitHub's web editor writes them) ends in one.
 func decidingTrailer(text, key string) string {
 	for _, match := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
 		if !mentionsIssue(match[1], key) {

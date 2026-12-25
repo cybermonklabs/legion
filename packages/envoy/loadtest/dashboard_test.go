@@ -6,124 +6,126 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// liveOnlyServer serves GET /ws/live as a Dispatch from #2449 on does, and 404 everywhere else: it
-// answers the subscribe frame with events_start and one event frame, then holds the socket open.
-func liveOnlyServer(t *testing.T, event string) *httptest.Server {
+func dashboardFixture(t *testing.T, path string) (*httptest.Server, <-chan string) {
 	t.Helper()
-	upgrader := websocket.Upgrader{EnableCompression: true}
+	const event = `{"id":41,"type":"comment.created","created_at":"2026-10-27T05:00:00Z","payload":{"body":"lgm0000000421234x"}}`
+	redialed := make(chan string, 2)
+	var mu sync.Mutex
+	visits := make(map[string]int)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/ws/live" {
+		if r.Method != http.MethodGet || r.URL.Path != path {
 			http.NotFound(w, r)
 			return
 		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
+		viewer := r.Header.Get("X-Dispatch-User")
+		var visit int
+		if viewer == "viewer-0" || viewer == "viewer-1" {
+			mu.Lock()
+			visits[viewer]++
+			visit = visits[viewer]
+			mu.Unlock()
+		} else if viewer != "viewer-probe" {
+			t.Errorf("unexpected dashboard viewer %q", viewer)
+			http.Error(w, "not a fixture viewer", http.StatusUnauthorized)
 			return
 		}
-		defer conn.Close()
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil { // the subscribe frame, or the probe's close
+		if path == "/ws/live" {
+			upgrader := websocket.Upgrader{EnableCompression: true}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
 				return
 			}
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"events_start","sub":"events","since":"40","replay_complete":false}`)); err != nil {
+			defer conn.Close()
+			if visit == 0 {
 				return
 			}
-			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"event","sub":"events","id":"41","event":`+event+`}`)); err != nil {
+			if _, _, err := conn.ReadMessage(); err != nil {
 				return
 			}
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// sseOnlyServer serves the SSE feed of a Dispatch before #2449 and answers 404 at /ws/live: it
-// sends one data frame and holds the stream open.
-func sseOnlyServer(t *testing.T, event string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != ssePath {
-			http.NotFound(w, r)
+			if visit == 1 {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"events_start","sub":"events","since":"40","replay_complete":false}`)); err != nil {
+					return
+				}
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"event","sub":"events","id":"41","event":`+event+`}`))
+				return
+			}
+			if visit == 2 {
+				redialed <- viewer
+			}
+			_, _, _ = conn.ReadMessage()
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		flusher, ok := w.(http.Flusher)
-		if !ok {
+		if visit == 1 {
+			_, _ = fmt.Fprintf(w, "id: 41\nevent: comment.created\ndata: %s\n\n", event)
 			return
 		}
-		flusher.Flush()
-		fmt.Fprintf(w, "id: 41\nevent: comment.created\ndata: %s\n\n", event)
-		flusher.Flush()
-		<-r.Context().Done()
+		if visit == 2 {
+			redialed <- viewer
+		}
+		if visit != 0 {
+			<-r.Context().Done()
+		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, redialed
 }
 
-// TestDashboardChoice probes two builds and opens the dashboard's streams on each: one that serves
-// /ws/live gets live sockets, and one that answers 404 there gets SSE streams on GET
-// /api/v1/events. Each build's frame arrives and carries the run's marker.
 func TestDashboardChoice(t *testing.T) {
-	const nonce = 42
-	event := `{"id":41,"type":"comment.created","created_at":"2026-10-27T05:00:00Z","payload":{"body":"` + markerTag(nonce, 1234) + `"}}`
-	live := liveOnlyServer(t, event)
-	sse := sseOnlyServer(t, event)
-	for _, tc := range []struct {
-		name, want, wantURL string
-		srv                 *httptest.Server
-	}{
-		{"a build that serves /ws/live", dashboardLive, "ws://" + strings.TrimPrefix(live.URL, "http://") + "/ws/live?web_build=dev", live},
-		{"a build that answers 404 at /ws/live", dashboardSSE, sse.URL + ssePath, sse},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+	for _, tc := range []struct{ path, kind string }{{"/ws/live", "live"}, {"/api/v1/events", "sse"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			srv, redialed := dashboardFixture(t, tc.path)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			kind, url, err := probeDashboard(ctx, tc.srv.URL, nil)
+			kind, url, err := probeDashboard(ctx, srv.URL, nil)
 			if err != nil {
-				t.Fatalf("probeDashboard: %v", err)
+				t.Fatal(err)
 			}
-			if kind != tc.want || url != tc.wantURL {
-				t.Fatalf("probe chose %s on %s, want %s on %s", kind, url, tc.want, tc.wantURL)
+			wantURL := srv.URL + tc.path
+			if tc.kind == "live" {
+				wantURL = "ws://" + strings.TrimPrefix(srv.URL, "http://") + tc.path + "?web_build=dev"
 			}
-
-			st := &step{
-				cfg:      runConfig{live: 2, dashboard: kind},
-				nonce:    nonce,
-				winStart: time.Now().Add(-time.Minute),
-				winEnd:   time.Now().Add(time.Minute),
+			if kind != tc.kind || url != wantURL {
+				t.Fatalf("probe chose %s on %s, want %s on %s", kind, url, tc.kind, wantURL)
 			}
+			start := time.Now()
+			st := step{cfg: runConfig{live: 2, dashboard: kind}, nonce: 42,
+				winStart: start.Add(-time.Minute), winEnd: start.Add(time.Minute)}
 			ds := st.startDashboard(ctx, url, nil)
-			var frames []liveFrame
-			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
-				if frames = ds.frames.snapshot(); len(frames) >= 2 {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
+			stop := sync.OnceFunc(func() { cancel(); ds.wait() })
+			defer stop()
+			a := testwait.Receive(t, "a dashboard tab to read its first feed and redial", redialed)
+			b := testwait.Receive(t, "the other dashboard tab to read its first feed and redial", redialed)
+			stop()
+			if a == b {
+				t.Fatalf("only %s redialed, want both tabs", a)
 			}
-			if len(frames) < 2 {
-				t.Fatalf("%d frames from 2 %s streams, want 2", len(frames), kind)
+			frames := ds.frames.snapshot()
+			if len(frames) != 2 {
+				t.Fatalf("%d frames from two %s feeds, want 2", len(frames), kind)
 			}
-			for _, f := range frames {
-				if f.id != 41 || f.marker != 1234 || f.at == 0 {
-					t.Fatalf("frame %+v: want event 41 with the run's marker, timed on arrival", f)
+			for _, frame := range frames {
+				if frame.id != 41 || frame.marker != 1234 || frame.at == 0 {
+					t.Errorf("frame %+v: want event 41 with run marker 1234 and an arrival time", frame)
 				}
 			}
 		})
 	}
-
-	t.Run("a build that serves neither", func(t *testing.T) {
+	t.Run("neither", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(http.NotFound))
 		defer srv.Close()
-		_, _, err := probeDashboard(context.Background(), srv.URL, nil)
-		if err == nil || !strings.Contains(err.Error(), "serves no dashboard stream") {
-			t.Fatalf("err = %v, want the refusal naming both answers", err)
+		if _, _, err := probeDashboard(t.Context(), srv.URL, nil); err == nil || !strings.Contains(err.Error(), "serves no dashboard stream") {
+			t.Fatalf("probe error = %v, want refusal when neither stream exists", err)
 		}
 	})
 }

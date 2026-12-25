@@ -14,90 +14,20 @@ import (
 	"time"
 )
 
-// loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
-// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
-// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
-//
-//	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
-//	  [--scheduled <summary.json>] [--scenario <scenario-summary.json>] [--control]
-//
-// It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
-// method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
-// the count of 1 s or more, the 4xx, 499, 5xx and 503 counts and the means of db_ms and db_wait_ms,
-// and judges each route: p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most the count.
-// --routes names the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
-// request line names them; a listed route with no line fails the run, and a route it does not list
-// is reported and not judged. A request line that does not parse, or lacks one of the fields the
-// reduction reads, is counted and named, and fails the run. A line that is no request line is
-// skipped. It exits non-zero when the run fails.
-//
-// --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
-// `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
-// whose pattern its template's path (the template before its ?) matches segment by segment, a
-// {...} segment of either matching any one segment; a mix line that matches no listed route, or
-// more than one, fails the run, naming it, and is credited to none. Beside each listed route the
-// report gives the generator's scheduled, dropped, sent and answered counts (summed over its mix
-// lines) and the server's 200s and 304s, and the route fails where nothing was scheduled for it (no
-// mix line is credited to it, or those credited scheduled no arrival), where its 200s, the answers
-// that read its rows, are more than 5% below its scheduled count, where it answered any 304 (the
-// run sends no If-None-Match, so a 304 read no row), or where a sent request has no request line. A
-// step that summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict:
-// each route's verdict is the set-aside reason, and the command exits non-zero.
-//
-// The page scenario's requests (page_scenario.go) are told by their clients' fixed User-Agents,
-// dispatch-map-scenario/client-00 to client-09, never by a path or a query: each such request line
-// is reported in a row of its own, `scenario <METHOD> <route pattern>`, and in no other row, so the
-// polls' own rows, GET /api/v1/references/questions among them, never count a scenario request.
-// Of the scenario's rows only `scenario GET /api/v1/references/questions` (scenarioJudgedRoute)
-// takes a verdict. It is reported wherever the log holds a scenario request or --scenario is given,
-// with no request line where it has none. Every other scenario row is reported with its numbers and
-// the verdict `not judged`, and fails no run. Without --scenario the judged row fails, since nothing
-// accounts for its requests. --scenario reads the scenario step's scenario-summary.json, whose
-// window_start must be --from. Each of its routes, keyed `<METHOD> <path>` with the scenario's
-// {id}s, is credited to the one scenario row whose route pattern its path matches, as a mix line
-// is; a route that matches no row has a row of its own, with no request line, and one that matches
-// several fails the run and is credited to none. The judged row takes the same limits as the polls'
-// rows and fails where it has no request line, where no route of the file is credited to it, where
-// it answered a refusal (a 4xx other than 499, or a 5xx) that the replay counts answered, where it
-// answered any 304 (the replay sends no If-None-Match), where a sent request has no request line or
-// a request line no sent request, or where fewer of its requests answered 2xx than were scheduled.
-// A request line of another scenario row that no route of the file is credited to fails the run, as
-// an attribution failure of the scenario's population. Each of the scenario's ten clients is
-// accounted for: the file must list it, with every opening another client has, and the log must
-// hold its request lines in the window, some in each opening's time, as many as it sent. A step that
-// either file sets aside takes no verdict. The report then gives each population, the polls' and the
-// scenario's, in a row of its own: its schedule, its answers by status, its percentiles and means,
-// and its attribution failures.
-//
-// --control judges the step as a negative control instead: a step run on a build whose
-// question-map handler is delayed, so that its question-map reads must fail p95. The report is the
-// same, its own verdict line is written `as a step: ...`, and its last line is the control's
-// verdict. Without --scenario the step passes as a control only where the bare
-// GET /api/v1/references/questions row fails p95 and the bare GET
-// /api/v1/agents/{session_id}/answers row passes; with --scenario, only where the bare
-// GET /api/v1/references/questions row and the `scenario GET /api/v1/references/questions` row
-// both fail p95. A step set aside is no control. It exits non-zero when the step does not pass as
-// a control, naming why, whatever its own verdict.
-
 const (
 	latencyP95LimitMs = 300
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
 )
 
-// requestLineMarker is the request line's msg field, quotes and all, so that a message that starts
-// with the same words (the previous-shared-token warning, "dispatch: request closed by its client")
-// is no request line.
 const requestLineMarker = `msg="dispatch: request"`
 
-// routeKey is a request line's method and route pattern, which the reduction groups by.
 type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
 func compareRouteKeys(a, b routeKey) int { return strings.Compare(a.String(), b.String()) }
 
-// requestLine is what the reduction and signin-check read of one request line.
 type requestLine struct {
 	at time.Time
 	routeKey
@@ -110,7 +40,6 @@ type requestLine struct {
 	userAgent  string
 }
 
-// isRequestLine reports whether line carries the request line's msg field whole.
 func isRequestLine(line string) bool {
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
@@ -125,8 +54,6 @@ func isRequestLine(line string) bool {
 	}
 }
 
-// eachField calls fn with each key=value field of a line slog's text handler wrote: a value is
-// bare up to the next space, or quoted as strconv.Quote quotes it, and then passed still quoted.
 func eachField(line string, fn func(key, value string, quoted bool) error) error {
 	rest := strings.TrimSpace(line)
 	for rest != "" {
@@ -165,15 +92,11 @@ func clipField(s string) string {
 	return s
 }
 
-// requestLineFields are the fields parseRequestLine reads, each one's bit in a requestFields its
-// index. Every request line Dispatch writes carries all of them (accesslog's recorder.write).
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms", "db_wait_ms",
 	"caller_kind", "caller", "user_agent"}
 
-// requestFields is a set of requestLineFields.
 type requestFields uint16
 
-// fieldsOf is the set of the named fields of requestLineFields.
 func fieldsOf(names ...string) requestFields {
 	var f requestFields
 	for _, name := range names {
@@ -186,16 +109,11 @@ func fieldsOf(names ...string) requestFields {
 	return f
 }
 
-// latencyFields are the fields server-latency needs of a request line: its user_agent tells the
-// page scenario's requests from the polls'. identityFields are those signin-check needs.
 var (
 	latencyFields  = fieldsOf("time", "method", "route", "status", "elapsed_ms", "db_ms", "db_wait_ms", "user_agent")
 	identityFields = fieldsOf("time", "method", "route", "status", "caller_kind", "caller", "user_agent")
 )
 
-// parseRequestLine reads a request line's fields and fails where one of need is missing. It
-// returns the time it read even when the line fails, so that a broken line outside the window is
-// not counted as one in it; at is zero when the time itself did not parse.
 func parseRequestLine(line string, need requestFields) (requestLine, error) {
 	var r requestLine
 	var have requestFields
@@ -261,8 +179,6 @@ func parseRequestLine(line string, need requestFields) (requestLine, error) {
 	return r, nil
 }
 
-// pageScenarioAgents are the page scenario's fixed User-Agents, one for each of its clients
-// (pageScenarioClients): a request line that carries one is one of the scenario's requests.
 func pageScenarioAgents() map[string]bool {
 	agents := map[string]bool{}
 	for _, c := range pageScenarioClients() {
@@ -271,21 +187,13 @@ func pageScenarioAgents() map[string]bool {
 	return agents
 }
 
-// The two polls' routes, as their request lines name them: the bare rows a control step is read by
-// (--control).
 var (
 	questionMapPollRoute = routeKey{method: "GET", route: pageQuestionMapPath}
 	answersPollRoute     = routeKey{method: "GET", route: "/api/v1/agents/{session_id}/answers"}
 )
 
-// scenarioJudgedRoute is the route of the one scenario row that takes a verdict: the page's
-// question-map reads, the one route of the page that is a poll this check bounds. The page's other
-// reads (the Inbox, the issue and ask reads, the documents' text) are other checks' to bound, so
-// their scenario rows are reported with their numbers and not judged.
 var scenarioJudgedRoute = questionMapPollRoute
 
-// routeLatency is one method and route pattern's request lines in the window; elapsed is sorted
-// once the log is read.
 type routeLatency struct {
 	elapsed   []int64
 	dbSum     int64
@@ -326,7 +234,6 @@ func (rl *routeLatency) add(r requestLine) {
 	}
 }
 
-// count is how many request lines rl holds; a nil rl holds none.
 func (rl *routeLatency) count() int {
 	if rl == nil {
 		return 0
@@ -334,8 +241,6 @@ func (rl *routeLatency) count() int {
 	return len(rl.elapsed)
 }
 
-// cells are rl's count, its elapsed_ms by nearest rank (p50, p95, p99) and max, its count of 1 s or
-// more, its 4xx, 499, 5xx and 503 counts and its means of db_ms and db_wait_ms.
 func (rl *routeLatency) cells() []string {
 	count := rl.count()
 	if count == 0 {
@@ -349,7 +254,6 @@ func (rl *routeLatency) cells() []string {
 		num(float64(rl.dbSum)/float64(count), 1), num(float64(rl.dbWaitSum)/float64(count), 1)}
 }
 
-// mergeLatency is the request lines of rls together, their elapsed_ms sorted.
 func mergeLatency(rls []*routeLatency) *routeLatency {
 	out := &routeLatency{status: map[int]int{}}
 	for _, rl := range rls {
@@ -373,27 +277,21 @@ func mergeLatency(rls []*routeLatency) *routeLatency {
 	return out
 }
 
-// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
 func nearestRank(sorted []int64, p int) int64 {
 	rank := (p*len(sorted) + 99) / 100
 	return sorted[max(rank, 1)-1]
 }
 
-// malformedLine is a request line in the window that did not parse, by its line number.
 type malformedLine struct {
 	line   int
 	reason string
 }
 
-// scenarioLine is the time and the client's User-Agent of one of the page scenario's request lines.
 type scenarioLine struct {
 	at    time.Time
 	agent string
 }
 
-// latencyLog is what a dispatch.log holds of the window: the request lines of the page scenario's
-// clients (pageScenarioAgents) in scenario, and each of them in scenarioLines; every other request
-// line in routes.
 type latencyLog struct {
 	routes        map[routeKey]*routeLatency
 	scenario      map[routeKey]*routeLatency
@@ -404,8 +302,6 @@ type latencyLog struct {
 	malformed     []malformedLine
 }
 
-// readLatencyLog reduces the request lines of r whose time is in [from, to]; a zero to reads to the
-// log's end. Each route's elapsed_ms come back sorted.
 func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	out := latencyLog{routes: map[routeKey]*routeLatency{}, scenario: map[routeKey]*routeLatency{}}
 	agents := pageScenarioAgents()
@@ -448,8 +344,6 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 	return out, sc.Err()
 }
 
-// readLatencyRoutes reads a --routes file: one `<METHOD> <route pattern>` a line, blank lines and
-// lines that start with # skipped.
 func readLatencyRoutes(path string) ([]routeKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -477,15 +371,10 @@ func readLatencyRoutes(path string) ([]routeKey, error) {
 	return routes, nil
 }
 
-// scheduledCounts is what the generator's mix lines credited to one listed route hold
-// (routeSummary): how many mix lines they are, the arrivals they scheduled in the window, those the
-// in-flight cap dropped, those they sent, those that got an HTTP status and those that failed.
 type scheduledCounts struct {
 	lines, scheduled, dropped, sent, answered, failed int
 }
 
-// unscheduled is the reason a listed route fails when nothing was scheduled for it: a route the
-// step did not schedule is no route it measured, whatever request lines the log holds of it.
 func (c *scheduledCounts) unscheduled() string {
 	if c.lines == 0 {
 		return "nothing was scheduled for it (no mix line is credited to it)"
@@ -493,7 +382,6 @@ func (c *scheduledCounts) unscheduled() string {
 	return fmt.Sprintf("nothing was scheduled for it (the %s credited to it scheduled no arrival)", plural(c.lines, "mix line"))
 }
 
-// latencySummary is what --scheduled reads of a step's summary.json.
 type latencySummary struct {
 	Requests struct {
 		Routes map[string]routeSummary `json:"routes"`
@@ -501,8 +389,6 @@ type latencySummary struct {
 	SetAside *setAsideSummary `json:"set_aside"`
 }
 
-// mixLineRoute is the method and the template's path of a mix line's name, `<caller> <METHOD>
-// <template>` (routes.go), and false for a name that is not one.
 func mixLineRoute(name string) (routeKey, bool) {
 	f := strings.Fields(name)
 	if len(f) != 3 {
@@ -512,8 +398,6 @@ func mixLineRoute(name string) (routeKey, bool) {
 	return routeKey{method: f[1], route: path}, strings.HasPrefix(path, "/")
 }
 
-// patternsMatch reports whether two paths match segment by segment, a {...} segment of either
-// matching any one segment.
 func patternsMatch(a, b string) bool {
 	hole := func(s string) bool { return len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}' }
 	for {
@@ -529,9 +413,6 @@ func patternsMatch(a, b string) bool {
 	}
 }
 
-// creditMixLines credits each mix line of sum to the one listed route its path matches. It answers
-// the counts by listed route, a line for each credit, and a refusal for each mix line that matches
-// none or several, in the order of the mix lines' names.
 func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*scheduledCounts, []string, []string) {
 	counts := map[routeKey]*scheduledCounts{}
 	for _, key := range listed {
@@ -575,20 +456,11 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 	return counts, credited, refused
 }
 
-// scenarioCredit is what the routes of scenario-summary.json credited to one scenario row hold:
-// their names, and their scheduled, sent and answered requests summed.
 type scenarioCredit struct {
 	routes                    []string
 	scheduled, sent, answered int
 }
 
-// creditScenarioRoutes credits each route of sum, keyed `<METHOD> <path>` with the scenario's {id}s,
-// to the one scenario row of rows, by method and route pattern, that its path matches segment by
-// segment (patternsMatch), as creditMixLines credits a mix line. A route that matches no row of rows
-// is credited to a row keyed by its own path, which holds no request line. It answers the credit of
-// each row, those of rows with none credited among them, a line for each credit, and a refusal for
-// each route that is no `<METHOD> <path>` or that matches several rows, in the order of the routes'
-// names.
 func creditScenarioRoutes(sum *pageScenarioSummary, rows map[routeKey]*routeLatency) (map[routeKey]*scenarioCredit, []string, []string) {
 	credits := map[routeKey]*scenarioCredit{}
 	for key := range rows {
@@ -638,12 +510,6 @@ func creditScenarioRoutes(sum *pageScenarioSummary, rows map[routeKey]*routeLate
 	return credits, credited, refused
 }
 
-// latencyRow is one route's row of the report and its verdict. sched is nil without --scheduled
-// and for a route --routes does not list; aside is the step's set_aside. A scenario row holds the
-// page scenario's request lines of its route; credit is nil for one without --scenario. judged is
-// false for a route --routes does not list and for each scenario row but scenarioJudgedRoute's.
-// p95Breach is the reason its p95 breaks the limit by, empty where it does not or where the row
-// was not judged against the limits.
 type latencyRow struct {
 	key       routeKey
 	rl        *routeLatency
@@ -766,9 +632,6 @@ func (row *latencyRow) verdict() string {
 	}
 }
 
-// cells are the row's cells between its route and its verdict; withSchedule adds the counts its
-// requests were scheduled with (the generator's, or for a scenario row the replay's, which counts
-// no drop by route) and the server's 200s and 304s.
 func (row *latencyRow) cells(withSchedule bool) []string {
 	out := row.rl.cells()
 	if !withSchedule {
@@ -937,8 +800,6 @@ func runServerLatency(args []string) error {
 	return serverLatency(args, os.Stdout, os.Stderr)
 }
 
-// serverLatency runs the command with args, writes its report to stdout and answers an error when
-// the run fails or takes no verdict, or with --control when the step does not pass as a control.
 func serverLatency(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
 	fs.SetOutput(stderr)

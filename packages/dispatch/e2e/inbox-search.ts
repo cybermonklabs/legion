@@ -1,14 +1,3 @@
-/** The Inbox the search rows are read against: eight questions across two projects, three agent
- *  authors, two assignees and one project document, plus one pending credential request.
- *
- *  Two spec files share it. `inbox-search.stub.e2e.ts` holds the rows that read only what the
- *  page draws from that one answer; `inbox-search.e2e.ts` holds the one row whose claim is about
- *  a write in flight.
- *
- *  Every name here is made up: this repository is public, so nothing names a real person, host or
- *  project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone (plus the
- *  fake broker's one credential request, which no Dispatch write can seed).
- */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
@@ -24,13 +13,6 @@ import {
 } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 
-// ---------------------------------------------------------------------------
-// The three agents whose asks these files list. Each word of a title and of a
-// session id belongs to that author alone, so a narrowing that keeps a row
-// proves which field carried it.
-// ---------------------------------------------------------------------------
-
-/** The agent that wrote four of the questions; its title is two words nothing else holds. */
 export const PLANNER = {
   actor: {
     id: "e2e-nightly-planner",
@@ -40,7 +22,6 @@ export const PLANNER = {
   as: "agent" as const,
 };
 
-/** The agent that wrote the two questions on the retry budget. */
 export const AUDITOR = {
   actor: {
     id: "e2e-morning-auditor",
@@ -50,61 +31,29 @@ export const AUDITOR = {
   as: "agent" as const,
 };
 
-/** The session id of the agent whose write carries an owner: a personal token mints that owner,
- *  so the ask records `author.owner`, which no body may set (`bearerSessionActor`). */
 const RUNNER_SESSION = "e2e-sweep-runner";
 
-/** A session id no ask names, for the agent filter's own empty state. */
 export const SILENT_SESSION = "e2e-silent-session";
 
-/** The address every row but the drawer's reads: the cleared assignee filter, so the question on
- *  the project document and the one on the issue the shared token made - both of which reach
- *  `MIRROR`'s own default assignee, dave - are listed beside the four Alice holds. */
 export const INBOX = "/?assignee=everyone";
 
-/** The pending credential request the fake broker lists for Alice throughout, so the empty state
- *  the typed text replaces is the silent one a pending request leaves behind. */
 const CREDENTIAL_RECORD = "record-search-alice";
 
 export interface Seed {
-  /** `LEDGER-2`, third question: "Does the budget reset after a successful write?" */
   budgetAskId: string;
-  /** `LEDGER-1`, the only row whose title holds `clock` and `drift`. */
   clockAskId: string;
-  /** `MIRROR-2`, the question on the issue dave holds, by the agent whose owner is bob. */
   leaseAskId: string;
-  /** How many rows the seeded Inbox lists at `INBOX`. */
   listed: number;
-  /** `MIRROR-1`, the one row waiting on its agent. */
   replayAskId: string;
-  /** `LEDGER-2`, first question: the only row holding both `ledger` and `lease`. */
   retryAskId: string;
-  /** The question on the project document `Mirror runbook`, which has no issue. */
   runbookAskId: string;
-  /** `LEDGER-2`, second question. */
   wakeAskId: string;
-  /** `MIRROR-1`, second question. */
   windowAskId: string;
 }
 
-/**
- * Eight questions across two projects, three agent authors, three assignees and one project
- * document, plus one pending credential request.
- *
- * Alice holds `LEDGER-1` and `LEDGER-2` (four questions), Bob holds `MIRROR-1` (two), and dave
- * holds `MIRROR-2` (one) and the project document's question, which reach him as `MIRROR`'s
- * default assignee: every project names one, and naming a fourth person keeps each count here
- * as it was when nobody held those two. Carol holds nothing at all, which is the filter the
- * empty-state rows read. One of Bob's waits on its agent, because Alice replied to it:
- * `?section=needs-you` has a row to drop.
- */
 export async function seedInbox(): Promise<Seed> {
   await createProject({ key: "LEDGER", name: "Ledger service" });
-  // MIRROR names dave, a person no row of this file reads a list for: the issue the shared
-  // token makes below and the project document's question both fall to him.
   await createProject({ key: "MIRROR", name: "Mirror service" }, { login: "dave" });
-  // The owner a session's ask carries is the owner of the credential that wrote it, never a
-  // field of the body, so bob's own token is what puts `bob` in that row's author.
   const bobsToken = await mintAgentToken("search-seed", "bob");
   const runner = {
     actor: {
@@ -160,8 +109,6 @@ export async function seedInbox(): Promise<Seed> {
     { question: "Which window does the mirror replay first?" },
     PLANNER
   );
-  // A person's reply hands the turn to the agent (`askReplyTurn`), which is the one row
-  // `?section=needs-you` drops.
   await createComment(
     replayIssue.key,
     { ask_id: replay.id, body: "Cold start from which snapshot?" },
@@ -169,8 +116,6 @@ export async function seedInbox(): Promise<Seed> {
   );
   await expect.poll(() => getAsk(replay.id)).toMatchObject({ ask: { waiting_on: "agent" } });
 
-  // The shared token holds nobody and names nobody, so this issue falls to MIRROR's own default
-  // assignee, dave; no list this file reads is his.
   const leaseIssue = await createIssue(
     { project: "MIRROR", title: "Lease handover" },
     { as: "agent" }
@@ -221,18 +166,14 @@ export async function seedInbox(): Promise<Seed> {
   };
 }
 
-/** Every row the list is drawing, at either width. */
 export function rows(page: Page): Locator {
   return page.locator("[data-inbox-row]");
 }
 
-/** The one line the list shows in place of its bands when no band has a row. */
 export function emptyState(page: Page): Locator {
   return page.getByRole("region", { name: "Inbox empty state" });
 }
 
-/** Opens the Inbox and waits until the seeded list has been drawn, so a count taken right after
- *  a narrowing cannot be the count of a list that had not arrived yet. */
 export async function openInbox(page: Page, listed: number, address = INBOX): Promise<void> {
   await page.goto(address);
   await expect(rows(page)).toHaveCount(listed);

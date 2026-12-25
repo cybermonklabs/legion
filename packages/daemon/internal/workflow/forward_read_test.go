@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -126,7 +127,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 				}
 				pending := pr.ForwardRead.ForwardMergeRead
 				wantPending := record.ForwardMergeRead{
-					ID: pending.ID, Generation: 1, Repo: "sjawhar/legion",
+					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
 					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
 				}
 				if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {
@@ -179,7 +180,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatal("answered forward-merge read is still owed by ForwardMergeReadAt")
 				}
 
-				// Replay with an opposite answer writes nothing and enqueues nothing.
 				flipped := computed
 				flipped.Answer = dispatch.ForwardMergeAnswer{
 					Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
@@ -270,7 +270,6 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	t.Run("no authoritative approved head records empty From and closed PR rejects computed fact", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-		// Uncompleted person approval is not authoritative.
 		seedPhase(t, pool, record.PhaseRow{
 			Issue: "LEGION-208", Role: claim.RoleReviewer,
 			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,

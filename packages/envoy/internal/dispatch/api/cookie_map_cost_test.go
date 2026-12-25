@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -36,66 +37,122 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Header identity can serve the same map, so a successful response alone does not prove that
-// the request exercised production's live cookie admission: each fresh cookie read sends exactly
-// one authentication statement, the read of its session with its person's membership.
 func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 	t.Parallel()
-	rig := newCookieMapRig(t, documentSocketSigningKey(t))
+	fake := clocktest.New(time.Now())
+	rig := newCookieMapRig(t, documentSocketSigningKey(t), fake)
+	spec := rig.captured[0]
+	rig.production.cache.ForgetLogin(cookieMapPerson)
+	cold := rig.production.read(t, rig, spec.target, false)
+	cold.requireMap(t, spec)
+	if err := cold.request.attributed(); err != nil {
+		t.Fatalf("the cold cookie read was not counted whole: %v (it ran %s)", err, cold.request)
+	}
+	if err := productionCookieAdmission(cold.request, 1, cold.refreshes); err != nil {
+		t.Fatalf("the cold cookie read: %v (it ran %s)", err, cold.request)
+	}
+	want := make(map[string][]byte, len(rig.captured))
 	for _, captured := range rig.captured {
-		read := rig.production.read(t, rig, captured.target, false)
-		read.requireMap(t, captured)
-		if err := productionCookieAdmission(read.request, read.refreshes); err != nil {
-			t.Fatalf("the cookie read of %s's question map was not admitted as production admits a signed-in person: %v (it ran %s)", captured.name, err, read.request)
+		warm := rig.production.read(t, rig, captured.target, false)
+		warm.requireMap(t, captured)
+		if err := warm.request.attributed(); err != nil {
+			t.Fatalf("the warm cookie read was not counted whole: %v (it ran %s)", err, warm.request)
 		}
-		t.Logf("the cookie read of %s's question map ran %s", captured.name, read.request)
+		if err := productionCookieAdmission(warm.request, 0, warm.refreshes); err != nil {
+			t.Fatalf("the warm cookie read of %s: %v (it ran %s)", captured.name, err, warm.request)
+		}
+		want[captured.target] = warm.body
 	}
 
-	spec := rig.captured[0]
+	fake.Advance(identity.IdentityCacheTTL)
+	expired := rig.production.read(t, rig, spec.target, false)
+	expired.requireMap(t, spec)
+	if err := expired.request.attributed(); err != nil {
+		t.Fatalf("the expired cookie entry was not counted whole: %v (it ran %s)", err, expired.request)
+	}
+	if err := productionCookieAdmission(expired.request, 1, expired.refreshes); err != nil {
+		t.Fatalf("the expired cookie entry: %v (it ran %s)", err, expired.request)
+	}
+	rig.production.cache.ForgetLogin(cookieMapPerson)
+	if _, err := rig.production.burst(testwait.Context(t), rig.cookie, rig.captured, want); err != nil {
+		t.Fatalf("concurrent requests on the missing entry: %v", err)
+	}
+	shared := &cookieMapRequest{}
+	for _, request := range rig.production.take(t, cookieMapReaders) {
+		if err := request.attributed(); err != nil {
+			t.Fatalf("a concurrent request was not counted whole: %v (it ran %s)", err, request)
+		}
+		for _, op := range []cookieMapOp{cookieMapGeneration, cookieMapMembership, cookieMapRecord} {
+			shared.add(op, request.of(op))
+		}
+	}
+	if err := productionCookieAdmission(shared, 1, 0); err != nil {
+		t.Fatalf("the ten requests did not share one generation and membership read: %v (they ran %s)", err, shared)
+	}
+
 	for _, substitute := range []struct {
 		name       string
-		identityOn func(*store.Pool) identity.Identity
+		identityOn func(*store.Pool, *identity.Cache) identity.Identity
 		header     bool
 	}{
-		{"a header identity", func(pool *store.Pool) identity.Identity {
-			return identity.HeaderIdentity{People: store.NewPgPeopleStore(pool, testSigningKey, nil)}
+		{"a header identity", func(pool *store.Pool, cache *identity.Cache) identity.Identity {
+			return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), Cache: cache}
 		}, true},
-		{"a cookie identity with no Membership", func(pool *store.Pool) identity.Identity {
-			return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(pool)}
+		{"a cookie identity with no Membership", func(pool *store.Pool, cache *identity.Cache) identity.Identity {
+			return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(pool), Cache: cache}
 		}, false},
 	} {
 		t.Run(substitute.name, func(t *testing.T) {
-			read := rig.serve(t, substitute.identityOn).read(t, rig, spec.target, substitute.header)
+			read := rig.serve(t, clocktest.New(time.Now()), substitute.identityOn).read(t, rig, spec.target, substitute.header)
 			read.requireMap(t, spec)
-			err := productionCookieAdmission(read.request, read.refreshes)
-			if err == nil {
+			if err := productionCookieAdmission(read.request, 1, read.refreshes); err == nil {
 				t.Fatalf("the check admitted a read served by %s as production's cookie admission (it ran %s)", substitute.name, read.request)
 			}
-			t.Logf("the check refuses the read served by %s: %v", substitute.name, err)
 		})
 	}
 
-	replica := cookieMapIdentity(t, storetest.Reopened(t, rig.database, func(*pgxpool.Config) {}).Pool, rig.codeFlow(t))
-	asked := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, spec.target, nil)
-	asked.AddCookie(rig.cookie)
-	if login, err := replica.Login(asked); err != nil || login != cookieMapPerson {
-		t.Fatalf("the second replica reads the cookie as %q, %v; want %s", login, err, cookieMapPerson)
+	var replicaIdentity identity.CookieIdentity
+	replica := rig.serve(t, clocktest.New(time.Now()), func(pool *store.Pool, cache *identity.Cache) identity.Identity {
+		replicaIdentity = cookieMapIdentity(t, pool, rig.codeFlow(t), cache)
+		return replicaIdentity
+	})
+	if replica.cache == rig.production.cache {
+		t.Fatal("the two processes share an identity cache")
 	}
-	ending := replica.Membership
-	if err := ending.Rule.End(testwait.Context(t), ending.People, ending.Sessions, cookieMapPerson, "", "the second replica ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
-		t.Fatalf("the second replica's end of the sign-in answered %v, want %v", err, identity.ErrNoIdentity)
+	read := replica.read(t, rig, spec.target, false)
+	read.requireMap(t, spec)
+	if err := read.request.attributed(); err != nil {
+		t.Fatalf("the second process's cold cookie was not counted whole: %v (it ran %s)", err, read.request)
 	}
-	refused := rig.production.read(t, rig, spec.target, false)
-	var refusal refusedAnswer
-	if err := json.Unmarshal(refused.body, &refusal); err != nil || refused.status != http.StatusUnauthorized || refusal.Code != "NO_IDENTITY" {
-		t.Fatalf("the cookie's read after the second replica ended its sign-in: status=%d body=%s, want 401 NO_IDENTITY", refused.status, refused.body)
+	if err := productionCookieAdmission(read.request, 1, read.refreshes); err != nil {
+		t.Fatalf("the second process's cold cookie: %v (it ran %s)", err, read.request)
 	}
-	if got := refused.request.of(cookieMapSessionMembership).statements; got != 1 || refused.refreshes != 0 {
-		t.Fatalf("the refused read ran %d %ss and %d refreshes at the sign-in issuer, want 1 and 0 (it ran %s)", got, cookieMapSessionMembership, refused.refreshes, refused.request)
+	if _, err := rig.database.Pool.Exec(testwait.Context(t), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, cookieMapPerson); err != nil {
+		t.Fatalf("age the real membership confirmation: %v", err)
 	}
-	if _, err := replica.Login(asked); !errors.Is(err, identity.ErrNoIdentity) {
-		t.Fatalf("the second replica reads the cookie of the sign-in it ended with %v, want %v", err, identity.ErrNoIdentity)
+	rig.issuer.FailToken(http.StatusBadRequest, "invalid_grant")
+	if _, err := replicaIdentity.Membership.Confirm(testwait.Context(t), cookieMapPerson); !errors.Is(err, identity.ErrNoIdentity) {
+		t.Fatalf("the second process's refused refresh: %v, want ErrNoIdentity", err)
 	}
+	requireRefused := func(read cookieMapRead) {
+		t.Helper()
+		var refusal refusedAnswer
+		if err := json.Unmarshal(read.body, &refusal); err != nil || read.status != http.StatusUnauthorized || refusal.Code != "NO_IDENTITY" {
+			t.Fatalf("the revoked cookie: status=%d body=%s, want 401 NO_IDENTITY", read.status, read.body)
+		}
+		if generation, membership, recorded := read.request.of(cookieMapGeneration).statements, read.request.of(cookieMapMembership).statements, read.request.of(cookieMapRecord).statements; generation != 1 || membership != 0 || recorded != 0 || read.refreshes != 0 {
+			t.Fatalf("the revoked cookie ran %s and %d issuer refreshes, want one generation read alone", read.request, read.refreshes)
+		}
+	}
+	requireRefused(replica.read(t, rig, spec.target, false))
+	fake.Advance(identity.IdentityCacheTTL - time.Nanosecond)
+	warm := rig.production.read(t, rig, spec.target, false)
+	warm.requireMap(t, spec)
+	if err := productionCookieAdmission(warm.request, 0, warm.refreshes); err != nil {
+		t.Fatalf("the other process's entry before its five-second bound: %v (it ran %s)", err, warm.request)
+	}
+	fake.Advance(time.Nanosecond)
+	requireRefused(rig.production.read(t, rig, spec.target, false))
 }
 
 // One operation is a burst of ten readers, split between the captured page's two documents, whose
@@ -103,7 +160,7 @@ func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 // counts, per request rather than per burst.
 func BenchmarkCookieQuestionMapBurst(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"))
+	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
 	rig.production.bench(b, rig, rig.captured)
 }
 
@@ -114,7 +171,7 @@ func BenchmarkCookieQuestionMapBurst(b *testing.B) {
 // -count=3, as BenchmarkCookieQuestionMapBurst.
 func BenchmarkCookieQuestionMapSourceBurst(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
-	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"))
+	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
 	for _, source := range rig.seedSources(b) {
 		b.Run(source.name, func(b *testing.B) {
 			rig.production.bench(b, rig, []cookieMapSource{source})
@@ -168,7 +225,7 @@ type cookieMapSource struct {
 	want         questionMapAnswer
 }
 
-func newCookieMapRig(tb testing.TB, signing *oidctest.Key) *cookieMapRig {
+func newCookieMapRig(tb testing.TB, signing *oidctest.Key, c clock.Clock) *cookieMapRig {
 	tb.Helper()
 	ctx := testwait.Context(tb)
 	rig := &cookieMapRig{issuer: oidctest.New(tb)}
@@ -192,7 +249,7 @@ func newCookieMapRig(tb testing.TB, signing *oidctest.Key) *cookieMapRig {
 	}
 
 	rig.database = storetest.Open(tb)
-	people := store.NewPgPeopleStore(rig.database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(rig.database.Pool, testSigningKey, nil)
 	if err := people.SignIn(ctx, cookieMapPerson, signIn.RefreshToken, signIn.Claims.Name); err != nil {
 		tb.Fatalf("record the sign-in: %v", err)
 	}
@@ -200,14 +257,16 @@ func newCookieMapRig(tb testing.TB, signing *oidctest.Key) *cookieMapRig {
 	if err != nil || !found || !membership.Confirmed || membership.ConfirmedAge >= identity.MembershipMaxAge {
 		tb.Fatalf("the stored membership after the sign-in: %+v found=%t err=%v, want a confirmation younger than %s", membership, found, err, identity.MembershipMaxAge)
 	}
-	generation, err := store.NewPgSessionStore(rig.database.Pool).EnsureSession(ctx, cookieMapPerson)
+	generation, err := peoplestore.NewPgSessionStore(rig.database.Pool).EnsureSession(ctx, cookieMapPerson)
 	if err != nil {
 		tb.Fatalf("establish the session: %v", err)
 	}
 	if rig.cookie, err = http.ParseSetCookie(auth.IssueSessionCookie(cookieMapPerson, generation, testSigningKey, false)); err != nil {
 		tb.Fatalf("parse the session cookie: %v", err)
 	}
-	rig.production = rig.serve(tb, func(pool *store.Pool) identity.Identity { return cookieMapIdentity(tb, pool, flow) })
+	rig.production = rig.serve(tb, c, func(pool *store.Pool, cache *identity.Cache) identity.Identity {
+		return cookieMapIdentity(tb, pool, flow, cache)
+	})
 	rig.seed(tb)
 	return rig
 }
@@ -217,10 +276,10 @@ func (rig *cookieMapRig) codeFlow(tb testing.TB) *oidc.CodeFlow {
 	return oidc.NewCodeFlow(rig.issuer.URL(), cookieMapClientID, cookieMapSecret, "", oidc.WithWaitArm(testwait.BoundArm(tb)))
 }
 
-func cookieMapIdentity(tb testing.TB, pool *store.Pool, flow identity.Refresher) identity.CookieIdentity {
-	people, sessions := store.NewPgPeopleStore(pool, testSigningKey, nil), store.NewPgSessionStore(pool)
-	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Reader: people, Membership: &identity.Membership{
-		People: people, Sessions: sessions, SignIn: flow,
+func cookieMapIdentity(tb testing.TB, pool *store.Pool, flow identity.Refresher, cache *identity.Cache) identity.CookieIdentity {
+	people, sessions := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), peoplestore.NewPgSessionStore(pool)
+	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache, Membership: &identity.Membership{
+		People: people, Sessions: sessions, SignIn: flow, Cache: cache,
 		Rule: identity.GroupRule{Group: "dispatch-members"}, Clock: clocktest.TimeoutsAtGiveUp(tb, clock.Real()),
 	}}
 }
@@ -389,12 +448,13 @@ type cookieMapServer struct {
 	url     string
 	client  *http.Client
 	conns   int32
+	cache   *identity.Cache
 	mu      sync.Mutex
 	served  []*cookieMapRequest
 }
 
 // Identity and route reads must share the traced pool; otherwise attribution misses admission.
-func (rig *cookieMapRig) serve(tb testing.TB, identityOn func(*store.Pool) identity.Identity) *cookieMapServer {
+func (rig *cookieMapRig) serve(tb testing.TB, c clock.Clock, identityOn func(*store.Pool, *identity.Cache) identity.Identity) *cookieMapServer {
 	tb.Helper()
 	tracer := &cookieMapTracer{holds: map[*pgx.Conn]*cookieMapHold{}}
 	traced := storetest.Reopened(tb, rig.database, func(config *pgxpool.Config) {
@@ -402,8 +462,9 @@ func (rig *cookieMapRig) serve(tb testing.TB, identityOn func(*store.Pool) ident
 		config.ConnConfig.Tracer = multitracer.New(tracer, config.ConnConfig.Tracer)
 		dialQuestionMapWires(config)
 	})
-	handler, _, _ := newTestServer(tb, testServerOptions{store: traced, identity: identityOn(traced.Pool)})
-	served := &cookieMapServer{handler: handler, conns: traced.Pool.Config().MaxConns}
+	cache := identity.NewCache(c)
+	handler, _, _ := newTestServer(tb, testServerOptions{store: traced, identity: identityOn(traced.Pool, cache), identityCache: cache})
+	served := &cookieMapServer{handler: handler, conns: traced.Pool.Config().MaxConns, cache: cache}
 	server := httptest.NewServer(served.marking(handler))
 	testcleanup.Add(tb, server.Close)
 	// Other tests close idle connections on http.DefaultTransport.
@@ -493,10 +554,18 @@ func (r cookieMapRead) requireMap(tb testing.TB, source cookieMapSource) {
 // sends reads[i%len(reads)] and must get the bytes of that checked read.
 func (s *cookieMapServer) bench(b *testing.B, rig *cookieMapRig, reads []cookieMapSource) {
 	b.Helper()
+	s.cache.ForgetLogin(cookieMapPerson)
 	want := make(map[string][]byte, len(reads))
-	for _, source := range reads {
+	for index, source := range reads {
 		read := s.read(b, rig, source.target, false)
 		read.requireMap(b, source)
+		identityReads := read.request.of(cookieMapGeneration).statements
+		if identityReads < 0 || identityReads > 1 || (index == 0 && identityReads != 1) {
+			b.Fatalf("the checked read of %s read its session generation %d times, want at most once and once for the first read", source.name, identityReads)
+		}
+		if err := productionCookieAdmission(read.request, identityReads, read.refreshes); err != nil {
+			b.Fatalf("the checked cookie read of %s: %v (it ran %s)", source.name, err, read.request)
+		}
 		want[source.target] = read.body
 	}
 	ctx := testwait.Context(b)
@@ -529,17 +598,19 @@ func (s *cookieMapServer) bench(b *testing.B, rig *cookieMapRig, reads []cookieM
 	}
 	shapes := map[string]*cookieMapRequest{}
 	for _, request := range requests {
-		if err := productionCookieAdmission(request, 0); err != nil {
+		reads := request.of(cookieMapGeneration).statements
+		if reads < 0 || reads > 1 {
+			b.Fatalf("a request read its session generation %d times, want at most once", reads)
+		}
+		if err := productionCookieAdmission(request, reads, 0); err != nil {
 			b.Fatalf("a read of the bursts was not admitted as production admits a signed-in person: %v (it ran %s)", err, request)
 		}
 		if err := request.attributed(); err != nil {
 			b.Fatalf("a read of %s was not counted whole: %v (it ran %s)", request.target, err, request)
 		}
-		// Every read of one source runs the same statements in the same round trips on whichever
-		// connections, so two that differ show work counted to the wrong request.
 		if first, seen := shapes[request.target]; !seen {
 			shapes[request.target] = request
-		} else if first.shape() != request.shape() {
+		} else if first.of(cookieMapRoute).shape() != request.of(cookieMapRoute).shape() {
 			b.Fatalf("two reads of %s ran %s and %s", request.target, first, request)
 		}
 	}
@@ -583,12 +654,12 @@ func (s *cookieMapServer) timedRead(ctx context.Context, cookie *http.Cookie, ta
 	return elapsed, nil
 }
 
-func productionCookieAdmission(request *cookieMapRequest, refreshes int) error {
+func productionCookieAdmission(request *cookieMapRequest, reads, refreshes int) error {
 	var differs []string
 	for _, read := range []struct {
 		op   cookieMapOp
 		want int
-	}{{cookieMapSessionMembership, 1}, {cookieMapGeneration, 0}, {cookieMapMembership, 0}, {cookieMapRecord, 0}} {
+	}{{cookieMapGeneration, reads}, {cookieMapMembership, reads}, {cookieMapRecord, 0}} {
 		if got := request.of(read.op).statements; got != read.want {
 			differs = append(differs, fmt.Sprintf("%d %ss, want %d", got, read.op, read.want))
 		}
@@ -630,8 +701,8 @@ func reportCookieMapBurst(b *testing.B, conns int32, requests []*cookieMapReques
 	}
 	count := float64(len(requests))
 	perRequest := func(value float64, unit string) { b.ReportMetric(value/count, unit) }
-	sessionMembership, generation, membership, route := spent[cookieMapSessionMembership], spent[cookieMapGeneration], spent[cookieMapMembership], spent[cookieMapRoute]
-	identified := sessionMembership.plus(generation).plus(membership).plus(spent[cookieMapRecord])
+	generation, membership, route := spent[cookieMapGeneration], spent[cookieMapMembership], spent[cookieMapRoute]
+	identified := generation.plus(membership).plus(spent[cookieMapRecord])
 	perRequest(float64(all.statements), "stmts/req")
 	perRequest(float64(all.roundTrips()), "trips/req")
 	perRequest(float64(all.prepareTrips), "prep_trips/req")
@@ -639,10 +710,10 @@ func reportCookieMapBurst(b *testing.B, conns int32, requests []*cookieMapReques
 	perRequest(micros(waited), "acq_wait_us/req")
 	perRequest(micros(all.held), "hold_us/req")
 	perRequest(micros(identified.held), "ident_hold_us/req")
-	perRequest(float64(sessionMembership.roundTrips()), "auth_trips/req")
+	perRequest(float64(identified.roundTrips()), "auth_trips/req")
 	perRequest(float64(generation.roundTrips()), "gen_trips/req")
 	perRequest(float64(membership.roundTrips()), "member_trips/req")
-	b.ReportMetric(sessionMembership.meanHoldMicros(), "auth_hold_us")
+	b.ReportMetric(identified.meanHoldMicros(), "auth_hold_us")
 	b.ReportMetric(generation.meanHoldMicros(), "gen_hold_us")
 	b.ReportMetric(membership.meanHoldMicros(), "member_hold_us")
 	perRequest(float64(route.statements), "map_stmts/req")
@@ -675,8 +746,7 @@ func micros(d time.Duration) float64 { return float64(d) / float64(time.Microsec
 type cookieMapOp int
 
 const (
-	cookieMapSessionMembership cookieMapOp = iota
-	cookieMapGeneration
+	cookieMapGeneration cookieMapOp = iota
 	cookieMapMembership
 	cookieMapRecord
 	cookieMapRoute
@@ -684,13 +754,11 @@ const (
 )
 
 func (op cookieMapOp) String() string {
-	return [...]string{"session-and-membership read", "session-generation read", "membership read", "people Record insert", "route statement"}[op]
+	return [...]string{"session-generation read", "membership read", "people Record insert", "route statement"}[op]
 }
 
 func cookieMapOpOf(sql string) cookieMapOp {
 	switch {
-	case strings.Contains(sql, "from user_sessions s left join people p"):
-		return cookieMapSessionMembership
 	case strings.Contains(sql, "select generation from user_sessions where login"):
 		return cookieMapGeneration
 	case strings.Contains(sql, "now() - confirmed_at") && strings.Contains(sql, "from people where email"):
@@ -785,16 +853,6 @@ func (r *cookieMapRequest) prepared() int {
 		prepared += spent.prepareTrips
 	}
 	return prepared
-}
-
-func (r *cookieMapRequest) shape() [cookieMapOps]cookieMapTrips {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var shape [cookieMapOps]cookieMapTrips
-	for op, spent := range r.spent {
-		shape[op] = spent.shape()
-	}
-	return shape
 }
 
 // attributed names what of the request's pool work its counters missed: a failed acquire, a

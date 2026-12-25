@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
+func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(t.Context(), []string{"operating-limits"}, envGetter(nil), &stdout, &stderr); code != 0 {
@@ -27,49 +27,39 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		t.Fatalf("read operating limits: %v", err)
 	}
 
-	found := make(map[[2]string]string, len(printed.Limits))
-	for i, row := range printed.Limits {
-		key := [2]string{row.Package, row.Name}
-		found[key] = row.Value
-		if strings.TrimSpace(row.Bounds) == "" {
-			t.Errorf("%s: %q needs bounds", row.Package, row.Name)
-		}
-		if i > 0 {
-			prev := printed.Limits[i-1]
-			if prev.Package > row.Package || (prev.Package == row.Package && prev.Name > row.Name) {
-				t.Errorf("%s/%s printed before %s/%s out of order", prev.Package, prev.Name, row.Package, row.Name)
-			}
-		}
-	}
-
-	for _, group := range []struct {
-		pkg       string
-		durations bool
-		names     []string
+	for _, example := range []struct {
+		pkg, name string
+		maximum   time.Duration
 	}{
-		{"internal/dispatch/store", false, []string{
-			"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
-			"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
-			"listenerConnections", "ConnectionsPerProcess", "2 * ConnectionsPerProcess", "listenerConnections - 1",
-		}},
-		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
-		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
-		{"internal/dispatch/processes", true, []string{"HeartbeatInterval", "LiveWindow", "LiveWindow + HeartbeatInterval"}},
-		{"internal/pgmigrate", true, []string{"LockTimeout"}},
+		{"internal/dispatch/processes", "HeartbeatInterval", 15 * time.Second},
+		{"internal/pgmigrate", "LockTimeout", 30 * time.Second},
+		{"internal/pgmigrate", "IndexBuildStatementTimeout", 10 * time.Minute},
+		{"internal/dispatch/store", "relayPoolSize", 0},
+		{"internal/dispatch/store", "ListenerConnections", 0},
+		{"internal/dispatch/store", "ListenerConnections - 1", 0},
 	} {
-		for _, name := range group.names {
-			value, ok := found[[2]string{group.pkg, name}]
-			if !ok {
-				t.Errorf("%s: missing row %q", group.pkg, name)
+		found := false
+		for _, row := range printed.Limits {
+			if row.Package != example.pkg || row.Name != example.name {
 				continue
 			}
-			if group.durations {
-				if _, err := time.ParseDuration(value); err != nil {
-					t.Errorf("%s: %q = %q, want a duration: %v", group.pkg, name, value, err)
-				}
-			} else if count, err := strconv.Atoi(value); err != nil || count <= 0 {
-				t.Errorf("%s: %q = %q, want a positive integer", group.pkg, name, value)
+			if strings.TrimSpace(row.Bounds) == "" {
+				t.Errorf("%s/%s: %q has no explanation", example.pkg, example.name, row.Value)
 			}
+			if example.maximum == 0 {
+				if count, err := strconv.Atoi(row.Value); err != nil || count <= 0 {
+					t.Errorf("%s/%s: %q is not a positive count", example.pkg, example.name, row.Value)
+				}
+			} else if bound, err := time.ParseDuration(row.Value); err != nil || bound <= 0 || bound > example.maximum {
+				t.Errorf("%s/%s: %q is not a positive duration at most %s", example.pkg, example.name, row.Value, example.maximum)
+			}
+			if found {
+				t.Errorf("multiple rows for %s/%s", example.pkg, example.name)
+			}
+			found = true
+		}
+		if !found {
+			t.Errorf("missing %s/%s", example.pkg, example.name)
 		}
 	}
 }

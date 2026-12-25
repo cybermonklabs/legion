@@ -20,7 +20,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -298,7 +297,7 @@ func recordingDispatch(t *testing.T, sent *requestLog) *httptest.Server {
 			sent.add(rec)
 			if rec.subscribed {
 				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"events_start","sub":"events","since":"`+rec.resumeSince+`","replay_complete":true}`))
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(liveFrameText(41)))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"event","sub":"events","id":"41","event":{"id":41,"type":"comment.created"}}`))
 			}
 		case r.URL.Path == ssePath:
 			sent.add(rec)
@@ -437,10 +436,9 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 
 	for _, resume := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a live socket, resume %t", resume), func(t *testing.T) {
-			fake := clocktest.New(time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC))
 			people := standInPeople(srv.URL, "viewer-0")
 			sockets := &liveSockets{
-				url: liveURL, dialer: &websocket.Dialer{}, people: people, resume: resume, retry: time.Second, clock: fake,
+				url: liveURL, dialer: &websocket.Dialer{}, people: people, resume: resume, retry: time.Second,
 				head:         func(context.Context) (int64, error) { return 41, nil },
 				restartBegun: func() bool { return false },
 				frame:        func(liveFrame) {},
@@ -455,8 +453,6 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 			}()
 			dials := 1
 			if resume {
-				// The first socket ends once it has read event 41; its reconnect resumes since 41.
-				fake.Set(fake.AwaitArmed(t, "the socket's wait before its reconnect", 1)[0])
 				dials = 2
 			}
 			got := testwait.Until(t, "the socket's dials recorded", func() ([]sentRequest, bool) {
@@ -571,12 +567,12 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 // those after them. The step's request generator then sends every person read as a name it signed
 // in, by that name's cookie alone.
 func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
-	routes, err := loadRouteMix(pollsRouteMixName)
+	routes, err := loadRouteMix("routes-polls.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pollsStep := runConfig{requests: 1015.8, events: 0, human: 0.1, sessions: 8, rngSeed: 1,
-		routes: routes, baselineRoutes: routes, live: defaultLiveSockets(1015.8, nil), polls: pollsTestSeedFixture(t)}
+		routes: routes, baselineRoutes: routes, live: defaultLiveSockets(1015.8, nil), polls: readPollFixture(t)}
 	if pollsStep.live != 34 {
 		t.Fatalf("-live defaults to %d for a polls step, want 34", pollsStep.live)
 	}
@@ -663,7 +659,7 @@ func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
 
 			lg := log.New(io.Discard, "", 0)
 			cfg.duration = 300 * time.Millisecond
-			st := newStep(cfg, planFixtureSeed(8), lg, 1)
+			st := newStep(cfg, signInSeedFixture(), lg, 1)
 			st.people = people
 			a.people = people
 			p := st.pops[0]
@@ -691,4 +687,8 @@ func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
 			}
 		})
 	}
+}
+
+func signInSeedFixture() seedFile {
+	return seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{{Key: "LGA-1", Project: "LGA", ArtifactID: "fixture-doc-1"}}}
 }

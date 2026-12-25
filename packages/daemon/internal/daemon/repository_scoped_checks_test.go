@@ -24,8 +24,6 @@ const (
 	scopedClosePull   = 9
 )
 
-// Each repository has the existing rig's independent commit graph, refs and pull requests.
-// Only GitHub is a stand-in: Dispatch and the daemon use their actual routes.
 func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig, *doneByChecksGitHub) {
 	t.Helper()
 	source := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
@@ -65,8 +63,6 @@ func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig
 	return r, source
 }
 
-// sourceFirstAtClose makes the actual linked source merge arrive before the primary's.
-// The daemon must retain both repository facts without changing the primary snapshot.
 func sourceFirstAtClose(t *testing.T, r *doneByChecksRig, source *doneByChecksGitHub) time.Time {
 	t.Helper()
 	r.linkTo(scopedCloseSource, scopedClosePull)
@@ -76,7 +72,7 @@ func sourceFirstAtClose(t *testing.T, r *doneByChecksRig, source *doneByChecksGi
 		if !held {
 			t.Fatal("the source stand-in holds no pull request")
 		}
-		event := publishRigPull(&r.liveProof, pull.rigGitHubPull, "The Legion source", action, "scoped-source-"+action)
+		event := publishRigPull(&r.liveProof, pull.rigGitHubPull, "The Legion source", "", action, "scoped-source-"+action)
 		r.awaitProcessed("github", event)
 	}
 	publish("opened")
@@ -118,7 +114,6 @@ func scopedReadState(id string, state record.CheckState, repo, head string) func
 			if check.PassStands.Answer != subject.Answer {
 				return fmt.Errorf("%s aggregate answer = %q, want its sole subject's %q", id, check.PassStands.Answer, subject.Answer)
 			}
-			// Before-merge aggregates omit per-head reasons; classify the required subject.
 			check.PassStands = dispatch.PassStands{
 				Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit,
 			}
@@ -146,8 +141,6 @@ func requireScopedCloseHeld(t *testing.T, r *doneByChecksRig, after string) {
 	}
 }
 
-// The new field must survive the real process's JSON decode and influence the actual close.
-// A source pass never covers the unscoped primary obligation, even after the source merged first.
 func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) {
 	t.Parallel()
 	r, source := repositoryScopedCloseRig(t, dispatch.CheckBeforeMerge, "main")
@@ -169,51 +162,96 @@ func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) 
 	})
 	requireScopedCloseHeld(t, r, "source proof without the unscoped primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
 	r.awaitIssue(r.key, "both applicable proofs", inPhase(phase.Done))
 }
 
-// The Legion source merges into source-release first; the primary merges into main last.
-// Neither the primary's branch nor the source's unmerged default branch proves source-release.
-func TestRepositoryScopedAfterMergeChecksUseTheirOwnMergedBranch(t *testing.T) {
+func TestRepositoryScopedAfterMergeChecksWaitForTheirOwnDefaultBranch(t *testing.T) {
 	t.Parallel()
-	r, source := repositoryScopedCloseRig(t, dispatch.CheckAfterMerge, "source-release")
+	const (
+		sourceRelease = "source-release"
+		landingPull   = 10
+		landingHead   = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		landingMerge  = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	)
+	r, source := repositoryScopedCloseRig(t, dispatch.CheckAfterMerge, sourceRelease)
 	primaryPass := r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
-	merged := sourceFirstAtClose(t, r, source)
-	r.awaitCloseRead(r.key, "missing source branch proof", merged, func(read doneByChecksRead) error {
+	sourceFirstAtClose(t, r, source)
+
+	sidePass := r.awaitResultFact(r.recordCheck(scopedCloseCheck, "pass", doneByChecksSecondMerge))
+	r.awaitCloseRead(r.key, "a pass at the source-release merge before it reaches main", sidePass, func(read doneByChecksRead) error {
 		if err := scopedReadState(scopedCloseCheck, record.CheckStateNoResult, "", "")(read); err != nil {
 			return err
 		}
 		check, _ := read.check(scopedCloseCheck)
-		if len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != scopedCloseSource || check.ComparedWith[0].Branch != "source-release" || check.ComparedWith[0].MergeCommit != doneByChecksSecondMerge {
-			return fmt.Errorf("source branch = %+v, want its earlier source-release merge", check.ComparedWith)
+		if check.ComparedNothing != "not_merged" || len(check.ComparedWith) != 0 {
+			return fmt.Errorf("the side-only merge compares with %+v for %q, want no basis for not_merged", check.ComparedWith, check.ComparedNothing)
+		}
+		return scopedReadState(doneByChecksBeforeCheck, record.CheckStatePass, liveRepo, stepRecordsHead)(read)
+	})
+	requireScopedCloseHeld(t, r, "a pass at the side-only source merge with the primary proof")
+
+	oldMain := source.commitOnMain(doneByChecksLaterCommit)
+	source.openOn(landingPull, sourceRelease, landingHead, "main")
+	source.merge(landingPull, landingMerge)
+	pull, held := source.pullRequest(landingPull)
+	if !held {
+		t.Fatalf("the source stand-in holds no pull request #%d", landingPull)
+	}
+	publishRigPull(&r.liveProof, pull.rigGitHubPull, "Merge the source release into main", "", "closed", "scoped-source-landing")
+	r.awaitAnswerOf(scopedCloseCheck, "Dispatch receives the unlinked landing", func(answer doneByChecksAnswer) error {
+		if len(answer.ComparedWith) != 1 || answer.ComparedWith[0].MergeCommit != landingMerge {
+			return fmt.Errorf("the source comparison is %+v, want the merge %s of pull request #%d", answer.ComparedWith, landingMerge, landingPull)
 		}
 		return nil
 	})
-	requireScopedCloseHeld(t, r, "missing source branch proof")
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	atLanding := func(state record.CheckState) func(doneByChecksRead) error {
+		return func(read doneByChecksRead) error {
+			if err := scopedReadState(scopedCloseCheck, state, "", "")(read); err != nil {
+				return err
+			}
+			check, _ := read.check(scopedCloseCheck)
+			want := []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: scopedCloseSource, Branch: "main", MergeCommit: landingMerge}}
+			if !slices.Equal(check.ComparedWith, want) {
+				return fmt.Errorf("source comparison = %+v, want %+v", check.ComparedWith, want)
+			}
+			return nil
+		}
+	}
 	wrong := r.awaitResultFact(r.recordCheck(scopedCloseCheck, "pass", doneByChecksMergeCommit))
-	r.awaitCloseRead(r.key, "a primary-main pass", wrong, scopedReadState(scopedCloseCheck, record.CheckStateNoResult, "", ""))
-	requireScopedCloseHeld(t, r, "a primary-main pass")
-	source.commitOnMain(doneByChecksLaterCommit)
-	wrongBranch := r.awaitResultFact(r.recordCheck(scopedCloseCheck, "pass", doneByChecksLaterCommit))
-	r.awaitCloseRead(r.key, "source main does not hold the source-release merge", wrongBranch, scopedReadState(scopedCloseCheck, record.CheckStateNoResult, "", ""))
-	requireScopedCloseHeld(t, r, "a pass on the wrong source branch")
+	r.awaitCloseRead(r.key, "a pass on the primary repository's main", wrong, atLanding(record.CheckStateNoResult))
+	requireScopedCloseHeld(t, r, "a pass on the primary repository's main")
+	old := r.awaitResultFact(r.recordCheck(scopedCloseCheck, "pass", oldMain))
+	r.awaitCloseRead(r.key, "a pass on source main at a commit older than the landing", old, atLanding(record.CheckStateNoResult))
+	requireScopedCloseHeld(t, r, "a pass on source main that does not hold the landing")
+
 	retractScopedPrimaryPass(t, r, primaryPass)
-	passed := r.awaitResultFact(r.recordCheck(scopedCloseCheck, "pass", doneByChecksSecondMerge))
-	r.awaitCloseRead(r.key, "source-release proof without primary proof", passed, func(read doneByChecksRead) error {
-		if err := scopedReadState(scopedCloseCheck, record.CheckStatePass, "", "")(read); err != nil {
+	onMain := source.commitOnMain(doneByChecksPassCommit)
+	sourcePass := r.recordCheck(scopedCloseCheck, "pass", onMain)
+	passed := r.awaitResultFact(sourcePass)
+	r.awaitCloseRead(r.key, "a source-main pass that holds the landing, without primary proof", passed, func(read doneByChecksRead) error {
+		if err := atLanding(record.CheckStatePass)(read); err != nil {
 			return err
 		}
 		check, _ := read.check(scopedCloseCheck)
-		if !slices.ContainsFunc(check.ComparedWith, func(basis dispatch.CheckBasis) bool {
-			return basis.Repo == scopedCloseSource && basis.Branch == "source-release" && basis.MergeCommit == doneByChecksSecondMerge
-		}) {
-			return fmt.Errorf("the passing source read names no source-release merge: %+v", check)
+		if check.PassStands.Commit != onMain || !slices.Equal(check.PassStands.Results, []string{sourcePass}) {
+			return fmt.Errorf("source pass = %+v, want result %s at %s", check.PassStands, sourcePass, onMain)
+		}
+		want := []record.MergeAncestry{{Repo: scopedCloseSource, Base: sourceRelease, RecordedMerge: doneByChecksSecondMerge, BasisMerge: landingMerge}}
+		if !slices.Equal(read.answer.MergeAncestry, want) {
+			return fmt.Errorf("the close read carries ancestry %+v, want %+v", read.answer.MergeAncestry, want)
 		}
 		return scopedReadState(doneByChecksBeforeCheck, record.CheckStateNoResult, liveRepo, stepRecordsHead)(read)
 	})
-	requireScopedCloseHeld(t, r, "source-release proof without primary proof")
+	requireScopedCloseHeld(t, r, "source-main proof without primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, "", ""))
-	r.awaitIssue(r.key, "source merged branch and unchanged primary proof", inPhase(phase.Done))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, atLanding(record.CheckStatePass))
+	r.awaitIssue(r.key, "source-main and primary proofs", inPhase(phase.Done))
+	if row := r.issueRow(r.key); row.ClosedOnChecksAt == nil {
+		t.Fatalf("%s closed without a close-on-checks record", r.key)
+	}
 }

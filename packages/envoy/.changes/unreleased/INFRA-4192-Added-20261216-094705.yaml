@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  A GitHub profile of a `github-app` source can set `"repositories": "project"` in its `github`
+  block, the string in place of a list: each request then names its repositories with
+  `--target ACCOUNT/REPOSITORY`, and each must be one the issues of a project the requesting
+  credential names resolve to, as Dispatch answers it. The secrets broker asks Dispatch afresh at
+  each request, approval and release, and keeps no answer. A request with no target or the account
+  form, a request of a credential that names no project, and a target naming a repository outside
+  those projects are refused `400 TARGET_REFUSED` before anybody is asked; an approval or a release
+  once Dispatch stops listing a repository of the target is refused the same way, granting and
+  minting nothing, and the grant releases again once Dispatch lists it. While Dispatch cannot
+  answer, each request, approval and release of such a profile is refused
+  `503 PROJECT_ACCESS_UNAVAILABLE`. The token the release asks GitHub for names exactly the
+  target's repositories, and one GitHub answers wider is revoked and released to nobody. The
+  profiles file refuses any other string there, the form beside `"value": "app"`, and the form on
+  a profile of a `github-installations` source; the form is in the profile's fingerprint,
+  `profiles check` reports it as `github.repositories project`, and the approval page prints such
+  a profile's repositories as the requesting credential's projects' repositories its target names.
+  The `github_app` field of an earlier `agent-secrets` asks Dispatch only for a project-form
+  profile its choice would serve: a requester granted no such profile is served as before, by a
+  broker that reads no project's repositories too.
+
+  The broker reads which repositories a project's issues resolve to through two new settings of
+  its own, `BROKER_PROJECT_REPOSITORIES_URL`, the Dispatch it asks, and
+  `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE`, its projected ServiceAccount token for Dispatch's
+  audience, read at call time; one without the other refuses the start. An edge listener's
+  `GET /v1/project-repositories` reads them too, and no longer reads `BROKER_PROJECT_ACCESS_URL`:
+  a broker with only that setting answers it `503 REPOSITORIES_UNKNOWN`.
+time: 2026-12-16T09:47:05Z
+custom:
+  Issue: INFRA-4192

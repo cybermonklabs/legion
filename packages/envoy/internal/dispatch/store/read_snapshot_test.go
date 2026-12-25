@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // snapshotRead is a read of three dependent groups in one ReadSnapshot, as the question-map route
@@ -46,7 +47,7 @@ func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]stri
 	}
 	defer snapshot.Rollback(ctx)
 	var one int
-	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, ErrNestedAcquire) {
+	if err := pool.QueryRow(ctx, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Errorf("a pool read inside the snapshot: %v, want ErrNestedAcquire", err)
 	}
 	if read[0] == "" {
@@ -69,7 +70,8 @@ func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]stri
 			return err
 		})
 	}
-	return read, snapshot.Commit(ctx, last)
+	err = snapshot.Commit(ctx, last)
+	return read, err
 }
 
 // sentTrips records each round trip a pool's connections start, a statement sent on its own as
@@ -146,7 +148,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 		var refused *pgconn.PgError
 		return errors.As(err, &refused) && refused.Code == "22012"
 	}
-	var stepped int
+	var stepped, requestStepped int
 	cancelled, cancel := context.WithCancel(context.Background())
 	for _, row := range []struct {
 		name   string
@@ -273,6 +275,24 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 				"query: commit",
 			},
 		},
+		{
+			name: "a read with a request-write commit step takes the existing transaction",
+			ctx: WithBeforeRequestWriteCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+				requestStepped++
+				_, err := tx.Exec(ctx, "select 'request step'")
+				return err
+			}),
+			read: snapshotRead{scope: snapshotScope, mapped: snapshotMap, copied: snapshotCopy},
+			want: []string{"scope", "map", "copy"},
+			trips: []string{
+				"query: " + snapshotBegin,
+				"batch: " + snapshotScope,
+				"query: " + snapshotMap,
+				"batch: " + snapshotCopy,
+				"query: select 'request step'",
+				"query: commit",
+			},
+		},
 	} {
 		// Sequential: the rows share the pool's one connection, whose state each row reads.
 		t.Run(row.name, func(t *testing.T) {
@@ -280,7 +300,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			ctx = WithTransactionTracking(ctx)
+			ctx = poolguard.WithTransactionTracking(ctx)
 			before := backendOf(t, pool)
 			trips.take()
 			read, err := row.read.run(t, ctx, pool)
@@ -297,7 +317,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			if !sameTrips(sent, row.trips) {
 				t.Errorf("the read sent %q, want %q", sent, row.trips)
 			}
-			if HoldsPooledConnection(ctx) {
+			if poolguard.HoldsPooledConnection(ctx) {
 				t.Errorf("the caller's mark still holds a connection once the read ended")
 			}
 			if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
@@ -305,7 +325,7 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			}
 			var isolation, readOnly string
 			var backend uint32
-			if err := pool.QueryRow(WithTransactionTracking(context.Background()), `
+			if err := pool.QueryRow(poolguard.WithTransactionTracking(context.Background()), `
 				select current_setting('transaction_isolation'), current_setting('transaction_read_only'), pg_backend_pid()
 			`).Scan(&isolation, &readOnly, &backend); err != nil {
 				t.Fatalf("the read after it: %v", err)
@@ -321,11 +341,14 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	if stepped != 1 {
 		t.Errorf("the commit step ran %d times, want once, in the one read whose context carries it", stepped)
 	}
+	if requestStepped != 1 {
+		t.Errorf("the request-write commit step ran %d times, want once", requestStepped)
+	}
 
-	held, release := HoldsConnection(context.Background())
+	held, release := poolguard.HoldsConnection(context.Background())
 	defer release()
 	trips.take()
-	if _, err := pool.ReadSnapshot(held, &pgx.Batch{}); !errors.Is(err, ErrNestedAcquire) {
+	if _, err := pool.ReadSnapshot(held, &pgx.Batch{}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a snapshot for a caller holding a connection: %v, want ErrNestedAcquire", err)
 	}
 	if sent := trips.take(); len(sent) != 0 {

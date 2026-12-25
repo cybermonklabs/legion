@@ -1,42 +1,22 @@
 # shellcheck shell=bash
-# The run's RPC session (launch_rpc), which rig.sh and rig.test.ts's rpcRun both source: the
-# label's Oh My Pi in RPC mode, the prompts the rig sends it, and the facts its run ends on.
-# rpc-sent.jsonl holds each command sent and rpc-events.jsonl each frame Oh My Pi printed, each line
-# `{at, ms, sent|got}`, `ms` its epoch milliseconds, and rpc.jsonl both in time order once the
-# session ends.
-#
-# What it takes from the script that sources it: R, the run's directory; pin and pin_sha256, the
-# label's Oh My Pi and the sha256 of its release archive (rig.sh's load_label); omp_pid and rpc_fd,
-# which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
-# pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
-# scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
-# again after it sources this file. rpc_cwd, empty unless the caller sets it, is the directory Oh My
-# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (owner-cases.sh owner_cases_session).
-# rpc_session, empty unless the caller sets it, is the id Oh My Pi starts its session under
-# (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
-# itself the replay's Dispatch answers.
-# A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 
-# launch_rpc's clock: the most seconds between two looks at a run's end (a turn's agent_end wakes
-# the look sooner, rpc_rest), and the bound on the claim's claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
-# The directory Oh My Pi runs in, when it is not $R/cwd, and the id of its session, when it does not
-# make one (the header).
 rpc_cwd=''
 rpc_session=''
+rpc_sessions=''
 rpc_reports_activity=1
-# The rig's end of $R/rpc.wake, which launch_rpc opens and rpc_end closes (rpc_rest).
+rpc_part_done=()
+rpc_notice_publish=()
+rpc_notice_pid=''
 rpc_wake=''
 
-# rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
   local t=$EPOCHREALTIME
   local s=${t%.*} u=${t#*.}
   printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ %s\n' "$s" "$u" "$s${u:0:3}"
 }
 
-# rpc_send COMMAND writes one RPC command to the session's stdin and records it.
 rpc_send() {
   local now
   now=$(rpc_now)
@@ -44,8 +24,6 @@ rpc_send() {
   printf '{"at":"%s","ms":%s,"sent":%s}\n' "${now% *}" "${now#* }" "$1" >>"$R/rpc-sent.jsonl"
 }
 
-# rpc_answer ID FIELD prints FIELD of the session's response to the command ID, waiting up to 30 s,
-# or nothing when none came.
 rpc_answer() {
   local i answer
   for ((i = 0; i < 120; i++)); do
@@ -58,7 +36,6 @@ rpc_answer() {
   printf '%s\n' "$answer"
 }
 
-# rpc_state prints get_state's isStreaming, true or false, or `unanswered`.
 rpc_state() {
   local id=state-${EPOCHREALTIME/./} answer
   rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')"
@@ -66,13 +43,8 @@ rpc_state() {
   printf '%s\n' "${answer:-unanswered}"
 }
 
-# rpc_ms is the jq definition of an instant's epoch milliseconds, for the stand-in's `at`.
 rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fromdateiso8601) * 1000 + ((.f // "") + "000" | .[0:3] | tonumber);'
 
-# rpc_turn SINCE prints `<state> <agent_end ms> <agent_start ms>` and, for a fresh end that has
-# more work, `awaitingAsyncWork` or `willContinue` from that end. The state is none (no turn yet),
-# running (agent_start last), ended (agent_end last, with both frames at or after SINCE in epoch
-# milliseconds), or before (its last turn ran before SINCE).
 rpc_turn() {
   jq -rs --argjson since "$1" '
     [.[] | select((.got | type) == "object" and (.got.type == "agent_start" or .got.type == "agent_end"))] as $turns
@@ -87,9 +59,6 @@ rpc_turn() {
       else "before \($last.ms) \($start.ms // 0)" end' "$R/rpc-events.jsonl"
 }
 
-# rpc_activity AFTER prints the session's newest claims/activity report in the stand-in's log at or
-# after AFTER (epoch milliseconds) as `<running> <nextReminderAt or null> <kinds, comma-separated>`,
-# or `none`.
 rpc_activity() {
   [ -f "$evidence/daemon.log" ] || { echo none && return 0; }
   jq -rRs --argjson after "$1" "$rpc_ms"'
@@ -100,11 +69,6 @@ rpc_activity() {
     "$evidence/daemon.log"
 }
 
-# rpc_settled SINCE [EPOCH_DEADLINE] succeeds when the last turn began and ended at or after
-# SINCE, ended before EPOCH_DEADLINE if given, and get_state says no turn runs. For a claim
-# that reports activity, the newest report since the turn began must say no background work
-# runs and name no reminder. The plugin reports at session_stop, before agent_end.
-# For a claim that sends no activity report, the latest end must be terminal.
 rpc_settled() {
   local state ended started continuation activity
   read -r state ended started continuation < <(rpc_turn "$1")
@@ -119,8 +83,6 @@ rpc_settled() {
   [[ $activity == "false null"* ]]
 }
 
-# rpc_ready waits, bounded (rpc_ready_bound), for the stand-in's log to show the claim's
-# claims/ready, and fails when Oh My Pi exits first.
 rpc_ready() {
   local i
   for ((i = 0; i < rpc_ready_bound * 2; i++)); do
@@ -132,18 +94,10 @@ rpc_ready() {
   fail "the session's claim was not ready within ${rpc_ready_bound}s: $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
-# rpc_rest waits for the next turn's end, and rpc_poll seconds at most: the frame loop writes one
-# byte to $R/rpc.wake once each agent_end frame's line is in rpc-events.jsonl, so the look at a
-# run's end that follows comes as the turn ends rather than up to rpc_poll after it. A byte an
-# earlier end left costs one look more, no more. rpc_poll stays the bound for what no frame
-# announces: a get_state that still says a turn runs, or a frame the loop's match misses.
 rpc_rest() {
   read -r -t "$rpc_poll" -N 1 -u "$rpc_wake" _ || :
 }
 
-# rpc_prompt FILE DEADLINE sends FILE's text, unchanged, as one RPC prompt. A prompt Oh My Pi
-# refuses while a turn runs is sent again once get_state answers that none runs, looked at as each
-# turn ends and every rpc_poll seconds at most (rpc_rest); past DEADLINE (bash's SECONDS) it fails.
 rpc_prompt() {
   local id answer
   while :; do
@@ -162,9 +116,6 @@ rpc_prompt() {
   done
 }
 
-# rpc_wait SINCE DEADLINE [epoch-ms] looks for settlement as each turn ends, and every rpc_poll
-# seconds at most (rpc_rest). DEADLINE uses Bash's SECONDS unless marked epoch-ms, in which case
-# the recorded agent_end must precede it.
 rpc_wait() {
   local end_before='' now
   [ "${3:-}" != epoch-ms ] || end_before=$2
@@ -175,20 +126,70 @@ rpc_wait() {
       [ "${now#* }" -lt "$end_before" ] || return 1
     fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
     [ -n "$end_before" ] || [ "$SECONDS" -lt "$2" ] || return 1
     rpc_rest
   done
 }
 
-# rpc_reminders prints how many reminders of Legion's the run's transcripts hold
-# (`legion-phase-reminder` messages).
+rpc_abort() {
+  rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')"
+}
+
+rpc_part_look() {
+  local status=0
+  rpc_part_mark=$("${rpc_part_done[@]}") || status=$?
+  case $status in
+  0 | 1) return "$status" ;;
+  *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
+  esac
+}
+
+rpc_part_end() {
+  printf '%s\n' "$rpc_part_mark" >"$R/part-end.json" || fail "could not write $R/part-end.json"
+  printf '%s %s\n' "$(rpc_now)" "$1" >"$R/part-ended.txt" || fail "could not write $R/part-ended.txt"
+}
+
+rpc_part() {
+  local rpc_part_mark=''
+  while :; do
+    if rpc_part_look; then
+      rpc_part_end 'each act of the case was made'
+      rpc_settled "$1" || {
+        rpc_abort
+        rpc_wait "$1" "$2"
+      }
+      return
+    fi
+    if rpc_settled "$1"; then
+      if rpc_part_look; then
+        rpc_part_end 'each act of the case was made'
+      else
+        rpc_part_end 'the turn ended'
+      fi
+      return 0
+    fi
+    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
+    rpc_notice_check
+    [ "$SECONDS" -lt "$2" ] || return 1
+    rpc_rest
+  done
+}
+
+rpc_notice_check() {
+  local status=0
+  [ -n "$rpc_notice_pid" ] || return 0
+  ! kill -0 "$rpc_notice_pid" 2>/dev/null || return 0
+  wait "$rpc_notice_pid" 2>/dev/null || status=$?
+  rpc_notice_pid=''
+  [ "$status" = 0 ] || fail "the owner's catch-up publisher exited $status; see $evidence/logs/notice.log"
+}
+
 rpc_reminders() {
-  find "$R/sessions" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
+  find "${rpc_sessions:-$R/sessions}" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
-# rpc_bound BOUND SINCE [EPOCH_DEADLINE] ends a run at its bound: held.txt says what held it
-# and out.txt ends exit=bound.
 rpc_bound() {
   local state ended started continuation activity running at kinds reason
   read -r state ended started continuation < <(rpc_turn "$2")
@@ -221,8 +222,6 @@ rpc_bound() {
   rpc_end
 }
 
-# rpc_end closes the session's stdin, waits up to 15 s for Oh My Pi to exit, stops what is left,
-# removes $R/rpc.wake, and writes rpc.jsonl.
 rpc_end() {
   local i
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; }
@@ -233,24 +232,12 @@ rpc_end() {
   stop_tree "$omp_pid" || true
   wait "$omp_pid" 2>/dev/null || true
   omp_pid=''
-  # The frame loop went with Oh My Pi, so nothing writes the wake FIFO any more, and only the rig
-  # read it: a run's pack would name the FIFO as an entry it leaves out.
+  [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; rpc_notice_pid=''; }
   [ -z "$rpc_wake" ] || { exec {rpc_wake}>&- && rpc_wake=''; }
   rm -f "$R/rpc.wake"
   jq -cs 'sort_by(.ms)[]' "$R/rpc-sent.jsonl" "$R/rpc-events.jsonl" >"$R/rpc.jsonl"
 }
 
-# launch_rpc BOUND [START...] -- [THEN...] runs the label's Oh My Pi as the runtime starts a
-# pane: `--model @default --mode rpc --append-system-prompt $R/system-prompt.md`, with the run's
-# --session-dir (and `--session-id $rpc_session` when it is set), in $R/cwd (rpc_cwd when it is
-# set) under $R/pane.env alone. The pane's variables reach Oh My Pi through the launch file's
-# environment, never through process arguments: an owner's pane can carry the launch answer's NATS
-# URL, including a credential. The file starts itself again with an empty environment,
-# exports each pane line, and execs Oh My Pi with the pane's lines as its whole environment. The
-# frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows claims/ready, it sends
-# each START file's text as one RPC prompt, and then each THEN file's once the turn before it ended.
-# A run with no start task waits for a notice turn. Each turn has BOUND seconds. Its last out.txt
-# line is `exit=0` once the last turn ended, or `exit=bound` (rpc_bound).
 launch_rpc() {
   local bound=$1 starts=() thens=() omp file since launched session=''
   local -x TZ=UTC
@@ -267,15 +254,8 @@ launch_rpc() {
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
   rm -f "$R/rpc.in" "$R/rpc.wake"
-  # The session's stdin carries every prompt the rig sends; it is its owner's alone, as the pane is.
   mkfifo -m 0600 "$R/rpc.in"
-  # The rig's end of the session's stdin. Every child inherits it, so the script closes it first:
-  # while any process held it open, rpc_end's close would give Oh My Pi no end of input, and it
-  # would be killed rather than exit.
   exec {rpc_fd}<>"$R/rpc.in"
-  # The frame loop's word to rpc_rest that a turn ended. The rig holds it open for reading and
-  # writing, so the loop's open never waits for a reader and a byte no look took yet waits in it;
-  # the launch file closes the rig's copy, which nothing of the session needs.
   mkfifo -m 0600 "$R/rpc.wake"
   exec {rpc_wake}<>"$R/rpc.wake"
   cat >"$R/launch-rpc.sh" <<EOF
@@ -287,7 +267,7 @@ export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
 for var in "\${vars[@]}"; do export "\$var"; done
 { exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "$R/sessions")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
+  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
   {
     export TZ=UTC
     while IFS= read -r frame || [ -n "\$frame" ]; do
@@ -302,14 +282,16 @@ for var in "\${vars[@]}"; do export "\$var"; done
 EOF
   launched=$(rpc_now)
   launched=${launched#* }
-  # controller_session uses the actual launch clock, not the time spent preparing the pane.
   if [ "$rpc_reports_activity" = 0 ]; then
-    # Read by controller_session in rig.sh through its local Bash scope.
     # shellcheck disable=SC2034
     rpc_controller_started_ms=$launched
   fi
   start_process omp bash "$R/launch-rpc.sh"
   rpc_ready
+  if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
+    start_process notice "${rpc_notice_publish[@]}"
+    rpc_notice_pid=$notice_pid
+  fi
   if [ ${#starts[@]} = 0 ]; then
     if [ "$rpc_reports_activity" = 0 ]; then
       local ready_at epoch_deadline
@@ -317,6 +299,11 @@ EOF
       epoch_deadline=$((${ready_at#* } + bound * 1000))
       if ! rpc_wait "$launched" "$epoch_deadline" epoch-ms; then
         rpc_bound "$bound" "$launched" "$epoch_deadline"
+        return 0
+      fi
+    elif [ ${#rpc_part_done[@]} -gt 0 ]; then
+      if ! rpc_part "$launched" $((SECONDS + bound)); then
+        rpc_bound "$bound" "$launched"
         return 0
       fi
     elif ! rpc_wait "$launched" $((SECONDS + bound)); then

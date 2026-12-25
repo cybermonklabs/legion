@@ -18,17 +18,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pageCaptureDir is the paired capture of the question page that capture-pages.sh made, its
-// files copied unchanged: each arm's trace.json, the scenario.json loadgen page-scenario-build
-// wrote of them, manifest.json and SHA256SUMS.
 var pageCaptureDir = filepath.Join("testdata", "page-scenario")
 
 func readPageCapture(t *testing.T, name string) []byte {
@@ -40,22 +35,8 @@ func readPageCapture(t *testing.T, name string) []byte {
 	return b
 }
 
-// pageMapRead is one question-map read as the graph names it: its target, its kind and the
-// document its answer named ("" for none).
 type pageMapRead struct{ target, source, document string }
 
-// TestPageScenarioKeepsCapturedRequestGraph: from the real paired capture, the builder run on the
-// committed traces and graph writes the committed scenario.json byte for byte. Each arm's
-// question-map reads name, through the trace's ids, the documents the graph binds: on main
-// each explicit source's map its own bound document, on the candidate the two documents' maps
-// alone, which the scenario carries as its map reads' target, source and document. The scenario's
-// requests are the candidate's requests that reached the server under /api/, in send order, each
-// with the trace's address (its placeholders put back by the trace's ids), its offset from the
-// opening, its delay from the answer the page last had before it started, and every repeated read
-// kept; every other request and socket is listed as not replayed. The clients and openings are the
-// fixed ten clients at thirty openings. A copy with one field broken is refused for each of:
-// another schema, a wrong trace digest, a placeholder the seed's page.ids lacks, an empty
-// requests and an id outside a placeholder.
 func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 	mainTrace, candidateTrace := readPageCapture(t, "main/trace.json"), readPageCapture(t, "candidate/trace.json")
 	committed := readPageCapture(t, "scenario.json")
@@ -266,7 +247,7 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 
 	// The reader takes the committed scenario against the traces and a seed's page key, and
 	// refuses a copy with one field broken.
-	page := pollsTestSeedFixture(t).Page
+	page := readPollFixture(t).Page
 	in := pageScenarioInputs{graph: pageGraphJSON, page: page, main: mainTrace, candidate: candidateTrace}
 	if _, err := parsePageScenario(committed, in); err != nil {
 		t.Fatalf("the committed scenario against the traces and a seed's page key: %v", err)
@@ -312,58 +293,18 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 	}
 }
 
-// pageStandInRequest is what the stand-in Dispatch saw of one scenario request.
 type pageStandInRequest struct {
 	method, path, query                          string
 	agent, cookie, user, origin, validator, kind string
 	body                                         string
 }
 
-// pageReplayRig is one replay of TestPageScenarioAccountsForEveryScheduledRequest on a fake clock:
-// the test moves fake past each wait once the replay has armed it, holds the in-flight cap through
-// inflight, and reads the replay's log in logged.
-type pageReplayRig struct {
-	t        *testing.T
-	fake     *clocktest.Fake
-	inflight atomic.Int64
-	logged   logtest.Buffer
-	// seen is how many requests the stand-in has seen in this replay.
-	seen func() int
-}
+type pageReplayTransport func(*http.Request) (*http.Response, error)
 
-// at moves the fake to at once n timers are pending there: the waits of the openings, or of the
-// requests, due then.
-func (g *pageReplayRig) at(what string, at time.Time, n int) {
-	g.t.Helper()
-	g.fake.AwaitArmedCountAt(g.t, what, at, n)
-	g.fake.Set(at)
-}
+func (f pageReplayTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// settled waits until the stand-in has seen sent requests and inFlight of them are still in
-// flight, every other one answered.
-func (g *pageReplayRig) settled(what string, sent, inFlight int) {
-	g.t.Helper()
-	testwait.Until(g.t, what, func() (int, bool) {
-		n := g.seen()
-		return n, n == sent && g.inflight.Load() == int64(inFlight)
-	})
-}
-
-// TestPageScenarioAccountsForEveryScheduledRequest: the scenario-summary.json a replay writes
-// accounts for every request it scheduled, for every client and opening, through each transition:
-// a request the in-flight cap refuses at its turn is dropped and keeps its schedule; one sent and
-// answered is answered, and failed where the answer is outside 2xx, a 304 counted as not modified
-// too; one still in flight at the window's end is sent and failed, not answered; and one whose
-// turn the window's end came before is failed, never left out. Each request reaches the server
-// as its client's signed-in person, by cookie, with its fixed User-Agent and no validator, a write
-// with the server's Origin and the empty JSON object; {me} is the client's login and {writer} the
-// seed's writer. Each route sums its requests over the clients and openings. An opening opened
-// late, or never opened because the window ended first, sets the step aside, naming it, and its
-// requests are still accounted. The replay runs on a clocktest.Fake, which the test moves to each
-// opening, each request's turn and the window's end once the replay has armed its waits, so each
-// opening's actual offset is exact.
 func TestPageScenarioAccountsForEveryScheduledRequest(t *testing.T) {
-	ps := pollsTestSeedFixture(t)
+	ps := readPollFixture(t)
 	ids := ps.Page.IDs
 	requests := []pageScenarioRequest{
 		{Method: "GET", Path: "/api/v1/issues/{A}", After: -1},
@@ -379,8 +320,7 @@ func TestPageScenarioAccountsForEveryScheduledRequest(t *testing.T) {
 	for i := range requests {
 		requests[i].Order = i
 	}
-	scenarioPath := filepath.Join(t.TempDir(), "scenario.json")
-	if err := os.WriteFile(scenarioPath, mustPageScenarioJSON(&pageScenario{
+	scenario := &pageScenario{
 		Schema: pageScenarioSchema, GraphSHA256: sha256Hex(pageGraphJSON), Seed: 1,
 		Captures: pageScenarioCaptures{
 			Main:      pageScenarioCapture{Commit: strings.Repeat("a", 40), TraceSHA256: strings.Repeat("b", 64), Requests: 9},
@@ -388,277 +328,190 @@ func TestPageScenarioAccountsForEveryScheduledRequest(t *testing.T) {
 		},
 		Replayed: "candidate", Clients: pageScenarioClients(), Openings: pageScenarioOpenings(),
 		Requests: requests, NotReplayed: []pageScenarioSkip{},
-	}), 0o644); err != nil {
+	}
+	scenarioBytes := mustPageScenarioJSON(scenario)
+	scenarioPath := filepath.Join(t.TempDir(), "scenario.json")
+	if err := os.WriteFile(scenarioPath, scenarioBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := readPageReplaySetup(scenarioPath, ps, "v13")
 	if err != nil {
-		t.Fatalf("readPageReplaySetup: %v", err)
-	}
-	scenarioBytes, err := os.ReadFile(scenarioPath)
-	if err != nil {
 		t.Fatal(err)
 	}
-
-	// The stand-in answers each request by its route: the map read 304, q1's ask 500, q2's ask
-	// never, until its client gives up, and every other route 200.
-	var mu sync.Mutex
-	var seen []pageStandInRequest
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		seen = append(seen, pageStandInRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
-			agent: r.Header.Get("User-Agent"), cookie: r.Header.Get("Cookie"), user: r.Header.Get("X-Dispatch-User"),
-			origin: r.Header.Get("Origin"), validator: r.Header.Get("If-None-Match"), kind: r.Header.Get("Content-Type"), body: string(body)})
-		mu.Unlock()
-		switch r.URL.Path {
-		case pageQuestionMapPath:
-			w.WriteHeader(http.StatusNotModified)
-		case "/api/v1/asks/" + ids["q1"]:
-			http.Error(w, `{"code":"INTERNAL"}`, http.StatusInternalServerError)
-		case "/api/v1/asks/" + ids["q2"]:
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		default:
-			_, _ = io.WriteString(w, `{}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
-	a := newAPI(srv.URL, "token", 64)
-	a.people = standInPeople(srv.URL, setup.clientNames()...)
-
-	// replay runs the scenario at openings over the window from winStart to winEnd on a fake clock
-	// that stands at start, which drive moves, and reads back the scenario-summary.json it writes.
-	replay := func(t *testing.T, openings []pageReplayOpening, start, winStart, winEnd time.Time, drive func(g *pageReplayRig)) (pageScenarioSummary, map[string]any, *pageReplayRig) {
-		t.Helper()
-		mu.Lock()
-		seen = nil
-		mu.Unlock()
-		g := &pageReplayRig{t: t, fake: clocktest.New(start), seen: func() int {
-			mu.Lock()
-			defer mu.Unlock()
-			return len(seen)
-		}}
-		r := newPageReplay(setup, openings, g.fake, log.New(&g.logged, "", 0))
-		done := r.run(context.Background(), a, &g.inflight, winStart, winEnd)
-		drive(g)
-		testwait.Receive(t, "the replay's end", done)
-		dir := t.TempDir()
-		r.write(dir)
-		b, err := os.ReadFile(filepath.Join(dir, pageScenarioSummaryFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var sum pageScenarioSummary
-		if err := decodeStrictJSON(b, &sum); err != nil {
-			t.Fatalf("%s: %v", pageScenarioSummaryFile, err)
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(b, &raw); err != nil {
-			t.Fatal(err)
-		}
-		if sum.ScenarioSHA256 != sha256Hex(scenarioBytes) || sum.CheckVersion != "v13" || !sum.WindowStart.Equal(winStart) {
-			t.Fatalf("%s names scenario %s, check %s and window start %s; want %s, v13 and %s",
-				pageScenarioSummaryFile, sum.ScenarioSHA256, sum.CheckVersion, sum.WindowStart, sha256Hex(scenarioBytes), winStart)
-		}
-		if len(sum.Clients) != 10 {
-			t.Fatalf("%s lists %d clients, want the scenario's ten", pageScenarioSummaryFile, len(sum.Clients))
-		}
-		for i, c := range sum.Clients {
-			if c.ID != fmt.Sprintf("client-%02d", i) || c.UserAgent != "dispatch-map-scenario/"+c.ID || c.Login != fmt.Sprintf("map-client-%02d@loadtest.test", i) {
-				t.Fatalf("client %d is %s, %s, %s", i, c.ID, c.UserAgent, c.Login)
-			}
-			if len(c.Openings) != len(openings) {
-				t.Fatalf("%s lists %d openings, want %d", c.ID, len(c.Openings), len(openings))
-			}
-			var total pageScenarioOpeningSummary
-			for o, op := range c.Openings {
-				if op.K != openings[o].k || op.ScheduledOffsetS != openings[o].at.Seconds() || op.Scheduled != len(requests) {
-					t.Fatalf("%s's opening %d is k=%d due at %v s with %d scheduled, want k=%d at %v s with every request, %d",
-						c.ID, o, op.K, op.ScheduledOffsetS, op.Scheduled, openings[o].k, openings[o].at.Seconds(), len(requests))
+	for _, tc := range []struct {
+		name     string
+		late     bool
+		openings []pageReplayOpening
+	}{
+		{"each transition of a request is accounted", false, []pageReplayOpening{{k: 0, at: 50 * time.Millisecond}, {k: 1, at: 600 * time.Millisecond}}},
+		{"an opening that misses its schedule sets the step aside", true, []pageReplayOpening{{k: 0, at: 0}, {k: 1, at: 700 * time.Millisecond}, {k: 2, at: 1500 * time.Millisecond}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const origin = "http://dispatch.example"
+				var mu sync.Mutex
+				var seen []pageStandInRequest
+				a := &api{base: origin, token: "token", people: standInPeople(origin, setup.clientNames()...),
+					client: &http.Client{Transport: pageReplayTransport(func(req *http.Request) (*http.Response, error) {
+						var body []byte
+						if req.Body != nil {
+							body, _ = io.ReadAll(req.Body)
+							_ = req.Body.Close()
+						}
+						mu.Lock()
+						seen = append(seen, pageStandInRequest{method: req.Method, path: req.URL.Path, query: req.URL.RawQuery,
+							agent: req.Header.Get("User-Agent"), cookie: req.Header.Get("Cookie"), user: req.Header.Get("X-Dispatch-User"),
+							origin: req.Header.Get("Origin"), validator: req.Header.Get("If-None-Match"), kind: req.Header.Get("Content-Type"), body: string(body)})
+						mu.Unlock()
+						switch req.URL.Path {
+						case pageQuestionMapPath:
+							return &http.Response{StatusCode: http.StatusNotModified, Body: http.NoBody}, nil
+						case "/api/v1/asks/" + ids["q1"]:
+							return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(`{"code":"INTERNAL"}`))}, nil
+						case "/api/v1/asks/" + ids["q2"]:
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						default:
+							return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+						}
+					})}}
+				start := time.Now()
+				winStart, winEnd := start, start.Add(1200*time.Millisecond)
+				if tc.late {
+					winStart, winEnd = start.Add(-500*time.Millisecond), start.Add(900*time.Millisecond)
 				}
-				total.Scheduled, total.Sent, total.Dropped, total.Answered = total.Scheduled+op.Scheduled, total.Sent+op.Sent, total.Dropped+op.Dropped, total.Answered+op.Answered
-			}
-			if c.Scheduled != total.Scheduled || c.Sent != total.Sent || c.Dropped != total.Dropped || c.Answered != total.Answered {
-				t.Fatalf("%s's totals are %d scheduled, %d sent, %d dropped and %d answered; its openings sum to %+v", c.ID, c.Scheduled, c.Sent, c.Dropped, c.Answered, total)
-			}
-		}
-		return sum, raw, g
-	}
-
-	// wantOpening checks every client's opening o against want, its actual offset among the rest.
-	wantOpening := func(t *testing.T, sum pageScenarioSummary, o int, want pageScenarioOpeningSummary) {
-		t.Helper()
-		for _, c := range sum.Clients {
-			if got := c.Openings[o]; got != want {
-				t.Fatalf("%s's opening k=%d is\n%+v\nwant\n%+v", c.ID, got.K, got, want)
-			}
-		}
-	}
-	ms := time.Millisecond
-	// Of each opening that ran with the cap open: requests 0, 3, 6 and 7 answered 200, 1 answered
-	// 304 and 2 answered 500, both failed; 4 still in flight at the window's end, failed, and 5,
-	// after it, never sent, failed.
-	ran := func(k int, at time.Duration, actual float64) pageScenarioOpeningSummary {
-		return pageScenarioOpeningSummary{K: k, ScheduledOffsetS: at.Seconds(), ActualOffsetS: actual, Scheduled: 8, Sent: 7, Answered: 6, Failed: 4, NotModified: 1}
-	}
-	// runOpening moves the fake through an opening at open whose ten clients send every request
-	// with the cap open: request 0 at the opening; 1, 2, 4 and 6 5 ms after its answer; 3 10 ms
-	// after it and 7 5 ms after 6's answer. It returns once the stand-in has seen sent requests and
-	// inFlight of them, the requests 4, are still in flight.
-	runOpening := func(g *pageReplayRig, k int, open time.Time, sent, inFlight int) {
-		g.t.Helper()
-		g.at(fmt.Sprintf("requests 1, 2, 4 and 6 of opening %d, after request 0's answer", k), open.Add(5*ms), 40)
-		g.at(fmt.Sprintf("requests 3 and 7 of opening %d", k), open.Add(10*ms), 20)
-		g.settled(fmt.Sprintf("opening %d's requests at the stand-in, request 4 alone still in flight", k), sent, inFlight)
-	}
-
-	t.Run("each transition of a request is accounted", func(t *testing.T) {
-		start := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
-		openings := []pageReplayOpening{{k: 0, at: 50 * ms}, {k: 1, at: 600 * ms}}
-		winEnd := start.Add(1200 * ms)
-		sum, raw, g := replay(t, openings, start, start, winEnd, func(g *pageReplayRig) {
-			// Opening 0, while the cap is held: each request is dropped at its turn, request 0 at
-			// the opening, 1, 2, 4 and 6 5 ms after it (5 at once after 4), 3 10 ms after it and 7
-			// 5 ms after 6.
-			g.inflight.Store(maxRequestsInFlight)
-			g.at("the ten clients' waits for opening 0", start.Add(50*ms), 10)
-			g.at("requests 1, 2, 4 and 6 of opening 0, after request 0's drop", start.Add(55*ms), 40)
-			g.at("requests 3 and 7 of opening 0", start.Add(60*ms), 20)
-			logtest.AwaitLogged(t, &g.logged, "opening 0's end", "opening k=0", "80 requests scheduled, 0 sent, 80 dropped at the in-flight cap")
-			g.inflight.Add(-maxRequestsInFlight)
-			// Opening 1, with the cap open.
-			g.at("the ten clients' waits for opening 1", start.Add(600*ms), 10)
-			runOpening(g, 1, start.Add(600*ms), 70, 10)
-			// The window's end: request 4 is still in flight, and request 5, after it, never had
-			// its turn.
-			g.at("the window's end", winEnd, 1)
-		})
-
-		if raw["set_aside"] != nil {
-			t.Fatalf("set_aside is %v, want null: every opening was on time", raw["set_aside"])
-		}
-		wantKeys := func(what string, m map[string]any, want ...string) {
-			t.Helper()
-			if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
-				t.Fatalf("%s holds the keys %q, want %q", what, got, want)
-			}
-		}
-		wantKeys(pageScenarioSummaryFile, raw, "scenario_sha256", "check_version", "window_start", "clients", "routes", "set_aside")
-		client := raw["clients"].([]any)[0].(map[string]any)
-		wantKeys("a client", client, "id", "user_agent", "login", "openings", "scheduled", "sent", "dropped", "answered")
-		wantKeys("an opening", client["openings"].([]any)[0].(map[string]any),
-			"k", "scheduled_offset_s", "actual_offset_s", "scheduled", "sent", "dropped", "answered", "failed", "not_modified")
-		wantKeys("a route", raw["routes"].(map[string]any)["GET /api/v1/issues/{A}"].(map[string]any), "scheduled", "sent", "answered")
-
-		// Opening 0 came while the cap was held: every request dropped at its turn, its schedule
-		// kept. Opening 1 came with the cap open. Each opened at its time.
-		wantOpening(t, sum, 0, pageScenarioOpeningSummary{K: 0, ScheduledOffsetS: 0.05, ActualOffsetS: 0.05, Scheduled: 8, Dropped: 8})
-		wantOpening(t, sum, 1, ran(1, 600*ms, 0.6))
-		for _, c := range sum.Clients {
-			if c.Scheduled != 16 || c.Sent != 7 || c.Dropped != 8 || c.Answered != 6 {
-				t.Fatalf("%s scheduled %d, sent %d, dropped %d and answered %d; want 16, 7, 8 and 6", c.ID, c.Scheduled, c.Sent, c.Dropped, c.Answered)
-			}
-		}
-		wantRoutes := map[string]pageScenarioRouteSummary{
-			"GET /api/v1/issues/{A}":              {20, 10, 10},
-			"GET /api/v1/references/questions":    {20, 10, 10},
-			"GET /api/v1/asks/{q1}":               {20, 10, 10},
-			"PUT /api/v1/me/issues/{A}/state":     {20, 10, 10},
-			"GET /api/v1/asks/{q2}":               {20, 10, 0},
-			"GET /api/v1/issues/{A}/comments":     {20, 0, 0},
-			"GET /api/v1/people/{me}":             {20, 10, 10},
-			"GET /api/v1/agents/{writer}/answers": {20, 10, 10},
-		}
-		if !maps.Equal(sum.Routes, wantRoutes) {
-			t.Fatalf("routes are\n%v\nwant\n%v", sum.Routes, wantRoutes)
-		}
-		if lines := g.logged.Lines("opening k=1"); !strings.Contains(lines, "80 requests scheduled, 70 sent, 0 dropped at the in-flight cap, 60 answered, 40 failed (10 of them 304)") {
-			t.Fatalf("the replay logged opening 1 as %q, want its ten clients' counts", lines)
-		}
-
-		// What the server saw: each sent request once, as its client.
-		mu.Lock()
-		got := slices.Clone(seen)
-		mu.Unlock()
-		if len(got) != 70 {
-			t.Fatalf("the server saw %d requests, want the 7 each client sent at opening 1", len(got))
-		}
-		perClient := map[string]int{}
-		for _, r := range got {
-			name := strings.TrimPrefix(r.cookie, sessionCookie+"=c-")
-			login := name + "@loadtest.test"
-			perClient[name]++
-			switch {
-			case r.agent != "dispatch-map-scenario/client-"+strings.TrimPrefix(name, "map-client-"):
-				t.Fatalf("%s %s by %s carried User-Agent %q, want its client's own", r.method, r.path, name, r.agent)
-			case r.user != "" || r.validator != "":
-				t.Fatalf("%s %s by %s carried X-Dispatch-User %q and If-None-Match %q, want neither", r.method, r.path, name, r.user, r.validator)
-			case r.method == http.MethodPut && (r.origin != srv.URL || r.kind != "application/json" || r.body != "{}"):
-				t.Fatalf("PUT %s by %s carried Origin %q, Content-Type %q and body %q; want %s, application/json and {}", r.path, name, r.origin, r.kind, r.body, srv.URL)
-			case r.method == http.MethodGet && (r.origin != "" || r.body != ""):
-				t.Fatalf("GET %s by %s carried Origin %q and body %q, want neither", r.path, name, r.origin, r.body)
-			}
-			switch r.path {
-			case "/api/v1/issues/CORE-1", pageQuestionMapPath, "/api/v1/asks/" + ids["q1"], "/api/v1/me/issues/CORE-1/state", "/api/v1/asks/" + ids["q2"]:
-			case "/api/v1/people/" + login:
-			case "/api/v1/agents/" + ps.Page.Writer + "/answers":
-				if r.query != "viewer="+strings.ReplaceAll(login, "@", "%40") {
-					t.Fatalf("%s's answers read has query %q, want its own login as viewer", name, r.query)
+				replay := newPageReplay(setup, tc.openings, log.New(io.Discard, "", 0))
+				var inflight atomic.Int64
+				if !tc.late {
+					inflight.Store(maxRequestsInFlight)
 				}
-			default:
-				t.Fatalf("%s sent %s %s?%s, which no scenario request names with the seed's ids, its login and the seed's writer", name, r.method, r.path, r.query)
-			}
-			if r.path == pageQuestionMapPath && r.query != "id="+ids["A_spec"]+"&kind=artifact" {
-				t.Fatalf("%s's map read has query %q", name, r.query)
-			}
-		}
-		for _, name := range setup.clientNames() {
-			if perClient[name] != 7 {
-				t.Fatalf("the server saw %d requests of %s, want 7", perClient[name], name)
-			}
-		}
-	})
-
-	t.Run("an opening that misses its schedule sets the step aside", func(t *testing.T) {
-		// The replay starts 500 ms into the window: opening 0 was due at its start, opening 1 is
-		// due 200 ms after the replay starts, and opening 2 after the window's end, 900 ms after
-		// it.
-		start := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
-		winStart, winEnd := start.Add(-500*ms), start.Add(900*ms)
-		openings := []pageReplayOpening{{k: 0, at: 0}, {k: 1, at: 700 * ms}, {k: 2, at: 1500 * ms}}
-		sum, _, _ := replay(t, openings, start, winStart, winEnd, func(g *pageReplayRig) {
-			// Opening 0 opens at once, 500 ms late.
-			runOpening(g, 0, start, 70, 10)
-			g.at("the ten clients' waits for opening 1", start.Add(200*ms), 10)
-			runOpening(g, 1, start.Add(200*ms), 140, 20)
-			// The window's end, before opening 2's time: no client opened it.
-			g.at("the window's end, before opening 2", winEnd, 1)
+				done := replay.run(t.Context(), a, &inflight, winStart, winEnd)
+				if !tc.late {
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+					inflight.Add(-maxRequestsInFlight)
+				}
+				<-done
+				dir := t.TempDir()
+				replay.write(dir)
+				raw, err := os.ReadFile(filepath.Join(dir, pageScenarioSummaryFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sum pageScenarioSummary
+				if err := decodeStrictJSON(raw, &sum); err != nil {
+					t.Fatal(err)
+				}
+				if sum.ScenarioSHA256 != sha256Hex(scenarioBytes) || sum.CheckVersion != "v13" || !sum.WindowStart.Equal(winStart) {
+					t.Fatalf("replay identity = %+v", sum)
+				}
+				if len(sum.Clients) != 10 {
+					t.Fatalf("recorded %d clients, want 10", len(sum.Clients))
+				}
+				for i, client := range sum.Clients {
+					if client.ID != fmt.Sprintf("client-%02d", i) || client.UserAgent != "dispatch-map-scenario/"+client.ID ||
+						client.Login != fmt.Sprintf("map-client-%02d@loadtest.test", i) || len(client.Openings) != len(tc.openings) {
+						t.Fatalf("client %d = %+v", i, client)
+					}
+					want := []pageScenarioOpeningSummary{
+						{K: 0, ScheduledOffsetS: 0.05, ActualOffsetS: 0.05, Scheduled: 8, Dropped: 8},
+						{K: 1, ScheduledOffsetS: 0.6, ActualOffsetS: 0.6, Scheduled: 8, Sent: 7, Answered: 6, Failed: 4, NotModified: 1},
+					}
+					if tc.late {
+						want = []pageScenarioOpeningSummary{
+							{K: 0, ScheduledOffsetS: 0, ActualOffsetS: 0.5, Scheduled: 8, Sent: 7, Answered: 6, Failed: 4, NotModified: 1},
+							{K: 1, ScheduledOffsetS: 0.7, ActualOffsetS: 0.7, Scheduled: 8, Sent: 7, Answered: 6, Failed: 4, NotModified: 1},
+							{K: 2, ScheduledOffsetS: 1.5, ActualOffsetS: 1.4, Scheduled: 8, Failed: 8},
+						}
+					}
+					if !slices.Equal(client.Openings, want) {
+						t.Fatalf("%s openings = %+v, want %+v", client.ID, client.Openings, want)
+					}
+					scheduled, sent, dropped, answered := 16, 7, 8, 6
+					if tc.late {
+						scheduled, sent, dropped, answered = 24, 14, 0, 12
+					}
+					if client.Scheduled != scheduled || client.Sent != sent || client.Dropped != dropped || client.Answered != answered {
+						t.Fatalf("%s totals = %+v", client.ID, client)
+					}
+				}
+				if tc.late {
+					if sum.SetAside == nil || !strings.Contains(sum.SetAside.Why, "20 of its 30 client openings missed their time") ||
+						!strings.Contains(sum.SetAside.Why, "client-00's opening k=0") {
+						t.Fatalf("late openings set aside = %+v", sum.SetAside)
+					}
+				} else if sum.SetAside != nil {
+					t.Fatalf("on-time openings were set aside: %+v", sum.SetAside)
+				}
+				wantRoutes := map[string]pageScenarioRouteSummary{
+					"GET /api/v1/issues/{A}":              {20, 10, 10},
+					"GET /api/v1/references/questions":    {20, 10, 10},
+					"GET /api/v1/asks/{q1}":               {20, 10, 10},
+					"PUT /api/v1/me/issues/{A}/state":     {20, 10, 10},
+					"GET /api/v1/asks/{q2}":               {20, 10, 0},
+					"GET /api/v1/issues/{A}/comments":     {20, 0, 0},
+					"GET /api/v1/people/{me}":             {20, 10, 10},
+					"GET /api/v1/agents/{writer}/answers": {20, 10, 10},
+				}
+				if tc.late {
+					for key, counts := range wantRoutes {
+						counts.Scheduled = 30
+						counts.Sent *= 2
+						counts.Answered *= 2
+						wantRoutes[key] = counts
+					}
+				}
+				if !maps.Equal(sum.Routes, wantRoutes) {
+					t.Fatalf("routes = %+v, want %+v", sum.Routes, wantRoutes)
+				}
+				mu.Lock()
+				got := slices.Clone(seen)
+				mu.Unlock()
+				wantSent := 70
+				if tc.late {
+					wantSent = 140
+				}
+				if len(got) != wantSent {
+					t.Fatalf("transport saw %d requests, want %d", len(got), wantSent)
+				}
+				perClient := map[string]int{}
+				for _, req := range got {
+					name := strings.TrimPrefix(req.cookie, sessionCookie+"=c-")
+					login := name + "@loadtest.test"
+					perClient[name]++
+					if req.agent != "dispatch-map-scenario/client-"+strings.TrimPrefix(name, "map-client-") || req.user != "" || req.validator != "" {
+						t.Fatalf("scenario identity or validator = %+v", req)
+					}
+					if req.method == http.MethodPut && (req.origin != origin || req.kind != "application/json" || req.body != "{}") {
+						t.Fatalf("scenario write = %+v", req)
+					}
+					if req.method == http.MethodGet && (req.origin != "" || req.body != "") {
+						t.Fatalf("scenario read = %+v", req)
+					}
+					switch req.path {
+					case "/api/v1/issues/CORE-1", pageQuestionMapPath, "/api/v1/asks/" + ids["q1"], "/api/v1/me/issues/CORE-1/state", "/api/v1/asks/" + ids["q2"]:
+					case "/api/v1/people/" + login:
+					case "/api/v1/agents/" + ps.Page.Writer + "/answers":
+						if req.query != "viewer="+strings.ReplaceAll(login, "@", "%40") {
+							t.Fatalf("scenario viewer = %q", req.query)
+						}
+					default:
+						t.Fatalf("unexpected scenario path: %+v", req)
+					}
+					if req.path == pageQuestionMapPath && req.query != "id="+ids["A_spec"]+"&kind=artifact" {
+						t.Fatalf("scenario map query = %q", req.query)
+					}
+				}
+				for _, name := range setup.clientNames() {
+					if perClient[name] != wantSent/10 {
+						t.Fatalf("%s sent %d requests, want %d", name, perClient[name], wantSent/10)
+					}
+				}
+			})
 		})
-
-		wantOpening(t, sum, 0, ran(0, 0, 0.5))
-		wantOpening(t, sum, 1, ran(1, 700*ms, 0.7))
-		wantOpening(t, sum, 2, pageScenarioOpeningSummary{K: 2, ScheduledOffsetS: 1.5, ActualOffsetS: 1.4, Scheduled: 8, Failed: 8})
-		if sum.SetAside == nil {
-			t.Fatal("set_aside is null; opening 0 was opened late and opening 2 never")
-		}
-		for _, part := range []string{"20 of its 30 client openings missed their time", "the first client-00's opening k=0, due 0s into the window, which it opened 0.500 s late"} {
-			if !strings.Contains(sum.SetAside.Why, part) {
-				t.Fatalf("set_aside.why %q does not say %q", sum.SetAside.Why, part)
-			}
-		}
-	})
+	}
 }
 
-// TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged: one step driven twice in process against
-// a server that answers every request alike, once with the page scenario's replay beside its mix
-// and once without, writes summary.json, arrivals.json and meta.json of the same shape: each pair
-// has the same key paths, array indices folded and data-keyed objects such as requests.routes
-// compared by their keys. The scenario's requests reach the server and count in none of them.
 func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 	routes, err := parseRouteMix("shape-test", strings.Join([]string{
 		"1 browser person GET /api/v1/issues/{key}",
@@ -676,7 +529,7 @@ func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	scenarioPath := filepath.Join(pageCaptureDir, "scenario.json")
-	setup, err := readPageReplaySetup(scenarioPath, pollsTestSeedFixture(t), pageScenarioUnapproved)
+	setup, err := readPageReplaySetup(scenarioPath, readPollFixture(t), pageScenarioUnapproved)
 	if err != nil {
 		t.Fatalf("readPageReplaySetup: %v", err)
 	}
@@ -686,12 +539,10 @@ func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 	}
 	people := standInPeople(srv.URL, slices.Concat(names, setup.clientNames())...)
 
-	// files runs the step and answers its summary.json, arrivals.json and meta.json, built by the
-	// code execute writes them with.
 	files := func(t *testing.T, scenario bool) (summaryJSON, arrivalsJSON, metaJSON []byte) {
 		t.Helper()
 		cfg := runConfig{sessions: 8, requests: 100, duration: time.Second, routes: routes, rngSeed: 7, signin: signInCookie,
-			out: t.TempDir(), ep: endpoints{dispatch: srv.URL, pg: unreachablePG, pids: map[string]int{}}, args: []string{"-requests=100"}}
+			out: t.TempDir(), ep: endpoints{dispatch: srv.URL, pg: "postgres://127.0.0.1:1/loadtest?sslmode=disable", pids: map[string]int{}}, args: []string{"-requests=100"}}
 		if scenario {
 			cfg.pageScenario, cfg.signInExtra = setup, setup.clientNames()
 			cfg.args = append([]string{"-page-scenario=" + scenarioPath}, cfg.args...)
@@ -699,13 +550,12 @@ func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 		lg := log.New(io.Discard, "", 0)
 		ctx := context.Background()
 		meta := collectMeta(ctx, cfg, lg)
-		st := newStep(cfg, planFixtureSeed(8), lg, 1)
+		st := newStep(cfg, signInSeedFixture(), lg, 1)
 		st.people = people
 		a := newAPI(srv.URL, "token", 64)
 		a.people = people
 		if scenario {
-			// The scenario's first opening at the window's start, which a second holds a part of.
-			st.page = newPageReplay(setup, []pageReplayOpening{{k: 0, at: 0}}, clock.Real(), lg)
+			st.page = newPageReplay(setup, []pageReplayOpening{{k: 0, at: 0}}, lg)
 		}
 		st.openWindow(time.Now())
 		meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
@@ -755,8 +605,6 @@ func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 	}
 }
 
-// jsonKeyPaths are the key paths of a JSON document: each object's key appended with a dot, each
-// array's elements folded into one path with [].
 func jsonKeyPaths(t *testing.T, b []byte) map[string]bool {
 	t.Helper()
 	var v any
@@ -782,7 +630,6 @@ func jsonKeyPaths(t *testing.T, b []byte) map[string]bool {
 	return paths
 }
 
-// setMinus is the paths of a that b lacks, sorted.
 func setMinus(a, b map[string]bool) []string {
 	var out []string
 	for p := range a {

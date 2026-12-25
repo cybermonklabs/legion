@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "test-times_test",
+    srcs = [
+        "reach_test.go",
+        "table_test.go",
+    ],
+    embed = [":test-times_lib"],
+)
+
+go_library(
+    name = "test-times_lib",
+    srcs = [
+        "main.go",
+        "reach.go",
+        "runs.go",
+        "table.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/test-times",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+    ],
+)
+
+go_binary(
+    name = "test-times",
+    embed = [":test-times_lib"],
+    visibility = ["//visibility:public"],
+)

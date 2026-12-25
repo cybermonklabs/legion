@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,14 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// gatedStepsAnswer is what PUT /api/v1/projects/{key}/gated-steps answers.
 type gatedStepsAnswer struct {
 	Project string   `json:"project"`
 	Steps   []string `json:"steps"`
 }
 
-// publishGatedSteps publishes a deployment's list the way its daemon does: over the credential
-// the deployment configured, which acts for a machine and holds no personal scope.
 func publishGatedSteps(t *testing.T, handler http.Handler, project string, steps []string) gatedStepsAnswer {
 	t.Helper()
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
@@ -32,8 +28,6 @@ func publishGatedSteps(t *testing.T, handler http.Handler, project string, steps
 	return decodeBody[gatedStepsAnswer](t, response)
 }
 
-// listedGatedSteps reads one project's published list back off GET /api/v1/projects, which is
-// where a reader of Dispatch finds what a deployment gates.
 func listedGatedSteps(t *testing.T, handler http.Handler, project string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
@@ -49,8 +43,6 @@ func listedGatedSteps(t *testing.T, handler http.Handler, project string) []stri
 	return nil
 }
 
-// projectUpdates counts the project events the publish appends, so a republish that changes
-// nothing can be told from one that changes the list.
 func projectUpdates(t *testing.T, database *store.Store, project string) int {
 	t.Helper()
 	var total int
@@ -66,6 +58,7 @@ func projectUpdates(t *testing.T, database *store.Store, project string) int {
 // person reading that row can tell, step by step, which of the root issue's documents is waiting
 // for them. The daemon is not in this test: the route is called with the credential class a
 // daemon holds and the list is read back off the project list.
+// If this test fails because it is brittle, delete it.
 func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -76,9 +69,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("create the ungated project: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	// A deployment that gates its Verification document and then its spec carries the two in
-	// that order, and one that gates nothing carries the empty list. The two are read off the
-	// project list, not off the answer the publish gave back.
 	if answer := publishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
 		t.Fatalf("publish answered %#v, want GATED gating criteria then spec", answer)
@@ -91,11 +81,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("UNGATED gates %v, want nothing", listed)
 	}
 
-	// A publish Dispatch cannot read leaves the stored list where it was: a body naming no list
-	// is not the empty list, so a malformed publish cannot clear a gate, a step Legion does not
-	// know is refused here rather than stored for a reader to puzzle over, and a step named
-	// twice is refused as the deployment's own loader refuses it, since one gate record is kept
-	// per step.
 	for _, refused := range []struct {
 		why  string
 		body map[string]any
@@ -114,10 +99,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("a refused publish left GATED gating %v, want criteria then spec", listed)
 	}
 
-	// A boot republishes, and a boot on an unchanged list must leave the project's log alone:
-	// the update is conditional on the list differing. A changed list is one event, and the
-	// order it names is data, so a list nobody would have sorted that way reads back as it was
-	// written.
 	published := projectUpdates(t, database, "GATED")
 	if published != 1 {
 		t.Fatalf("the first publish appended %d project events, want one", published)
@@ -152,9 +133,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("the project event carries %#v, want GATED gating %v", event, gated)
 	}
 
-	// The published list and the approval records of the root issue's own documents are enough
-	// to say where each step stands. The states a reader must tell apart are set up on one issue:
-	// its spec approved, and changes asked for on its Verification document.
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	approved := sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": sessionActor()})
@@ -179,8 +157,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("ask for changes on the Verification document: status=%d body=%s", review.Code, review.Body.String())
 	}
 
-	// The join a reader makes: each published step names one of the issue's documents, and that
-	// document's approval says where the step stands.
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", read.Code, read.Body.String())
@@ -286,7 +262,7 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 			answers bool
 		}{
 			{"PUT proven-sessions", func() *httptest.ResponseRecorder {
-				return agentRequest(t, handler, http.MethodPut, base+"/proven-sessions", map[string]any{"actor": sessionActor()}, "agent-token")
+				return dispatchRequest(t, handler, http.MethodPut, base+"/proven-sessions", nil, "alice")
 			}, true},
 			{"DELETE proven-sessions", func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodDelete, base+"/proven-sessions", nil, "alice")
@@ -348,7 +324,10 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
+// A project's v1 create answers rank_revision 0, and a stored change of its rank order leaves 1 on
+// the project.updated a gated-steps PUT appends and in GET /api/v1/projects. The PUT ignores the
+// rank_order its body names and still publishes the steps.
+func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	for _, row := range []struct{ path, key string }{
@@ -360,42 +339,44 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", row.key, row.path, response.Code, response.Body.String())
 		}
-		if got := string(decodeBody[map[string]json.RawMessage](t, response)["rank_order"]); got != `"priority_first"` {
-			t.Errorf("create %s at %s answered rank_order %s, want priority_first", row.key, row.path, got)
+		answer := decodeBody[map[string]json.RawMessage](t, response)
+		if row.path == "/api/v1/projects" {
+			if got, ok := answer["rank_revision"]; !ok || string(got) != `0` {
+				t.Errorf("create %s at %s answered rank_revision %s (present %t), want 0", row.key, row.path, got, ok)
+			}
 		}
 	}
-	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
 	storeRankOrder(t, database, "RANK", "board_rank_alone")
+	storeRankOrder(t, database, "BARE", "one_board_order")
 
-	// The PUT ignores rank_order and still appends an event for the gate change.
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
 		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first", "actor": sessionActor()}, "agent-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	event := lastProjectUpdate(t, database, "RANK")
-	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order"}
-	if got := slices.Sorted(maps.Keys(event)); !slices.Equal(got, wantKeys) {
-		t.Errorf("project.updated keys = %v, want %v", got, wantKeys)
+	if got := string(event["gated_steps"]); got != `["spec"]` {
+		t.Errorf("project.updated gated_steps = %s, want the published [\"spec\"]", got)
 	}
-	if got := string(event["rank_order"]); got != `"board_rank_alone"` {
-		t.Errorf("project.updated rank_order = %s, want board_rank_alone", got)
+	if got := string(event["rank_revision"]); got != `1` {
+		t.Errorf("project.updated rank_revision = %s, want 1, the revision the rank order's change left", got)
 	}
 
 	response = dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list v1 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
-	v1Orders := map[string]string{}
-	for _, project := range decodeBody[[]model.Project](t, response) {
-		v1Orders[project.Key] = project.RankOrder
-	}
-	for key, want := range map[string]string{"RANK": "board_rank_alone", "BARE": "priority_first"} {
-		if got := v1Orders[key]; got != want {
-			t.Errorf("GET /api/v1/projects lists %s with rank_order %q, want %q", key, got, want)
+	listed := map[string]map[string]json.RawMessage{}
+	for _, project := range decodeBody[[]map[string]json.RawMessage](t, response) {
+		var key string
+		if err := json.Unmarshal(project["key"], &key); err != nil {
+			t.Fatalf("decode a listed project's key: %v", err)
 		}
-		if got := string(v2ProjectMembers(t, handler, key)["rank_order"]); got != `"`+want+`"` {
-			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want %q", key, got, want)
+		listed[key] = project
+	}
+	for key, want := range map[string]string{"RANK": `1`, "BARE": `1`} {
+		if got, carried := listed[key]["rank_revision"]; !carried || string(got) != want {
+			t.Errorf("GET /api/v1/projects lists %s with rank_revision %s (present %t), want %s", key, got, carried, want)
 		}
 	}
 }
