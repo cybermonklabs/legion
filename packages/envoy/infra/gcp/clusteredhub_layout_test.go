@@ -81,13 +81,14 @@ func TestACatchupBesideAnAccountLayoutIsRefusedNamingBoth(t *testing.T) {
 	t.Parallel()
 	args := accountLayoutArgs()
 	withCatchup(args)
-	_, err := gcp.ResolveClusteredNatsHub(args)
-	require.NoError(t, err)
+	m := runClusteredHub(t, args)
+	requireClusteredKubernetesChild(t, m.Named(t, deploymentType, clusteredCatchupName))
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		args.AccountLayout = string(step)
-		_, err := gcp.ResolveClusteredNatsHub(args)
+		m, err := runClustered(t, "example-clustered-hub", args, nil)
 		requireInputError(t, err, "accountLayout")
 		require.ErrorContains(t, err, "catchup", "at %s", step)
+		require.Empty(t, m.Types(), "a refused layout registers nothing")
 	}
 }
 
