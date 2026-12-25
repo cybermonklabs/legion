@@ -81,5 +81,7 @@ func (w *relationWalk) transaction(s statement, entry *StatementLock, bound *Eff
 		}
 	}
 	w.resolutionUnknown = "unsupported transaction state: " + firstLine(s.text)
-	return true, w.fallback(entry, bound, w.resolutionUnknown)
+	*bound = unknownLockTimeout(w.resolutionUnknown)
+	w.rowPrecisionUnknown = true
+	return true, nil
 }

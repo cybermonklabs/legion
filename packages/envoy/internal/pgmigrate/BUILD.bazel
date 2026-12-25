@@ -13,6 +13,7 @@ go_library(
         "lock_bodies.go",
         "lock_catalog_expressions.go",
         "lock_defaults.go",
+        "lock_expression_scope.go",
         "lock_expressions.go",
         "lock_functions.go",
         "lock_relations.go",
@@ -54,6 +55,7 @@ go_test(
     size = "small",
     srcs = [
         "baseline_test.go",
+        "captured_expression_test.go",
         "concurrent_index_scan_test.go",
         "context_cut_test.go",
         "earlier_texts_test.go",
