@@ -4,12 +4,18 @@
 // --applied-at <time>` in a fan-out pod (Read), and fanout-v-production against recorded windows,
 // `envoy-fanout deploy-read --records <dir>` (ReadRecords), so the step and the check run one
 // decision (Run).
+//
+// Readiness's body is second/readiness.json in a recorded window; window.json holds its server
+// stored time and sequence. The shared decoder judges it at the second reading, independently of
+// owner phases. Deployment reads use the stream leader; ownership and public progress readers
+// retain their separate exact-key direct-get contracts.
 package deployread
 
 import (
 	"slices"
 	"time"
 
+	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -19,8 +25,8 @@ import (
 const passAge = 60 * time.Second
 
 // Window is what the read decides from: the apply's time, every pass record stored after it, each
-// partition's owner key at the window's end, and two readings of each partition's checkpoint and of
-// ENVOY_NOTIFICATIONS' last sequence, five minutes apart, the second at the window's end.
+// partition's owner key and readiness at the window's end, and two readings of each partition's
+// checkpoint and ENVOY_NOTIFICATIONS' last sequence, five minutes apart, the second at the end.
 type Window struct {
 	AppliedAt time.Time
 	// Passes are the pass records stored on the pass subject at or after AppliedAt, oldest first.
@@ -29,6 +35,8 @@ type Window struct {
 	Owners []*listenerwire.FanoutOwner
 	// Readings are the reading five minutes before the window's end and the one at it.
 	Readings [2]Reading
+	// Readiness is the window-end entry, judged by its server-stored time.
+	Readiness Stored
 }
 
 // Pass is one pass record with its sequence in ENVOY_NOTIFICATIONS and the time the stream stored
@@ -77,6 +85,8 @@ const (
 	// RuleProjectFailingEveryPass: the project has no visibility or a failed repository read in every
 	// pass record of the window.
 	RuleProjectFailingEveryPass Rule = "project_failing_every_pass"
+	// RuleStaleReadiness: the shared readiness decoder refuses the window-end entry.
+	RuleStaleReadiness Rule = "stale_readiness"
 )
 
 // Reason is one rule that held, naming the partition, the pass record or the project it held for.
@@ -103,11 +113,19 @@ func Decide(w Window) Verdict {
 		passesWithoutVisibility(w),
 		passesWithEveryReadFailed(w),
 		projectsFailingEveryPass(w),
+		staleReadiness(w),
 	)
 	if len(reasons) == 0 {
 		return Verdict{Outcome: Keep, Reasons: []Reason{}}
 	}
 	return Verdict{Outcome: Revert, Reasons: reasons}
+}
+
+func staleReadiness(w Window) []Reason {
+	if _, reason := fanoutready.DecodeStored(w.Readiness.Data, w.Readiness.Time, w.Readiness.Seq, w.Readings[1].At); reason != "" {
+		return []Reason{{Rule: RuleStaleReadiness}}
+	}
+	return nil
 }
 
 func unownedPartitions(w Window) []Reason {

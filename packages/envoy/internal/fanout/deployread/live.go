@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -40,10 +41,10 @@ type Stack struct {
 // Read takes the window after appliedAt from s, waiting for each of its two readings: the first
 // five minutes before the window's end, or at once where that has passed, and the second five
 // minutes after the first. Each read is at its stream's leader and none a direct get, since a copy
-// behind the leader can answer an older owner key, checkpoint or pass record, and the read would
-// revert a healthy apply: ENVOY_NOTIFICATIONS' STREAM.INFO, a STREAM.MSG.GET of envoy_fanout naming
-// last_by_subj for each owner key and checkpoint, and the STREAM.MSG.GETs of the pass subject that
-// walk its chain back to appliedAt.
+// behind the leader can answer an older owner key, checkpoint, readiness entry or pass record, and
+// the read would revert a healthy apply: ENVOY_NOTIFICATIONS' STREAM.INFO, a STREAM.MSG.GET of
+// envoy_fanout naming last_by_subj for each owner key, each checkpoint and readiness, and the
+// STREAM.MSG.GETs of the pass subject that walk its chain back to appliedAt.
 func Read(ctx context.Context, s Stack, appliedAt time.Time) (Records, error) {
 	if s.Log == nil {
 		s.Log = slog.Default()
@@ -72,8 +73,13 @@ func Read(ctx context.Context, s Stack, appliedAt time.Time) (Records, error) {
 		if err != nil {
 			return Records{}, err
 		}
-		r.Owners[p] = owner
+		r.Owners[p] = owner.Data
 	}
+	readiness, err := s.value(ctx, fanoutready.Key)
+	if err != nil {
+		return Records{}, err
+	}
+	r.Readiness = readiness
 	passes, err := s.passes(ctx, appliedAt)
 	if err != nil {
 		return Records{}, err
@@ -105,25 +111,27 @@ func (s Stack) reading(ctx context.Context, clk clock.Clock) (RecordedReading, e
 		reading.At = clk.Now()
 	}
 	for p := range s.Partitions {
-		if reading.Checkpoints[p], err = s.value(ctx, listenerwire.CheckpointKey(p)); err != nil {
+		checkpoint, err := s.value(ctx, listenerwire.CheckpointKey(p))
+		if err != nil {
 			return RecordedReading{}, err
 		}
+		reading.Checkpoints[p] = checkpoint.Data
 	}
 	return reading, nil
 }
 
-// value is the value key of envoy_fanout holds at its leader, nil for none: a key never written, or
-// one whose last message is a delete or a purge marker. A key the leader lists and cannot read is
-// an error (store.ReadLast).
-func (s Stack) value(ctx context.Context, key string) ([]byte, error) {
+// value is the last message of key in envoy_fanout at its leader, with its server-stored sequence
+// and time, or zero for a key never written, deleted or purged.
+// A key the leader lists and cannot read is an error (store.ReadLast).
+func (s Stack) value(ctx context.Context, key string) (Stored, error) {
 	msg, found, err := store.ReadLast(ctx, s.Client, s.Log, nil, stateStream, "$KV."+topology.FanoutStateBucket+"."+key, key)
 	switch {
 	case err != nil:
-		return nil, err
+		return Stored{}, err
 	case !found || nats.Header(msg.Header).Get("KV-Operation") != "":
-		return nil, nil
+		return Stored{}, nil
 	}
-	return msg.Data, nil
+	return Stored{Seq: msg.Sequence, Time: msg.Time, Data: msg.Data}, nil
 }
 
 // passes are the pass records stored at or after since, oldest first, read from the pass subject's

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -25,10 +26,11 @@ type Records struct {
 	// holds no value; its length is the partition count.
 	Owners   [][]byte
 	Readings [2]RecordedReading
+	// Readiness is the readiness key at the second reading, with its server-stored time and sequence.
+	Readiness Stored
 }
 
-// Stored is one message as ENVOY_NOTIFICATIONS stores it: its sequence, the time the stream stored
-// it and its body.
+// Stored is one message's server-stored sequence, time and body.
 type Stored struct {
 	Seq  uint64
 	Time time.Time
@@ -57,6 +59,7 @@ type windowJSON struct {
 	AppliedAt  time.Time      `json:"applied_at"`
 	Partitions uint32         `json:"partitions"`
 	Passes     []storedJSON   `json:"passes"`
+	Readiness  storedJSON     `json:"readiness"`
 	Readings   [2]readingJSON `json:"readings"`
 }
 
@@ -75,7 +78,7 @@ type readingJSON struct {
 // that fails is.
 func (r Records) Window() (Window, error) {
 	partitions := len(r.Owners)
-	w := Window{AppliedAt: r.AppliedAt, Owners: make([]*listenerwire.FanoutOwner, partitions)}
+	w := Window{AppliedAt: r.AppliedAt, Owners: make([]*listenerwire.FanoutOwner, partitions), Readiness: r.Readiness}
 	for i, stored := range r.Passes {
 		if i > 0 && stored.Seq <= r.Passes[i-1].Seq {
 			return Window{}, fmt.Errorf("deployread: the pass record at %d follows the one at %d", stored.Seq, r.Passes[i-1].Seq)
@@ -117,8 +120,11 @@ func (r Records) Window() (Window, error) {
 
 // Write puts r in dir as a recorded window, each value byte for byte as r holds it.
 func (r Records) Write(dir string) error {
-	window := windowJSON{AppliedAt: r.AppliedAt, Partitions: uint32(len(r.Owners)), Passes: make([]storedJSON, len(r.Passes))}
-	files := map[string][]byte{}
+	window := windowJSON{
+		AppliedAt: r.AppliedAt, Partitions: uint32(len(r.Owners)), Passes: make([]storedJSON, len(r.Passes)),
+		Readiness: storedJSON{Seq: r.Readiness.Seq, StoredAt: r.Readiness.Time},
+	}
+	files := map[string][]byte{keyFile(1, fanoutready.Key): r.Readiness.Data}
 	for i, pass := range r.Passes {
 		window.Passes[i] = storedJSON{Seq: pass.Seq, StoredAt: pass.Time}
 		files[passFile(pass.Seq)] = pass.Data
@@ -167,7 +173,13 @@ func ReadRecords(dir string) (Records, error) {
 	if window.Partitions == 0 {
 		return Records{}, fmt.Errorf("deployread: %s of %s names no partition", windowFile, dir)
 	}
-	r := Records{AppliedAt: window.AppliedAt, Owners: make([][]byte, window.Partitions)}
+	r := Records{
+		AppliedAt: window.AppliedAt, Owners: make([][]byte, window.Partitions),
+		Readiness: Stored{Seq: window.Readiness.Seq, Time: window.Readiness.StoredAt},
+	}
+	if r.Readiness.Data, err = readValue(dir, keyFile(1, fanoutready.Key)); err != nil {
+		return Records{}, err
+	}
 	for _, pass := range window.Passes {
 		data, err := os.ReadFile(filepath.Join(dir, passFile(pass.Seq)))
 		if err != nil {
