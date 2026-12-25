@@ -421,14 +421,20 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	statementsFrom := time.Now()
 	answered := make([][]r3AtCut, len(databases))
 	failures := make([]error, len(databases))
+	costs := make([]r3Profile, len(databases))
 	var running sync.WaitGroup
 	for index, database := range databases {
 		running.Go(func() {
-			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank)
+			began := time.Now()
+			answered[index], failures[index] = r3AnswersOn(ctx, database.world.database, cuts, queries, storedRank, &costs[index])
+			costs[index].wall = time.Since(began)
 		})
 	}
 	running.Wait()
 	for index, err := range failures {
+		p := costs[index]
+		t.Logf("R3_PROFILE %s: wall=%s metadata=%s binding=%s begin=%s prepare=%s send=%s first=%s rest=%s cuts=%v",
+			databases[index].name, p.wall, p.metadata, p.binding, p.transaction, p.prepare, p.send, p.first, p.rest, p.cuts)
 		if err != nil {
 			t.Fatalf("%s: %v", databases[index].name, err)
 		}
@@ -615,14 +621,23 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
+type r3Profile struct {
+	wall, metadata, binding, transaction, prepare, send, first, rest time.Duration
+	cuts                                                            []time.Duration
+}
+
+func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool, cost *r3Profile) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
+	cost.cuts = make([]time.Duration, len(cuts))
 	for index, at := range cuts {
+		began := time.Now()
 		versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+		cost.metadata += time.Since(began)
 		if err != nil {
 			answered[index].refused = err
 			continue
 		}
+		phase := time.Now()
 		bound := map[bool]string{}
 		for _, ranksFirst := range []bool{true, false} {
 			statement := searchAsOfQuery(versions, ranksFirst, 0)
@@ -635,7 +650,9 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 				return nil, fmt.Errorf("bind the statement at the cut %s: %w", at.cut, err)
 			}
 		}
-		answers, err := r3AnswersAt(ctx, database, bound, queries)
+		cost.binding += time.Since(phase)
+		answers, err := r3AnswersAt(ctx, database, bound, queries, cost)
+		cost.cuts[index] = time.Since(began)
 		if err != nil {
 			return nil, fmt.Errorf("at the cut %s, of event %d: %w", at.cut, at.event, err)
 		}
@@ -646,7 +663,8 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 
 var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
 
-func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]r3Answer, error) {
+func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query, cost *r3Profile) ([]r3Answer, error) {
+	phase := time.Now()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
@@ -657,25 +675,32 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
+	cost.transaction += time.Since(phase)
+	phase = time.Now()
 	for ranksFirst, statement := range bound {
 		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
 			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
 		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
+	cost.prepare += time.Since(phase)
 	var batch pgx.Batch
 	for _, query := range queries {
 		if query.sent {
 			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
 		}
 	}
+	phase = time.Now()
 	results := tx.SendBatch(ctx, &batch)
+	cost.send += time.Since(phase)
 	defer func() { _ = results.Close() }()
 	answers := make([]r3Answer, len(queries))
+	seenWhole, seenRanked := false, false
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
+		phase = time.Now()
 		rows, err := results.Query()
 		if err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
@@ -689,6 +714,17 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
+		}
+		first := !seenWhole
+		if query.ranksFirst {
+			first, seenRanked = !seenRanked, true
+		} else {
+			seenWhole = true
+		}
+		if first {
+			cost.first += time.Since(phase)
+		} else {
+			cost.rest += time.Since(phase)
 		}
 	}
 	if err := results.Close(); err != nil {
