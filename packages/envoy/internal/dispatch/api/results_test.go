@@ -1863,14 +1863,10 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 
 	ctx := context.Background()
 	resolved := stamps.Now()
-	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
-	delete(repos, "acme/widgets")
-	branch, access, _ := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
-		resolved.Add(delivery.BranchCommitStaleAfter))
-	if branch != "main" || access != delivery.RepositoryUnseen {
-		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
-			branch, access, delivery.RepositoryUnseen)
+	if err := delivery.RecordDefaultBranch(ctx, database.Pool, "acme/widgets", "main", resolved, "repository_read"); err != nil {
+		t.Fatalf("store main as the default branch of acme/widgets: %v", err)
 	}
+	delete(repos, "acme/widgets")
 	stamps.Set(resolved.Add(delivery.BranchCommitStaleAfter))
 
 	read := readResults(t, handler, issue.Key)
@@ -2270,7 +2266,6 @@ type commitPullsFake struct {
 	mu            sync.Mutex
 	asked         map[string]int
 	answer        func(repo, sha string) string
-	commitList    func(repo, number string) string
 	requests      int
 	heads         pullHeads
 	forks         map[string]bool
@@ -2345,12 +2340,6 @@ func (f *commitPullsFake) serveRepository(w http.ResponseWriter, r *http.Request
 	fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":%t}`, name, fork)
 }
 
-func (f *commitPullsFake) listsCommits(body func(repo, number string) string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.commitList = body
-}
-
 func (f *commitPullsFake) sent() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2361,17 +2350,6 @@ func (f *commitPullsFake) record(*http.Request) {
 	f.mu.Lock()
 	f.requests++
 	f.mu.Unlock()
-}
-
-func (f *commitPullsFake) serveCommitList(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	list := f.commitList
-	f.mu.Unlock()
-	if list == nil {
-		f.heads.serveCommitList(w, r)
-		return
-	}
-	fmt.Fprint(w, list(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("number")))
 }
 
 func (f *commitPullsFake) answers(body func(repo, sha string) string) {
@@ -2546,7 +2524,7 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	mux.HandleFunc("GET /repos/{owner}/{repo}", fake.serveRepository)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.heads.serveCommitList)
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: fake.heads.recording(mux).ServeHTTP}),
@@ -2570,7 +2548,6 @@ func (s readThroughStandIn) process(t *testing.T, database *store.Store, options
 
 func forgetCommitPullReads(t *testing.T, served *server) {
 	t.Helper()
-	served.commitPulls = delivery.CommitPullReads{}
 	if _, err := served.deps.Store.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
 		t.Fatalf("forget the answered reads every process holds: %v", err)
 	}
@@ -2670,52 +2647,6 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 		"a result at a head Dispatch already holds", model.CommitAtBasis, false)
 	if asked := fake.asks("acme/widgets"); asked != 0 {
 		t.Fatalf("acme/widgets' pull requests were asked for %d times, want none: the stored head row answers", asked)
-	}
-}
-
-// What a superseded result costs: one GitHub call, once, and not again while the answer stands.
-// A check with two results — the newer at the head of a pull request Dispatch holds, the earlier
-// at a commit it holds none for — is the state a push past a recorded head leaves behind. The
-// superseded commit heads no row Dispatch keeps, so the first read asks GitHub about it, and
-// GitHub answers by naming the pull request at the head it has now: an answer about that commit
-// that stands until something opens a pull request at it. So the pair is held off for
-// delivery.CommitPullSettledFor and no read inside that span asks again
-// (delivery.CommitPullReads.Settle, api/results_comparison.go's readThroughHead); without that, a
-// tab left open would spend the call again every delivery.CommitPullReadStaleAfter for as long
-// as the result is read.
-// If this test fails because it is brittle, delete it.
-func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *testing.T) {
-	t.Parallel()
-	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
-	stamps := standingResultsClock(served)
-	issue := issueInRepository(t, handler, "RESP", "acme/widgets", "Pushed past")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-
-	superseded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
-	writeHead(t, database, "acme/widgets", 97, newHeadCommit, "open", issue.Key)
-	newest := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
-
-	fake.answers(behindPullAt(97, issue.Key, newHeadCommit, ""))
-	forgetCommitPullReads(t, served)
-
-	for _, read := range []struct {
-		name  string
-		asked int
-	}{{"first", 1}, {"second", 0}} {
-		spent := fake.asks("acme/widgets")
-		answered := readResults(t, handler, issue.Key)
-		standsAt(t, answered, "k1", superseded.Result.ID,
-			"the "+read.name+" read of the result a later push left behind", model.CommitOtherCommit, false)
-		standsAt(t, answered, "k1", newest.Result.ID,
-			"the "+read.name+" read of the newest result, at the head Dispatch holds",
-			model.CommitAtBasis, false)
-		if asked := fake.asks("acme/widgets") - spent; asked != read.asked {
-			t.Fatalf("the %s read asked GitHub for the superseded commit's pull requests %d times, want %d",
-				read.name, asked, read.asked)
-		}
-	}
-	if served.commitPulls.Claim("acme/widgets", headCommit, stamps.Now().Add(delivery.CommitPullSettledFor-time.Nanosecond)) {
-		t.Fatal("a claim of the superseded commit inside the settled span was granted, want it refused")
 	}
 }
 

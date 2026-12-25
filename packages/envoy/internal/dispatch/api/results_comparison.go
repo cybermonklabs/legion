@@ -4,21 +4,19 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func (s *server) resultsNow() time.Time {
@@ -33,7 +31,8 @@ type comparisonReader struct {
 	words             checkWordsMemo
 	log               *slog.Logger
 	causes            readCauses
-	readOnly          bool
+	keyed             bool
+	readsMisses       bool
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -42,7 +41,6 @@ type comparisonReader struct {
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
 	gateHeads         *gateOpenHeads
-	headGeneration    uint64
 	linkedBases       map[[3]string]comparison
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
@@ -50,26 +48,14 @@ type comparisonReader struct {
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]heldAnswer[delivery.HoldAnswer]
-	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]heldAnswer[delivery.BranchAnswer]
-	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
-	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
-	answers           delivery.HeadAnswers
-	carried           delivery.BranchCarry
 	spellings         map[string]string
-	askedPulls        map[[2]string][]readCause
-	messages          delivery.CommitMessageReads
-	scope             delivery.ReadScope
-	recorded          bool
 	failedDiscoveries map[string]map[string][]readCause
-	unprovenCauses    map[mergeRow]readCause
 	ciCauses          map[string][]readCause
 	mergeCauses       map[[3]string][]readCause
-	completionMark    uint64
-	answeredElsewhere map[[2]string]bool
-	eventsArrive      *bool
+	missing           []missedFact
 }
 
 type applyKey struct {
@@ -89,12 +75,13 @@ type comparison struct {
 	reason       string
 	unread       string
 	mergeUnread  string
+	notKnown     string
 	subjects     []headSubject
 	unordered    bool
 	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI
 	headRepos    []string
-	unproven     map[basisKey]bool
+	unproven     map[basisKey]string
 	live         bool
 	program      string
 	deploy       *displaymodel.CheckDeploy
@@ -117,6 +104,20 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 	return model.CheckBasis{}, false
 }
 
+func (c comparison) withReasonOf(causes []readCause) comparison {
+	reason := reasonOf(causes)
+	if reason == "" || reason == model.ReasonReadFailed {
+		return c
+	}
+	c.notKnown = reason
+	for _, field := range []*string{&c.reason, &c.unread, &c.mergeUnread} {
+		if *field == model.ReasonReadFailed {
+			*field = reason
+		}
+	}
+	return c
+}
+
 type headSubject struct {
 	basis model.CheckBasis
 	repo  string
@@ -132,47 +133,33 @@ type repositoryAnswer struct {
 }
 
 type defaultBranchAnswer struct {
-	branch string
-	read   delivery.RepositoryRead
-	err    error
-}
-
-func (a defaultBranchAnswer) cause(repo string) readCause {
-	err := a.err
-	if err == nil && a.read == delivery.RepositoryUnseen {
-		err = errRepositoryUnseen
-	}
-	return readCause{key: causeKey{dependency: dependencyDefaultBranch, repo: repo}, err: cmp.Or(err, errRepositoryReadFailed)}
+	branch  string
+	read    delivery.RepositoryRead
+	refused bool
+	cause   *readCause
+	missed  *missedFact
 }
 
 func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer, log *slog.Logger) *comparisonReader {
-	reader := &comparisonReader{
-		server: s, log: log, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
-		defaults:       map[string]defaultBranchAnswer{},
-		bases:          map[comparisonKey]comparison{},
-		issueHeads:     map[string][]delivery.AttributedHead{},
-		docs:           map[string]checkapply.Doc{},
-		applying:       map[applyKey][]string{},
-		linkedBases:    map[[3]string]comparison{},
-		linkedMerges:   map[string]linkedMergesAnswer{},
-		mergeSets:      map[[2]string]mergeSet{},
-		afterMerges:    map[[2]string]afterMergeSelection{},
-		landingSets:    map[[2]string]mergeSet{},
-		merges:         map[[3]string]mergeAnswer{},
-		mergeCauses:    map[[3]string][]readCause{},
-		holdAnswers:    map[[3]string]heldAnswer[delivery.HoldAnswer]{},
-		readThroughs:   map[[3]string]struct{}{},
-		commits:        map[[3]string]heldAnswer[delivery.BranchAnswer]{},
-		fills:          &mergeTimeFills{log: log},
-		askedPulls:     map[[2]string][]readCause{},
-		spellings:      map[string]string{},
-		unprovenCauses: map[mergeRow]readCause{},
-		ciCauses:       map[string][]readCause{},
-		completionMark: s.commitPulls.Completions(),
+	return &comparisonReader{
+		server: s, log: log, keyed: s.deps.resultsGitHub() != nil, at: at, repos: repos,
+		defaults:     map[string]defaultBranchAnswer{},
+		bases:        map[comparisonKey]comparison{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
+		docs:         map[string]checkapply.Doc{},
+		applying:     map[applyKey][]string{},
+		linkedBases:  map[[3]string]comparison{},
+		linkedMerges: map[string]linkedMergesAnswer{},
+		mergeSets:    map[[2]string]mergeSet{},
+		afterMerges:  map[[2]string]afterMergeSelection{},
+		landingSets:  map[[2]string]mergeSet{},
+		merges:       map[[3]string]mergeAnswer{},
+		mergeCauses:  map[[3]string][]readCause{},
+		holdAnswers:  map[[3]string]heldAnswer[delivery.HoldAnswer]{},
+		commits:      map[[3]string]heldAnswer[delivery.BranchAnswer]{},
+		spellings:    map[string]string{},
+		ciCauses:     map[string][]readCause{},
 	}
-	reader.messages.Writer, reader.messages.Logger = !reader.readOnly, log
-	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
-	return reader
 }
 
 const noMergedBranch = ""
@@ -189,7 +176,6 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		compared.ci = c.headCI[check.BlockID]
 		check.ComparedWith = compared.served()
 		check.ComparedNothing = compared.reason
-		c.prefetchDefaultBranch(ctx, *check, compared)
 		if err = c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 			return
 		}
@@ -210,113 +196,28 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	return nil
 }
 
-func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
-	c.branchFetches = nil
-	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
-		compared.unread != "" || compared.mergeUnread != "" ||
-		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
-		return
-	}
-	own := c.repos[check.IssueKey]
-	if own.cause != nil || own.repo == nil {
-		return
-	}
-	repo := *own.repo
-	basis := compared.bases[0]
-	if named := c.defaults[repo]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
-		return
-	}
-	var keys [][3]string
-	planned := map[[3]string]bool{}
-	for _, result := range check.Results {
-		key := [3]string{repo, basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
-			continue
-		}
-		if _, answered := c.commits[key]; answered {
-			continue
-		}
-		planned[key] = true
-		keys = append(keys, key)
-	}
-	if len(keys) < 2 {
-		return
-	}
-	var carry *delivery.BranchCarry
-	if c.readOnly {
-		carry = &c.carried
-	}
-	reads := make([]*delivery.BranchComparison, len(keys))
-	fetchSideBySide(ctx, c.server.callSlots(), len(keys), nil, func(fetchCtx context.Context, index int) {
-		key := keys[index]
-		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(),
-			c.answers, carry, key[0], key[1], key[2], c.server.resultsNow())
-	}, nil)
-	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
-	for index, key := range keys {
-		if reads[index] != nil {
-			c.branchFetches[key] = reads[index]
-		}
-	}
-}
-
-func fetchSideBySide(ctx context.Context, limit, count int, refused func(index int) bool, fetch func(ctx context.Context, index int), ended func(index int)) {
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(limit)
-	next := 0
-	for ; next < count && groupCtx.Err() == nil; next++ {
-		index := next
-		group.Go(func() error {
-			if ended != nil {
-				defer ended(index)
-			}
-			if refused != nil && refused(index) {
-				return nil
-			}
-			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
-				fetch(fetchCtx, index)
-			}
-			return nil
-		})
-	}
-	for ; ended != nil && next < count; next++ {
-		ended(next)
-	}
-	_ = group.Wait()
-}
-
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
 	scope := ciRepoScope(check)
 	key := comparisonKeyFor(check, scope)
-	for {
-		if c.headGeneration != c.fills.generation {
-			c.clearHeadComparisons()
-		}
-		generation := c.fills.generation
-		compared, held := c.bases[key]
-		if held {
-			c.met(compared.causes...)
-		} else {
-			causes := c.capture(func() {
-				if check.When == docs.CheckWhenBeforeMerge {
-					compared = c.headBases(ctx, check, scope)
-				} else {
-					compared = c.branchBases(ctx, check)
-				}
-			})
-			compared.causes = causes
-		}
-		answer := c.withLiveDeploy(ctx, check, compared)
-		if generation != c.fills.generation {
-			continue
-		}
+	compared, held := c.bases[key]
+	if held {
+		c.met(compared.causes...)
+	} else {
+		causes := c.capture(func() {
+			if check.When == docs.CheckWhenBeforeMerge {
+				compared = c.headBases(ctx, check, scope)
+			} else {
+				compared = c.branchBases(ctx, check)
+			}
+		})
+		compared = compared.withReasonOf(causes)
+		compared.causes = causes
 		c.bases[key] = compared
-		return answer
 	}
+	return c.withLiveDeploy(ctx, check, compared)
 }
 
 func (c *comparisonReader) clearHeadComparisons() {
@@ -329,7 +230,6 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.landingSets)
 	clear(c.merges)
 	clear(c.mergeCauses)
-	c.headGeneration = c.fills.generation
 }
 
 func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
@@ -355,7 +255,10 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
+	missed := ""
+	if !merged {
+		missed = c.discoveryReason(check.IssueKey, "")
+	}
 	compared := c.branchesIn(ctx, check, *repo, false, merged)
 	if len(compared.bases) == 0 {
 		compared = noBases(c.nothingReason(ctx, check.IssueKey))
@@ -364,8 +267,8 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 			compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
 		}
 	}
-	if missed {
-		compared.mergeUnread = model.ReasonReadFailed
+	if missed != "" {
+		compared.mergeUnread = missed
 	}
 	return compared
 }
@@ -389,32 +292,31 @@ func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymod
 	if !known && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
-	missed := !known && c.discoveryFailedFor(check.IssueKey, "")
+	missed := ""
+	if !known {
+		missed = c.discoveryReason(check.IssueKey, "")
+	}
 	if len(compared.bases) == 0 && len(compared.linked) == 0 {
-		reason := cmp.Or(unread, model.ReasonNotMerged)
-		if missed {
-			reason = model.ReasonReadFailed
-		}
-		compared.reason = reason
+		compared.reason = cmp.Or(missed, unread, model.ReasonNotMerged)
 	} else {
 		compared.reason = ""
 		if own.merge.state == mergeAbsent {
-			branch, read := c.defaultBranchIn(ctx, repo)
+			branch, _ := c.defaultBranchIn(ctx, repo)
 			if branch != noDefaultBranchNamed {
 				compared.bases = branchComparison(branch, own.merge).bases
 				compared.branchMerge = own.merge
 			} else {
-				compared.unread = branchReadReason(read)
+				compared.unread = c.branchReadReason(ctx, repo)
 			}
 		} else {
 			compared.unread = own.unread
 		}
-		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
-			compared.unread = model.ReasonReadFailed
+		if reason := c.discoveryReason(check.IssueKey, strings.ToLower(repo)); reason != "" {
+			compared.unread = reason
 		}
 	}
-	if missed {
-		compared.mergeUnread = model.ReasonReadFailed
+	if missed != "" {
+		compared.mergeUnread = missed
 	}
 	return compared
 }
@@ -430,14 +332,14 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 	if check.When == checkWhenAfterMerge {
 		selection := c.afterMergeIn(ctx, check.IssueKey, repo, linked)
 		compared := selection.comparison()
-		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+		if reason := c.discoveryReason(check.IssueKey, strings.ToLower(repo)); reason != "" {
 			if len(compared.bases) == 0 {
-				compared.reason = model.ReasonReadFailed
+				compared.reason = reason
 			} else {
-				compared.unread = model.ReasonReadFailed
+				compared.unread = reason
 			}
 			if selection.merge.state != mergeHeld {
-				compared.mergeUnread = model.ReasonReadFailed
+				compared.mergeUnread = reason
 			}
 		}
 		return compared
@@ -447,13 +349,16 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(set.pulls) > 0
-	missed := !merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
+	missed := ""
+	if !merged {
+		missed = c.discoveryReason(check.IssueKey, strings.ToLower(repo))
+	}
 	compared := c.branchesIn(ctx, check, repo, linked, merged)
 	if len(compared.bases) == 0 && compared.reason == "" {
 		compared = noBases(c.branchNothingReason(ctx, repo))
 	}
-	if missed {
-		compared.mergeUnread = model.ReasonReadFailed
+	if missed != "" {
+		compared.mergeUnread = missed
 	}
 	return compared
 }
@@ -467,7 +372,10 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	if defaultBranch == noDefaultBranchNamed {
 		return comparison{}
 	}
-	missed := merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
+	missed := ""
+	if merged {
+		missed = c.discoveryReason(check.IssueKey, strings.ToLower(repo))
+	}
 	merge := mergeAnswer{state: mergeAbsent}
 	switch {
 	case !merged:
@@ -480,8 +388,8 @@ func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	if linked {
 		compared.bases[0].Repo = repo
 	}
-	if missed {
-		compared.unread = model.ReasonReadFailed
+	if missed != "" {
+		compared.unread = missed
 	}
 	return compared
 }
@@ -505,15 +413,21 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 }
 
 func (c *comparisonReader) branchNothingReason(ctx context.Context, repo string) string {
-	_, read := c.defaultBranchIn(ctx, repo)
-	return branchReadReason(read)
+	if branch, _ := c.defaultBranchIn(ctx, repo); branch != noDefaultBranchNamed {
+		return model.ReasonNoPullRequestOrBranch
+	}
+	return c.branchReadReason(ctx, repo)
 }
 
-func branchReadReason(read delivery.RepositoryRead) string {
+func (c *comparisonReader) branchReadReason(ctx context.Context, repo string) string {
+	_, read := c.defaultBranchIn(ctx, repo)
 	switch read {
 	case delivery.RepositoryUnseen:
 		return model.ReasonRepositoryUnreadable
 	case delivery.RepositoryReadFailed:
+		if cause := c.defaults[repo].cause; cause != nil {
+			return cmp.Or(reasonOf([]readCause{*cause}), model.ReasonReadFailed)
+		}
 		return model.ReasonReadFailed
 	}
 	return model.ReasonNoPullRequestOrBranch
@@ -524,22 +438,12 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		return
 	}
 	c.learnDocs(checks)
-	if c.server.deps.resultsGitHub() != nil {
-		c.readAnsweredElsewhere(ctx, checks)
+	if !c.keyed {
+		return
 	}
-	c.resolveUnproven(ctx, checks)
-	fetches := c.prefetchCommitPulls(ctx, checks)
-	defer func() {
-		fetches.wait()
-		c.server.commitPullFlights.leave(fetches.reads)
-	}()
-	if c.server.resultsPrefetched != nil {
-		c.server.resultsPrefetched()
-	}
-	if len(fetches.reads) > 0 {
-		c.clearHeadComparisons()
-	}
-	learned := false
+	asked := map[[3]string]bool{}
+	var groups [][2]string
+	commits := map[[2]string][]string{}
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
@@ -550,34 +454,89 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 				continue
 			}
 			key := c.readThroughKey(ctx, result)
-			if _, asked := c.readThroughs[key]; asked {
+			if asked[key] {
 				continue
 			}
-			c.readThroughs[key] = struct{}{}
-			if ctx.Err() == nil && c.readThroughHead(ctx, result, fetches) {
-				learned = true
+			asked[key] = true
+			repo, readable := c.commitPullsRepository(ctx, result)
+			if !readable {
+				continue
+			}
+			group := [2]string{repo, result.CheckIssueKey}
+			if _, held := commits[group]; !held {
+				groups = append(groups, group)
+			}
+			if !slices.Contains(commits[group], result.CommitSHA) {
+				commits[group] = append(commits[group], result.CommitSHA)
 			}
 		}
+	}
+	learned := false
+	for _, group := range groups {
+		learned = c.learnStoredAt(ctx, group[0], group[1], commits[group]) || learned
 	}
 	if learned {
 		c.clearHeadComparisons()
 	}
-	fetches.wait()
-	if ctx.Err() != nil {
-		c.keepFetched(ctx, fetches.reads)
-	}
-	c.sweepAnswered(ctx)
 }
 
-func (c *comparisonReader) sweepAnswered(ctx context.Context) {
-	if !c.recorded {
-		return
+func (c *comparisonReader) learnStoredAt(ctx context.Context, repo, issue string, shas []string) bool {
+	pool := c.server.deps.Store.Pool
+	heads, err := delivery.HeadsStoredAt(c.server.resultsReadOn(ctx, dependencyStoredHeads), pool, repo, shas, issue, delivery.HeadAnswers{})
+	if err != nil {
+		c.log.Warn("dispatch: read the stored pull request heads of a result's commits", "repo", repo, "error", err)
+		for _, sha := range shas {
+			c.discoveryFailed(issue, repo, storedHeadsCause(repo, sha, err))
+		}
+		return true
 	}
-	sweeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
-	defer cancel()
-	if err := delivery.SweepCommitPullReads(sweeping, c.server.deps.Store.Pool, c.server.resultsNow()); err != nil {
-		c.log.Warn("dispatch: sweep the expired records of result commits' answered reads", "error", err)
+	learned := false
+	var uncovered []string
+	for _, sha := range shas {
+		at, stored := heads[sha]
+		if !stored {
+			uncovered = append(uncovered, sha)
+			continue
+		}
+		if causes := c.unattributedCauses(repo, sha, at); len(causes) > 0 {
+			c.discoveryFailed(issue, repo, causes...)
+			learned = true
+		}
 	}
+	if len(uncovered) == 0 {
+		return learned
+	}
+	coverage, err := delivery.StoredCommitPullCoverage(c.server.resultsReadOn(ctx, dependencyCommitPulls), pool, repo, uncovered)
+	for _, sha := range uncovered {
+		key := causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}
+		fact := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: repo, Commit: sha}
+		covered, held := coverage[sha]
+		switch {
+		case err != nil:
+			c.discoveryFailed(issue, repo, readCause{key: key, err: err})
+		case held && covered.Read:
+			continue
+		case held:
+			c.discoveryFailed(issue, repo, *c.storedUnread(key, fact, covered.Unread))
+		default:
+			c.discoveryFailed(issue, repo, *c.notRecorded(key, fact, errNotRecorded))
+		}
+		learned = true
+	}
+	return learned
+}
+
+func (c *comparisonReader) commitPullsRepository(ctx context.Context, result displaymodel.CheckResult) (string, bool) {
+	repo := ""
+	if owner := c.commitRepositoryOf(ctx, result.CheckIssueKey, result.CommitRepo); owner.linked != "" {
+		repo = owner.linked
+	} else if own, answered := c.repositoryOf(ctx, result.CheckIssueKey); answered && own != nil {
+		repo = *own
+	}
+	if repo == "" {
+		return "", false
+	}
+	return repo, !c.storedDefaultBranch(ctx, repo).refused
 }
 
 func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
@@ -601,213 +560,22 @@ func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
 	return checks
 }
 
-const keepFetchedBound = 30 * time.Second
-
-func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]*commitPullRead) {
-	if c.readOnly || len(reads) == 0 {
-		return
-	}
-	keeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
-	defer cancel()
-	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
-		return cmp.Compare(reads[a].order, reads[b].order)
-	})
-	for _, pair := range pairs {
-		read := reads[pair]
-		if _, asked := c.askedPulls[pair]; asked || !read.whole {
-			continue
-		}
-		if keeping.Err() != nil {
-			return
-		}
-		heads, err := c.headStoredAt(keeping, pair[0], pair[1], read.issue)
-		if err != nil || (len(heads) > 0 && !slices.ContainsFunc(heads, storedUnattributed)) {
-			continue
-		}
-		claimed := c.server.resultsNow()
-		if !c.server.commitPulls.Claim(pair[0], pair[1], claimed) {
-			continue
-		}
-		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, *read).cancelled {
-			return
-		}
-	}
-}
-
 func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymodel.CheckResult) [3]string {
 	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
 }
 
-type commitPullRead struct {
-	repo, sha, issue string
-	order            int
-	landed           chan struct{}
-	pulls            delivery.CommitPulls
-	err              error
-	fetched, whole   bool
-	joinOnly         bool
-	flight           *commitPullFlight
-	leader           delivery.EarlierRead
-	earlier          map[int]delivery.EarlierRead
-}
-
-type commitPullFetches struct {
-	reads map[[2]string]*commitPullRead
-	done  chan struct{}
-}
-
-func (f commitPullFetches) landed(ctx context.Context, pair [2]string) (commitPullRead, bool) {
-	read, planned := f.reads[pair]
-	if !planned {
-		return commitPullRead{}, true
-	}
-	select {
-	case <-read.landed:
-		return *read, true
-	case <-ctx.Done():
-		return commitPullRead{}, false
-	}
-}
-
-func (f commitPullFetches) wait() {
-	if f.done != nil {
-		<-f.done
-	}
-}
-
-func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) commitPullFetches {
-	if c.server.deps.resultsGitHub() == nil {
-		return commitPullFetches{}
-	}
-	var candidates []commitPullRead
-	planned := map[[2]string]bool{}
-	walked := map[[3]string]bool{}
-	for _, check := range checks {
-		if check.When != docs.CheckWhenBeforeMerge {
-			continue
-		}
-		compared := c.comparedWith(ctx, check)
-		for _, result := range check.Results {
-			if basis, _ := c.resultBasisAt(ctx, check.IssueKey, compared, result); basis != nil {
-				continue
-			}
-			walk := c.readThroughKey(ctx, result)
-			if walked[walk] {
-				continue
-			}
-			walked[walk] = true
-			repo, read := c.readThroughRepository(ctx, result)
-			key := [2]string{repo, result.CommitSHA}
-			if read != delivery.RepositoryReadable || planned[key] {
-				continue
-			}
-			planned[key] = true
-			refused := c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow())
-			if refused && !c.server.commitPullFlights.stands(key) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
-				continue
-			}
-			candidates = append(candidates, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, joinOnly: refused})
-		}
-	}
-	stored := c.plannedHeads(ctx, candidates)
-	var reads []commitPullRead
-	for _, read := range candidates {
-		heads, answered := stored[[2]string{read.repo, read.issue}]
-		if answered && (len(heads[read.sha]) == 0 || slices.ContainsFunc(heads[read.sha], storedUnattributed)) {
-			read.order, read.landed = len(reads), make(chan struct{})
-			reads = append(reads, read)
-		}
-	}
-	if len(reads) == 0 {
-		return commitPullFetches{}
-	}
-	fetches := commitPullFetches{reads: make(map[[2]string]*commitPullRead, len(reads)), done: make(chan struct{})}
-	for index := range reads {
-		fetches.reads[[2]string{reads[index].repo, reads[index].sha}] = &reads[index]
-	}
-	hook := c.server.resultsFetchRefused
-	refused := func(index int) bool {
-		return ctx.Err() != nil || hook != nil && hook(reads[index].repo, reads[index].sha)
-	}
-	fetching, end := poolguard.ForConcurrentWorker(ctx), context.CancelFunc(func() {})
-	if !c.readOnly {
-		fetching, end = c.server.clock().WithTimeout(context.WithoutCancel(fetching), c.server.gitHubDeadline()+keepFetchedBound)
-	}
-	answers := c.answers.Clone()
-	go func() {
-		defer close(fetches.done)
-		defer end()
-		fetchSideBySide(fetching, c.server.callSlots(), len(reads), refused, func(fetchCtx context.Context, index int) {
-			c.fetchPair(ctx, fetchCtx, &reads[index], answers)
-		}, func(index int) {
-			if flight := reads[index].flight; flight != nil {
-				close(flight.landed)
-			}
-			close(reads[index].landed)
-		})
-	}()
-	return fetches
-}
-
-func (c *comparisonReader) plannedHeads(ctx context.Context, reads []commitPullRead) map[[2]string]map[string][]delivery.StoredHead {
-	var groups [][2]string
-	commits := map[[2]string][]string{}
-	for _, read := range reads {
-		group := [2]string{read.repo, read.issue}
-		if _, held := commits[group]; !held {
-			groups = append(groups, group)
-		}
-		commits[group] = append(commits[group], read.sha)
-	}
-	stored := make(map[[2]string]map[string][]delivery.StoredHead, len(groups))
-	for _, group := range groups {
-		heads, err := delivery.HeadsStoredAt(ctx, c.server.deps.Store.Pool, group[0], commits[group], group[1], c.answers)
-		if err != nil {
-			continue
-		}
-		stored[group] = heads
-	}
-	return stored
-}
-
-func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
-	var shas []string
-	for _, check := range checks {
-		if check.When != docs.CheckWhenBeforeMerge {
-			continue
-		}
-		for _, result := range check.Results {
-			shas = append(shas, result.CommitSHA)
-		}
-	}
-	if len(shas) == 0 {
-		return
-	}
-	slices.Sort(shas)
-	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
-	if err != nil {
-		c.log.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
-		return
-	}
-	c.answeredElsewhere = answered
-}
-
-func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
-	held, answered := c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
-	if !answered {
-		return false
-	}
-	return !held || !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-}
-
-func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
-	if c.readOnly {
-		return &c.carried
-	}
-	return nil
-}
-
 func (c *comparisonReader) commitStands(
+	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
+) model.ResultCommitStands {
+	var stands model.ResultCommitStands
+	causes := c.capture(func() { stands = c.placeCommit(ctx, check, compared, result) })
+	if stands.Answer == model.CommitUnknown && stands.Reason == model.ReasonReadFailed {
+		stands.Reason = cmp.Or(reasonOf(causes), compared.notKnown, stands.Reason)
+	}
+	return stands
+}
+
+func (c *comparisonReader) placeCommit(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
@@ -833,16 +601,16 @@ func (c *comparisonReader) commitStands(
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if basis, repo := c.resultBasisAt(ctx, check.IssueKey, compared, result); basis != nil {
-		if compared.unprovenAt(repo, *basis) {
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+		if reason := compared.unprovenAt(repo, *basis); reason != "" {
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason}
 		}
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if compared.unread == "" && compared.mergeUnread == "" {
-		switch compared.reason {
-		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
+		switch {
+		case compared.reason == model.ReasonNoPullRequestOrBranch, compared.reason == model.ReasonNotMerged, compared.reason == model.ReasonNoPullRequestOnBranches:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
-		case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+		case notKnownReason(compared.reason):
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
 		}
 	}
@@ -856,7 +624,7 @@ func (c *comparisonReader) commitStands(
 		}
 		if unread := cmp.Or(compared.mergeUnread, compared.unread); unread != "" {
 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: unread}
-			if owner.linked != "" && c.discoveryFailedFor(check.IssueKey, strings.ToLower(owner.linked)) {
+			if owner.linked != "" && c.discoveryReason(check.IssueKey, strings.ToLower(owner.linked)) != "" {
 				stands.Repo = owner.named
 			}
 			return stands
@@ -915,7 +683,7 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 			continue
 		}
 		repo := compared.headRepos[index]
-		if !compared.unprovenAt(repo, basis) {
+		if compared.unprovenAt(repo, basis) == "" {
 			return &basis, repo
 		}
 		if unproven == nil {
@@ -991,321 +759,6 @@ func (c *comparisonReader) onNamedBranch(
 	return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
 }
 
-func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, fetches commitPullFetches) bool {
-	if c.server.deps.resultsGitHub() == nil {
-		return false
-	}
-	issue, sha := result.CheckIssueKey, result.CommitSHA
-	repo, read := c.readThroughRepository(ctx, result)
-	switch read {
-	case delivery.RepositoryReadFailed:
-		c.discoveryFailed(issue, repo, c.defaults[repo].cause(repo))
-		return true
-	case delivery.RepositoryUnseen:
-		return false
-	}
-	if c.server.resultsReadingThrough != nil {
-		c.server.resultsReadingThrough(ctx, repo, sha)
-	}
-	pair := [2]string{repo, sha}
-	planned, landed := fetches.landed(ctx, pair)
-	if !landed {
-		return false
-	}
-	heads, err := c.headStoredAt(ctx, repo, sha, issue)
-	unattributed := c.unattributedCauses(ctx, repo, sha, heads)
-	switch {
-	case err != nil:
-		c.discoveryFailed(issue, repo, storedHeadsCause(repo, sha, err))
-		return true
-	case len(heads) > 0 && len(unattributed) == 0:
-		return true
-	}
-	if failed, asked := c.askedPulls[pair]; asked {
-		if len(failed) == 0 {
-			failed = unattributed
-		}
-		if len(failed) > 0 {
-			c.discoveryFailed(issue, repo, failed...)
-			return true
-		}
-		return false
-	}
-	if c.server.resultsClaiming != nil {
-		c.server.resultsClaiming(ctx, repo, sha)
-	}
-	discovered := c.discover(ctx, repo, sha, issue, planned)
-	if discovered.cancelled {
-		return false
-	}
-	c.askedPulls[pair] = discovered.causes
-	causes := discovered.causes
-	if len(causes) == 0 && (len(unattributed) > 0 || discovered.recheck) {
-		heads, err := c.headStoredAt(ctx, repo, sha, issue)
-		stillUnattributed := c.unattributedCauses(ctx, repo, sha, heads)
-		switch {
-		case err != nil:
-			causes = []readCause{storedHeadsCause(repo, sha, err)}
-		case len(stillUnattributed) > 0:
-			causes = discovered.incomplete
-			if len(causes) == 0 {
-				causes = stillUnattributed
-			}
-		}
-	}
-	if len(causes) > 0 {
-		c.discoveryFailed(issue, repo, causes...)
-	}
-	return discovered.learned || len(causes) > 0
-}
-
-type commitDiscovery struct {
-	learned, cancelled, recheck bool
-	causes, incomplete          []readCause
-}
-
-func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string, read commitPullRead) commitDiscovery {
-	if c.answeredElsewhereHolds(repo, sha) {
-		return commitDiscovery{}
-	}
-	now := c.server.resultsNow()
-	if !c.readOnly && c.server.commitPulls.Claim(repo, sha, now) {
-		if c.server.resultsClaimed != nil {
-			c.server.resultsClaimed(ctx, repo, sha)
-		}
-		return c.storeClaimed(ctx, nil, repo, sha, issue, now, read)
-	}
-	switch c.server.commitPulls.Held(repo, sha, now) {
-	case delivery.CommitPullCompleted:
-		if !c.server.commitPulls.CompletedSince(repo, sha, now, c.completionMark) {
-			return commitDiscovery{}
-		}
-		return commitDiscovery{learned: true, recheck: true}
-	case delivery.CommitPullFailed:
-		failed, _ := c.server.commitPulls.FailedBy(repo, sha, now)
-		if read.fetched && failed.By != "" && failed.By == delivery.ReadIDOf(ctx) {
-			return c.answerAlone(ctx, repo, sha, issue, now, read)
-		}
-		return commitDiscovery{causes: []readCause{{key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}, err: earlierReadErr(errClaimFailed, failed)}}}
-	}
-	return c.answerAlone(ctx, repo, sha, issue, now, read)
-}
-
-func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
-	if !read.fetched {
-		return c.server.deps.Attributor.ReadCommitPulls(
-			ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, c.answers, repo, sha, now)
-	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
-	return read.pulls, read.err
-}
-
-func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
-	claims := &c.server.commitPulls
-	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
-	if ctx.Err() != nil {
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{cancelled: true}
-	}
-	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls, &c.scope)
-	if storeErr != nil && ctx.Err() != nil {
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{cancelled: true}
-	}
-	if storeErr == nil && c.server.resultsStored != nil {
-		c.server.resultsStored(ctx, repo, sha)
-	}
-	if readErr != nil {
-		c.logFailedDiscovery(repo, sha, readErr)
-	}
-	causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier)
-	incomplete := c.incompleteAt(repo, sha, pulls, read.earlier)
-	claimCauses := slices.Clip(causes)
-	for _, cause := range incomplete {
-		if cutByItsDeadline(cause) {
-			claimCauses = append(claimCauses, cause)
-		}
-	}
-	switch {
-	case storeErr != nil:
-		c.log.Warn("dispatch: store the pull requests GitHub named for a result's commit",
-			"repo", repo, "commit", sha, "error", storeErr)
-		c.answers.Add(pulls)
-		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
-		if len(causes) > 0 {
-			stored := readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr}
-			return commitDiscovery{learned: true, causes: append(causes, stored)}
-		}
-		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
-	case len(claimCauses) > 0:
-		c.endClaim(ctx, repo, sha, claimed, claimCauses, read)
-		if len(causes) > 0 {
-			return commitDiscovery{learned: written > 0, causes: causes}
-		}
-	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
-		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
-		}
-	case written > 0 && !pulls.AtHead:
-		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
-		}
-	default:
-		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
-		}
-	}
-	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha), incomplete: incomplete}
-}
-
-func (c *comparisonReader) endClaim(ctx context.Context, repo, sha string, claimed time.Time, causes []readCause, read commitPullRead) {
-	if cutByTheDeadline(causes) {
-		c.server.commitPulls.Release(repo, sha, claimed)
-		return
-	}
-	failed, err := read.failedMark(ctx, claimed, causes)
-	c.server.commitPulls.Fail(repo, sha, claimed, failed, err)
-}
-
-func (r commitPullRead) failedMark(ctx context.Context, claimed time.Time, causes []readCause) (delivery.EarlierRead, error) {
-	own := delivery.EarlierRead{By: delivery.ReadIDOf(ctx), At: claimed}
-	if r.leader.By == "" || len(causes) == 0 {
-		return own, causesErr(causes)
-	}
-	errs := make([]error, len(causes))
-	for index, cause := range causes {
-		var earlier *delivery.EarlierReadError
-		if !errors.As(cause.err, &earlier) || earlier.Read.By != r.leader.By || !earlier.Read.At.Equal(r.leader.At) {
-			return own, causesErr(causes)
-		}
-		errs[index] = errors.New(earlier.Read.Cause)
-	}
-	return r.leader, errors.Join(errs...)
-}
-
-func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
-	if pulls.OtherBase {
-		return false
-	}
-	if facts := c.server.branches.RepositoryFacts(c.branchCarry(), repo); facts.Fork || facts.Renamed {
-		return false
-	}
-	if c.eventsArrive == nil {
-		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
-		if err != nil {
-			c.log.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
-			if ctx.Err() != nil {
-				return false
-			}
-		}
-		c.eventsArrive = &arrive
-	}
-	return *c.eventsArrive
-}
-
-const recordAnsweredBound = 5 * time.Second
-
-func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
-	if recordOn == nil {
-		var cancel context.CancelFunc
-		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
-		defer cancel()
-	}
-	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
-		c.log.Warn("dispatch: record for every process that a result commit's pull requests are stored",
-			"repo", repo, "commit", sha, "error", err)
-		return
-	}
-	c.recorded = true
-}
-
-func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
-	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
-	if ctx.Err() != nil {
-		return commitDiscovery{cancelled: true}
-	}
-	c.answers.Add(pulls)
-	learned := len(pulls.Heads) > 0
-	if readErr != nil {
-		c.logFailedDiscovery(repo, sha, readErr)
-	}
-	if causes := c.discoveryCauses(repo, sha, issue, pulls, readErr, read.earlier); len(causes) > 0 {
-		return commitDiscovery{learned: learned, causes: causes}
-	}
-	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), incomplete: c.incompleteAt(repo, sha, pulls, read.earlier)}
-}
-
-func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool { return incompleteHeadAt(head, sha) })
-}
-
-func incompleteHeadAt(head delivery.PullRequestHead, sha string) bool {
-	return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
-}
-
-func unattributedPast(head delivery.PullRequestHead, sha, issueKey string) bool {
-	return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-		!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
-}
-
-func (c *comparisonReader) discoveryCauses(repo, sha, issueKey string, pulls delivery.CommitPulls, readErr error, earlier map[int]delivery.EarlierRead) []readCause {
-	var causes []readCause
-	if readErr != nil {
-		dependency := dependencyCommitPulls
-		if failedInTheStore(readErr) {
-			dependency = dependencyAttributionRows
-		}
-		causes = append(causes, readCause{key: causeKey{dependency: dependency, repo: repo, commit: sha}, err: readErr})
-	}
-	for _, head := range pulls.Heads {
-		if unattributedPast(head, sha, issueKey) {
-			causes = append(causes, c.historyCause(repo, head.Number, earlier[head.Number]))
-		}
-	}
-	return causes
-}
-
-func (c *comparisonReader) incompleteAt(repo, sha string, pulls delivery.CommitPulls, earlier map[int]delivery.EarlierRead) []readCause {
-	var causes []readCause
-	for _, head := range pulls.Heads {
-		if incompleteHeadAt(head, sha) {
-			causes = append(causes, c.historyCause(repo, head.Number, earlier[head.Number]))
-		}
-	}
-	return causes
-}
-
-func (c *comparisonReader) historyCause(repo string, number int, earlier delivery.EarlierRead) readCause {
-	err := c.messages.ReadError(repo, number)
-	if err == nil {
-		err = earlierReadErr(errAttributionIncomplete, earlier)
-	}
-	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: err}
-}
-
-const (
-	discoveryGitHubMessage   = "dispatch: a read of the pull requests of a result's commit failed"
-	discoveryDatabaseMessage = "dispatch: the database failed a read of the pull requests of a result's commit"
-)
-
-func failedInTheStore(err error) bool {
-	var stored *delivery.StoreReadError
-	return errors.As(err, &stored)
-}
-
-func (c *comparisonReader) logFailedDiscovery(repo, sha string, err error) {
-	message := discoveryGitHubMessage
-	if failedInTheStore(err) {
-		message = discoveryDatabaseMessage
-	}
-	c.log.Info(message, "repo", repo, "commit", sha, "error", err)
-}
-
 func (c *comparisonReader) discoveryFailed(issueKey, repo string, causes ...readCause) {
 	if c.failedDiscoveries == nil {
 		c.failedDiscoveries = map[string]map[string][]readCause{}
@@ -1319,7 +772,7 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string, causes ...read
 	repos[repo] = append(repos[repo], causes...)
 }
 
-func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
+func (c *comparisonReader) discoveryReason(issueKey, scope string) string {
 	var causes []readCause
 	for repo, failed := range c.failedDiscoveries[issueKey] {
 		if scope == "" || repo == scope {
@@ -1327,32 +780,7 @@ func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
 		}
 	}
 	c.met(causes...)
-	return len(causes) > 0
-}
-
-func (c *comparisonReader) readThroughRepository(ctx context.Context, result displaymodel.CheckResult) (string, delivery.RepositoryRead) {
-	if owner := c.commitRepositoryOf(ctx, result.CheckIssueKey, result.CommitRepo); owner.linked != "" {
-		return owner.linked, owner.read
-	}
-	repo, answered := c.repositoryOf(ctx, result.CheckIssueKey)
-	if !answered || repo == nil {
-		return "", delivery.RepositoryUnseen
-	}
-	_, read := c.defaultBranchIn(ctx, *repo)
-	return *repo, read
-}
-
-func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) ([]delivery.StoredHead, error) {
-	heads, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
-	if err != nil {
-		c.log.Warn("dispatch: read the stored pull request heads of a commit",
-			"repo", repo, "commit", sha, "error", err)
-	}
-	return heads, err
-}
-
-func storedUnattributed(head delivery.StoredHead) bool {
-	return head.Unattributed
+	return reasonOf(causes)
 }
 
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
@@ -1368,18 +796,42 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	return answer.repo, true
 }
 
-func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
-	answer, memoized := c.defaults[repo]
-	if !memoized {
-		if c.readOnly {
-			answer.branch, answer.read, answer.err = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
-		} else {
-			answer.branch, answer.read, answer.err = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
-		}
-		c.defaults[repo] = answer
+func (c *comparisonReader) storedDefaultBranch(ctx context.Context, repo string) defaultBranchAnswer {
+	if answer, memoized := c.defaults[repo]; memoized {
+		return answer
 	}
-	if answer.read != delivery.RepositoryReadable {
-		c.met(answer.cause(repo))
+	key := causeKey{dependency: dependencyDefaultBranch, repo: repo}
+	fact := delivery.MissingFact{Kind: delivery.FactDefaultBranch, Repo: repo}
+	stored, held, err := delivery.StoredDefaultBranch(c.server.resultsReadOn(ctx, dependencyDefaultBranch), c.server.deps.Store.Pool, repo)
+	var answer defaultBranchAnswer
+	switch {
+	case err != nil:
+		answer = defaultBranchAnswer{read: delivery.RepositoryReadFailed, cause: &readCause{key: key, err: err}}
+	case held && stored.Branch != "":
+		answer = defaultBranchAnswer{branch: stored.Branch, read: delivery.RepositoryReadable}
+	case held && stored.RefusedCause != "":
+		answer = defaultBranchAnswer{read: delivery.RepositoryUnseen, refused: true, cause: &readCause{key: key,
+			err: notKnownErr(model.ReasonRepositoryUnreadable, fmt.Errorf("%w: %s", errRepositoryRefused, stored.RefusedCause))}}
+	case held:
+		answer = defaultBranchAnswer{read: delivery.RepositoryReadFailed, cause: unreadCause(key, stored.Unread),
+			missed: &missedFact{fact: fact, unread: true}}
+	case !c.keyed:
+		answer = defaultBranchAnswer{read: delivery.RepositoryUnseen, cause: &readCause{key: key, err: errRepositoryUnseen}}
+	default:
+		answer = defaultBranchAnswer{read: delivery.RepositoryReadFailed, cause: notRecordedCause(key, errNotRecorded),
+			missed: &missedFact{fact: fact}}
+	}
+	c.defaults[repo] = answer
+	return answer
+}
+
+func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	answer := c.storedDefaultBranch(ctx, repo)
+	if answer.missed != nil {
+		c.miss(answer.missed.fact, answer.missed.unread)
+	}
+	if answer.cause != nil {
+		c.met(*answer.cause)
 	}
 	return answer.branch, answer.read
 }
@@ -1388,22 +840,42 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 	memo := [3]string{repo, branch, sha}
 	held, memoized := c.commits[memo]
 	if !memoized {
-		var carry *delivery.BranchCarry
-		if c.readOnly {
-			carry = &c.carried
-		}
-		answer, err := c.server.branches.ApplyCommitOnBranch(
-			c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
-			carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
-		delete(c.branchFetches, memo)
-		held = heldAnswer[delivery.BranchAnswer]{answer: answer}
-		if err != nil {
-			held.cause = &readCause{key: causeKey{dependency: dependencyOnBranch, repo: repo, branch: branch, commit: sha}, err: err}
-		}
+		held = c.storedOnBranch(ctx, repo, branch, sha)
 		c.commits[memo] = held
 	}
 	if held.cause != nil {
 		c.met(*held.cause)
 	}
 	return held.answer
+}
+
+func (c *comparisonReader) storedOnBranch(ctx context.Context, repo, branch, sha string) heldAnswer[delivery.BranchAnswer] {
+	key := causeKey{dependency: dependencyOnBranch, repo: repo, branch: branch, commit: sha}
+	fact := delivery.MissingFact{Kind: delivery.FactOnBranch, Repo: repo, Branch: branch, Commit: sha}
+	stored, unread, err := delivery.StoredOnBranch(c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, repo, branch, sha)
+	switch {
+	case err != nil:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchUnknown, cause: &readCause{key: key, err: err}}
+	case stored == delivery.OnBranchYes:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchCarries}
+	case stored == delivery.OnBranchNo:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchDoesNotCarry}
+	case stored == delivery.OnBranchUnread:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchUnknown, cause: c.storedUnread(key, fact, unread)}
+	case !c.keyed:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchUnseen, cause: &readCause{key: key, err: errRepositoryUnseen}}
+	case stored == delivery.OnBranchStale:
+		return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchUnknown, cause: c.notRecorded(key, fact, errStaleNo)}
+	}
+	return heldAnswer[delivery.BranchAnswer]{answer: delivery.BranchUnknown, cause: c.notRecorded(key, fact, errNotRecorded)}
+}
+
+func (c *comparisonReader) holdsMissCause(key causeKey, err error) *readCause {
+	switch {
+	case errors.Is(err, delivery.ErrComparisonShareSpent):
+		return &readCause{key: key, err: notKnownErr(model.ReasonComparisonBudgetSpent, err)}
+	case delivery.RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrCompareNotFound):
+		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, err)}
+	}
+	return &readCause{key: key, err: err}
 }

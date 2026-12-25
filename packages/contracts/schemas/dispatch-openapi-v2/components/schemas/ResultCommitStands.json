@@ -15,7 +15,9 @@
     "reason": {
       "enum": [
         "repository_unreadable",
-        "read_failed"
+        "read_failed",
+        "not_recorded",
+        "comparison_budget_spent"
       ],
       "type": "string"
     },

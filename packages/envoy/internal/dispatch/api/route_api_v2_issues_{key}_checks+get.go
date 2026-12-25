@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -36,7 +37,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
-			"Dispatch holds no attributed or linked merge into a default branch), " +
+			"Dispatch holds no attributed or linked merge into a default branch), not_recorded (a fact the answer " +
+			"rests on that no event, result write or history fill has stored), comparison_budget_spent (the " +
+			"hour's share of comparisons of two fixed commits is spent; below), " +
 			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
 			"one it names, or, for a check that names none, one that no check names; its pass_stands answers no " +
 			"with that reason). A branch name in branches matches in every repository " +
@@ -51,27 +54,34 @@ var _ = declareRow(func(s *server) routeRow {
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
 			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
-			"merged last, it names no subject and answers unknown for read_failed. A before_merge check whose " +
+			"merged last, it names no subject and answers unknown, for not_recorded where a time of merge no " +
+			"writer stored is missing, else read_failed. A before_merge check whose " +
 			"heads a failed discovery of a result commit's pull requests could add to also answers unknown for " +
-			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
-			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
-			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
+			"that discovery's reason, not_recorded or read_failed, whatever its subjects answer, except a subject " +
+			"holding a pass and a fail keeps pass_and_fail; each subject keeps its own state and each result no " +
+			"basis names is unknown for that reason, except a result of an unreadable linked repository keeps " +
+			"repository_unreadable. A failed discovery is a result's commit whose pull requests the store does " +
+			"not hold: no stored pull request head at the commit and no stored read of its pull requests " +
+			"(not_recorded), a read a writer stored unread (read_failed, or not_recorded past the writer's bound " +
+			"of GitHub reads), a pull request stored at the commit whose credit Dispatch could not read whole and " +
+			"that credits another issue or none, or a failed read of Dispatch's own rows (read_failed). " +
 			"For an after_merge check with no known eligible merge, or a default_branch check with no attributed " +
 			"or linked merged pull request in the repositories it uses, a failed discovery in a repository used for " +
 			"merge selection leaves pass_stands and every result in its ci_repo, where it carries one, unknown " +
-			"for read_failed, except that " +
+			"for that discovery's reason, except that " +
 			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
-			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
+			"compared_nothing that reason instead of not_merged in this case. An after_merge check scoped " +
 			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
 			"repository counts only that repository's merges and failed discoveries. " +
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
-			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"its reason, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
-			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"it (not_placed). A result left unknown by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +
-			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
+			"(at_basis, other_commit, or unknown for repository_unreadable, read_failed, not_recorded or " +
+			"comparison_budget_spent). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
 			"an after_merge or default_branch one by that repository's default branch and required merge. " +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
@@ -162,6 +172,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"not name, so a client reads it here in place of a read of the issue. A result that another issue records " +
 			"against the check does not change it. repo is absent where the issue resolves to no repository and where " +
 			"that resolve did not answer. " +
+			"The read reads Dispatch's store alone, which the GitHub intake, the result write, the history fill " +
+			"and the delivery reconcile write, but for one GitHub read: where a branch check needs whether a commit " +
+			"holds a merge, two fixed commits, and the store holds no answer and no writer's unread row of the " +
+			"pair, it asks GitHub's compare of the two, once across every Dispatch process. It stores the answer in " +
+			"commit_holds for good, deleting the pair's commit_holds_unread row, claims the pair in duty_holds and " +
+			"spends github_send_allowances, and writes no other fact. The share of those reads is " +
+			routeDescriptionNumbers.Sprintf("%d", delivery.ResultsComparisonSendsPerHour) + " REST sends in any hour " +
+			"across the App and every Dispatch process, token requests, pages and retries included; with the " +
+			"secrets broker's repository tokens in place of an App key, it counts one send for each grant request " +
+			"to the broker and none of the broker's own GitHub sends. A read the share refuses places the commit " +
+			"unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 or 404 places it unknown " +
+			"for repository_unreadable; one GitHub answers 5xx, or past the read's GitHub deadline, places it " +
+			"unknown for read_failed. Each other fact an answer rests on that the store lacks reads not_recorded, " +
+			"and so does a stored no that a branch does not carry a commit, compared at a tip the branch has left; " +
+			"a fact a writer stored unread reads read_failed, or not_recorded where the writer passed its bound of " +
+			"GitHub reads, and the request's cause line names the writer's read as earlier_log_id. A Dispatch with " +
+			"no GitHub App answers each fact the store lacks as one the App cannot read. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,

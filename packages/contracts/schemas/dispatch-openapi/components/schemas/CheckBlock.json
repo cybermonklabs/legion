@@ -27,7 +27,9 @@
         "repository_unreadable",
         "read_failed",
         "not_merged",
-        "no_pull_request_on_branches"
+        "no_pull_request_on_branches",
+        "not_recorded",
+        "comparison_budget_spent"
       ],
       "type": "string"
     },

@@ -636,7 +636,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 		var log *slog.Logger
 		ctx, log = s.resultsLog(ctx)
 		if s.deps.resultsGitHub() != nil {
-			computation, done, err := s.startResultsComputation(ctx, issueKey, log)
+			computation, done, err := s.startResultsComputation(ctx)
 			if err != nil {
 				return issueCheckResults{}, nil, err
 			}
@@ -644,8 +644,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			ctx = computation
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo}, log)
-		reader.gateHeads = claims
-		ctx = delivery.WithReadScope(ctx, &reader.scope)
+		reader.gateHeads, reader.readsMisses = claims, gate == nil
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {

@@ -1579,12 +1579,16 @@ const (
 	BasisLearnedUpdatedAt = "updated_at"
 )
 
-// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed and ReasonNotMerged
-// are why a check names nothing to compare its results with (displaymodel.CheckBlock.ComparedNothing), and the
-// middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
-// apart because each is a different thing for a reader to do: there is no pull request and no
-// branch to compare with, the App cannot read the repository, a read Dispatch makes did not
-// answer, or no merge of the issue's work into a repository's default branch is known.
+// ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed, ReasonNotMerged,
+// ReasonNotRecorded and ReasonComparisonBudgetSpent are why a check names nothing to compare its
+// results with (displaymodel.CheckBlock.ComparedNothing), and ReasonRepositoryUnreadable,
+// ReasonReadFailed, ReasonNotRecorded and ReasonComparisonBudgetSpent why a result's commit cannot
+// be placed (ResultCommitStands.Reason). They are kept apart because each is a different thing for
+// a reader to do: there is no pull request and no branch to compare with, the App cannot read the
+// repository, a read Dispatch makes did not answer, no merge of the issue's work into a
+// repository's default branch is known, no event, result write or history fill has stored a fact
+// the answer rests on, or the results read's one GitHub read, of a missing comparison of two
+// fixed commits, was refused because Dispatch's hourly share of those reads is spent.
 const (
 	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
 	ReasonRepositoryUnreadable  = "repository_unreadable"
@@ -1592,6 +1596,8 @@ const (
 	ReasonNotMerged             = "not_merged"
 	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	ReasonNotRecorded             = "not_recorded"
+	ReasonComparisonBudgetSpent   = "comparison_budget_spent"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1687,25 +1693,31 @@ type PassStandsSubject struct {
 // and a fail that count at one commit, from any role. PassSubjectReasonReadFailed is a subject
 // alone: the check runs at that head, of a check CI proves, could not be read.
 // PassStandsReasonReadFailed is the check's own: a read that decides it did not answer, with no
-// subject to name it at (displaymodel.CheckPassStands). PassStandsReasonFail, PassStandsReasonNoResult and
+// subject to name it at (displaymodel.CheckPassStands). PassStandsReasonNotRecorded and
+// PassStandsReasonComparisonBudgetSpent are the check's own too, where what decides it rests on a
+// fact the store does not hold (ReasonNotRecorded, ReasonComparisonBudgetSpent); a subject never
+// gives them. PassStandsReasonFail, PassStandsReasonNoResult and
 // PassStandsReasonNotPlaced are an `after_merge` or `default_branch` check's own: its newest
 // result that counts is a fail, no result counts, or its newest result is one Dispatch could not
 // place. A `before_merge` check read at one commit a reader named gives PassStandsReasonFail and
 // PassStandsReasonNoResult too, for that commit alone.
 const (
-	PassStandsReasonPassAndFail = "pass_and_fail"
-	PassStandsReasonReadFailed  = "read_failed"
-	PassStandsReasonFail        = "fail"
-	PassStandsReasonNoResult    = "no_result"
-	PassStandsReasonNotPlaced   = "not_placed"
-	PassSubjectReasonFail       = "fail"
-	PassSubjectReasonNoResult   = "no_result"
-	PassSubjectReasonReadFailed = "read_failed"
+	PassStandsReasonPassAndFail           = "pass_and_fail"
+	PassStandsReasonReadFailed            = "read_failed"
+	PassStandsReasonFail                  = "fail"
+	PassStandsReasonNoResult              = "no_result"
+	PassStandsReasonNotPlaced             = "not_placed"
+	PassStandsReasonNotRecorded           = "not_recorded"
+	PassStandsReasonComparisonBudgetSpent = "comparison_budget_spent"
+	PassSubjectReasonFail                 = "fail"
+	PassSubjectReasonNoResult             = "no_result"
+	PassSubjectReasonReadFailed           = "read_failed"
 )
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonReadFailed). It says nothing about the check's words,
+// (ReasonRepositoryUnreadable, ReasonReadFailed, ReasonNotRecorded, ReasonComparisonBudgetSpent).
+// It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
 // be of (displaymodel.CheckResult.CommitRepo), one the check's issue links a pull request in and does not
@@ -1716,7 +1728,7 @@ const (
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
-	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed"`
+	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed,not_recorded,comparison_budget_spent"`
 	Repo   string      `json:"repo,omitempty"`
 }
 

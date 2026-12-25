@@ -17,39 +17,27 @@ import (
 )
 
 type serverResultsState struct {
-	specReads              specresults.Reads
-	resultRolesNamed       *metrics.Counter
-	processLiveWindow      time.Duration
-	resultsClock           func() time.Time
-	ciReadHold             func(ctx context.Context) (context.Context, context.CancelFunc)
-	resultsPrefetched      func()
-	resultsFetchRefused    func(repo, sha string) bool
-	resultsFetched         func(repo, sha string)
-	resultsJoined          func(repo, sha string)
-	resultsReadingThrough  func(ctx context.Context, repo, sha string)
-	resultsClaiming        func(ctx context.Context, repo, sha string)
-	resultsClaimed         func(ctx context.Context, repo, sha string)
-	resultsStored          func(ctx context.Context, repo, sha string)
-	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
-	resultsReadContext     func(ctx context.Context, dependency string) context.Context
-	branches               delivery.Branches
-	commitPulls            delivery.CommitPullReads
-	commitPullFlights      commitPullFlights
-	checkStatesSchedule    checkStatesSchedule
-	checkStatesHooks       checkStatesHooks
-	resultsReads           chan struct{}
-	resultsReadsOnce       sync.Once
-	resultsCallSlots       int
-	resultsGitHubDeadline  time.Duration
-	ownResultsCalls        *resultsCallPool
-	ownResultsCallsOnce    sync.Once
+	specReads             specresults.Reads
+	resultRolesNamed      *metrics.Counter
+	processLiveWindow     time.Duration
+	resultsClock          func() time.Time
+	ciReadHold            func(ctx context.Context) (context.Context, context.CancelFunc)
+	resultsReadContext    func(ctx context.Context, dependency string) context.Context
+	checkStatesSchedule   checkStatesSchedule
+	checkStatesHooks      checkStatesHooks
+	resultsReads          chan struct{}
+	resultsReadsOnce      sync.Once
+	resultsCallSlots      int
+	resultsGitHubDeadline time.Duration
+	ownResultsCalls       *resultsCallPool
+	ownResultsCallsOnce   sync.Once
+	ownHoldMisses         *delivery.CommitHoldMisses
+	ownHoldMissesOnce     sync.Once
 }
 
 const resultsGitHubTimeout = 40 * time.Second
 
 var errResultsGitHubDeadline = errors.New("the results read's GitHub deadline passed")
-
-const historyStopMessage = "dispatch: a results read's history read stopped at the results history deadline"
 
 func (s *server) callSlots() int {
 	return cmp.Or(s.resultsCallSlots, resultsReadCallCap)
@@ -67,26 +55,28 @@ func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger)
 	return delivery.WithReadID(ctx, id), s.log().With("log_id", id)
 }
 
-func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
-	waitedFrom := s.clock().Now()
+func (s *server) startResultsComputation(ctx context.Context) (context.Context, func(), error) {
 	stop, release := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), s.gitHubDeadline(), errResultsGitHubDeadline)
 	if err := s.takeResultsRead(ctx); err != nil {
 		release()
 		return nil, nil, err
 	}
-	slotWait := s.clock().Now().Sub(waitedFrom)
-	stopped := func(read delivery.HistoryStop) {
-		log.Info(historyStopMessage,
-			"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
-			"calls", read.Calls, "pages_left", read.PagesLeft,
-			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
-			"error", errResultsGitHubDeadline)
-	}
-	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, stopped)
+	computation := delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots())
 	return delivery.WithGitHubDeadline(computation, stop), func() {
 		<-s.resultsReads
 		release()
 	}, nil
+}
+
+func (s *server) holdMisses() *delivery.CommitHoldMisses {
+	s.ownHoldMissesOnce.Do(func() {
+		pool := s.deps.Store.Pool
+		s.ownHoldMisses = &delivery.CommitHoldMisses{
+			Pool: pool, GitHub: s.deps.resultsGitHub(),
+			Share: &delivery.SendAllowance{Pool: pool, Name: delivery.ResultsComparisonAllowance, PerHour: delivery.ResultsComparisonSendsPerHour},
+		}
+	})
+	return s.ownHoldMisses
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
@@ -140,13 +130,6 @@ func (s *server) takeResultsRead(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (s *server) storedHeadsReadOn(ctx context.Context, repo, sha string) context.Context {
-	if s.storedHeadsReadContext == nil {
-		return ctx
-	}
-	return s.storedHeadsReadContext(ctx, repo, sha)
 }
 
 func (s *server) resultsReadOn(ctx context.Context, dependency string) context.Context {

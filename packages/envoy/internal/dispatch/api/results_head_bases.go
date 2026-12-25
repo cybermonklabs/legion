@@ -39,13 +39,10 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 }
 
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
-	if c.headGeneration != c.fills.generation {
-		c.clearHeadComparisons()
-	}
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers)
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
 	if err != nil {
 		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
 		return heads, err
@@ -68,10 +65,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		compared.headReadErr = err
 		return compared
 	}
-	unread := ""
-	if c.discoveryFailedFor(issueKey, scope) {
-		unread = model.ReasonReadFailed
-	}
+	unread := c.discoveryReason(issueKey, scope)
 	if _, valid := checkapply.RepoScope(check.CIRepo); !valid {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
@@ -126,7 +120,7 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	ordered, causes := c.server.fillMergeTimes(ctx, c.fills, rows)
+	ordered, causes := c.mergeTimesKnown(ctx, rows)
 	c.met(causes...)
 	return ordered
 }

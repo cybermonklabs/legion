@@ -356,6 +356,7 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	}
 	var compared comparison
 	causes := c.capture(func() { compared = c.readLinkedBranchBases(ctx, check, repo) })
+	compared = compared.withReasonOf(causes)
 	compared.causes = causes
 	c.linkedBases[key] = compared
 	return compared
@@ -380,7 +381,10 @@ func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check disp
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
+	missed := ""
+	if !merged {
+		missed = c.discoveryReason(check.IssueKey, "")
+	}
 	compared := c.branchesIn(ctx, check, walked, true, merged)
 	for index := range compared.bases {
 		compared.bases[index].Repo = repo
@@ -391,8 +395,8 @@ func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check disp
 			compared = noBases(model.ReasonReadFailed)
 		}
 	}
-	if missed {
-		compared.mergeUnread = model.ReasonReadFailed
+	if missed != "" {
+		compared.mergeUnread = missed
 	}
 	return compared
 }

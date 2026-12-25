@@ -19,7 +19,9 @@ import (
 // A check with `ci_repo` applies only within that repository. A pass stands only when one stands
 // at each subject. Reason is no_pull_request_on_branches when a branch-named check matches no
 // head, or an unnamed check has heads in scope but none apply. A failed read or unknown merge
-// order leaves the answer unknown.
+// order leaves the answer unknown, and a fact the answer rests on that the store does not hold
+// leaves it unknown with model.PassStandsReasonNotRecorded, or with
+// model.PassStandsReasonComparisonBudgetSpent where the read's one GitHub read was refused.
 //
 // At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope.
 // It answers as a subject at that commit does, with Results and
@@ -36,13 +38,15 @@ import (
 // where no result counts, model.PassStandsReasonPassAndFail where a pass and a fail count at its
 // commit, model.PassStandsReasonNotPlaced where the newest result is one Dispatch could not place, and
 // model.PassStandsReasonReadFailed where the check compares with nothing for a read that did not
-// answer. Results names the results that decide the answer, where the rule that answers names
-// them, and Commit is their commit, absent where Results is empty.
+// answer, or model.PassStandsReasonNotRecorded or model.PassStandsReasonComparisonBudgetSpent where it
+// compares with nothing for a fact the store does not hold. Results names the results that decide
+// the answer, where the rule that answers names them, and Commit is their commit, absent where
+// Results is empty.
 type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
 	NoRole   bool                      `json:"no_role,omitempty"`
-	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches"`
+	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_recorded,comparison_budget_spent"`
 	Subjects []model.PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string                  `json:"results,omitempty"`
 	Commit   string                    `json:"commit,omitempty"`
@@ -142,6 +146,6 @@ type CheckBlock struct {
 	SHA256          string             `json:"sha256"`
 	Results         []CheckResult      `json:"results"`
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
+	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_recorded,comparison_budget_spent"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
 }

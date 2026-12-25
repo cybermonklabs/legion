@@ -171,6 +171,7 @@ func newColdGitHub(t *testing.T) *coldGitHub {
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", g.token)
 	mux.HandleFunc("GET /repos/{owner}/{repo}", g.repository)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/branches/{branch}", g.branch)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch}", g.ref)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", g.commit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", g.commitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", g.pull)
@@ -357,6 +358,17 @@ func (g *coldGitHub) branch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	coldAnswer(w, http.StatusOK, map[string]any{"name": coldBranch, "commit": map[string]any{"sha": held.tip()}})
+}
+
+func (g *coldGitHub) ref(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	held, known := g.known(r)
+	if !known || r.PathValue("branch") != coldBranch {
+		coldNotFound(w)
+		return
+	}
+	coldAnswer(w, http.StatusOK, map[string]any{"ref": "refs/heads/" + coldBranch, "object": map[string]any{"sha": held.tip(), "type": "commit"}})
 }
 
 func (g *coldGitHub) commit(w http.ResponseWriter, r *http.Request) {

@@ -8,19 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +26,6 @@ type historyPull struct {
 	title, body   string
 	baseRef, base string
 	commits       []historyCommit
-	pages         [][]byte
 }
 
 type historyCommit struct {
@@ -86,56 +82,12 @@ func (p *historyPull) payload(counted bool) map[string]any {
 const comparePerPage = 250
 
 func (p *historyPull) comparison(page int) ([]byte, bool) {
-	if p.pages != nil {
-		if page > len(p.pages) {
-			return []byte(`{"status":"ahead","total_commits":0,"commits":[]}`), false
-		}
-		return p.pages[page-1], page < len(p.pages)
-	}
 	from, to := min((page-1)*comparePerPage, len(p.commits)), min(page*comparePerPage, len(p.commits))
 	encoded, err := json.Marshal(map[string]any{"status": "ahead", "total_commits": len(p.commits), "commits": historyEntries(p.commits[from:to])})
 	if err != nil {
 		panic(err)
 	}
 	return encoded, to < len(p.commits)
-}
-
-func sizePages(t *testing.T, p *historyPull, sizes []int, files int) {
-	t.Helper()
-	for index, size := range sizes {
-		from, to := index*comparePerPage, min((index+1)*comparePerPage, len(p.commits))
-		commits := p.commits[from:to]
-		page := map[string]any{"status": "ahead", "total_commits": len(p.commits)}
-		if index == 0 {
-			changed := make([]map[string]any, files)
-			for i := range changed {
-				changed[i] = map[string]any{"filename": fmt.Sprintf("dir/file%d.go", i), "status": "modified"}
-			}
-			page["files"] = changed
-		}
-		page["commits"] = historyEntries(commits)
-		encoded, err := json.Marshal(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		short := size - len(encoded)
-		if short < 0 {
-			t.Fatalf("page %d takes %d bytes before any padding, past its %d", index+1, len(encoded), size)
-		}
-		padded := make([]historyCommit, len(commits))
-		for i, commit := range commits {
-			pad := short / len(commits)
-			if i == 0 {
-				pad += short % len(commits)
-			}
-			padded[i] = historyCommit{sha: commit.sha, message: commit.message + strings.Repeat("x", pad)}
-		}
-		page["commits"] = historyEntries(padded)
-		if encoded, err = json.Marshal(page); err != nil || len(encoded) != size {
-			t.Fatalf("page %d takes %d bytes (%v), want %d", index+1, len(encoded), err, size)
-		}
-		p.pages = append(p.pages, encoded)
-	}
 }
 
 type historyGitHub struct {
@@ -392,30 +344,6 @@ func onTheClock(clock *clocktest.Fake, slots int) func(*testServerOptions) {
 	}
 }
 
-func historyStopLines(logged *logBuffer) []string {
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, historyStopMessage) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-func wantHistoryStops(t *testing.T, logged *logBuffer, count int) []string {
-	t.Helper()
-	lines := historyStopLines(logged)
-	if len(lines) != count {
-		t.Fatalf("the server logged %d lines of a history read the deadline stopped, want %d:\n%s", len(lines), count, strings.Join(lines, "\n"))
-	}
-	for _, line := range lines {
-		if !strings.Contains(line, errResultsGitHubDeadline.Error()) {
-			t.Errorf("the line %q does not name the deadline's cause, %q", line, errResultsGitHubDeadline)
-		}
-	}
-	return lines
-}
-
 type storedHistoryRow struct {
 	head, base, issue, source string
 	complete, marked, checked bool
@@ -525,151 +453,6 @@ const movedFromHead = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 
 var pastHeadBasis = fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
 
-func sideBySidePass(index int) string {
-	return fmt.Sprintf("k1's pass at side-by-side commit %d", index)
-}
-
-// TestAResultsReadReadsLongHistoriesSideBySide: three pull requests of 300 commits each, past the
-// 250 GitHub lists, at one result commit, whose sources name no issue, so each one's
-// attribution reads its whole history. Their comparisons are held at GitHub as they arrive: the
-// second and third histories arrive while the first is held, so the read reads them side by side,
-// and the calls in flight at once never pass the computation's cap (resultsReadCallCap), also where
-// eight result commits each list the three, whose histories the read then reads once each. The
-// control is a computation of a cap of one call: one call is in flight at once, the first
-// comparison holds it, and the histories stop at the results read's GitHub deadline, each writing
-// its line with the deadline's cause, so the read answers not known.
-func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	numbers := []int{71, 72, 73}
-	newRow := func(t *testing.T, project string, commits []string, configure func(*testServerOptions)) *historyRig {
-		t.Helper()
-		rig := newHistoryRig(t, appKey, project, configure)
-		storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-		for index, commit := range commits {
-			rig.record(t, sideBySidePass(index), "k1", "pass", commit)
-		}
-		for _, number := range numbers {
-			rig.histories.add(longHistory(number, fmt.Sprintf("e%03x%036x", number, 1), 300, quietStep))
-		}
-		for _, commit := range commits {
-			rig.histories.name(commit, numbers...)
-		}
-		rig.histories.holdComparisons(numbers...)
-		return rig
-	}
-	for _, row := range []struct {
-		name    string
-		commits []string
-	}{
-		{"three histories of one result commit", []string{unheadedCommit}},
-		{"eight result commits naming the three pull requests", func() []string {
-			var commits []string
-			for i := range 8 {
-				commits = append(commits, fmt.Sprintf("ce%038x", i))
-			}
-			return commits
-		}()},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRow(t, "SBS", row.commits, nil)
-			response := rig.start(t, t.Context(), discoveryWriter)
-			rig.histories.awaitHeld(t, len(numbers))
-			rig.histories.letGo()
-			read := rig.finish(t, testwait.Receive(t, "the read", response), discoveryWriter, "the read")
-			for index := range row.commits {
-				rig.wantStands(t, read, "k1", sideBySidePass(index), model.CommitOtherCommit)
-			}
-			rig.histories.wantPeak(t, len(numbers), resultsReadCallCap)
-			made := rig.histories.snapshot()
-			for _, number := range numbers {
-				if got := made[historyRoute(parityCompare, number)]; got != 2 {
-					t.Errorf("the read asked GitHub for %d pages of #%d's comparison, want its 2 once", got, number)
-				}
-			}
-		})
-	}
-	t.Run("one call slot", func(t *testing.T) {
-		t.Parallel()
-		clock := clocktest.New(historyClockStart)
-		rig := newRow(t, "SBO", []string{unheadedCommit}, onTheClock(clock, 1))
-		response := rig.start(t, t.Context(), discoveryWriter)
-		rig.histories.awaitHeld(t, 1)
-		if testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.histories.mostInFlight() > 1 }) {
-			t.Errorf("another call of the read reached GitHub while the one call slot was held")
-		}
-		awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
-		clock.Advance(testHistoryDeadline)
-		read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read")
-		rig.wantStands(t, read, "k1", sideBySidePass(0), notKnownResult)
-		rig.histories.wantPeak(t, 1, 1)
-		wantHistoryStops(t, rig.logged, len(numbers))
-	})
-}
-
-var sizedPageBytes = []int{1_347_317,
-	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
-	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
-	359_029}
-
-const sizedHead = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
-
-const (
-	sizedHistoryDeadline = 20 * time.Second
-	sizedPageLatency     = sizedHistoryDeadline * 137 / 4000
-)
-
-// TestASizedHistoryAnswersInsideTheBound: a result commit held by a pull request of 6,829 commits
-// whose head is in its own repository and whose links, title, body, branch and commits name no held
-// issue, so no stronger source and no early stop decides it, its comparison served in the 28 pages
-// of the bytes of #10241's (sizedPageBytes), page 1 naming 19 files. Each of the history's 32 calls
-// is answered sizedPageLatency late against a results read's GitHub deadline of
-// sizedHistoryDeadline, so a walk of them one after another passes the deadline, where the read's 6
-// rounds (the commit list's 3 pages, the pull request, the comparison's page 1 and then its 27
-// other pages side by side) end far inside it. The read answers with no stop at the deadline, reads
-// the 28 pages of the comparison, inside maxHistoryCommits' 40, with the 27 after page 1 under way
-// at once within the computation's cap, and its request line counts 3 + 1 + 28 history calls: the
-// commit list's pages, the read of the pull request and the comparison's pages.
-func TestASizedHistoryAnswersInsideTheBound(t *testing.T) {
-	t.Parallel()
-	rig := newHistoryRig(t, fixtureAppPEM(t), "SIZ", func(options *testServerOptions) {
-		options.resultsGitHubDeadline = sizedHistoryDeadline
-	})
-	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	pull := longHistory(81, sizedHead, 6_829, quietStep)
-	sizePages(t, pull, sizedPageBytes, 19)
-	rig.histories.add(pull)
-	rig.histories.name(unheadedCommit, 81)
-	rig.histories.slow(sizedPageLatency)
-	before := len(accessLines(t, rig.logged))
-	read, _ := rig.read(t, discoveryWriter, "the read of the sized history")
-	if stops := historyStopLines(rig.logged); len(stops) != 0 {
-		t.Errorf("the sized history stopped at the results read's GitHub deadline:\n%s", strings.Join(stops, "\n"))
-	}
-	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
-	made := rig.histories.snapshot()
-	for route, want := range map[string]int{parityPullCommits: 3, parityPull: 1, parityCompare: len(sizedPageBytes)} {
-		if got := made[historyRoute(route, 81)]; got != want {
-			t.Errorf("the read asked GitHub %d times for %s of #81, want %d", got, route, want)
-		}
-	}
-	if pages := made[historyRoute(parityCompare, 81)]; pages > historyPages {
-		t.Errorf("the walk read %d pages of the comparison, past maxHistoryCommits' %d", pages, historyPages)
-	}
-	rig.histories.wantPeak(t, len(sizedPageBytes)-1, resultsReadCallCap)
-	var line string
-	for _, logged := range accessLines(t, rig.logged)[before:] {
-		if route, _ := horizontest.Field(logged, "route"); strings.HasSuffix(route, "/results") {
-			line = logged
-		}
-	}
-	if got := fieldsNamed(line, "github_history_calls"); len(got) != 1 || got[0] != "github_history_calls=32" {
-		t.Errorf("the read's request line counts the history calls %v, want github_history_calls=32: %s", got, line)
-	}
-}
-
 // TestTheHistoryMemoAnswersEveryCredentialAlike: on a Dispatch that holds the process's memo of whole
 // histories, pull request 62, of 300 commits whose tenth trailers the issue, stands unproven, so
 // each read of the issue reads its history again. A read-only caller's reads fill nothing, so each
@@ -706,88 +489,6 @@ func TestTheHistoryMemoAnswersEveryCredentialAlike(t *testing.T) {
 			t.Errorf("read %d, by %s, cold, read %d pages of #62's comparison (%v), want its 2", index+1, step.caller.who, made[historyRoute(parityCompare, 62)], made)
 		}
 		unproveHistory(t, database, 62)
-	}
-}
-
-// TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile: a writer's read of a result commit
-// GitHub names an unannounced pull request for, of 300 commits whose tenth trailers the issue, whose
-// comparison GitHub holds past the results read's GitHub deadline: the history stops there, writing
-// its line, the read answers the result not known, and the writer stores the row incomplete and
-// unread. The delivery reconcile's refresh, under no such deadline, reads the history whole and
-// stores the row with its marker and keys, and the next read answers from that row with no call of
-// the history.
-func TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.New(historyClockStart)
-	rig := newHistoryRig(t, fixtureAppPEM(t), "STOP", onTheClock(clock, 0))
-	database := rig.stack.rig.database
-	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	rig.histories.add(longHistory(62, unheadedCommit, 300, trailerAt(10, rig.issue)))
-	rig.histories.name(unheadedCommit, 62)
-	rig.histories.holdComparisons(62)
-	response := rig.start(t, t.Context(), discoveryWriter)
-	rig.histories.awaitHeld(t, 1)
-	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
-	clock.Advance(testHistoryDeadline)
-	read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read the deadline stopped")
-	rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-	if line := wantHistoryStops(t, rig.logged, 1)[0]; !strings.Contains(line, "number=62") {
-		t.Errorf("the line of the stopped history names another pull request than #62: %s", line)
-	}
-	if row := readStoredHistoryRow(t, database, 62); row.complete || row.marked || row.checked {
-		t.Errorf("the writer stored #62 %s, want it incomplete and unread, for the reconcile to read", row)
-	}
-	rig.histories.letGo()
-	reconcileUntil(t, rig.stack.rig.deps, database, "the reconcile to store #62 whole", func() (storedHistoryRow, bool) {
-		row := readStoredHistoryRow(t, database, 62)
-		return row, row.complete && row.marked && row.keysAt(unheadedCommit)
-	})
-	before := rig.histories.snapshot()
-	read, _ = rig.read(t, discoveryWriter, "the read after the reconcile")
-	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+fmt.Sprintf(" pull request 62 at %.7s", unheadedCommit))
-	if made := rig.histories.since(before); historyCalls(made, 62) != 0 {
-		t.Errorf("the read after the reconcile asked GitHub %v, want no call of #62's history", made)
-	}
-}
-
-// TestASlotWaitShortensTheHistoryDeadline: a writer's read that waits for a results slot first,
-// every slot of the process taken, arms its GitHub deadline as it starts to wait. The wait takes
-// 10 s of the server's clock. Its history read, held at GitHub, then stops once the clock is 20 s
-// past the moment it started, the deadline less the wait, and its line names the wait.
-func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
-	t.Parallel()
-	const wait = 10 * time.Second
-	clock := clocktest.New(historyClockStart)
-	rig := newHistoryRig(t, fixtureAppPEM(t), "WAIT", onTheClock(clock, 0))
-	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	rig.histories.add(longHistory(62, unheadedCommit, 300, quietStep))
-	rig.histories.name(unheadedCommit, 62)
-	rig.histories.holdComparisons(62)
-	for range resultsComputationConcurrency {
-		if err := rig.served.takeResultsRead(t.Context()); err != nil {
-			t.Fatalf("take a results slot: %v", err)
-		}
-	}
-	testcleanup.Add(t, func() {
-		for {
-			select {
-			case <-rig.served.resultsReads:
-			default:
-				return
-			}
-		}
-	})
-	response := rig.start(t, t.Context(), discoveryWriter)
-	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
-	clock.Advance(wait)
-	<-rig.served.resultsReads
-	rig.histories.awaitHeld(t, 1)
-	clock.Advance(testHistoryDeadline - wait)
-	read := rig.finish(t, testwait.Receive(t, "the read the deadline stopped", response), discoveryWriter, "the read the deadline stopped")
-	rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-	line := wantHistoryStops(t, rig.logged, 1)[0]
-	if got, _ := horizontest.Field(line, "results_slot_wait_ms"); got != strconv.FormatInt(wait.Milliseconds(), 10) {
-		t.Errorf("the line of the stopped history names a results slot wait of %q ms, want %d: %s", got, wait.Milliseconds(), line)
 	}
 }
 

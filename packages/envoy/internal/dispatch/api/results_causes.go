@@ -1,9 +1,9 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -21,8 +21,6 @@ const (
 	dependencyDefaultBranch      = "the repository's default branch"
 	dependencyCheckRuns          = "a head's check runs"
 	dependencyStoredHeads        = "the pull request heads stored at a commit"
-	dependencyAttributionRows    = "the stored rows a commit's pull requests are judged by"
-	dependencyStore              = "the store of a commit's pull requests"
 	dependencyIssueRepository    = "the repository an issue resolves to"
 	dependencyIssueHeads         = "the pull request heads of an issue"
 	dependencyIssueMerges        = "the merges of an issue"
@@ -33,16 +31,18 @@ const (
 )
 
 var (
-	errClaimFailed           = errors.New("another read's read of the commit's pull requests failed, and a failed claim marks it within the claim's span")
-	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
-	errAttributionIncomplete = errors.New("the pull request's attribution is incomplete")
-	errRefusedRecently       = errors.New("the pull request's row records a read refused within the span a refusal is believed")
-	errStillUnproven         = errors.New("no read of the pull request in this request proved its credit")
-	errNoMergeTime           = errors.New("the merged pull request holds no time of merge, and the current rule already read it")
-	errNoBaseBranch          = errors.New("the merged pull request names no base branch")
-	errNoMergeCommit         = errors.New("GitHub's answer for the merged pull request names no merge commit")
-	errRepositoryUnseen      = errors.New("the deployment holds no GitHub App key, so no read of the repository was made")
-	errRepositoryReadFailed  = errors.New("the newest read of the repository failed")
+	errStoredHeadIncomplete = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
+	errRefused              = errors.New("GitHub refused a read of the pull request")
+	errStillUnproven        = errors.New("no read of the pull request has proved its credit")
+	errNoMergeTime          = errors.New("the merged pull request holds no time of merge, and the current rule already read it")
+	errNoBaseBranch         = errors.New("the stored merged pull request names no base branch")
+	errNoMergeCommit        = errors.New("the stored merged pull request names no merge commit")
+	errRepositoryUnseen     = errors.New("the deployment holds no GitHub App key, so no read of the repository was made")
+	errRepositoryRefused    = errors.New("GitHub refused the App a read of the repository")
+	errNotRecorded          = errors.New("no event, result write or history fill has stored the fact")
+	errStaleNo              = errors.New("the stored answer that the branch does not hold the commit was compared at a tip the branch has left")
+	errStoredUnread         = errors.New("a writer's read of the fact failed, and it stored the fact unread")
+	errReadBound            = errors.New("a writer stored the fact unread, past its bound of GitHub reads")
 )
 
 type heldAnswer[A any] struct {
@@ -50,26 +50,113 @@ type heldAnswer[A any] struct {
 	cause  *readCause
 }
 
+type factNotKnown struct {
+	reason string
+	err    error
+}
+
+func (e *factNotKnown) Error() string { return e.err.Error() }
+
+func (e *factNotKnown) Unwrap() error { return e.err }
+
+func notKnownErr(reason string, err error) error {
+	return &factNotKnown{reason: reason, err: err}
+}
+
+var notKnownOrder = []string{model.ReasonReadFailed, model.ReasonRepositoryUnreadable, model.ReasonComparisonBudgetSpent, model.ReasonNotRecorded}
+
+func reasonOf(causes []readCause) string {
+	found := len(notKnownOrder)
+	for _, cause := range causes {
+		at := 0
+		var known *factNotKnown
+		if errors.As(cause.err, &known) {
+			at = max(slices.Index(notKnownOrder, known.reason), 0)
+		}
+		found = min(found, at)
+	}
+	if found == len(notKnownOrder) {
+		return ""
+	}
+	return notKnownOrder[found]
+}
+
+func notKnownReason(reason string) bool {
+	return slices.Contains(notKnownOrder, reason)
+}
+
+func passReason(reason string) string {
+	switch reason {
+	case model.ReasonNotRecorded:
+		return model.PassStandsReasonNotRecorded
+	case model.ReasonComparisonBudgetSpent:
+		return model.PassStandsReasonComparisonBudgetSpent
+	}
+	return model.PassStandsReasonReadFailed
+}
+
+type missedFact struct {
+	fact   delivery.MissingFact
+	unread bool
+}
+
+func (c *comparisonReader) miss(fact delivery.MissingFact, unread bool) {
+	if !c.keyed {
+		return
+	}
+	fact.Repo = strings.ToLower(fact.Repo)
+	if !slices.ContainsFunc(c.missing, func(held missedFact) bool { return held.fact == fact }) {
+		c.missing = append(c.missing, missedFact{fact: fact, unread: unread})
+	}
+}
+
+func notRecordedCause(key causeKey, err error) *readCause {
+	return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, err)}
+}
+
+func unreadCause(key causeKey, unread delivery.EarlierRead) *readCause {
+	if unread.Reason == delivery.UnreadReadBound {
+		return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, &delivery.EarlierReadError{Err: errReadBound, Read: unread})}
+	}
+	return &readCause{key: key, err: notKnownErr(model.ReasonReadFailed, &delivery.EarlierReadError{Err: errStoredUnread, Read: unread})}
+}
+
+func (c *comparisonReader) notRecorded(key causeKey, fact delivery.MissingFact, err error) *readCause {
+	c.miss(fact, false)
+	return notRecordedCause(key, err)
+}
+
+func (c *comparisonReader) storedUnread(key causeKey, fact delivery.MissingFact, unread delivery.EarlierRead) *readCause {
+	c.miss(fact, true)
+	return unreadCause(key, unread)
+}
+
 func storedHeadsCause(repo, sha string, err error) readCause {
 	return readCause{key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha}, err: err}
 }
 
-func (c *comparisonReader) unattributedCauses(ctx context.Context, repo, sha string, heads []delivery.StoredHead) []readCause {
-	own := delivery.ReadIDOf(ctx)
+func (c *comparisonReader) unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
 	var causes []readCause
 	for _, head := range heads {
-		switch {
-		case !head.Unattributed:
-		case own != "" && head.Incomplete.By == own:
-			causes = append(causes, c.historyCause(repo, head.Number, delivery.EarlierRead{}))
-		default:
-			causes = append(causes, readCause{
-				key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number},
-				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
-			})
+		if !head.Unattributed {
+			continue
 		}
+		key := causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number}
+		causes = append(causes, *c.pullCause(key, repo, head.Number, head.Incomplete, errStoredHeadIncomplete))
 	}
 	return causes
+}
+
+func (c *comparisonReader) pullCause(key causeKey, repo string, number int, stamp delivery.EarlierRead, err error) *readCause {
+	fact := delivery.MissingFact{Kind: delivery.FactPullRequest, Repo: repo, Number: number}
+	switch {
+	case !c.keyed:
+		return &readCause{key: key, err: earlierReadErr(err, stamp)}
+	case stamp != (delivery.EarlierRead{}):
+		c.miss(fact, true)
+		return &readCause{key: key, err: notKnownErr(model.ReasonReadFailed, earlierReadErr(err, stamp))}
+	}
+	return c.notRecorded(key, fact, err)
 }
 
 func earlierReadErr(err error, read delivery.EarlierRead) error {
@@ -102,22 +189,6 @@ type causeKey struct {
 type readCause struct {
 	key causeKey
 	err error
-}
-
-func causesErr(causes []readCause) error {
-	errs := make([]error, len(causes))
-	for index, cause := range causes {
-		errs[index] = cause.err
-	}
-	return errors.Join(errs...)
-}
-
-func cutByTheDeadline(causes []readCause) bool {
-	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !cutByItsDeadline(cause) })
-}
-
-func cutByItsDeadline(cause readCause) bool {
-	return errors.Is(cause.err, errResultsGitHubDeadline)
 }
 
 func (c readCause) attrs(checks []string) []any {

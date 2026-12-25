@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -55,7 +56,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 		return namedCommitStands(check, compared, named, passAndFailCommits(check))
 	}
 	if (len(compared.subjects) == 0 && (compared.unread != "" || check.CI != nil && check.CI.State == model.CIStateUnread)) || compared.unordered {
-		reason := model.PassStandsReasonReadFailed
+		reason := passReason(cmp.Or(compared.unread, compared.notKnown))
 		if compared.unread == "" && !compared.unordered {
 			reason = unreadReason(check.CI)
 		}
@@ -134,7 +135,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
 		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
-		if compared.unprovenAt(head.repo, head.basis) {
+		if compared.unprovenAt(head.repo, head.basis) != "" {
 			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed, CI: subject.CI}
 		}
 		stands.Subjects = append(stands.Subjects, subject)
@@ -155,7 +156,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	})
 	switch {
 	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:
-		stands.Answer, stands.Reason = model.PassStandsUnknown, model.PassStandsReasonReadFailed
+		stands.Answer, stands.Reason = model.PassStandsUnknown, passReason(compared.unread)
 	case stands.Answer == model.PassStandsNo && placedNowhere:
 		stands.Answer, stands.Reason = model.PassStandsUnknown, ""
 	}
@@ -258,12 +259,12 @@ func passAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
 
 func newestResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	if compared.mergeUnread != "" {
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: passReason(compared.mergeUnread)}
 	}
-	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
-	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
+	switch {
+	case notKnownReason(compared.reason):
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: passReason(compared.reason)}
+	case compared.reason == model.ReasonNotMerged, compared.reason == model.ReasonNoPullRequestOrBranch:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
 	}
 	for _, result := range check.Results {
@@ -302,14 +303,14 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 func liveResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	answer := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Deploy: compared.deploy}
 	if compared.mergeUnread != "" {
-		answer.Reason = model.PassStandsReasonReadFailed
+		answer.Reason = passReason(compared.mergeUnread)
 		return answer
 	}
-	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
-		answer.Reason = "read_failed"
+	switch {
+	case notKnownReason(compared.reason):
+		answer.Reason = passReason(compared.reason)
 		return answer
-	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
+	case compared.reason == model.ReasonNotMerged, compared.reason == model.ReasonNoPullRequestOrBranch:
 		answer.Answer, answer.Reason = model.PassStandsNo, "no_result"
 		return answer
 	}
@@ -318,7 +319,7 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 		return answer
 	}
 	if compared.deployHolds.Answer == model.CommitUnknown {
-		answer.Reason = "read_failed"
+		answer.Reason = passReason(compared.deployHolds.Reason)
 		return answer
 	}
 	if compared.deployHolds.Answer != model.CommitAtBasis {

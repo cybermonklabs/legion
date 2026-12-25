@@ -28,13 +28,12 @@ import (
 // D26): GET /api/v1/issues/{key}/results read by a read-only token in each state, each read
 // compared with its oracle, the writer's own read of the same identity at that step. The oracle
 // runs on a stack of its own, built by running every step the read-only stack ran before that
-// read, at the same moments and on the same stand-in GitHub script (parityPair.read): the claims,
-// settles, holds and cache entries a state needs are made on it as on the read-only stack, by the
-// writer's own paths, and never set by hand. Each read asserts that the two answer one body and
-// make the same GitHub calls, and that the read-only read left its stack's rows, events and
-// in-process state as it found them; each row asserts what the oracle answers, which the table's
-// last column says. Row 20 holds that a writer's read after a read-only read is the writer's read
-// with none before it.
+// read, at the same moments and on the same stand-in GitHub script (parityPair.read): the stored
+// rows a state needs are made on it as on the read-only stack, by the writer's own paths, and never
+// set by hand. Each read asserts that the two answer one body and make the same GitHub calls, and
+// that the read-only read left its stack's rows as it found them; each row asserts what the oracle
+// answers, which the table's last column says. Row 20 holds that a writer's read after a read-only
+// read is the writer's read with none before it.
 //
 // Each row starts from fresh stacks of its own, on a clock, a caller and stand-in GitHubs of its
 // own, and makes, itself, every step its state names, so no row reads what another row left and the
@@ -532,48 +531,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		standsAt(t, read.writer, "d1", pair.writer.ids[0], "the writer's result off the trunk GitHub built no diff for",
 			model.CommitOtherCommit, false)
 		read.calls(t, parityCompare, 1)
-	})
-
-	t.Run("23 a discarded speculative attribution needed a commit-message read", func(t *testing.T) {
-		t.Parallel()
-		pair, issue := pushed(t)
-		pair.github.answersPulls(func(sha string) string {
-			if sha == behindHeadCommit {
-				return "[" + parityOpenPullMentioning(61, headCommit, issue) + "]"
-			}
-			return "[" + parityOpenPullMentioning(61, newHeadCommit, issue) + "," +
-				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
-		})
-		pair.github.headsAt(61, headCommit)
-		read := pair.read(t, issue, "the read that discards an attributed fetch")
-		fromPull61(t, pair, read)
-		read.calls(t, parityPulls, 2)
-		read.calls(t, parityPullCommits, 3)
-		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
-		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
-			t.Errorf("the writer left %v, want %v", got, want)
-		}
-		if pair.writer.rig.served.commitPulls.Refuses(parityRepo, headCommit, pair.clock.now()) {
-			t.Error("the discarded fetch left a claim for headCommit")
-		}
-		if !pair.writer.rig.served.commitPulls.Refuses(parityRepo, behindHeadCommit,
-			pair.clock.now().Add(delivery.CommitPullSettledFor-time.Nanosecond)) {
-			t.Error("the applied fetch did not settle behindHeadCommit")
-		}
-		serial := newParityPair(t, appKey)
-		serial.clock.set(pair.clock.now())
-		serialIssue := serial.issue(t, "ROB", siblingChecks)
-		serial.record(t, serialIssue, "k1", behindHeadCommit)
-		serial.github.answersPulls(func(string) string { return "[" + parityOpenPullMentioning(61, headCommit, serialIssue) + "]" })
-		serial.writersRead(t, serialIssue, "the one-fetch serial state")
-		serial.record(t, serialIssue, "k3", headCommit)
-		settleAndQuiesce(t, serial.writer.rig, serial.writer.documentClock)
-		if got, want := parityStoredAcross(t, pair.writer.rig.database), parityStoredAcross(t, serial.writer.rig.database); got != want {
-			t.Errorf("speculative stored state\n%s\nserial state\n%s", got, want)
-		}
-		if got, want := parityInProcess(pair.writer), parityInProcess(serial.writer); got != want {
-			t.Errorf("speculative process state\n%s\nserial state\n%s", got, want)
-		}
 	})
 
 	t.Run("24 a row at the result's commit written from a read missing a source, which the read-through reads complete", func(t *testing.T) {
@@ -1540,9 +1497,9 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 	settleAndQuiesce(t, p.readOnly.rig, p.readOnly.documentClock)
 
 	writerRaw, writerCalls := p.writer.serve(t, p.caller, issueKey, p.writer.token, what)
-	found := parityStateOf(t, p.readOnly)
+	found := parityStored(t, p.readOnly.rig.database)
 	readOnlyRaw, readOnlyCalls := p.readOnly.serve(t, p.caller, issueKey, p.readOnly.token, what)
-	left := parityStateOf(t, p.readOnly)
+	left := parityStored(t, p.readOnly.rig.database)
 	p.steps = append(p.steps, parityStep{at: p.clock.now(), run: func(stack *parityStack) {
 		settleAndQuiesce(t, stack.rig, stack.documentClock)
 		stack.serve(t, p.caller, issueKey, parityReadOnlyToken, what+", made again")
@@ -1561,11 +1518,8 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 	if !maps.Equal(readOnlyCalls, writerCalls) {
 		t.Errorf("%s: the read-only read made the GitHub calls %v, want the writer's %v", what, readOnlyCalls, writerCalls)
 	}
-	if left.stored != found.stored {
-		t.Errorf("%s: the read-only read changed the rows its stack holds; it found\n%s\nand left\n%s", what, found.stored, left.stored)
-	}
-	if left.inProcess != found.inProcess {
-		t.Errorf("%s: the read-only read changed its server's in-process state; it found\n%s\nand left\n%s", what, found.inProcess, left.inProcess)
+	if left != found {
+		t.Errorf("%s: the read-only read changed the rows its stack holds; it found\n%s\nand left\n%s", what, found, left)
 	}
 	return read
 }
@@ -1581,19 +1535,6 @@ func parityGitHubReads(calls map[string]int) map[string]int {
 	delete(reads, parityInstallation)
 	delete(reads, parityToken)
 	return reads
-}
-
-type parityState struct {
-	stored, inProcess string
-}
-
-func parityStateOf(t *testing.T, stack *parityStack) parityState {
-	t.Helper()
-	return parityState{stored: parityStored(t, stack.rig.database), inProcess: parityInProcess(stack)}
-}
-
-func parityInProcess(stack *parityStack) string {
-	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }
 
 func parityStored(t *testing.T, database *store.Store) string {

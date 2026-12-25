@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -26,110 +25,32 @@ type mergeAnswer struct {
 	commit string
 }
 
-type mergeTimeFills struct {
-	refreshed  map[mergeRow]refreshedMerge
-	readOnly   bool
-	answers    *delivery.HeadAnswers
-	messages   *delivery.CommitMessageReads
-	log        *slog.Logger
-	generation uint64
-}
-
-type mergeRow struct {
-	repo   string
-	number int
-}
-
-type refreshedMerge struct {
-	pull   delivery.MergedPullRequest
-	found  bool
-	causes []readCause
-}
-
-func (s *server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows []delivery.MergeTime) (ordered bool, causes []readCause) {
+func (c *comparisonReader) mergeTimesKnown(ctx context.Context, rows []delivery.MergeTime) (bool, []readCause) {
 	if len(rows) < 2 {
 		return true, nil
 	}
-	for index := range rows {
-		row := &rows[index]
+	for _, row := range rows {
 		if row.MergedAt != nil {
 			continue
 		}
-		_, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]
-		if refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
-			learned := s.refreshMerge(ctx, fills, row.Repo, row.Number)
-			if row.MergedAt = learned.pull.MergedAt; row.MergedAt != nil {
-				continue
-			}
-			causes, refreshed = learned.causes, true
+		key := causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}
+		if row.AttributionRule < delivery.AttributionRuleVersion {
+			return false, []readCause{*c.pullCause(key, row.Repo, row.Number, delivery.EarlierRead{}, errNoMergeTime)}
 		}
-		if len(causes) == 0 {
-			err := errNoMergeTime
-			if !refreshed {
-				err = s.noMergeTime(ctx, fills, row.Repo, row.Number)
-			}
-			causes = []readCause{{key: causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}, err: err}}
-		}
-		return false, causes
+		return false, []readCause{{key: key, err: c.noMergeTime(ctx, row.Repo, row.Number)}}
 	}
 	return true, nil
 }
 
-func (s *server) noMergeTime(ctx context.Context, fills *mergeTimeFills, repo string, number int) error {
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
+func (c *comparisonReader) noMergeTime(ctx context.Context, repo string, number int) error {
+	pull, found, err := delivery.MergedPullRequestOf(ctx, c.server.deps.Store.Pool, repo, number, delivery.HeadAnswers{})
 	if err != nil {
-		fills.logger().Warn("dispatch: read a merged pull request with no time of merge", "repo", repo, "number", number, "error", err)
+		c.log.Warn("dispatch: read a merged pull request with no time of merge", "repo", repo, "number", number, "error", err)
 	}
 	if err != nil || !found {
 		return errNoMergeTime
 	}
 	return earlierReadErr(errNoMergeTime, pull.Incomplete)
-}
-
-func mergeRowOf(repo string, number int) mergeRow {
-	return mergeRow{repo: strings.ToLower(repo), number: number}
-}
-
-func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
-	if learned, refreshed := fills.refreshed[mergeRowOf(repo, number)]; refreshed {
-		return learned
-	}
-	var refreshErr error
-	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), fills.messages, repo, number, s.resultsNow(), *fills.answers)
-		fills.answers.Add(pulls)
-		refreshErr = err
-	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, fills.messages, repo, number, s.resultsNow())
-	}
-	if refreshErr != nil {
-		fills.logger().Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
-	}
-	learned := s.recordRefresh(ctx, fills, repo, number, refreshErr)
-	fills.generation++
-	return learned
-}
-
-func (s *server) recordRefresh(ctx context.Context, fills *mergeTimeFills, repo string, number int, readErr error) refreshedMerge {
-	var learned refreshedMerge
-	if readErr != nil {
-		learned.causes = append(learned.causes, readCause{key: causeKey{dependency: dependencyPull, repo: repo, number: number}, err: readErr})
-	}
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
-	if err != nil {
-		fills.logger().Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
-		learned.causes = append(learned.causes, readCause{key: causeKey{dependency: dependencyMergedPull, repo: repo, number: number}, err: err})
-	} else {
-		learned.pull, learned.found = pull, found
-		if found && delivery.PullRequestRefused(readErr) {
-			learned.causes[0].err = earlierReadErr(readErr, pull.Incomplete)
-		}
-	}
-	if fills.refreshed == nil {
-		fills.refreshed = map[mergeRow]refreshedMerge{}
-	}
-	fills.refreshed[mergeRowOf(repo, number)] = learned
-	return learned
 }
 
 func newerMerge(a, b delivery.MergeTime) int {
@@ -144,13 +65,6 @@ func newerMerge(a, b delivery.MergeTime) int {
 	return b.Number - a.Number
 }
 
-func (f *mergeTimeFills) logger() *slog.Logger {
-	if f.log == nil {
-		return slog.Default()
-	}
-	return f.log
-}
-
 func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.MergedPullRequest) bool {
 	if len(pulls) < 2 {
 		return true
@@ -159,13 +73,10 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 	for index, pull := range pulls {
 		times[index] = pull.MergeTime()
 	}
-	ordered, causes := c.server.fillMergeTimes(ctx, c.fills, times)
+	ordered, causes := c.mergeTimesKnown(ctx, times)
 	if !ordered {
 		c.met(causes...)
 		return false
-	}
-	for index := range pulls {
-		pulls[index].MergedAt = times[index].MergedAt
 	}
 	slices.SortStableFunc(pulls, func(a, b delivery.MergedPullRequest) int { return newerMerge(a.MergeTime(), b.MergeTime()) })
 	return true
@@ -196,9 +107,9 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		var err error
 		merges := c.server.resultsReadOn(ctx, dependencyIssueMerges)
 		if linked {
-			pulls, err = c.server.deps.Attributor.MergeIn(merges, c.server.deps.Store.Pool, issueKey, repo, c.answers)
+			pulls, err = c.server.deps.Attributor.MergeIn(merges, c.server.deps.Store.Pool, issueKey, repo, delivery.HeadAnswers{})
 		} else {
-			pulls, err = c.server.deps.Attributor.MergeOfIssue(merges, c.server.deps.Store.Pool, issueKey, c.answers)
+			pulls, err = c.server.deps.Attributor.MergeOfIssue(merges, c.server.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
 		}
 		unproven := c.at == noCommitNamed && slices.ContainsFunc(pulls, func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
 		set.read = err == nil && !unproven
@@ -209,7 +120,7 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		case unproven:
 			for _, pull := range pulls {
 				if !pull.Proven {
-					c.met(c.unprovenCause(pull.Repo, pull.Number, pull.Incomplete))
+					c.met(c.unprovenCause(pull.Repo, pull.Number, pull.Incomplete, false))
 				}
 			}
 		default:
@@ -250,9 +161,9 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if len(set.pulls) == 0 {
 		return afterMergeSelection{merge: absent}
 	}
-	branch, read := c.defaultBranchIn(ctx, repo)
+	branch, _ := c.defaultBranchIn(ctx, repo)
 	if branch == noDefaultBranchNamed {
-		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: c.branchReadReason(ctx, repo)}
 	}
 	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
 }
@@ -271,8 +182,7 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		if !strings.EqualFold(pull.Repo, repo) {
 			continue
 		}
-		pull, known := c.afterMergePullBase(ctx, pull)
-		if !known {
+		if !c.mergeBaseKnown(pull) {
 			return unknown
 		}
 		if pull.BaseRef == branch {
@@ -294,27 +204,20 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	if !c.inMergeOrder(ctx, candidates) {
 		return unknown
 	}
-	commit, learned := c.mergeCommitOf(ctx, candidates[0])
+	commit, learned := c.mergeCommitOf(candidates[0])
 	if !learned {
 		return unknown
 	}
 	return mergeAnswer{state: mergeHeld, commit: commit}
 }
 
-func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
+func (c *comparisonReader) mergeBaseKnown(pull delivery.MergedPullRequest) bool {
 	if pull.BaseRef != noMergedBranch {
-		return pull, true
+		return true
 	}
-	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
-	if learned.found && learned.pull.BaseRef != noMergedBranch {
-		return learned.pull, true
-	}
-	if len(learned.causes) > 0 {
-		c.met(learned.causes...)
-	} else {
-		c.met(readCause{key: causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}, err: errNoBaseBranch})
-	}
-	return learned.pull, false
+	key := causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}
+	c.met(*c.pullCause(key, pull.Repo, pull.Number, delivery.EarlierRead{}, errNoBaseBranch))
+	return false
 }
 
 func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
@@ -343,7 +246,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				continue
 			}
 			if !sourceRead {
-				source, _ = c.mergeCommitOf(ctx, step.pull)
+				source, _ = c.mergeCommitOf(step.pull)
 				sourceRead = true
 			}
 			if source == "" {
@@ -357,8 +260,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				states[landing.Number] = mergeUnknown
 				continue
 			}
-			landing, known := c.afterMergePullBase(ctx, landing)
-			if !known {
+			if !c.mergeBaseKnown(landing) {
 				return nil, false
 			}
 			states[landing.Number] = mergeHeld
@@ -403,12 +305,11 @@ func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
-		merge, learned := c.mergeCommitOf(ctx, pull)
+		merge, learned := c.mergeCommitOf(pull)
 		switch {
 		case !learned:
 			return delivery.MergedPullRequest{}, mergeUnknown
-		case pull.BaseRef == noMergedBranch:
-			c.met(readCause{key: causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}, err: errNoBaseBranch})
+		case !c.mergeBaseKnown(pull):
 			return delivery.MergedPullRequest{}, mergeUnknown
 		case pull.BaseRef == branch:
 			pull.MergeCommitSHA = merge
@@ -448,7 +349,7 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	}
 	var set mergeSet
 	set.causes = c.capture(func() {
-		pulls, err := delivery.LandingOf(c.server.resultsReadOn(ctx, dependencyLanding), c.server.deps.Store.Pool, repo, branch, c.answers)
+		pulls, err := delivery.LandingOf(c.server.resultsReadOn(ctx, dependencyLanding), c.server.deps.Store.Pool, repo, branch, delivery.HeadAnswers{})
 		if err != nil {
 			c.log.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 			c.met(readCause{key: causeKey{dependency: dependencyLanding, repo: repo, branch: branch}, err: err})
@@ -459,19 +360,12 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	return set
 }
 
-func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
+func (c *comparisonReader) mergeCommitOf(pull delivery.MergedPullRequest) (string, bool) {
 	if pull.MergeCommitSHA != "" {
 		return pull.MergeCommitSHA, true
 	}
-	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
-	if learned.found && learned.pull.MergeCommitSHA != "" {
-		return learned.pull.MergeCommitSHA, true
-	}
-	if len(learned.causes) > 0 {
-		c.met(learned.causes...)
-	} else {
-		c.met(readCause{key: causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}, err: errNoMergeCommit})
-	}
+	key := causeKey{dependency: dependencyMergedPull, repo: pull.Repo, number: pull.Number}
+	c.met(*c.pullCause(key, pull.Repo, pull.Number, delivery.EarlierRead{}, errNoMergeCommit))
 	return "", false
 }
 
@@ -482,15 +376,47 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	key := [3]string{strings.ToLower(repo), commit, merge}
 	held, memoized := c.holdAnswers[key]
 	if !memoized {
-		answer, err := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
-		held = heldAnswer[delivery.HoldAnswer]{answer: answer}
-		if err != nil {
-			held.cause = &readCause{key: causeKey{dependency: dependencyHolds, repo: repo, commit: commit, merge: merge}, err: err}
-		}
+		held = c.storedHolds(ctx, repo, commit, merge)
 		c.holdAnswers[key] = held
 	}
 	if held.cause != nil {
 		c.met(*held.cause)
 	}
 	return held.answer
+}
+
+func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge string) heldAnswer[delivery.HoldAnswer] {
+	key := causeKey{dependency: dependencyHolds, repo: repo, commit: commit, merge: merge}
+	fact := delivery.MissingFact{Kind: delivery.FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	unknown := heldAnswer[delivery.HoldAnswer]{answer: delivery.HoldUnknown}
+	pool := c.server.deps.Store.Pool
+	answer, found, err := delivery.StoredCommitHolds(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
+	switch {
+	case err != nil:
+		unknown.cause = &readCause{key: key, err: err}
+		return unknown
+	case found:
+		return heldAnswer[delivery.HoldAnswer]{answer: answer}
+	case !c.keyed:
+		unknown.cause = &readCause{key: key, err: errRepositoryUnseen}
+		return unknown
+	}
+	unread, held, err := storedHoldsUnread(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
+	switch {
+	case err != nil:
+		unknown.cause = &readCause{key: key, err: err}
+		return unknown
+	case held:
+		unknown.cause = c.storedUnread(key, fact, unread)
+		return unknown
+	case !c.readsMisses:
+		unknown.cause = c.notRecorded(key, fact, errNotRecorded)
+		return unknown
+	}
+	answer, err = c.server.holdMisses().Answer(ctx, repo, commit, merge)
+	if err != nil {
+		unknown.cause = c.holdsMissCause(key, err)
+		return unknown
+	}
+	return heldAnswer[delivery.HoldAnswer]{answer: answer}
 }

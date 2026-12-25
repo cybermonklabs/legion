@@ -50,8 +50,10 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // Before the CI serving switch and after rollback, readIssueChecks takes CI from the merge window's
 // legacy snapshot. After the switch it takes CI only from Dispatch's record at the requested head.
 // Evidence the record cannot decide for the current activation fails the check without making the
-// results unread. A failed evidence read makes the results unread. Neither mode lists check runs
-// at GitHub for the gate.
+// results unread. A failed evidence read makes the results unread, and so does a check whose
+// answer rests on a fact the store does not hold (not_recorded) or on a comparison the hour's share
+// refused (comparison_budget_spent): the gate's read asks GitHub for no fact, the comparison of two
+// fixed commits included. Neither mode lists check runs at GitHub for the gate.
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // An error leaves the bot without results.
@@ -222,7 +224,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			continue
 		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
-		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
+		if answer == model.PassStandsUnknown && passReadDidNotAnswer(reason) {
 			results.Read = false
 			unread = append(unread, gateUnread{check: check.BlockID, block: check})
 		}
@@ -269,7 +271,7 @@ func (u gateUnread) cause() string {
 		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
 	}
 	for _, result := range u.block.Results {
-		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
+		if stands := result.CommitStands; stands != nil && placeDidNotAnswer(stands.Reason) {
 			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
 		}
 	}
@@ -281,4 +283,20 @@ func (u gateUnread) cause() string {
 
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
+}
+
+func passReadDidNotAnswer(reason string) bool {
+	switch reason {
+	case model.PassStandsReasonReadFailed, model.PassStandsReasonNotRecorded, model.PassStandsReasonComparisonBudgetSpent:
+		return true
+	}
+	return false
+}
+
+func placeDidNotAnswer(reason string) bool {
+	switch reason {
+	case model.ReasonReadFailed, model.ReasonNotRecorded, model.ReasonComparisonBudgetSpent:
+		return true
+	}
+	return false
 }

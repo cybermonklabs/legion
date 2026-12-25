@@ -141,6 +141,12 @@ func (r *diagnosticsRig) logID(t *testing.T, lines []map[string]any) string {
 	return ""
 }
 
+func logged(t *testing.T, rig *diagnosticsRig, mark int) ([]map[string]any, string) {
+	t.Helper()
+	lines := logtest.JSONLines(t, rig.logged.String()[mark:])
+	return lines, rig.logID(t, lines)
+}
+
 func causeLines(lines []map[string]any, logID string, want causeWant) []map[string]any {
 	var found []map[string]any
 	for _, line := range lines {
@@ -321,6 +327,8 @@ var discoveryTooMany = discoveryAnswer{
 
 const diagnosticsTimeout = 2 * time.Second
 
+const heldAskTimeout = time.Hour
+
 var githubDeadlineCause = errResultsGitHubDeadline.Error()
 
 const stoppedDeadline = 4 * time.Second
@@ -416,20 +424,6 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "k1"
 			},
 			want: causeWant{dependencyDefaultBranch, map[string]any{"repo": parityRepo}, "rate-limited"}},
-		{name: "the read of the heads stored at the commit fails",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := unheaded(t, "CDC", nil)
-				rig.served.storedHeadsReadContext = func(ctx context.Context, _, sha string) context.Context {
-					if sha != unheadedCommit {
-						return ctx
-					}
-					failing, cancel := context.WithCancel(ctx)
-					cancel()
-					return failing
-				}
-				return rig, "k1"
-			},
-			want: causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "canceled"}},
 		{name: "a stored row at the commit an earlier read left incomplete",
 			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
 				rig := newDiagnosticsRig(t, appKey, "CDD", nil)
@@ -527,15 +521,6 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "k1"
 			},
 			want: commitPulls(unheadedCommit, "502")},
-		{name: "the store of the commit's pull requests fails",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := unheaded(t, "CDM", nil)
-				rig.namesPullPast()
-				rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
-				refuseHeadWrites(t, rig.stack.rig.database, 62)
-				return rig, "k1"
-			},
-			want: causeWant{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "refuses the write"}},
 		{name: "the read of the issue's pull request heads fails",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := unheaded(t, "CDN", nil)
@@ -863,10 +848,6 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the recheck after another request's completion names each read's own history read", func(t *testing.T) {
-		t.Parallel()
-		recheckAfterAnotherCompletion(t, appKey)
-	})
 }
 
 // TestARecordedResultsReadThroughEndsAtItsGitHubDeadline: a result recorded at a commit that heads
@@ -892,57 +873,6 @@ func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
 	}
 	if asked := rig.github.snapshot()[pulls]; asked != 1 {
 		t.Errorf("the read-through asked GitHub for the commit's pull requests %d times, want 1: no try starts past its deadline", asked)
-	}
-}
-
-func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
-	rig := newDiagnosticsRig(t, appKey, "CEL", nil)
-	rig.upload(t, siblingChecks)
-	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-	rig.record(t, passAtHead, "k1", "pass", headCommit)
-	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	rig.namesUnattributedPull()
-	rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
-	gates := newRaceGates(t)
-	bReading := gates.hold(raceReadingThrough, raceB)
-	gates.install(rig.served)
-	asked := make(chan struct{}, 4)
-	rig.github.holds(func(_ http.ResponseWriter, _ *http.Request, key string) bool {
-		if key == pullsKey(parityRepo, unheadedCommit) {
-			asked <- struct{}{}
-		}
-		return false
-	})
-	fetched := make(chan struct{}, 4)
-	rig.served.resultsFetched = func(string, string) { fetched <- struct{}{} }
-	mark, bAt := rig.logged.Len(), rig.clock.now()
-	bAnswer := rig.start(t, raceRead(t.Context(), raceB), discoveryWriter)
-	testwait.Receive(t, "B's ask of the commit's pull requests", asked)
-	testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
-	testwait.Receive(t, "B's fetch of the commit's pull requests to return", fetched)
-	aMark, before := rig.logged.Len(), rig.github.snapshot()
-	rig.finish(t, testwait.Receive(t, "A's answer", rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)), discoveryWriter, "A's read")
-	aAsked := rig.github.since(before)
-	aLines := logtest.JSONLines(t, rig.logged.String()[aMark:])
-	aID := rig.logID(t, aLines)
-	bReading.open()
-	read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
-	awaitBackgroundWrites(t, rig.served)
-	lines := logtest.JSONLines(t, rig.logged.String()[mark:])
-	bID := rig.logID(t, lines)
-	if bID == aID {
-		t.Fatalf("A and B name one log_id %s, want one each", aID)
-	}
-	wantAsked(t, aAsked, pullsKey(parityRepo, unheadedCommit), 0)
-	wantAsked(t, aAsked, messagesKey(parityRepo, 62), 0)
-	history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, ""}
-	wantEarlier(t, aLines, aID, history, earlierAt(bID, bAt, "500"))
-	wantNotKnown(t, read, "k1")
-	wantCause(t, lines, bID, causeWant{history.dependency, history.fields, "500"})
-	for _, line := range causeLines(lines, bID, history) {
-		if line["earlier_log_id"] == bID {
-			t.Errorf("B's line names B's own read as an earlier read's: %v", line)
-		}
 	}
 }
 

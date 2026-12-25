@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -141,12 +140,6 @@ func (g *poolGitHub) owns(read string, keys ...string) {
 	}
 }
 
-func (g *poolGitHub) ownerOf(key string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.owners[key]
-}
-
 func (g *poolGitHub) passesAt(sha string, id int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -158,15 +151,6 @@ func (g *poolGitHub) hold(reads ...string) {
 	defer g.mu.Unlock()
 	for _, read := range reads {
 		g.held[read] = true
-	}
-}
-
-func (g *poolGitHub) letGoOf(key string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if wait, held := g.waiting[key]; held {
-		close(wait)
-		delete(g.waiting, key)
 	}
 }
 
@@ -210,16 +194,6 @@ func (g *poolGitHub) peakOf(read string) int {
 	return g.peaks[read]
 }
 
-func (g *poolGitHub) inFlightOf(reads ...poolRead) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	total := 0
-	for _, read := range reads {
-		total += g.inFlight[read.name]
-	}
-	return total
-}
-
 type poolRig struct {
 	handler http.Handler
 	served  *server
@@ -243,8 +217,8 @@ func newPoolRig(t *testing.T) *poolRig {
 
 func warmDefaultBranch(t *testing.T, served *server, repo string) {
 	t.Helper()
-	if branch, read, err := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, repo, served.resultsNow()); read != delivery.RepositoryReadable || branch != "main" {
-		t.Fatalf("read the default branch of %s: %q, %v, %v; want main, readable", repo, branch, read, err)
+	if err := delivery.RecordDefaultBranch(t.Context(), served.deps.Store.Pool, repo, "main", served.resultsNow(), "repository_read"); err != nil {
+		t.Fatalf("store main as the default branch of %s: %v", repo, err)
 	}
 }
 
@@ -329,12 +303,6 @@ func (r *poolRig) finish(t *testing.T, read poolRead, check string, answered <-c
 	assertLatencyResults(t, decodeBody[issueResults](t, response), check, read.ids, model.CommitOtherCommit)
 }
 
-func prefetched(served *server) <-chan struct{} {
-	planned := make(chan struct{}, 16)
-	served.resultsPrefetched = func() { planned <- struct{}{} }
-	return planned
-}
-
 func (r *poolRig) wantWithinPool(t *testing.T, full bool, reads ...poolRead) {
 	t.Helper()
 	peak := r.github.mostInFlight()
@@ -376,45 +344,6 @@ func TestALoneReadUsesUpToItsCap(t *testing.T) {
 	}
 }
 
-// TestTheProcessKeepsItsResultsCallsUnderItsPool: three reads at once, each of forty planned
-// commits whose calls GitHub holds, keep every one of the pool's calls in flight and no more
-// (resultsCallPoolSize), each read no more than its cap, and every read answers once the calls are
-// let go.
-func TestTheProcessKeepsItsResultsCallsUnderItsPool(t *testing.T) {
-	// Not parallel: each row's reads keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 68 connections in the pod for each row, more than one slot
-	// of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its
-	// binary took, and its rows run one after another, so it holds one row's connections at once.
-	t.Run("three results reads", func(t *testing.T) {
-		rig := newPoolRig(t)
-		reads := []poolRead{
-			rig.issue(t, "the first read", "POOLA", parityRepo, parityBeforeMergeCheck, "k1", 40),
-			rig.issue(t, "the second read", "POOLB", parityRepo, parityBeforeMergeCheck, "k1", 40),
-			rig.issue(t, "the third read", "POOLC", parityRepo, parityBeforeMergeCheck, "k1", 40),
-		}
-		planned := prefetched(rig.served)
-		rig.github.reset()
-		answers := make([]<-chan *httptest.ResponseRecorder, len(reads))
-		for index, read := range reads {
-			rig.github.hold(read.name)
-			answers[index] = rig.start(t, read)
-		}
-		for range reads {
-			testwait.Receive(t, "each read's planning to end and its fetches to start", planned)
-		}
-		_, full := rig.github.awaitHeld(resultsCallPoolSize)
-		if full {
-			testwait.Span(t, poolQuietSpan, poolQuietWhy)
-		}
-		rig.github.letGo()
-		for index, read := range reads {
-			rig.finish(t, read, "k1", answers[index])
-		}
-		rig.wantWithinPool(t, full, reads...)
-	})
-}
-
 // TestCheckRunReadsTakeTheirCallsFromThePool: two reads hold every one of the pool's calls in their
 // comparisons while a third reads the check runs of a check CI proves at ciHeadReadConcurrency open
 // heads. Each head's read begins and takes no call while the pool is full, so no more of the
@@ -452,140 +381,6 @@ func TestCheckRunReadsTakeTheirCallsFromThePool(t *testing.T) {
 		ciEachHeadWants(t, "a head whose read took its call once the pool had one", subjects, head, "yes", "")
 	}
 	rig.wantWithinPool(t, true, fillers...)
-}
-
-// TestAReadWaitsForAFreeCallNotForAnotherRead: two reads of 32 commits each hold every one of the
-// pool's calls at GitHub. A third read, whose fetches have started, makes no call while they hold
-// them, and its first call starts once any one call ends: GitHub answers one held call of the
-// fillers, and the third read's first call reaches GitHub while their other calls stay held.
-func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
-	// Not parallel: its fillers keep the pool's 64 calls in flight, and each call's fetch takes a
-	// connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held 37 connections in the pod, more than one slot of the test
-	// connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
-	rig := newPoolRig(t)
-	fillers := rig.fillers(t)
-	third := rig.issue(t, "the third read", "POOLT", parityRepo, parityBeforeMergeCheck, "k1", 8)
-	planned := prefetched(rig.served)
-	rig.github.reset()
-	rig.github.hold(fillers[0].name, fillers[1].name, third.name)
-	keys, answers := rig.fill(t, fillers)
-	for range fillers {
-		testwait.Receive(t, "each filler's planning to end and its fetches to start", planned)
-	}
-	answered := rig.start(t, third)
-	testwait.Receive(t, "the third read's planning to end and its fetches to start", planned)
-	testwait.Span(t, poolQuietSpan, poolQuietWhy)
-	if made := rig.github.peakOf(third.name); made != 0 {
-		rig.github.letGo()
-		t.Fatalf("the third read made %d calls while the fillers held every one of the pool's calls, want none", made)
-	}
-	ended := keys[0]
-	rig.github.letGoOf(ended)
-	key, came := testwait.Within(rig.github.arrived, poolHoldBound)
-	switch {
-	case !came:
-		t.Errorf("no call reached GitHub within %s of the call of %s ending, want the third read's first", poolHoldBound, rig.github.ownerOf(ended))
-	case rig.github.ownerOf(key) != third.name:
-		t.Errorf("the call that reached GitHub once one call ended was %s's, want the third read's", rig.github.ownerOf(key))
-	default:
-		if held := rig.github.inFlightOf(fillers...); held != resultsCallPoolSize-1 {
-			t.Errorf("the third read's first call reached GitHub with %d of the fillers' calls in flight, want all but the one that ended, %d",
-				held, resultsCallPoolSize-1)
-		}
-	}
-	rig.github.letGo()
-	for index, filler := range fillers {
-		rig.finish(t, filler, "k1", answers[index])
-	}
-	rig.finish(t, third, "k1", answered)
-}
-
-// TestBranchComparesTakeTheirCallsFromThePool: two reads hold the pool's calls in their comparisons
-// at GitHub but one, which GitHub has answered, while other reads, each of whose calls GitHub holds
-// too, need more than one call at once of one kind: the compares of a default_branch check with
-// more cold branch keys than the cap, on a repository whose default branch is already read; the
-// holds compares of two after_merge checks whose commits the branch carries; and the reads of two
-// cold default branches. Once the first of those calls reaches GitHub on the one free call, no
-// other does, so the calls in flight stay within the pool.
-func TestBranchComparesTakeTheirCallsFromThePool(t *testing.T) {
-	// Not parallel: each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes
-	// a connection of the server's shared pool (store's shared pool) for its statements and the
-	// rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more
-	// than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every
-	// test slot its binary took, and its rows run one after another, so it holds one row's
-	// connections at once.
-	for _, row := range []struct {
-		name, check string
-		reads       func(t *testing.T, rig *poolRig) []poolRead
-	}{
-		{
-			name: "a default_branch check's compares", check: "d1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				return []poolRead{rig.issue(t, "the default_branch read", "POOLD", parityRepo, parityDefaultBranchCheck, "d1", 40)}
-			},
-		},
-		{
-			name: "after_merge checks' holds compares", check: "m1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				var reads []poolRead
-				for index, project := range []string{"POOLH", "POOLI"} {
-					read := rig.issue(t, "the after_merge read of "+project, project, parityRepo, parityAfterMergeCheck, "m1", 4)
-					merge := fmt.Sprintf("%02x%038x", 0xe0+index, 1)
-					writeKnownMergeOnBase(t, rig.served.deps.Store, parityRepo, 50+index, fmt.Sprintf("%02x%038x", 0xe0+index, 0), read.issue, "main", merge)
-					for _, commit := range read.commits {
-						writeBranchAnswer(t, rig.served.deps.Store, parityRepo, "main", commit, true)
-					}
-					reads = append(reads, read)
-				}
-				return reads
-			},
-		},
-		{
-			name: "reads of cold default branches", check: "d1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				var reads []poolRead
-				for _, cold := range []struct{ project, repo string }{{"POOLE", "acme/gadgets"}, {"POOLF", "acme/tools"}} {
-					read := rig.issue(t, "the default_branch read of "+cold.repo, cold.project, cold.repo, parityDefaultBranchCheck, "d1", 2)
-					rig.github.owns(read.name, poolRepositoryKey(cold.repo))
-					reads = append(reads, read)
-				}
-				rig.served.branches = delivery.Branches{}
-				warmDefaultBranch(t, rig.served, parityRepo)
-				return reads
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newPoolRig(t)
-			fillers := rig.fillers(t)
-			reads := row.reads(t, rig)
-			rig.github.reset()
-			rig.github.hold(fillers[0].name, fillers[1].name)
-			for _, read := range reads {
-				rig.github.hold(read.name)
-			}
-			keys, fillAnswers := rig.fill(t, fillers)
-			rig.github.letGoOf(keys[0])
-			answers := make([]<-chan *httptest.ResponseRecorder, len(reads))
-			for index, read := range reads {
-				answers[index] = rig.start(t, read)
-			}
-			first := testwait.Receive(t, "the first call of the reads beside the fillers", rig.github.arrived)
-			if owner := rig.github.ownerOf(first); !slices.ContainsFunc(reads, func(read poolRead) bool { return read.name == owner }) {
-				t.Errorf("the first call held after the fillers' was %q's, want one of the reads beside them", owner)
-			}
-			testwait.Span(t, poolQuietSpan, poolQuietWhy)
-			rig.github.letGo()
-			for index, filler := range fillers {
-				rig.finish(t, filler, "k1", fillAnswers[index])
-			}
-			for index, read := range reads {
-				rig.finish(t, read, row.check, answers[index])
-			}
-			rig.wantWithinPool(t, true, append(fillers, reads...)...)
-		})
-	}
 }
 
 // TestACheckRunWaitEndsAtItsOwnBound: the pool stays full, every call held by the test, until the

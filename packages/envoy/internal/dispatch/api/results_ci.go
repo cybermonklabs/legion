@@ -111,20 +111,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			proved[i].heads, proved[i].unordered, proved[i].causes = set.heads, !set.ordered, causes
 		}
 	} else {
-		for {
-			generation := reader.fills.generation
-			for i := range proved {
-				p := &proved[i]
-				compared := reader.comparedWith(ctx, *p.check)
-				if compared.headReadErr != nil {
-					return nil, compared.headReadErr
-				}
-				p.reason, p.unordered, p.causes = compared.reason, compared.unordered, compared.causes
-				p.heads = ciHeadsOf(compared.subjects)
+		for i := range proved {
+			p := &proved[i]
+			compared := reader.comparedWith(ctx, *p.check)
+			if compared.headReadErr != nil {
+				return nil, compared.headReadErr
 			}
-			if generation == reader.fills.generation {
-				break
-			}
+			p.reason, p.unordered, p.causes = compared.reason, compared.unordered, compared.causes
+			p.heads = ciHeadsOf(compared.subjects)
 		}
 	}
 	var heads []delivery.NewestHead
@@ -199,7 +193,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
 				for _, row := range unprovenHere {
-					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.RowRepo(), row.Number, row.Incomplete))
+					reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(row.RowRepo(), row.Number, row.Incomplete, row.Refused))
 				}
 				continue
 			}
@@ -415,73 +409,56 @@ type ciHeadSet struct {
 }
 
 func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
-	for {
-		sets := map[string]ciHeadSet{}
-		var settled uint64
-		moved := false
-		for _, p := range proved {
-			if _, read := sets[p.scope]; read {
-				continue
-			}
-			heads, ordered, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
-			if err != nil {
-				return nil, err
-			}
-			if len(sets) > 0 && reader.fills.generation != settled {
-				moved = true
-			}
-			settled = reader.fills.generation
-			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
+	sets := map[string]ciHeadSet{}
+	for _, p := range proved {
+		if _, read := sets[p.scope]; read {
+			continue
 		}
-		if !moved {
-			return sets, nil
+		heads, ordered, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
+		if err != nil {
+			return nil, err
 		}
+		sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
 	}
+	return sets, nil
 }
 
 func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
-	for {
-		generation := reader.fills.generation
-		attributed, err := reader.attributedHeads(ctx, issueKey)
-		if err != nil {
-			return nil, false, err
+	attributed, err := reader.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if scope != "" {
+		attributed = repositoryHeads(attributed, scope)
+	}
+	var heads []delivery.NewestHead
+	for _, head := range attributed {
+		if head.Open {
+			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 		}
-		if scope != "" {
-			attributed = repositoryHeads(attributed, scope)
-		}
-		var heads []delivery.NewestHead
-		for _, head := range attributed {
-			if head.Open {
-				heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
-			}
-		}
-		if len(heads) > 0 {
-			sortCIHeads(heads)
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
-		}
-		ordered := reader.mergedInOrder(ctx, attributed)
-		if generation != reader.fills.generation {
-			continue
-		}
-		if !ordered {
-			return nil, false, nil
-		}
-		if scope != "" || reader.gateHeads != nil {
-			if newest := newestMergedHead(attributed); newest >= 0 {
-				head := attributed[newest]
-				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
-			}
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
-		}
-		head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-		if err != nil {
-			return nil, true, err
-		}
-		if found {
-			heads = append(heads, head)
+	}
+	if len(heads) > 0 {
+		sortCIHeads(heads)
+		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+	}
+	if !reader.mergedInOrder(ctx, attributed) {
+		return nil, false, nil
+	}
+	if scope != "" || reader.gateHeads != nil {
+		if newest := newestMergedHead(attributed); newest >= 0 {
+			head := attributed[newest]
+			heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 		}
 		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 	}
+	head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
+	if err != nil {
+		return nil, true, err
+	}
+	if found {
+		heads = append(heads, head)
+	}
+	return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 }
 
 func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
