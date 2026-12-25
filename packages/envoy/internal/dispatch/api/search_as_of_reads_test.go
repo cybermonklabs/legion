@@ -921,8 +921,7 @@ func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	if len(tables) == 0 {
 		t.Fatalf("the transaction the %s is explained in may lock no table, so nothing holds its statistics still between the counted runs", what)
 	}
-	// SHARE excludes writes and statistics updates but lets counted readers share the fence.
-	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share mode"); err != nil {
+	if _, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in share update exclusive mode"); err != nil {
 		t.Fatalf("hold the tables still for the counted runs of the %s: %v", what, err)
 	}
 }
