@@ -678,6 +678,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		count   int
 		changed bool
 		refusal string
+		partial bool
 		clean   bool
 	}{
 		{name: "every commit an origin tip", work: []string{published, other}, count: 2, clean: true},
@@ -685,6 +686,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		{name: "control: a changed working copy", work: []string{published}, count: 1, changed: true},
 		{name: "control: a list cut short of its count", work: []string{published}, count: 2},
 		{name: "control: a read again that fails for another reason", work: []string{published, other}, count: 2, refusal: "jj: the workspace is locked by another operation"},
+		{name: "control: an answer that does not affirm it read the side heads", work: []string{published, other}, count: 2, partial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -701,7 +703,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 							return shimwire.WorkspaceWorkResult{ID: request.ID, Error: refusal}
 						}
 					}
-					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Changed: tc.changed, Count: tc.count, Commits: tc.work, SideHeads: true}
+					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, Changed: tc.changed, Count: tc.count, Commits: tc.work, SideHeads: !tc.partial}
 				}))
 			loc := g.spawn(workerSpec(t))
 
