@@ -24,6 +24,8 @@ import (
 
 const crSealDir = "seals"
 
+const crWriterStall = 5 * time.Second
+
 const (
 	crSealKindTick   = "tick"
 	crSealKindWarm   = "warm"
@@ -117,6 +119,7 @@ type crSeal struct {
 	Sources   []crSealedSource     `json:"sources"`
 	Observers []crBoundaryObserver `json:"observers"`
 	Archive   string               `json:"archive_sha256,omitempty"`
+	cutAtW    bool
 }
 
 func (s *crSeal) source(file string) crSealedSource {
@@ -129,10 +132,13 @@ func (s *crSeal) source(file string) crSealedSource {
 }
 
 func (s *crSeal) caughtUp() bool {
-	return s.Kind == crSealKindWarm || s.Kind == crSealKindCold || s.Kind == crSealKindExit
+	return !s.cutAtW && (s.Kind == crSealKindWarm || s.Kind == crSealKindCold || s.Kind == crSealKindExit)
 }
 
 func (s *crSeal) describe() string {
+	if s.cutAtW {
+		return fmt.Sprintf("seal %d (%s, cut at W %s)", s.Number, s.Kind, crTimeText(s.At))
+	}
 	return fmt.Sprintf("seal %d (%s at %s)", s.Number, s.Kind, crTimeText(s.At))
 }
 
@@ -152,27 +158,27 @@ func crFoldRecord(rows []crRecordRow, observers []crBoundaryObserver) (crRunReco
 	var faults []crFaultRecord
 	observers = slices.Clone(observers)
 	for _, r := range rows {
-		switch {
-		case r.Record != nil:
+		if r.Record != nil {
 			run = *r.Record
-		case r.Process != nil:
+		}
+		if r.Process != nil {
 			if i := slices.IndexFunc(processes, func(p crProcessRecord) bool { return p.Name == r.Process.Name && p.PID == r.Process.PID }); i >= 0 {
 				processes[i] = *r.Process
 			} else {
 				processes = append(processes, *r.Process)
 			}
-		case r.Fault != nil:
+		}
+		if r.Fault != nil {
 			faults = append(faults, *r.Fault)
-		default:
-			for i := range observers {
-				o := &observers[i]
-				switch {
-				case o.Stream != r.Stream:
-				case r.Gap != nil && r.Gap.From <= o.cut():
-					o.Gaps = append(o.Gaps, *r.Gap)
-				case r.Note != nil:
-					o.Errors = append(o.Errors, *r.Note)
-				}
+		}
+		for i := range observers {
+			o := &observers[i]
+			switch {
+			case r.Stream == "" || o.Stream != r.Stream:
+			case r.Gap != nil && r.Gap.From <= o.cut():
+				o.Gaps = append(o.Gaps, *r.Gap)
+			case r.Note != nil:
+				o.Errors = append(o.Errors, *r.Note)
 			}
 		}
 	}
@@ -192,18 +198,37 @@ type crFileHash struct {
 
 func newCrFileHash() *crFileHash { return &crFileHash{sha: sha256.New()} }
 
-func (f *crFileHash) seal(path, file string) crSealedSource {
+func (f *crFileHash) seal(path, file string, at time.Time) crSealedSource {
 	if f.err == "" {
-		if err := f.extend(path); err != nil {
-			f.failed, f.err = time.Now().UTC(), err.Error()
+		if err := f.extend(path, -1); err != nil {
+			f.failed, f.err = at, err.Error()
 		}
 	}
+	return f.sealed(file)
+}
+
+func (f *crFileHash) sealed(file string) crSealedSource {
 	return crSealedSource{File: file, Bytes: f.bytes, Lines: f.lines, SHA256: hex.EncodeToString(f.sha.Sum(nil)), Failed: f.failed, Error: f.err}
 }
 
-func (f *crFileHash) extend(path string) error {
+func (f *crFileHash) resume(path string, earlier crSealedSource, at time.Time) {
+	if earlier.Bytes == 0 && earlier.Error == "" {
+		return
+	}
+	err := f.extend(path, earlier.Bytes)
+	switch {
+	case earlier.Error != "":
+		f.failed, f.err = earlier.Failed, earlier.Error
+	case err != nil:
+		f.failed, f.err = at, err.Error()
+	case f.bytes != earlier.Bytes || f.lines != earlier.Lines || hex.EncodeToString(f.sha.Sum(nil)) != earlier.SHA256:
+		f.failed, f.err = at, fmt.Sprintf("%s does not hold the %d bytes with sha256 %s an earlier seal holds", path, earlier.Bytes, earlier.SHA256)
+	}
+}
+
+func (f *crFileHash) extend(path string, limit int64) error {
 	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) && f.bytes == 0 {
+	if errors.Is(err, fs.ErrNotExist) && f.bytes == 0 && limit < 0 {
 		return nil
 	}
 	if err != nil {
@@ -214,10 +239,17 @@ func (f *crFileHash) extend(path string) error {
 	if err != nil {
 		return err
 	}
-	if info.Size() < f.bytes {
-		return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, info.Size(), f.bytes)
+	end := info.Size()
+	if limit >= 0 {
+		if end < limit {
+			return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, end, limit)
+		}
+		end = limit
 	}
-	r := bufio.NewReaderSize(io.NewSectionReader(file, f.bytes, info.Size()-f.bytes), 64<<10)
+	if end < f.bytes {
+		return fmt.Errorf("%s holds %d bytes, fewer than the %d an earlier seal holds", path, end, f.bytes)
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(file, f.bytes, end-f.bytes), 64<<10)
 	for {
 		line, err := crReadLine(r)
 		if errors.Is(err, io.EOF) {
@@ -264,16 +296,20 @@ func newCrSealer(dir string, writers map[string]*crJSONL) (*crSealer, error) {
 }
 
 func (s *crSealer) seal(kind string, at time.Time, observers []crBoundaryObserver, archive string) (crSeal, error) {
-	return s.write(crSeal{Kind: kind, At: at, Sources: s.sources(), Observers: observers, Archive: archive})
+	return s.write(crSeal{Kind: kind, At: at, Sources: s.sources(at), Observers: observers, Archive: archive})
 }
 
-func (s *crSealer) sources() []crSealedSource {
+func (s *crSealer) sources(at time.Time) []crSealedSource {
+	deadline := at.Add(crCatchUpBound)
+	if least := time.Now().Add(crWriterStall); least.After(deadline) {
+		deadline = least
+	}
 	out := make([]crSealedSource, 0, len(crSources))
 	for _, src := range crSources {
 		if w := s.writers[src.file]; w != nil {
-			out = append(out, w.sealed(src.file))
+			out = append(out, w.sealed(src.file, deadline))
 		} else {
-			out = append(out, s.logs[src.file].seal(filepath.Join(s.dir, src.file), src.file))
+			out = append(out, s.logs[src.file].seal(filepath.Join(s.dir, src.file), src.file, at))
 		}
 	}
 	return out
@@ -293,7 +329,13 @@ func crSealFinal(dir string, at time.Time) (crSeal, error) {
 	if err != nil {
 		return crSeal{}, err
 	}
-	seal := crSeal{Kind: crSealKindFinal, At: at, Sources: sealer.sources()}
+	if seals, _ := crReadSeals(dir); len(seals) > 0 {
+		earlier := &seals[len(seals)-1]
+		for _, src := range crSources {
+			sealer.logs[src.file].resume(filepath.Join(dir, src.file), earlier.source(src.file), at)
+		}
+	}
+	seal := crSeal{Kind: crSealKindFinal, At: at, Sources: sealer.sources(at)}
 	kv := crLastWritten(dir, seal.source(crFileKV), at, func(e crKVEntry) (uint64, time.Time) { return e.Rev, e.T })
 	notes := crLastWritten(dir, seal.source(crFileNotifications), at, func(n crNotification) (uint64, time.Time) { return n.Seq, n.T })
 	seal.Observers = []crBoundaryObserver{
@@ -394,12 +436,12 @@ func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte
 	ev := &crEvidenceSet{at: s.At, caughtUp: s.caughtUp()}
 	c := crCutOf(s.At, s.Observers)
 	for _, src := range crSources {
-		var kept func(line []byte)
+		var each func(line []byte)
 		if tee != nil {
-			kept = tee(src)
+			each = tee(src)
 		}
 		sealed := s.source(src.file)
-		if problem := crReadSealedSource(filepath.Join(dir, src.file), sealed, src.rows(ev, c), kept); problem != "" {
+		if problem := crReadSealedSource(filepath.Join(dir, src.file), sealed, src.rows(ev, c), each); problem != "" {
 			ev.sources = append(ev.sources, crSourceFault{file: src.file, kinds: src.kinds, reason: problem})
 		}
 		if sealed.Error != "" {
@@ -412,7 +454,7 @@ func crReadSealed(dir string, s *crSeal, tee func(src crSource) func(line []byte
 	return ev
 }
 
-func crReadSealedSource(path string, sealed crSealedSource, keep crKeepLine, kept func(line []byte)) string {
+func crReadSealedSource(path string, sealed crSealedSource, keep crKeepLine, each func(line []byte)) string {
 	if sealed.Bytes == 0 {
 		return ""
 	}
@@ -439,12 +481,11 @@ func crReadSealedSource(path string, sealed crSealedSource, keep crKeepLine, kep
 		}
 		h.Write(line)
 		lines++
-		ok, derr := keep(line)
-		if derr != nil && undecodable == nil {
+		if _, derr := keep(line); derr != nil && undecodable == nil {
 			undecodable = derr
 		}
-		if ok && kept != nil {
-			kept(line)
+		if each != nil {
+			each(line)
 		}
 	}
 	if sum := hex.EncodeToString(h.Sum(nil)); n != sealed.Bytes || lines != sealed.Lines || sum != sealed.SHA256 {
@@ -467,8 +508,8 @@ func crKindFiles(kind string) []string {
 }
 
 func crSealHolds(dir string, s *crSeal, files ...string) bool {
-	for _, file := range files {
-		if crReadSealedSource(filepath.Join(dir, file), s.source(file), func([]byte) (bool, error) { return false, nil }, nil) != "" {
+	for _, src := range crSources {
+		if slices.Contains(files, src.file) && crReadSealedSource(filepath.Join(dir, src.file), s.source(src.file), src.rows(&crEvidenceSet{}, crWholeCut), nil) != "" {
 			return false
 		}
 	}
@@ -487,7 +528,7 @@ func crReadWhole(dir string, run crRunRecord) (*crEvidenceSet, error) {
 		if _, err := os.Stat(path); err != nil {
 			return nil, err
 		}
-		sealed := newCrFileHash().seal(path, src.file)
+		sealed := newCrFileHash().seal(path, src.file, time.Now().UTC())
 		if sealed.Error != "" {
 			return nil, errors.New(sealed.Error)
 		}

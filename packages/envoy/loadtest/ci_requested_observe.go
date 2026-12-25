@@ -29,16 +29,21 @@ import (
 )
 
 type crJSONL struct {
-	mu       sync.Mutex
-	path     string
-	f        *os.File
-	w        *bufio.Writer
-	bytes    int64
-	lines    int64
-	sha      hash.Hash
-	err      error
-	failedAt time.Time
-	closed   bool
+	mu        sync.Mutex
+	path      string
+	f         *os.File
+	w         *bufio.Writer
+	bytes     int64
+	lines     int64
+	sha       hash.Hash
+	err       error
+	failedAt  time.Time
+	closed    bool
+	now       func() time.Time
+	onFail    func(crFault)
+	stateMu   sync.Mutex
+	state     crSealedSource
+	writtenAt time.Time
 }
 
 func crCreateJSONL(path string) (*crJSONL, error) {
@@ -50,47 +55,78 @@ func crCreateJSONL(path string) (*crJSONL, error) {
 }
 
 func newCrJSONL(path string, f *os.File, w io.Writer) *crJSONL {
-	return &crJSONL{path: path, f: f, w: bufio.NewWriterSize(w, 64<<10), sha: sha256.New()}
+	j := &crJSONL{path: path, f: f, w: bufio.NewWriterSize(w, 64<<10), sha: sha256.New(), now: func() time.Time { return time.Now().UTC() }}
+	j.publish()
+	return j
 }
 
-func (j *crJSONL) fail(err error) {
-	if j.err == nil {
-		j.err, j.failedAt = fmt.Errorf("%s: %w", j.path, err), time.Now().UTC()
+func (j *crJSONL) fail(err error) bool {
+	if j.err != nil {
+		return false
 	}
+	j.err, j.failedAt = fmt.Errorf("%s: %w", j.path, err), j.now()
+	j.publish()
+	return true
+}
+
+func (j *crJSONL) publish() {
+	s := crSealedSource{Bytes: j.bytes, Lines: j.lines, SHA256: hex.EncodeToString(j.sha.Sum(nil)), Failed: j.failedAt}
+	if j.err != nil {
+		s.Error = j.err.Error()
+	}
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	j.state, j.writtenAt = s, j.now()
 }
 
 func (j *crJSONL) write(row func(at time.Time) any) {
+	if j.writeRow(row) && j.onFail != nil {
+		j.onFail(j.fault())
+	}
+}
+
+func (j *crJSONL) writeRow(row func(at time.Time) any) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	v := row(time.Now().UTC())
+	v := row(j.now())
 	switch {
 	case j.err != nil:
-		return
+		return false
 	case j.closed:
-		j.fail(errors.New("written after it was closed"))
-		return
+		return j.fail(errors.New("written after it was closed"))
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
-		j.fail(err)
-		return
+		return j.fail(err)
 	}
 	b = append(b, '\n')
 	if _, err := j.w.Write(b); err != nil {
-		j.fail(err)
-		return
+		return j.fail(err)
 	}
 	if err := j.w.Flush(); err != nil {
-		j.fail(err)
-		return
+		return j.fail(err)
 	}
 	j.sha.Write(b)
 	j.bytes += int64(len(b))
 	j.lines++
+	j.publish()
+	return false
 }
 
-func (j *crJSONL) sealed(file string) crSealedSource {
-	j.mu.Lock()
+func (j *crJSONL) sealed(file string, deadline time.Time) crSealedSource {
+	for !j.mu.TryLock() {
+		if time.Now().After(deadline) {
+			j.stateMu.Lock()
+			defer j.stateMu.Unlock()
+			s := j.state
+			s.File = file
+			if s.Error == "" {
+				s.Failed, s.Error = j.writtenAt, fmt.Sprintf("%s: the writer was still writing a row at the seal's bound, so its rows end at its last whole write", j.path)
+			}
+			return s
+		}
+		time.Sleep(time.Millisecond)
+	}
 	defer j.mu.Unlock()
 	s := crSealedSource{File: file, Bytes: j.bytes, Lines: j.lines, SHA256: hex.EncodeToString(j.sha.Sum(nil)), Failed: j.failedAt}
 	if j.err != nil {
@@ -716,15 +752,20 @@ func (o *crStreamObserver) reach(ctx context.Context, target uint64) (time.Time,
 	}
 }
 
-func (o *crStreamObserver) snapshot(at time.Time, wait time.Duration) crBoundaryObserver {
+type crTarget struct {
+	seq uint64
+	err error
+}
+
+func (o *crStreamObserver) snapshot(at time.Time, target crTarget, wait time.Duration) crBoundaryObserver {
 	ctx, cancel := context.WithDeadline(context.Background(), at.Add(wait))
 	defer cancel()
 	s := crBoundaryObserver{Stream: o.name, Filter: o.filter}
-	if target, err := o.lastSelected(ctx); err != nil {
-		s.Missed, s.Error = true, "read the target: "+err.Error()
+	if target.err != nil {
+		s.Missed, s.Error = true, "read the target: "+target.err.Error()
 	} else {
-		s.TargetSeq = target
-		s.CaughtUpAt, s.CaughtUp = o.reach(ctx, target)
+		s.TargetSeq = target.seq
+		s.CaughtUpAt, s.CaughtUp = o.reach(ctx, target.seq)
 		s.Missed = !s.CaughtUp
 	}
 	s.WrittenSeq = o.record(o.filter).LastSeq
@@ -736,14 +777,22 @@ func (o *crStreamObserver) tick() crBoundaryObserver {
 	return crBoundaryObserver{Stream: o.name, Filter: o.filter, TargetSeq: r.LastSeq, WrittenSeq: r.LastSeq}
 }
 
-func crCatchUp(at time.Time, observers []*crStreamObserver, wait time.Duration) []crBoundaryObserver {
-	out := make([]crBoundaryObserver, len(observers))
+func crCatchUp(observers []*crStreamObserver, wait time.Duration, mark func() time.Time) (time.Time, []crBoundaryObserver) {
+	targets := make([]crTarget, len(observers))
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	var wg sync.WaitGroup
 	for i, o := range observers {
-		wg.Go(func() { out[i] = o.snapshot(at, wait) })
+		wg.Go(func() { targets[i].seq, targets[i].err = o.lastSelected(ctx) })
 	}
 	wg.Wait()
-	return out
+	cancel()
+	at := mark()
+	out := make([]crBoundaryObserver, len(observers))
+	for i, o := range observers {
+		wg.Go(func() { out[i] = o.snapshot(at, targets[i], wait) })
+	}
+	wg.Wait()
+	return at, out
 }
 
 func (o *crStreamObserver) stop() {

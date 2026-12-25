@@ -673,16 +673,16 @@ func TestCIRequestedTheWarmVerdictIsReadFromTheRetainedArchive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(e.warmObservers, e.run.WarmEnd), ""); err != nil {
+		if _, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), ""); err != nil {
 			t.Fatal(err)
 		}
 		j, err := crJudgeRun(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		crRequireVerdict(t, j, "FIXED_FAIL", "warm phase FAIL: the retained warm census was not cut from the prefix of "+crFileLease)
-		if len(j.Warm.Invalid) == 0 || j.Warm.FinalFailures != 1 || j.Warm.StandingFailures != 1 {
-			t.Errorf("warm phase %s with reasons %q and %d final, %d standing failures; want it INVALID, keeping its failure that stands", j.Warm.Verdict, j.Warm.Invalid, j.Warm.FinalFailures, j.Warm.StandingFailures)
+		crRequireVerdict(t, j, "FIXED_FAIL", "of "+crFileLease+" with sha256", "so it decides nothing", "warm phase FAIL: no retained warm census matches")
+		if j.Warm.FinalFailures != 1 || j.Warm.StandingFailures != 1 {
+			t.Errorf("warm phase %s with reasons %q and %d final, %d standing failures; want it judged from the seals, keeping its failure that stands", j.Warm.Verdict, j.Warm.Invalid, j.Warm.FinalFailures, j.Warm.StandingFailures)
 		}
 	})
 	t.Run("a changed warm summary on the pod's disk changes nothing", func(t *testing.T) {
@@ -1560,10 +1560,11 @@ func TestCIRequestedTheColdTrafficStartsAtTheColdSignal(t *testing.T) {
 	var record crRunRecord
 	var steps []string
 	var k time.Time
+	var saved []crColdRecord
 	err = crColdSignal(context.Background(), crLeaseSample{T: time.Now().UTC()}, survivor, &record, func(at time.Time) {
 		k = at
 		steps = append(steps, "cold traffic")
-	}, func() (*crChild, error) {
+	}, func() { saved = append(saved, record.Cold) }, func() (*crChild, error) {
 		steps = append(steps, "replacement")
 		return supervisor.start(crDispatchC, "/bin/sleep", nil, false, "60")
 	})
@@ -1572,6 +1573,9 @@ func TestCIRequestedTheColdTrafficStartsAtTheColdSignal(t *testing.T) {
 	}
 	if !slices.Equal(steps, []string{"cold traffic", "replacement"}) || k.IsZero() || !k.Equal(record.Cold.SignalAt) {
 		t.Errorf("steps %q with the cold traffic starting at %s and the signal at %s; the cold traffic starts at K, before the exit is confirmed and the replacement starts", steps, k, record.Cold.SignalAt)
+	}
+	if len(saved) != 2 || saved[0].SignalAt.IsZero() || !saved[0].ExitedAt.IsZero() || saved[1].ExitedAt.IsZero() {
+		t.Errorf("saved cold records %+v; want one saved at the signal, before the exit, and one at the confirmed exit, before the replacement starts", saved)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -49,6 +50,21 @@ func TestCIRequestedAnEarlyChildExitIsAFaultAtItsExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rows.close() })
+	var clock sync.Mutex
+	var stamps []time.Time
+	base := time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC)
+	rows.now = func() time.Time {
+		clock.Lock()
+		defer clock.Unlock()
+		at := base.Add(time.Duration(len(stamps)) * time.Second)
+		stamps = append(stamps, at)
+		return at
+	}
+	stamped := func(at time.Time) bool {
+		clock.Lock()
+		defer clock.Unlock()
+		return slices.ContainsFunc(stamps, at.Equal)
+	}
 	s, err := newCrSupervisor(dir, rows)
 	if err != nil {
 		t.Fatal(err)
@@ -63,8 +79,8 @@ func TestCIRequestedAnEarlyChildExitIsAFaultAtItsExit(t *testing.T) {
 		t.Fatal("the supervisor reported no fault for a child that exited early")
 	}
 	exited := s.records()[0].Exited
-	if !f.At.Equal(exited) {
-		t.Fatalf("the fault is stamped %s, not at the child's exit %s", f.At, exited)
+	if !f.At.Equal(exited) || !stamped(exited) {
+		t.Fatalf("the fault is stamped %s and the exit %s; want both at the time the run-record writer stamped the exit row", f.At, exited)
 	}
 	faults := &crFaultLog{}
 	faults.attach(rows)
@@ -87,6 +103,27 @@ func TestCIRequestedAnEarlyChildExitIsAFaultAtItsExit(t *testing.T) {
 		if (len(run.Errors) == 1) != row.kept || len(run.Processes) != 1 || (!run.Processes[0].Exited.IsZero()) != row.kept {
 			t.Errorf("%s: errors %+v, process %+v", row.name, run.Errors, run.Processes)
 		}
+	}
+	detected := base.Add(-time.Hour)
+	faults.add(crFault{At: detected, Err: errors.New("a fault detected before its row was written")})
+	var fault *crFaultRecord
+	exits := 0
+	for _, r := range crRowsIn[crRecordRow](t, filepath.Join(dir, crFileRecord)) {
+		if r.Fault != nil && r.Fault.At.Before(base) {
+			t.Errorf("a fault row stamped %s, before the writer wrote it", r.Fault.At)
+		}
+		if r.Fault != nil && r.Fault.Error == f.Err.Error() {
+			exits++
+		}
+		if r.Fault != nil && r.Process == nil && r.Fault.Error != f.Err.Error() {
+			fault = r.Fault
+		}
+	}
+	if exits != 1 {
+		t.Errorf("the early exit's fault is in %d rows; want one, its exit's", exits)
+	}
+	if fault == nil || !stamped(fault.At) {
+		t.Errorf("fault row %+v; want the fault detected at %s stamped when the run-record writer wrote it", fault, detected)
 	}
 }
 
@@ -134,12 +171,12 @@ func TestCIRequestedAJobKilledDuringTheCutKeepsAWarmFailureThatStands(t *testing
 	e.answer(head, e.request(head, late), late.Add(11*time.Minute))
 	e.until = e.run.WarmEnd.Add(-time.Second)
 	dir := e.sealed(t)
-	e.appendRecord(t, dir, e.recordRows(), e.run.WarmEnd, e.run.WarmEnd)
+	e.appendRecord(func(r crRecordRow) { crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{r}) }, e.recordRows(), e.run.WarmEnd, e.run.WarmEnd)
 	sealer, err := newCrSealer(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(e.warmObservers, e.run.WarmEnd), "")
+	w, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(dir, e.warmObservers, e.run.WarmEnd), "")
 	if err != nil {
 		t.Fatal(err)
 	}

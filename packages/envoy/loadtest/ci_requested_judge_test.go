@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,8 +231,7 @@ type crEvidence struct {
 	noteLines     crRowLines[crNotification]
 	failed        map[string]time.Time
 	late          []crLateLine
-	lateKV        []crKVEntry
-	lateNotes     []crNotification
+	duringCut     func(t *testing.T, dir string)
 	final         time.Time
 }
 
@@ -301,7 +302,6 @@ func (e *crEvidence) clone() *crEvidence {
 	c.kv, c.notes, c.history, c.calls = slices.Clone(e.kv), slices.Clone(e.notes), slices.Clone(e.history), slices.Clone(e.calls)
 	c.arrivals, c.preparation, c.coldPrepared, c.coldArrivals = slices.Clone(e.arrivals), slices.Clone(e.preparation), slices.Clone(e.coldPrepared), slices.Clone(e.coldArrivals)
 	c.webhooks, c.leases, c.listener, c.passes, c.late = slices.Clone(e.webhooks), slices.Clone(e.leases), slices.Clone(e.listener), slices.Clone(e.passes), slices.Clone(e.late)
-	c.lateKV, c.lateNotes = slices.Clone(e.lateKV), slices.Clone(e.lateNotes)
 	c.dispatch, c.failed = map[string][]string{}, map[string]time.Time{}
 	for name, lines := range e.dispatch {
 		c.dispatch[name] = slices.Clone(lines)
@@ -627,29 +627,32 @@ func (e *crEvidence) write(t *testing.T) string {
 	return dir
 }
 
-func (e *crEvidence) lastWritten(stream string, at time.Time) uint64 {
+func (e *crEvidence) lastWritten(stream string) uint64 {
 	var last uint64
 	if stream == crKVStream {
-		for _, entry := range append(slices.Clone(e.kv), e.lateKV...) {
-			if at.IsZero() || !entry.T.After(at) {
-				last = max(last, entry.Rev)
-			}
+		for _, entry := range e.kv {
+			last = max(last, entry.Rev)
 		}
 		return last
 	}
-	for _, n := range append(slices.Clone(e.notes), e.lateNotes...) {
-		if at.IsZero() || !n.T.After(at) {
-			last = max(last, n.Seq)
-		}
+	for _, n := range e.notes {
+		last = max(last, n.Seq)
 	}
 	return last
 }
 
-func (e *crEvidence) catchUp(observers []crBoundaryObserver, at time.Time) []crBoundaryObserver {
+func crWrittenAt(dir, stream string, at time.Time) uint64 {
+	if stream == crKVStream {
+		return crLastWritten(dir, newCrFileHash().seal(filepath.Join(dir, crFileKV), crFileKV, at), at, func(e crKVEntry) (uint64, time.Time) { return e.Rev, e.T })
+	}
+	return crLastWritten(dir, newCrFileHash().seal(filepath.Join(dir, crFileNotifications), crFileNotifications, at), at, func(n crNotification) (uint64, time.Time) { return n.Seq, n.T })
+}
+
+func (e *crEvidence) catchUp(dir string, observers []crBoundaryObserver, at time.Time) []crBoundaryObserver {
 	observers = slices.Clone(observers)
 	for i := range observers {
 		o := &observers[i]
-		written := e.lastWritten(o.Stream, at)
+		written := crWrittenAt(dir, o.Stream, at)
 		if o.TargetSeq == 0 && o.Error == "" {
 			o.TargetSeq = written
 		}
@@ -660,10 +663,10 @@ func (e *crEvidence) catchUp(observers []crBoundaryObserver, at time.Time) []crB
 	return observers
 }
 
-func (e *crEvidence) tick(at time.Time) []crBoundaryObserver {
+func (e *crEvidence) tick(dir string, at time.Time) []crBoundaryObserver {
 	var out []crBoundaryObserver
 	for _, record := range []crObserverRecord{e.run.KVObserver, e.run.NotificationObserver} {
-		written := e.lastWritten(record.Stream, at)
+		written := crWrittenAt(dir, record.Stream, at)
 		out = append(out, crBoundaryObserver{Stream: record.Stream, Filter: record.Filter, TargetSeq: written, WrittenSeq: written})
 	}
 	return out
@@ -695,27 +698,91 @@ func (e *crEvidence) recordRows() []crRecordRow {
 	return rows
 }
 
-func (e *crEvidence) appendRecord(t *testing.T, dir string, rows []crRecordRow, at, through time.Time) []crRecordRow {
-	t.Helper()
-	var add []crRecordRow
+func (e *crEvidence) appendRecord(write func(crRecordRow), rows []crRecordRow, at, through time.Time) []crRecordRow {
 	for len(rows) > 0 && !rows[0].T.After(through) {
-		add, rows = append(add, rows[0]), rows[1:]
+		write(rows[0])
+		rows = rows[1:]
 	}
 	snapshot := crRunAt(e.run, at)
 	snapshot.Processes, snapshot.Errors = nil, nil
-	crAppendRows(t, filepath.Join(dir, crFileRecord), append(add, crRecordRow{T: at, Record: &snapshot}))
+	write(crRecordRow{T: at, Record: &snapshot})
 	return rows
+}
+
+type crFailingFile struct {
+	w    io.Writer
+	fail func(line []byte) bool
+}
+
+func (f *crFailingFile) Write(p []byte) (int, error) {
+	if f.fail(p) {
+		return 0, errors.New("no space left on device")
+	}
+	return f.w.Write(p)
+}
+
+func crFailingWriter(t *testing.T, path string, src crSource, from time.Time) (*crJSONL, func()) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	keep := src.rows(&crEvidenceSet{}, crCut{At: from, KV: ^uint64(0), Notes: ^uint64(0)})
+	failing := false
+	w := newCrJSONL(path, f, &crFailingFile{w: f, fail: func(line []byte) bool {
+		ok, err := keep(line)
+		return failing || err != nil || !ok
+	}})
+	w.now = func() time.Time { return from }
+	return w, func() {
+		failing = true
+		w.write(func(time.Time) any { return struct{}{} })
+	}
 }
 
 func (e *crEvidence) seal(t *testing.T, dir string) {
 	t.Helper()
 	for _, o := range []*crObserverRecord{&e.run.KVObserver, &e.run.NotificationObserver} {
 		if o.LastSeq == 0 {
-			o.LastSeq = e.lastWritten(o.Stream, time.Time{})
+			o.LastSeq = e.lastWritten(o.Stream)
 			o.EndSeq = o.LastSeq
 		}
 	}
-	sealer, err := newCrSealer(dir, nil)
+	writers := map[string]*crJSONL{}
+	children := map[string]time.Time{}
+	for _, src := range crSources {
+		from, ok := e.failed[src.file]
+		switch {
+		case !ok:
+		case src.child:
+			children[src.file] = from
+		case src.file == crFileRecord:
+			writers[src.file], _ = crFailingWriter(t, filepath.Join(dir, src.file), src, from)
+		default:
+			path := filepath.Join(dir, src.file)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			w, fail := crFailingWriter(t, path, src, from)
+			for _, line := range bytes.SplitAfter(raw, []byte("\n")) {
+				if len(line) > 0 {
+					w.write(func(time.Time) any { return json.RawMessage(bytes.TrimSuffix(line, []byte("\n"))) })
+				}
+			}
+			fail()
+			writers[src.file] = w
+		}
+	}
+	writeRecord := func(r crRecordRow) { crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{r}) }
+	if w := writers[crFileRecord]; w != nil {
+		writeRecord = func(r crRecordRow) { w.write(func(time.Time) any { return r }) }
+	}
+	sealer, err := newCrSealer(dir, writers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,16 +805,34 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 	}
 	slices.SortStableFunc(steps, func(a, b step) int { return a.at.Compare(b.at) })
 	rows := e.recordRows()
-	failed, appended := map[string]bool{}, 0
+	appended := 0
 	slices.SortStableFunc(e.late, func(a, b crLateLine) int { return a.after.Compare(b.after) })
-	flush := func(at, through time.Time) {
-		rows = e.appendRecord(t, dir, rows, at, through)
-		for file, from := range e.failed {
-			if h := sealer.logs[file]; !failed[file] && !from.After(at) {
-				if err := h.extend(filepath.Join(dir, file)); err != nil {
+	unreadable := func(at time.Time) func() {
+		var restore []func()
+		for file, from := range children {
+			if from.After(at) {
+				continue
+			}
+			delete(children, file)
+			path := filepath.Join(dir, file)
+			if err := os.Rename(path, path+".held"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			restore = append(restore, func() {
+				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-				h.failed, h.err, failed[file] = from, "no space left on device", true
+				if err := os.Rename(path+".held", path); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		return func() {
+			for _, r := range restore {
+				r()
 			}
 		}
 	}
@@ -755,12 +840,20 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 		if s.at.After(until) {
 			break
 		}
+		through := s.at
+		if s.kind == crSealKindWarm || s.kind == crSealKindCold {
+			through = s.at.Add(crCatchUpBound)
+		}
+		rows = e.appendRecord(writeRecord, rows, s.at, through)
+		restore := unreadable(s.at)
 		var err error
 		switch s.kind {
 		case crSealKindWarm:
-			flush(s.at, s.at.Add(crCatchUpBound))
 			var w crSeal
-			if w, err = sealer.seal(s.kind, s.at, e.catchUp(e.warmObservers, s.at), ""); err == nil {
+			if w, err = sealer.seal(s.kind, s.at, e.catchUp(dir, e.warmObservers, s.at), ""); err == nil {
+				if e.duringCut != nil {
+					e.duringCut(t, dir)
+				}
 				var census crWarmCensus
 				if census, err = crSealWarm(dir, w); err == nil {
 					census.Retain = e.run.WarmCensus.Retain
@@ -768,15 +861,13 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 				}
 			}
 		case crSealKindRetain:
-			flush(s.at, s.at)
-			_, err = sealer.seal(s.kind, s.at, e.tick(s.at), e.run.WarmCensus.SHA256)
+			_, err = sealer.seal(s.kind, s.at, e.tick(dir, s.at), e.run.WarmCensus.SHA256)
 		case crSealKindCold:
-			flush(s.at, s.at.Add(crCatchUpBound))
-			_, err = sealer.seal(s.kind, s.at, e.catchUp(e.coldObservers, s.at), "")
+			_, err = sealer.seal(s.kind, s.at, e.catchUp(dir, e.coldObservers, s.at), "")
 		default:
-			flush(s.at, s.at)
-			_, err = sealer.seal(s.kind, s.at, e.tick(s.at), "")
+			_, err = sealer.seal(s.kind, s.at, e.tick(dir, s.at), "")
 		}
+		restore()
 		if err != nil {
 			t.Fatalf("the %s seal at %s: %v", s.kind, s.at, err)
 		}
@@ -785,7 +876,7 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 		}
 	}
 	if !e.final.IsZero() {
-		flush(e.final, e.final)
+		e.appendRecord(writeRecord, rows, e.final, e.final)
 		if _, err := crSealFinal(dir, e.final); err != nil {
 			t.Fatal(err)
 		}

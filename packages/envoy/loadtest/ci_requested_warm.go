@@ -242,12 +242,19 @@ func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 		}
 		manifest = append(manifest, m)
 	}
-	ev.run = crWarmView(ev.run, s.At)
+	seals, _ := crReadSeals(out)
+	held := crSealsUpTo(seals, &s)
+	if len(held) == 0 || held[len(held)-1].Number != s.Number {
+		held = append(held, s)
+	}
+	j, invalid := crJudgeFrom(out, held, ev, crJudgeWarmSeal)
+	j.Invalid = crSettle(j, invalid)
+	crDecide(j, ev.run.Mode, len(j.Invalid) == 0)
 	run, err := crWriteManifested(dir, "run.json", s.At, ev.run, true)
 	if err != nil {
 		return census, err
 	}
-	phase, err := crSavePhase(dir, crWarmJudgment(ev), s.At)
+	phase, err := crSavePhase(dir, j, s.At)
 	if err != nil {
 		return census, err
 	}
@@ -325,25 +332,30 @@ func crPackWarm(dir string, w time.Time) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func crUnpackWarm(archive []byte, names ...string) (map[string][]byte, error) {
-	files := map[string][]byte{}
+type crArchiveMember struct {
+	size   int64
+	sha256 string
+}
+
+func crUnpackWarm(archive []byte, names ...string) (map[string][]byte, map[string]crArchiveMember, error) {
+	files, members := map[string][]byte{}, map[string]crArchiveMember{}
 	tr := tar.NewReader(bytes.NewReader(archive))
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return files, nil
+			return files, members, nil
 		}
 		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(names, header.Name) {
-			continue
+			return nil, nil, err
 		}
 		raw := make([]byte, header.Size)
 		if _, err := io.ReadFull(tr, raw); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		files[header.Name] = raw
+		members[header.Name] = crArchiveMember{size: header.Size, sha256: sha256Hex(raw)}
+		if slices.Contains(names, header.Name) {
+			files[header.Name] = raw
+		}
 	}
 }
 

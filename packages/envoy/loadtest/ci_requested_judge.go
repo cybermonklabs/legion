@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -847,6 +848,9 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return crJudgeArm(dir), nil
 	case err != nil:
+		if _, serr := os.Stat(filepath.Join(dir, crSealDir)); serr == nil {
+			return crJudgeArm(dir), nil
+		}
 		return nil, err
 	case run.View == crWarmDir:
 		phase, err := crJudgeWarmView(dir)

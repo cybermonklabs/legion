@@ -97,31 +97,40 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 		_ = logfile.Close()
 		return nil, fmt.Errorf("start %s (see logs/%s.log): %w", name, name, err)
 	}
-	child.record.PID, child.record.Started = cmd.Process.Pid, time.Now().UTC()
-	started := child.record
-	s.rows.write(func(time.Time) any { return crRecordRow{T: started.Started, Process: &started} })
+	child.record.PID = cmd.Process.Pid
+	s.rows.write(func(at time.Time) any {
+		child.record.Started = at
+		started := child.record
+		return crRecordRow{T: at, Process: &started}
+	})
 	s.children = append(s.children, child)
 	fmt.Fprintf(os.Stderr, "ci-requested: started %s pid=%d\n", name, cmd.Process.Pid)
 	go func() {
 		err := cmd.Wait()
 		_ = logfile.Close()
-		child.mu.Lock()
-		child.record.Exited = time.Now().UTC()
-		child.record.Unexpected = !child.expected.Load()
-		if err != nil {
-			child.record.Exit = err.Error()
-		} else {
-			child.record.Exit = "exit status 0"
-		}
-		unexpected := child.record.Unexpected
-		exit, exited := child.record.Exit, child.record.Exited
-		record := child.record
-		child.mu.Unlock()
-		s.rows.write(func(time.Time) any { return crRecordRow{T: exited, Process: &record} })
+		var fault *crFault
+		s.rows.write(func(at time.Time) any {
+			child.mu.Lock()
+			defer child.mu.Unlock()
+			child.record.Exited = at
+			child.record.Unexpected = !child.expected.Load()
+			if err != nil {
+				child.record.Exit = err.Error()
+			} else {
+				child.record.Exit = "exit status 0"
+			}
+			record := child.record
+			row := crRecordRow{T: at, Process: &record}
+			if child.record.Unexpected {
+				fault = &crFault{At: at, Err: fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, child.record.Exit, name), Recorded: true}
+				row.Fault = &crFaultRecord{At: at, Error: fault.Err.Error()}
+			}
+			return row
+		})
 		close(child.done)
-		if unexpected {
+		if fault != nil {
 			select {
-			case s.failed <- crFault{At: exited, Err: fmt.Errorf("child %s pid=%d exited early: %s (logs/%s.log)", name, cmd.Process.Pid, exit, name)}:
+			case s.failed <- *fault:
 			default:
 			}
 		}

@@ -108,13 +108,34 @@ func TestTheWarmCatchUpOfAFilterThatSelectsNothingAfterItsLastMatchSucceeds(t *t
 		at := o.last()
 		return at, at >= lastMatch
 	})
-	got := crCatchUp(time.Now().UTC(), []*crStreamObserver{o}, 2*time.Second)
+	_, got := crCatchUp([]*crStreamObserver{o}, 2*time.Second, crNow)
 	if len(got) != 1 {
 		t.Fatalf("%d warm observer records, want 1", len(got))
 	}
 	w := got[0]
 	if w.TargetSeq != lastMatch || !w.CaughtUp || w.Missed || w.Error != "" || w.Filter != filter || w.CaughtUpAt.IsZero() {
 		t.Fatalf("warm catch-up %+v; want target %d (the filter's last match, not the stream's last sequence %d), caught up, not missed", w, lastMatch, tail)
+	}
+}
+
+func crNow() time.Time { return time.Now().UTC() }
+
+func TestACatchUpTargetIsReadBeforeItsBoundary(t *testing.T) {
+	t.Parallel()
+	js, ctx := crNotificationStream(t)
+	const filter = "notes.fixture.*.checks"
+	before := crPublish(t, ctx, js, "notes.fixture.pr1.checks")
+	o := crStartNoteObserver(t, ctx, js, filter)
+	t.Cleanup(o.stop)
+	crWritten(t, o, before)
+	var after uint64
+	_, got := crCatchUp([]*crStreamObserver{o}, 2*time.Second, func() time.Time {
+		at := crNow()
+		after = crPublish(t, ctx, js, "notes.fixture.pr2.checks")
+		return at
+	})
+	if got[0].TargetSeq != before || !got[0].CaughtUp {
+		t.Fatalf("catch-up %+v; want target %d, the last match before the boundary, not %d, published after it", got[0], before, after)
 	}
 }
 
@@ -130,7 +151,8 @@ func TestAWarmCatchUpThatDoesNotFinishWithinItsBoundIsMissed(t *testing.T) {
 	})
 	o.stop()
 	unwritten := crPublish(t, ctx, js, "notes.fixture.pr2.checks")
-	got := crCatchUp(time.Now().UTC(), []*crStreamObserver{o}, 300*time.Millisecond)[0]
+	_, caught := crCatchUp([]*crStreamObserver{o}, 300*time.Millisecond, crNow)
+	got := caught[0]
 	if got.TargetSeq != unwritten || got.CaughtUp || !got.Missed || !got.CaughtUpAt.IsZero() {
 		t.Fatalf("warm catch-up %+v; want target %d, missed, since the observer wrote only %d", got, unwritten, o.last())
 	}
@@ -148,7 +170,10 @@ func TestAWarmCatchUpWhoseTargetReadGetsNoAnswerEndsAtItsBoundAtItsWrittenPositi
 	hold.Hold("$JS.API.STREAM.MSG.GET." + crTestNotes)
 	at, wait := time.Now().UTC(), 300*time.Millisecond
 	done := make(chan crBoundaryObserver, 1)
-	go func() { done <- crCatchUp(at, []*crStreamObserver{o}, wait)[0] }()
+	go func() {
+		_, got := crCatchUp([]*crStreamObserver{o}, wait, func() time.Time { return at })
+		done <- got[0]
+	}()
 	var got crBoundaryObserver
 	select {
 	case got = <-done:
@@ -174,8 +199,8 @@ func TestAWarmCatchUpDoesNotHoldOneObserverBehindAnother(t *testing.T) {
 	crWritten(t, held, heldSeq)
 	crWritten(t, free, freeSeq)
 	hold.Hold("$JS.API.STREAM.MSG.GET." + crTestNotes)
-	at, wait := time.Now().UTC(), 2*time.Second
-	got := crCatchUp(at, []*crStreamObserver{held, free}, wait)
+	wait := 2 * time.Second
+	at, got := crCatchUp([]*crStreamObserver{held, free}, wait, crNow)
 	if !got[0].Missed || got[0].Error == "" {
 		t.Fatalf("the observer whose target read gets no answer: %+v; want a missed catch-up", got[0])
 	}
@@ -224,7 +249,10 @@ func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *tes
 	target := crPublish(t, ctx, js, "notes.fixture.pr3.checks")
 	at := time.Now().UTC()
 	done := make(chan crBoundaryObserver, 1)
-	go func() { done <- crCatchUp(at, []*crStreamObserver{o}, 500*time.Millisecond)[0] }()
+	go func() {
+		_, got := crCatchUp([]*crStreamObserver{o}, 500*time.Millisecond, func() time.Time { return at })
+		done <- got[0]
+	}()
 	fail()
 	got := <-done
 	if got.TargetSeq != target || got.WrittenSeq != written || got.cut() != written {
@@ -233,7 +261,7 @@ func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *tes
 	if got.covered() {
 		t.Fatalf("catch-up %+v; want an uncovered observer", got)
 	}
-	if sealed := out.sealed(crFileNotifications); sealed.Error == "" || sealed.Failed.IsZero() || sealed.Lines != 1 {
+	if sealed := out.sealed(crFileNotifications, time.Now().Add(time.Second)); sealed.Error == "" || sealed.Failed.IsZero() || sealed.Lines != 1 {
 		t.Fatalf("the output's seal entry %+v; want its failed write and time, and only the row written before it", sealed)
 	}
 }

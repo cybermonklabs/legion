@@ -53,6 +53,7 @@ type crCensusEntry struct {
 	Final        bool      `json:"final"`
 	Qualifies    bool      `json:"qualifies_as_negative_control"`
 	Contribution string    `json:"contribution"`
+	until        time.Time
 }
 
 type crColdHeads struct {
@@ -547,7 +548,7 @@ func (f crPhaseFaults) problems() []string {
 	return out
 }
 
-func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crPhaseFaults, window func(time.Time) string) []crCensusEntry {
+func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crPhaseFaults, window func(time.Time) string, until time.Time) []crCensusEntry {
 	var out []crCensusEntry
 	if n := len(j.Verify) + len(j.Reads) + len(j.GiveUps); n > 0 {
 		out = make([]crCensusEntry, 0, n)
@@ -581,6 +582,9 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 		}
 		e.Excluded = f.exclusions(e.Kind, head, e.Written)
 		out = append(out, e)
+	}
+	for i := range out {
+		out[i].until = until
 	}
 	return out
 }
@@ -621,7 +625,7 @@ func crDecide(j *crJudgment, mode string, finalValid bool) {
 		e := &j.Entries[i]
 		judged := len(e.Excluded) == 0
 		e.Qualifies = e.Kind == crKeyVerify && e.PastBound && judged
-		e.Stands = head && e.Fails && judged && e.PastBound && !e.Written.IsZero() && !e.Written.Add(crAnswerBound).After(j.End)
+		e.Stands = head && e.Fails && judged && e.PastBound && !e.Written.IsZero() && !e.Written.Add(crAnswerBound).After(e.until)
 		e.Final = e.Stands || head && e.Fails && judged && finalValid
 		if e.Stands || head && e.Fails && judged && phaseValid {
 			failing = true
@@ -819,7 +823,7 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 	run := &ev.run
 	t := run.Timing
 	w := run.ObservationEnd
-	end := ev.until(w)
+	end := w
 	window := func(at time.Time) string { return crWindow(at, run.T0, run.Kill.SignalAt, run.MeasuredEnd) }
 	c := crCensus(ev, crCensusSpec{phase: "warm", end: end, window: window, names: crWindowNames, required: crWarmRequiredWindows,
 		holders: crDispatchNames, failUntil: run.T0.Add(t.InjectedFailures)})
@@ -890,15 +894,8 @@ func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 	kv, _ := crKVAt(ev.observers)
 	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
-	j.Entries = crEntries(j, c.episodes, time.Time{}, faults, window)
+	j.Entries = crEntries(j, c.episodes, time.Time{}, faults, window, ev.until(w))
 	return j, invalid
-}
-
-func crWarmJudgment(ev *crEvidenceSet) *crJudgment {
-	j, invalid := crJudgeWarm(ev)
-	j.Invalid = crSettle(j, invalid)
-	crDecide(j, ev.run.Mode, len(j.Invalid) == 0)
-	return j
 }
 
 func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
@@ -906,7 +903,7 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	t := run.Timing
 	w, k := run.WarmEnd, run.Cold.SignalAt
 	trafficEnd := k.Add(t.ColdTraffic)
-	end := ev.until(ev.at)
+	end := ev.at
 	if w.IsZero() || !ev.at.After(w) {
 		return &crJudgment{Phase: "cold", End: end}, append([]string{"the appended phase never began: no seal holds evidence after W"}, crFaults(nil, nil, true, nil, nil, end, ev.sources).problems()...)
 	}
@@ -1008,7 +1005,7 @@ func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	kv, _ := crKVAt(ev.observers)
 	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end, ev.sources)
 	invalid = append(invalid, faults.problems()...)
-	j.Entries = crEntries(j, c.episodes, w, faults, window)
+	j.Entries = crEntries(j, c.episodes, w, faults, window, ev.until(end))
 	return j, invalid
 }
 
@@ -1097,7 +1094,7 @@ func crIdentityProblems(run *crRunRecord) []string {
 	return problems
 }
 
-func crFrozenWarm(dir, digest string, w *crSeal, mode string) (*crJudgment, []string) {
+func crFrozenWarm(dir, digest string, w *crSeal) (*crJudgment, []string) {
 	archive, err := os.ReadFile(filepath.Join(dir, crWarmArchive))
 	if err != nil {
 		return nil, []string{fmt.Sprintf("no retained warm census: %v", err)}
@@ -1110,11 +1107,20 @@ func crFrozenWarm(dir, digest string, w *crSeal, mode string) (*crJudgment, []st
 	if sum != digest {
 		return nil, append(problems, fmt.Sprintf("%s has sha256 %s, not the %q the seal written before its copy holds: the retained warm census is not the frozen one, so it decides nothing", crWarmArchive, sum, digest))
 	}
-	files := map[string][]byte{}
-	unpacked, err := crUnpackWarm(archive, crWarmDir+"/summary.json", crWarmDir+"/census.json", crWarmDir+"/reproduction.json", crWarmDir+"/manifest.json")
+	unpacked, members, err := crUnpackWarm(archive, crWarmDir+"/summary.json", crWarmDir+"/census.json", crWarmDir+"/reproduction.json")
 	if err != nil {
 		return nil, append(problems, "the retained warm census is no readable archive: "+err.Error())
 	}
+	for _, src := range crSources {
+		if src.cold || w == nil {
+			continue
+		}
+		sealed := w.source(src.file)
+		if got := members[crWarmDir+"/"+src.file]; got.size != sealed.Bytes || got.sha256 != sealed.SHA256 {
+			return nil, append(problems, fmt.Sprintf("the retained warm census holds %d bytes of %s with sha256 %s, not the prefix of %d bytes with sha256 %s that %s holds, so it decides nothing", got.size, src.file, got.sha256, sealed.Bytes, sealed.SHA256, w.describe()))
+		}
+	}
+	files := map[string][]byte{}
 	for name, raw := range unpacked {
 		files[strings.TrimPrefix(name, crWarmDir+"/")] = raw
 	}
@@ -1122,33 +1128,7 @@ func crFrozenWarm(dir, digest string, w *crSeal, mode string) (*crJudgment, []st
 	if err != nil {
 		return nil, append(problems, "the retained warm census has "+err.Error())
 	}
-	if w == nil {
-		return j, problems
-	}
-	var manifest []crManifestFile
-	if err := json.Unmarshal(files["manifest.json"], &manifest); err != nil {
-		j.Invalid = append(j.Invalid, "the retained warm census has no readable manifest.json, so its sources cannot be held against the W seal: "+err.Error())
-		crDecide(j, mode, false)
-		return j, problems
-	}
-	for _, src := range crSources {
-		if src.cold {
-			continue
-		}
-		sealed := w.source(src.file)
-		i := slices.IndexFunc(manifest, func(m crManifestFile) bool { return m.File == src.file && m.Sealed != nil })
-		if i < 0 || manifest[i].Sealed.Bytes != sealed.Bytes || manifest[i].Sealed.Lines != sealed.Lines || manifest[i].Sealed.SHA256 != sealed.SHA256 {
-			j.Invalid = append(j.Invalid, fmt.Sprintf("the retained warm census was not cut from the prefix of %s that %s holds (%d bytes, %d lines, sha256 %s)", src.file, w.describe(), sealed.Bytes, sealed.Lines, sealed.SHA256))
-		}
-	}
-	if len(j.Invalid) > 0 {
-		crDecide(j, mode, false)
-	}
 	return j, problems
-}
-
-func (e crCensusEntry) id() string {
-	return fmt.Sprintf("%s %s %d %d", e.Kind, e.Key, e.Episode, e.Rev)
 }
 
 type crSealReader struct {
@@ -1174,11 +1154,15 @@ func (r *crSealReader) latest(seals []crSeal, files ...string) *crEvidenceSet {
 	return nil
 }
 
-func crJudgeFrom(dir string, seals []crSeal, judge func(*crEvidenceSet) (*crJudgment, []string)) (*crJudgment, []string) {
+func crJudgeFrom(dir string, seals []crSeal, end *crEvidenceSet, judge func(*crEvidenceSet) (*crJudgment, []string)) (*crJudgment, []string) {
 	r := &crSealReader{dir: dir, read: map[int]*crEvidenceSet{}}
-	end := &seals[len(seals)-1]
-	ev := r.evidence(end)
+	last := &seals[len(seals)-1]
+	if end != nil {
+		r.read[last.Number] = end
+	}
+	ev := r.evidence(last)
 	j, invalid := judge(ev)
+	judged := map[int]*crJudgment{}
 	for _, kind := range crEveryKind {
 		if !slices.ContainsFunc(ev.sources, func(f crSourceFault) bool { return f.from.IsZero() && slices.Contains(f.kinds, kind) }) {
 			continue
@@ -1190,31 +1174,63 @@ func crJudgeFrom(dir string, seals []crSeal, judge func(*crEvidenceSet) (*crJudg
 		if i < 0 {
 			continue
 		}
-		earlier, _ := judge(r.evidence(&seals[i]))
-		held := map[string]crCensusEntry{}
-		for _, e := range earlier.Entries {
-			if e.Kind == kind {
-				held[e.id()] = e
-			}
+		earlier := judged[seals[i].Number]
+		if earlier == nil {
+			earlier, _ = judge(r.evidence(&seals[i]))
+			judged[seals[i].Number] = earlier
 		}
-		later := r.exclusions(seals[i+1:], j.End)
-		for n := range j.Entries {
-			h, ok := held[j.Entries[n].id()]
-			if !ok {
+		later := r.exclusions(seals[i+1:], last.At)
+		for n := range earlier.Entries {
+			e := &earlier.Entries[n]
+			if e.Kind != kind {
 				continue
 			}
 			for _, f := range later {
-				for _, why := range f.exclusions(h.Kind, h.Head, h.Written) {
-					if !slices.Contains(h.Excluded, why) {
-						h.Excluded = append(h.Excluded, why)
+				for _, why := range f.exclusions(e.Kind, e.Head, e.Written) {
+					if !slices.Contains(e.Excluded, why) {
+						e.Excluded = append(e.Excluded, why)
 					}
 				}
 			}
-			j.Entries[n] = h
 		}
+		crTakeKind(j, earlier, kind)
 		invalid = append(invalid, fmt.Sprintf("the %s requests are judged from %s, the latest seal whose sources of their kind match", kind, seals[i].describe()))
 	}
 	return j, invalid
+}
+
+func crTakeKind(dst, src *crJudgment, kind string) {
+	dst.Entries = slices.DeleteFunc(dst.Entries, func(e crCensusEntry) bool { return e.Kind == kind })
+	for _, e := range src.Entries {
+		if e.Kind == kind {
+			dst.Entries = append(dst.Entries, e)
+		}
+	}
+	windows := map[string]*crWindowSummary{}
+	for _, w := range src.Windows {
+		windows[w.Name] = w
+	}
+	for _, w := range dst.Windows {
+		s := windows[w.Name]
+		if s == nil {
+			s = &crWindowSummary{}
+		}
+		switch kind {
+		case crKeyVerify:
+			w.VerifyRequests, w.VerifyEpisodes, w.VerifySettled, w.VerifyFailed, w.VerifyMaxMs = s.VerifyRequests, s.VerifyEpisodes, s.VerifySettled, s.VerifyFailed, s.VerifyMaxMs
+		case crKeyRead:
+			w.ReadRequests, w.ReadAnswered, w.ReadFailed, w.ReadMaxMs = s.ReadRequests, s.ReadAnswered, s.ReadFailed, s.ReadMaxMs
+		}
+	}
+	switch kind {
+	case crKeyVerify:
+		dst.Verify, dst.VerifyEpisodes, dst.VerifyFailures, dst.VerifyPastBound = src.Verify, src.VerifyEpisodes, src.VerifyFailures, src.VerifyPastBound
+		dst.VerifyUnansweredAtEnd, dst.LongestVerifyAnswerMs, dst.StaleStamps, dst.Reproduction = src.VerifyUnansweredAtEnd, src.LongestVerifyAnswerMs, src.StaleStamps, src.Reproduction
+	case crKeyRead:
+		dst.Reads, dst.ReadRequests, dst.ReadFailures, dst.LongestReadAnswerMs, dst.ReadsNotBeforeNext = src.Reads, src.ReadRequests, src.ReadFailures, src.LongestReadAnswerMs, src.ReadsNotBeforeNext
+	case crEntryGiveUp:
+		dst.GiveUps, dst.ListenerGiveUps, dst.SettledHeadGiveUps = src.GiveUps, src.ListenerGiveUps, src.SettledHeadGiveUps
+	}
 }
 
 func (r *crSealReader) exclusions(later []crSeal, end time.Time) []crPhaseFaults {
@@ -1244,34 +1260,63 @@ func crSealedRun(dir string, seals []crSeal) (crRunRecord, bool) {
 	return crRunRecord{}, false
 }
 
+func crSealsUpTo(seals []crSeal, bound *crSeal) []crSeal {
+	var held []crSeal
+	for _, s := range seals {
+		if s.Number <= bound.Number && !s.At.After(bound.At) {
+			held = append(held, s)
+		}
+	}
+	return held
+}
+
+func crWarmSeals(seals []crSeal, w time.Time, warm *crSeal) []crSeal {
+	if warm != nil {
+		return crSealsUpTo(seals, warm)
+	}
+	var held []crSeal
+	for _, s := range seals {
+		if w.IsZero() || !s.At.After(w) {
+			held = append(held, s)
+		}
+	}
+	if n := len(seals); n > 0 && !w.IsZero() && seals[n-1].At.After(w) {
+		cut := seals[n-1]
+		cut.At, cut.cutAtW = w, true
+		held = append(held, cut)
+	}
+	return held
+}
+
+func crJudgeWarmSeal(ev *crEvidenceSet) (*crJudgment, []string) {
+	ev.run = crWarmView(ev.run, ev.at)
+	return crJudgeWarm(ev)
+}
+
 func crWarmPhase(dir string, seals []crSeal, w time.Time, warm, retain *crSeal, mode string) (*crJudgment, []string) {
 	var arm []string
 	if retain != nil {
-		j, problems := crFrozenWarm(dir, retain.Archive, warm, mode)
+		j, problems := crFrozenWarm(dir, retain.Archive, warm)
 		if j != nil {
 			return j, problems
 		}
 		arm = problems
 	}
-	held := slices.DeleteFunc(slices.Clone(seals), func(s crSeal) bool { return !w.IsZero() && s.At.After(w) })
+	held := crWarmSeals(seals, w, warm)
 	if len(held) == 0 {
 		j := &crJudgment{Phase: "warm", Invalid: []string{"no seal at or before W holds the warm phase"}}
 		crDecide(j, mode, false)
 		return j, arm
 	}
-	j, invalid := crJudgeFrom(dir, held, func(ev *crEvidenceSet) (*crJudgment, []string) {
-		ev.run = crWarmView(ev.run, ev.at)
-		return crJudgeWarm(ev)
-	})
-	j.Invalid = crSettle(j, append([]string{fmt.Sprintf("no retained warm census matches the digest a seal recorded before its copy: the warm phase is judged from the seals up to %s over the run's files, and only its failures that stand are final", held[len(held)-1].describe())}, invalid...))
+	j, invalid := crJudgeFrom(dir, held, nil, crJudgeWarmSeal)
+	j.Invalid = crSettle(j, append([]string{fmt.Sprintf("no retained warm census matches the digest a seal recorded before its copy and the W seal's bytes: the warm phase is judged from the seals up to %s over the run's files, and only its failures that stand are final", held[len(held)-1].describe())}, invalid...))
 	crDecide(j, mode, false)
 	return j, arm
 }
 
 func crJudgeArm(dir string) *crJudgment {
 	seals, arm := crReadSeals(dir)
-	var warm, retain *crSeal
-	cold := seals
+	var warm, retain, o *crSeal
 	for i := range seals {
 		switch s := &seals[i]; s.Kind {
 		case crSealKindWarm:
@@ -1279,8 +1324,12 @@ func crJudgeArm(dir string) *crJudgment {
 		case crSealKindRetain:
 			retain = s
 		case crSealKindCold:
-			cold = seals[:i+1]
+			o = s
 		}
+	}
+	cold := seals
+	if o != nil {
+		cold = crSealsUpTo(seals, o)
 	}
 	run, recorded := crSealedRun(dir, cold)
 	switch {
@@ -1289,8 +1338,11 @@ func crJudgeArm(dir string) *crJudgment {
 	case !recorded:
 		arm = append(arm, "no seal holds a run record that matches it")
 	}
-	if n := len(cold); n > 0 && cold[n-1].Kind != crSealKindCold {
-		arm = append(arm, fmt.Sprintf("no O seal: the arm is judged from the seals up to %s, the newest, so it is INVALID and only the failures that stand in them are final", cold[n-1].describe()))
+	if len(seals) > 0 && warm == nil {
+		arm = append(arm, "no W seal: the warm phase was never sealed at W, so the arm is INVALID and only the failures that stand in its seals are final")
+	}
+	if len(seals) > 0 && o == nil {
+		arm = append(arm, fmt.Sprintf("no O seal: the arm is judged from the seals up to %s, the newest, so it is INVALID and only the failures that stand in them are final", seals[len(seals)-1].describe()))
 	}
 	arm = append(arm, crFaultTexts(run.Errors)...)
 	if want := crScenarioTiming(run.Options.Drain, run.Options.Inputs.InjectedFailureWindow, run.Preflight); run.Timing != want {
@@ -1310,7 +1362,7 @@ func crJudgeArm(dir string) *crJudgment {
 	}
 	coldPhase, invalid := &crJudgment{Phase: "cold"}, []string{"the appended phase never began: no seal holds evidence after W"}
 	if len(cold) > 0 {
-		coldPhase, invalid = crJudgeFrom(dir, cold, crJudgeCold)
+		coldPhase, invalid = crJudgeFrom(dir, cold, nil, crJudgeCold)
 	}
 	coldPhase.Invalid = crSettle(coldPhase, invalid)
 	valid := len(arm) == 0 && len(warmPhase.Invalid) == 0 && len(coldPhase.Invalid) == 0
