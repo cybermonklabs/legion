@@ -18,6 +18,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
 import { composerNameOf } from "./features/conversation/composer-names";
+import { answeredAsk, thread } from "./features/inbox/ask-card-fixture";
 import { issue } from "./features/margin/margin-fixture";
 import { buildIssuePath } from "./features/refs/page-routes";
 import "./features/agents/AgentsPage";
@@ -201,7 +202,7 @@ const UNREADABLE = [
   { away: '[{"draft":{"body":"Cut', kept: "as text that does not parse", unsent: '{"body":"Cut' },
 ] as const;
 
-function keptBeforeTheLoad(store: "away" | "unsent", name: string, text: string): void {
+function keptBeforeTheLoad(store: "away" | "reply" | "unsent", name: string, text: string): void {
   sessionStorage.setItem(
     `dispatch.draft:${store}:${name}`,
     JSON.stringify({ login: "alice", text, version: 1 })
@@ -231,6 +232,29 @@ test("New comment restores a root comment drafted in Conversation before upgradi
     expect(field).toHaveValue(body);
   } finally {
     app.teardown();
+    restoreReads();
+  }
+});
+
+test("Threads restores a settled ask reply drafted before upgrading", async () => {
+  const user = userEvent.setup();
+  const restoreReads = answerIssueReads();
+  const ask = answeredAsk({ id: "4618ef14-0ad2-43c9-a848-5bd53f9f8361", issue_key: issue.key });
+  const readAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const body = "A reply drafted before the Threads cutover";
+  keptBeforeTheLoad("reply", ask.id, body);
+  const app = renderApp({
+    at: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
+    whoAmI: async () => named("alice"),
+  });
+  try {
+    const view = await screen.findByRole("region", { exact: true, name: "Threads" });
+    await user.click(await within(view).findByRole("button", { exact: true, name: "Reply" }));
+    const field = await within(view).findByRole("textbox", { exact: true, name: "Reply" });
+    expect(field).toHaveValue(body);
+  } finally {
+    app.teardown();
+    readAsk.mockRestore();
     restoreReads();
   }
 });
