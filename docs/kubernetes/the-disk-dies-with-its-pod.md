@@ -296,6 +296,7 @@ A running pod keeps the launcher from its own image after a daemon upgrade.
 An older reader can compare only the first 20 commits of each response.
 The daemon asks it to read again with newly verified commits added to the exclusions until the exclusions reach the 100-head limit or no remaining match can be found.
 The limit also includes the issue's merged pull request heads.
+The reply can still count published work after an older reader reaches this limit, even if none of the displayed commits matches an origin ref.
 A pod that still runs the older launcher can remain held even when origin has all its work.
 If a bulk tag fetch caused the keep, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
@@ -319,7 +320,8 @@ The daemon records the keep as an idle release decline (`idle_release_declines`)
 For an ordinary workspace read, it tells the open phase's worker if that worker is running in the pod and the read succeeded, or sends the issue's architect a `workspace-kept` notice.
 When the launcher finds work on a disk held after a pause, the daemon records the keep and sends an `update-stalled` notice to the controller only if a launch waits for the round.
 The log includes the reported work count (`workspaceCommitCount`), up to 20 of those commits (`workspaceCommits`), the supplied merged heads (`workspaceMergedHeads`), and the reported commits excluded because origin holds them (`workspaceOriginHeld`).
-If an older reader reaches the merged-head limit with origin-held commits still counted, the log includes `workspaceOriginComparisonLimit` and any keep notice names that limit.
+If a limit prevents a complete origin comparison, the log includes `workspaceOriginComparisonLimit` and any keep notice names the limit.
+The possible limits are 100 merged heads for an older reader, 32 MiB for the origin ref listing, and 64 MiB for reassembling the launcher request.
 The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](idle-release.md#idle-release)).
 For a read that finds no reader, including the round's notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A round is over a drift that breaks the pod where its recorded reasons open on `[breaks the pod] ` (`runtime.Breaks`): the round sets that mark on the reason of each kind that breaks (`DriftReasons.String`), whatever the reason's text, and records its marked reasons first.

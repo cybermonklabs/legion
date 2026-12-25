@@ -751,13 +751,13 @@ const checkDecidingWait = "the release's workspace check decides nothing while t
 
 func declineReason(work runtime.WorkspaceWork) string {
 	publication := "not on origin"
-	if work.OriginComparisonLimit > 0 {
+	if work.OriginComparisonLimit != "" {
 		publication = "still counted by the read"
 	}
 	reason := fmt.Sprintf("%d commit(s) %s, working-copy change %t, head %s, commits %s, merged heads sent %s",
 		work.Count, publication, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
-	if work.OriginComparisonLimit > 0 {
-		reason += ". " + legacyOriginLimitReason(work.OriginComparisonLimit)
+	if work.OriginComparisonLimit != "" {
+		reason += ". " + originLimitReason(work.OriginComparisonLimit)
 	}
 	return reason
 }
@@ -770,7 +770,7 @@ func commitList(ids []string) string {
 }
 
 func declineMessage(issue string, work runtime.WorkspaceWork) string {
-	if work.OriginComparisonLimit > 0 {
+	if work.OriginComparisonLimit != "" {
 		found := append([]string{"The daemon did not release this issue's idle pod."}, workFound(work)...)
 		return strings.Join(append(found, workspaceKeepAdvice(work, "")), " ")
 	}
@@ -790,7 +790,7 @@ func workFound(work runtime.WorkspaceWork) []string {
 
 func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 	var found []string
-	if work.OriginComparisonLimit > 0 {
+	if work.OriginComparisonLimit != "" {
 		unheld = "still counted by the read"
 	}
 	if work.Changed {
@@ -806,18 +806,18 @@ func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 	case work.Count > 1:
 		found = append(found, fmt.Sprintf("The workspace %s %d commits %s: %s.", holds, work.Count, unheld, commits))
 	}
-	if work.OriginComparisonLimit > 0 {
-		found = append(found, legacyOriginLimitReason(work.OriginComparisonLimit))
+	if work.OriginComparisonLimit != "" {
+		found = append(found, originLimitReason(work.OriginComparisonLimit))
 	}
 	return found
 }
 
-func legacyOriginLimitReason(limit int) string {
-	return fmt.Sprintf("The legacy workspace read reached its limit of %d merged heads and still counted work held by origin.", limit)
+func originLimitReason(limit string) string {
+	return "The origin comparison was incomplete because the read reached its limit of " + limit + "."
 }
 
 func workspaceKeepAdvice(work runtime.WorkspaceWork, ordinary string) string {
-	if work.OriginComparisonLimit == 0 {
+	if work.OriginComparisonLimit == "" {
 		return ordinary
 	}
 	return "Check the reported commits against origin before pushing or abandoning any work. " +
@@ -845,7 +845,7 @@ func keptNotice(issue string, claims store.ClaimStates, work runtime.WorkspaceWo
 		found = append(found, unread+", so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"The error of the read, in quotes, is: "+readError(failed)+".")
 	} else {
-		if work.OriginComparisonLimit == 0 {
+		if work.OriginComparisonLimit == "" {
 			found = append(found, "The workspace holds work that no branch or tag on origin holds.")
 		}
 		found = append(found, workFound(work)...)

@@ -379,7 +379,7 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md. Repeating replace_pod will not make the same read succeed."
 	} else {
 		found = strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
-		if work.OriginComparisonLimit == 0 {
+		if work.OriginComparisonLimit == "" {
 			found = "The read found work that no branch or tag on origin holds. " + found
 		}
 		remedy = workspaceKeepAdvice(work, "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks.")
@@ -461,7 +461,7 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 
 func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
 	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round.", pod)
-	if work.OriginComparisonLimit == 0 {
+	if work.OriginComparisonLimit == "" {
 		opening += " The read of the workspace before the replacement found work that no branch or tag on origin holds."
 	}
 	found := append([]string{opening}, workFound(work)...)
@@ -573,7 +573,7 @@ func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
 			readError(failed), held)
 	}
 	opening := "Before the replacement, the daemon read the issue workspace."
-	if work.OriginComparisonLimit == 0 {
+	if work.OriginComparisonLimit == "" {
 		opening += " The read found work " + held + "."
 	}
 	found := append([]string{opening}, workSentences(work, "held", held)...)

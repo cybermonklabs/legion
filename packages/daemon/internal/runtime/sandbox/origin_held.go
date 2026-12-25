@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -9,18 +10,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type workspaceReread func(heads []string) (runtime.WorkspaceWork, error)
 
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read workspaceReread) runtime.WorkspaceWork {
-	if r.originTips == nil || (len(work.Commits) == 0 && !work.Changed) {
+	if r.originTips == nil || !work.HoldsWork() {
 		return work
 	}
-	repo, tips := r.workspaceOrigin(ctx, issue, work)
-	if len(tips) == 0 {
-		return work
-	}
+	repo, tips := r.workspaceOrigin(ctx, issue, &work)
 	heads := slices.Clone(mergedHeads)
 	var held []string
 	for {
@@ -54,12 +53,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	held = slices.DeleteFunc(held, func(commit string) bool {
 		return slices.Contains(work.Commits, commit) || (work.Changed && work.Head == commit)
 	})
-	unchecked := func(id string) bool { return tips[id] && !slices.Contains(heads, id) }
-	if len(heads) == shimwire.MaxWorkspaceWorkMergedHeads &&
-		(slices.ContainsFunc(work.Commits, unchecked) || (work.Changed && unchecked(work.Head))) {
-		work.OriginComparisonLimit = len(heads)
-		r.log.Warn("sandbox runtime: the legacy workspace read reached its merged-head limit with origin-held work still counted",
-			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "mergedHeadLimit", work.OriginComparisonLimit)
+	if work.OriginComparisonLimit == "" && len(heads) == shimwire.MaxWorkspaceWorkMergedHeads && work.HoldsWork() {
+		work.OriginComparisonLimit = fmt.Sprintf("%d merged heads", len(heads))
+		r.log.Warn("sandbox runtime: the legacy workspace read reached its merged-head limit before completing the origin comparison",
+			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "mergedHeadLimit", len(heads))
 	}
 	if len(held) == 0 {
 		return work
@@ -74,7 +71,7 @@ func (r *Runtime) compareLauncherOrigin(ctx context.Context, issue string, sessi
 	if r.originTips == nil || !work.HoldsWork() {
 		return work
 	}
-	repo, tips := r.workspaceOrigin(ctx, issue, work)
+	repo, tips := r.workspaceOrigin(ctx, issue, &work)
 	verified := make([]string, 0, len(tips))
 	for tip, held := range tips {
 		if held {
@@ -93,6 +90,9 @@ func (r *Runtime) compareLauncherOrigin(ctx context.Context, issue string, sessi
 		}
 	}
 	if err != nil {
+		if errors.Is(err, shimwire.ErrFrameTooLarge) {
+			work.OriginComparisonLimit = fmt.Sprintf("%d MiB for launcher snapshot reassembly", shimwire.MaxReassembledBytes>>20)
+		}
 		r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the launcher's origin comparison failed",
 			"issue", issue, "pod", pod, "repo", repo.String(), "err", err)
 		return work
@@ -100,7 +100,7 @@ func (r *Runtime) compareLauncherOrigin(ctx context.Context, issue string, sessi
 	return compared
 }
 
-func (r *Runtime) workspaceOrigin(ctx context.Context, issue string, work runtime.WorkspaceWork) (ghrepo.Repository, map[string]bool) {
+func (r *Runtime) workspaceOrigin(ctx context.Context, issue string, work *runtime.WorkspaceWork) (ghrepo.Repository, map[string]bool) {
 	repo, named := r.podRepository(issue, work.PodUID)
 	if !named {
 		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the runtime cannot name the repository of the pod it read",
@@ -109,6 +109,10 @@ func (r *Runtime) workspaceOrigin(ctx context.Context, issue string, work runtim
 	}
 	tips, err := r.readOrigin(ctx, repo)
 	if err != nil {
+		var limit *workspace.OriginRefListingLimitError
+		if errors.As(err, &limit) {
+			work.OriginComparisonLimit = fmt.Sprintf("%d MiB for the origin ref listing", limit.Bytes>>20)
+		}
 		r.log.Warn("sandbox runtime: the read of origin failed; using only verified refs",
 			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
 	}

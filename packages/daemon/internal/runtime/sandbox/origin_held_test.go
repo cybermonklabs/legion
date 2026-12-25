@@ -2,8 +2,12 @@ package sandbox
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -726,40 +730,122 @@ func (c *readingConn) asked() [][]string {
 	return slices.Clone(c.heads)
 }
 
-func TestTheLegacyOriginLimitReportsOnlyRemainingVerifiedWork(t *testing.T) {
+func TestTheLegacyOriginLimitReportsIncompleteWorkBeyondTheSample(t *testing.T) {
 	t.Parallel()
 	first, last := strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var merged []string
 	for i := range 99 {
 		merged = append(merged, fmt.Sprintf("%040x", i+1))
 	}
+	visible := make([]string, 20)
+	for i := range visible {
+		visible[i] = fmt.Sprintf("%040x", 200+i)
+	}
 	for _, tc := range []struct {
-		name  string
-		tips  map[string]bool
-		limit int
+		name     string
+		tips     map[string]bool
+		sample   []string
+		count    int
+		merged   int
+		wantFlag bool
 	}{
-		{"origin holds the remaining commit", map[string]bool{first: true, last: true}, 100},
-		{"only unpublished work remains", map[string]bool{first: true}, 0},
+		{"origin holds a sampled commit", map[string]bool{first: true, last: true}, []string{last}, 1, 99, true},
+		{"origin holds only an unsampled commit", map[string]bool{first: true, last: true}, visible, 21, 99, true},
+		{"the final read was clean", map[string]bool{first: true}, nil, 0, 99, false},
+		{"the comparison stopped before the cap", map[string]bool{first: true}, []string{last}, 1, 98, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) { return tc.tips, nil }
 			}), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-				work := []string{first, last}
+				sample, count := append([]string{first}, tc.sample...), tc.count+1
+				sample = sample[:min(len(sample), 20)]
 				if slices.Contains(request.MergedHeads, first) {
-					work = []string{last}
+					sample, count = tc.sample, tc.count
 				}
-				return shimwire.WorkspaceWorkResult{OK: true, AllHeads: true, Head: last, Count: len(work), Commits: work}
+				return shimwire.WorkspaceWorkResult{OK: true, AllHeads: true, Head: last, Count: count, Commits: sample}
 			}))
 			loc := g.spawn(workerSpec(t))
-			got, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, merged)
-			if err != nil || got.PodUID != loc.Sandbox.PodUID || got.Count != 1 || !slices.Equal(got.Commits, []string{last}) ||
-				!slices.Equal(got.OriginHeld, []string{first}) || got.OriginComparisonLimit != tc.limit {
-				t.Fatalf("legacy read = %+v, %v, want %s left and limit diagnostic %d", got, err, last, tc.limit)
+			got, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, merged[:tc.merged])
+			if err != nil || got.PodUID != loc.Sandbox.PodUID || got.Count != tc.count || !slices.Equal(got.Commits, tc.sample) ||
+				!slices.Equal(got.OriginHeld, []string{first}) {
+				t.Fatalf("legacy read = %+v, %v, want %d remaining commits in pod %s", got, err, tc.count, loc.Sandbox.PodUID)
+			}
+			attrs := fmt.Sprint(runtime.ReadAttrs("launcher", true, got.PodUID, got, nil))
+			if strings.Contains(attrs, "workspaceOriginComparisonLimit 100") != tc.wantFlag {
+				t.Errorf("legacy read attributes = %s, want the 100-head cap reported: %t", attrs, tc.wantFlag)
 			}
 		})
 	}
+}
+
+func TestAnOriginSizeLimitStaysWithTheWork(t *testing.T) {
+	t.Parallel()
+	const local = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name string
+		size string
+		read func(*testing.T) workspace.OriginTips
+	}{
+		{"ref listing bound", "32 MiB", func(t *testing.T) workspace.OriginTips { return originListingAtLimit(t, local, "0000") }},
+		{"origin ended before its flush", "", func(t *testing.T) workspace.OriginTips { return originListingAtLimit(t, local, "") }},
+		{"launcher frame bound", "64 MiB", func(*testing.T) workspace.OriginTips {
+			return func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+				tips := make(map[string]bool, 1_010_000)
+				for i := range 1_010_000 {
+					tips[fmt.Sprintf("%064x", i+1)] = true
+				}
+				return tips, nil
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := tc.read(t)
+			g := newRig(t, nil, withOriginComparison(), withOptions(func(o *Options) {
+				o.OriginTips = read
+			}), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				if len(request.OriginTips) != 0 {
+					t.Error("the launcher received an origin comparison despite the size limit")
+				}
+				return shimwire.WorkspaceWorkResult{OK: true, AllHeads: request.AllHeads, Head: local, Count: 1, Commits: []string{local}}
+			}))
+			loc := g.spawn(workerSpec(t))
+			got, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, nil)
+			if err != nil || got.PodUID != loc.Sandbox.PodUID || got.Count != 1 || !slices.Equal(got.Commits, []string{local}) {
+				t.Fatalf("workspace read = %+v, %v, want the original work from pod %s", got, err, loc.Sandbox.PodUID)
+			}
+			attrs := fmt.Sprint(runtime.ReadAttrs("launcher", true, got.PodUID, got, nil))
+			found := strings.Contains(attrs, "workspaceOriginComparisonLimit")
+			if found != (tc.size != "") || (found && !strings.Contains(attrs, tc.size)) {
+				t.Errorf("workspace read attributes = %s, want origin comparison limit %q", attrs, tc.size)
+			}
+		})
+	}
+}
+
+func originListingAtLimit(t *testing.T, commit, trailing string) workspace.OriginTips {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		prefix := "8000" + commit + " refs/tags/"
+		packet := prefix + strings.Repeat("x", 32768-len(prefix)-1) + "\n"
+		for range 1024 {
+			if _, err := io.WriteString(w, packet); err != nil {
+				return
+			}
+		}
+		_, _ = io.WriteString(w, trailing)
+	}))
+	t.Cleanup(server.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	read, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: server.URL}, ca, func(context.Context, ghrepo.Repository) (string, error) {
+		return "test-token", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return read
 }
 
 func TestTheSandboxRequiresAnAffirmedOriginComparison(t *testing.T) {

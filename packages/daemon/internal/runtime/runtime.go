@@ -414,7 +414,7 @@ type WorkspaceWork struct {
 	PodUID                string
 	MergedHeads           []string
 	OriginHeld            []string
-	OriginComparisonLimit int
+	OriginComparisonLimit string
 }
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -432,7 +432,7 @@ func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err err
 	attrs := []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
 		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
 		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
-	if work.OriginComparisonLimit > 0 {
+	if work.OriginComparisonLimit != "" {
 		attrs = append(attrs, "workspaceOriginComparisonLimit", work.OriginComparisonLimit)
 	}
 	return attrs
