@@ -124,16 +124,14 @@ Each command's `-h` gives its rules, files and fields.
 
 ### The stub embedder
 
-**A query call waits as long as production's do, given `-query-delays`.**
-A query call (`input_type` `query`) is the one a reader waits for: a search, or a related-item check, embeds its own text and waits for the vector up to its bound (`internal/dispatch/api`, `embedQuery`).
-Answered as fast as a hash, that wait costs a run nothing, which production never sees.
-`loadgen stub-embed -query-delays <file>` names production's query embedding times, one a line in whole microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read, leaving out the records whose `embed_us` is null, which made no call; the route answers at most 500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'` over each page's body).
-The stub answers each query call that it would answer with vectors after a time drawn from those times uniformly at random, or until its caller gives up, and the call's log line ends `, query delay <n>us` with the time drawn, so a run's count and percentiles of what its embedder drew come from the stub's log.
-That draw is the query call's whole wait: it stands in for the `-sample` or `-latency` wait, which times the same call.
-A batch (`input_type` `document`) is the embedding queue's, which waits `-documents-latency`, and a refusal is what Azure answers before any model runs: neither draws a delay, and their lines name none.
-Without `-query-delays` no call draws one, and a query call waits its `-sample` draw or its `-latency`.
-A line that is not a whole number of microseconds, 0 or more, and a file with no time in it are refused naming the file and the line, before the port is taken.
-Each request whose body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
+`loadgen stub-embed -query-delays FILE` replays production's query embedding waits.
+Collect every page of `GET /api/v2/search-records` in the window (at most 500 records per page); `jq -r '.items[].embed_us // empty'` extracts its times, omitting records that made no call.
+The file holds nonnegative whole microseconds, one per line; invalid or empty input is refused before listening.
+Each successful query draws uniformly from it, replacing `-sample` or `-latency`, and waits until the draw ends or its caller cancels.
+Its log line records `query delay <n>us`; each decoded request also records `model "<name>"` to distinguish hedged deployments.
+Document batches use `-documents-latency`; refusals draw no query delay.
+Without the file, queries use `-sample` or `-latency`.
+See `loadgen stub-embed -h` for flags.
 
 ## Replay
 
