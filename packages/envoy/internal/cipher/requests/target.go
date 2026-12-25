@@ -105,14 +105,15 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		if block.Repositories == nil {
 			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
 		}
-		// Each repository is counted once on both sides. A target that names one of them twice,
-		// in one spelling or two, names that repository, as every other reader of a target reads
-		// it: record.AuthorizationDetail.Target compacts a request's locations, and
-		// record.TargetLocations compacts a run's --target values before it signs them. Such a
-		// target reaches no repository the profile does not name, since each entry above must be
-		// one of the profile's, so the token it is served is the stored one of these repositories
-		// and no other.
-		if !slices.Equal(named, slices.Compact(slices.Sorted(slices.Values(reached)))) {
+		// Each side is folded to lower case and each repository counted once, as the release
+		// compares the profile with the stored token's own list (secrets' repositoriesMismatch)
+		// and as GitHub compares repository names. So a profile that writes one repository in two
+		// spellings takes the same targets as one that writes it in one, and a target that names
+		// one of the profile's repositories twice, in one spelling or two, names that repository
+		// and is granted: it reaches none the profile does not name, since each entry above must
+		// be one of the profile's, so the token it is served is the stored one of these
+		// repositories and no other.
+		if !slices.Equal(folded(named), folded(reached)) {
 			return nil, fmt.Errorf("%w: %s: name the account alone, --target %s, or every repository the profile names of it, %s",
 				ErrTargetRepositoriesRefused, name, target.Account, strings.Join(reached, ", "))
 		}
@@ -120,6 +121,18 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	}
 	scope.Repositories = named
 	return scope, nil
+}
+
+// folded is repositories in lower case, sorted and each once: the form the release compares a
+// profile's repositories with a stored token's own list in (secrets' repositoriesMismatch), and
+// the form GitHub compares repository names in.
+func folded(repositories []string) []string {
+	lowered := make([]string, len(repositories))
+	for i, repository := range repositories {
+		lowered[i] = strings.ToLower(repository)
+	}
+	slices.Sort(lowered)
+	return slices.Compact(lowered)
 }
 
 // checkTarget refuses a target that a requested profile cannot serve.
