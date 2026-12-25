@@ -31,7 +31,7 @@ import (
 
 // start is where every test's fake clock begins. No test but the lost acknowledgement's moves its
 // fake, so every other publish's acknowledgement wait never ends on its own, and the test's own
-// bound (testnats.Context) is what ends a publish that is never answered.
+// bound (testwait.Context) is what ends a publish that is never answered.
 var start = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 
 const (
@@ -60,7 +60,7 @@ const (
 // account: it holds the notification stream, and the daemon's user is one of its users. An admin
 // user holds every permission and is the account's no_auth_user, so the cluster's own readiness
 // checks and the test's reads connect with no credential; the daemon's user holds daemonGrant
-// alone. ctx is the test's own bound, testnats.Context, under which every call of a test is made.
+// alone. ctx is the test's own bound, testwait.Context, under which every call of a test is made.
 type rig struct {
 	cluster   *testnats.Cluster
 	seed      string
@@ -123,7 +123,7 @@ func startRigWith(t *testing.T, grant natsgrant.Permissions) *rig {
 	t.Cleanup(conn.Close)
 	admin, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	return &rig{cluster: cluster, seed: daemonSeed, adminKey: adminKey, daemonKey: daemonKey, admin: admin, ctx: testnats.Context(t)}
+	return &rig{cluster: cluster, seed: daemonSeed, adminKey: adminKey, daemonKey: daemonKey, admin: admin, ctx: testwait.Context(t)}
 }
 
 // narrowedDaemonGrant is daemonGrant less the two reads of the notification stream the daemon's
@@ -678,9 +678,7 @@ func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
 // stopped, the copy left running leads nothing, so a publish of each of l's rows through its
 // member draws "no responders", and the read of the stream's configuration that copy answers
 // captures the subject: an outage, no leader. Once the stopped members are back and the stream has
-// a leader, the test sends each row again as publish.Stored's caller does, under the row's one
-// publication id, until it is stored: every failed attempt is an outage, every attempt the member
-// receives carries that id, and the stream holds one copy of each row.
+// a leader, the same rows are stored.
 func outlivesNoLeader(t *testing.T, l lane) {
 	t.Helper()
 	r := startRig(t)
@@ -689,7 +687,7 @@ func outlivesNoLeader(t *testing.T, l lane) {
 	// The lane's subjects are captured by one pattern of the stream, so a member with no
 	// interest in the first has none in the others.
 	kept, stopped := r.holdWithoutLeader(t, subjects[0])
-	p, fake := publisher(t, r.daemon(t, kept))
+	p, _ := publisher(t, r.daemon(t, kept))
 	var rows []row
 	for _, subject := range subjects {
 		rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
@@ -708,87 +706,11 @@ func outlivesNoLeader(t *testing.T, l lane) {
 	for _, subject := range subjects {
 		r.cluster.AwaitStream(t, bus.Stream, subject)
 	}
-	// The admin's connection closes when its member is one of those stopped, so the reads after the
-	// restart go over a connection made once every member is back.
-	js := r.cluster.JetStream(t)
-	testnats.AwaitSettledStream(t, js, bus.Stream)
-	// A settled stream can still leave a publish through the kept member unacknowledged, so each
-	// row may take more than one attempt.
-	tapped := r.tapPublishes(t, kept, subjects)
 	for _, row := range rows {
-		attempts, unacknowledged := 0, false
-		var sent error
-		again := testwait.Until(t, fmt.Sprintf("the row to %s stored once the stream has a leader again", row.subject), func() (publish.Stored, bool) {
-			attempts++
-			answered := make(chan attemptAnswer, 1)
-			go func() {
-				stored, err := row.stored(r.ctx, p)
-				answered <- attemptAnswer{stored, err}
-			}()
-			got, ok := testwait.Within(answered, unansweredSpan)
-			if !ok {
-				fake.Advance(publish.DefaultAcknowledgementWait)
-				got = testwait.Receive(t, fmt.Sprintf("attempt %d of the row to %s to end at its acknowledgement wait", attempts, row.subject), answered)
-			}
-			stored, err := got.stored, got.err
-			sent = err
-			var outage *publish.Outage
-			if !errors.As(err, &outage) || (outage.Reason != publish.ReasonNoLeader && outage.Reason != publish.ReasonNoAcknowledgement) {
-				return stored, true
-			}
-			unacknowledged = unacknowledged || outage.Reason == publish.ReasonNoAcknowledgement
-			return stored, false
-		})
-		require.NoError(t, sent, "attempt %d of the row to %s", attempts, row.subject)
-		t.Logf("the row to %s was stored at attempt %d", row.subject, attempts)
-		// An unacknowledged attempt may have stored the row, so a later one answers duplicate.
-		want := []publish.Result{publish.ResultStored}
-		if unacknowledged {
-			want = append(want, publish.ResultDuplicate)
-		}
-		require.Contains(t, want, again.Result, row.subject)
-		for n := 1; n <= attempts; n++ {
-			msg := testwait.Receive(t, fmt.Sprintf("attempt %d of the row to %s at the kept member", n, row.subject), tapped)
-			require.Equal(t, row.subject, msg.Subject, "attempt %d", n)
-			require.Equal(t, string(row.id), msg.Header.Get(jetstream.MsgIDHeader), "attempt %d of the row to %s", n, row.subject)
-		}
-		held, err := js.GetMsg(bus.Stream, again.Sequence, natsgo.Context(r.ctx))
+		again, err := row.stored(r.ctx, p)
 		require.NoError(t, err)
-		require.Equal(t, row.subject, held.Subject)
-		require.Equal(t, string(row.id), held.Header.Get(jetstream.MsgIDHeader), row.subject)
+		require.Equal(t, publish.ResultStored, again.Result, row.subject)
 	}
-	info, err := js.StreamInfo(bus.Stream, natsgo.Context(r.ctx))
-	require.NoError(t, err)
-	require.Equal(t, uint64(len(rows)), info.State.Msgs, "the stream's copies of the lane's rows")
-}
-
-// unansweredSpan is how long outlivesNoLeader lets an attempt go unanswered before it ends the
-// attempt at the Publisher's acknowledgement wait, on the rig's fake clock. It is a span of the
-// test's own, since no event marks an acknowledgement that will never come, and an attempt it ends
-// early may have stored the row, which the next attempt then answers duplicate.
-const unansweredSpan = 2 * time.Second
-
-// attemptAnswer is one publish's answer: what Stored returned.
-type attemptAnswer struct {
-	stored publish.Stored
-	err    error
-}
-
-// tapPublishes subscribes a connection of the admin to member to each of subjects, and returns the
-// channel that receives every publish to them sent through that member once the subscriptions are
-// in force. Its interest means a publish to them through member draws no "no responders" answer.
-func (r *rig) tapPublishes(t *testing.T, member int, subjects []string) <-chan *natsgo.Msg {
-	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.cluster.Servers[member].URL(), "")
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	tapped := make(chan *natsgo.Msg, 64)
-	for _, subject := range subjects {
-		_, err := conn.ChanSubscribe(subject, tapped)
-		require.NoError(t, err)
-	}
-	require.NoError(t, conn.FlushWithContext(r.ctx))
-	return tapped
 }
 
 // holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left

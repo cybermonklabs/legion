@@ -25,9 +25,9 @@ go_library(
 )
 
 # Each lane's leaderless-stream test runs alone in a target of its own, which the shards skip: a
-# test's waits end 15 s before the 60 s deadline (testnats.Context, testwait.Margin), and one lane
-# alone spends up to about 31 s of that window on the server's lost-quorum detection, the stopped
-# members' restart and the re-election, so it cannot share the window with a shard's other tests.
+# test's waits end a quarter of the binary's timeout before it (testwait.Margin), and one lane alone
+# can spend most of that window on the cluster's start, the server's 10 s lost-quorum wait, the
+# stopped members' restart and the re-election, so it cannot share it with a shard's other tests.
 _LEADERLESS = {
     "publish_leaderless_agent_input_test": "TestAnAgentInputRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
     "publish_leaderless_state_test": "TestAStateRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
