@@ -92,13 +92,25 @@ func bootReadsNeedPostgres(t *testing.T) {
 func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 	bootReadsNeedPostgres(t)
 	t.Parallel()
-	bootReadsMainStep(t, false, []string{productionGitHubLoopsFile})
+	bootReadsGapStep(t, false, []string{productionGitHubLoopsFile})
 }
 
 func TestTheServerWithTheApprovalCheckAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 	bootReadsNeedPostgres(t)
 	t.Parallel()
-	bootReadsMainStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+	bootReadsGapStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+}
+
+func TestTheServerReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads(t *testing.T) {
+	bootReadsNeedPostgres(t)
+	t.Parallel()
+	bootReadsRetainedStep(t, false, []string{productionGitHubLoopsFile})
+}
+
+func TestTheServerWithTheApprovalCheckReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads(t *testing.T) {
+	bootReadsNeedPostgres(t)
+	t.Parallel()
+	bootReadsRetainedStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
 }
 
 func TestTheCIBackfillReadsOnlyTheCIThatNoEventReached(t *testing.T) {
@@ -107,7 +119,7 @@ func TestTheCIBackfillReadsOnlyTheCIThatNoEventReached(t *testing.T) {
 	bootReadsBackfillStep(t)
 }
 
-func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
+func bootReadsFirstBoot(t *testing.T, files []string) (*bootReadsServer, *dispatchProcess) {
 	s := newBootReadsServer(t, files)
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
@@ -117,16 +129,31 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)
 	}
 	s.listener = startRulesListenerFrom(t, s.natsURL, "", "boot-reads")
+	return s, first
+}
+
+func bootReadsGapStep(t *testing.T, approvalCheck bool, files []string) {
+	s, first := bootReadsFirstBoot(t, files)
 	s.deliverConflictingR2()
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
+	s.assert(approvalCheck, "H1, H2 and M", bootReadsH1, bootReadsH2, bootReadsMergeGroupHead)
+	s.assertGap()
+	s.restartRepaired()
+}
+
+func bootReadsRetainedStep(t *testing.T, approvalCheck bool, files []string) {
+	s, first := bootReadsFirstBoot(t, files)
+	s.awaitLoops(first, true)
+	s.copiesFrom()
 	s.deliverH1()
 	s.completeRetainedRuns()
 	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck)
-	s.restartRepaired()
+	s.assert(approvalCheck, "H1 and H2", bootReadsH1, bootReadsH2)
+	s.assertSignedCopies()
+	s.assertResultsReads()
 }
 
 type bootReadsServer struct {
@@ -145,7 +172,8 @@ type bootReadsServer struct {
 	base                                 time.Time
 	activatedAt                          time.Time
 	short, partial, unplaced             bootReadsRerun
-	restartSeq                           uint64
+	copyFloor                            uint64
+	copyEpoch                            int64
 	repairFloor                          uint64
 	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
@@ -339,7 +367,7 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	if _, err := s.lane.js.GetMsg(cievidence.ReceiptsStream, msg.Sequence); err != nil {
 		t.Fatalf("read retained receipt %d: %v", msg.Sequence, err)
 	}
-	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
+	s.lostRun, s.lostRunEpoch = receipt, epoch
 	second := s.start("the boot after the purge")
 	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
 	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
@@ -502,6 +530,15 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 	})
 }
 
+func (s *bootReadsServer) copiesFrom() {
+	s.t.Helper()
+	stream, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		s.t.Fatalf("read the copy stream before the fixture: %v", err)
+	}
+	s.copyFloor, s.copyEpoch = stream.State.LastSeq, bus.StreamEpoch(stream.Created)
+}
+
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
@@ -597,13 +634,21 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	s.readsAfterWindow = s.repairReads()
 }
 
-func (s *bootReadsServer) assert(approvalCheck bool) {
+func (s *bootReadsServer) assert(approvalCheck bool, held string, heads ...string) {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the six test settings, and no other", func(t *testing.T) {
-		want := bootReadsTestSettings()
+	t.Run("the server starts with exactly the seven named test settings", func(t *testing.T) {
+		want := map[string]string{
+			"DISPATCH_TEST_HOOKS":                        "1",
+			"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "250ms",
+			"DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL":    "1s",
+			"DISPATCH_TEST_REDELIVERY_INTERVAL":          "1s",
+			"DISPATCH_TEST_RECONCILE_AT_START":           "1",
+			"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1",
+			"DISPATCH_TEST_MERGE_BOT_FAST":               "1",
+		}
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {
 			name, value, _ := strings.Cut(entry, "=")
@@ -625,7 +670,11 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("only the lost R2 and the named background readers send CI requests", func(t *testing.T) {
+	readers := "only the named background readers send CI requests"
+	if s.lostRunReads() != nil {
+		readers = "only the lost R2 and the named background readers send CI requests"
+	}
+	t.Run(readers, func(t *testing.T) {
 		counts := map[string]int{}
 		var unnamed []string
 		for _, r := range requests {
@@ -655,15 +704,19 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("retained rows cause zero repair reads, and lost R2 causes exactly one", func(t *testing.T) {
+	repairs := "retained rows cause zero repair reads"
+	if s.lostRunReads() != nil {
+		repairs += ", and lost R2 causes exactly one"
+	}
+	t.Run(repairs, func(t *testing.T) {
 		s.requireOnlyLostRunRead(t)
 		if queries := s.github.statusContextQueries(); len(queries) != 0 {
 			t.Errorf("the fake took GraphQL status-context reads %+v, want none", queries)
 		}
 		calls := bootReadsInstallationCalls(gitHubSamples(t, bootReadsMetrics(t, s.process)), cievents.RepairCaller)
-		t.Logf("the second boot's envoy_dispatch_github_requests_total{caller=%q} with an installation's token: %v", cievents.RepairCaller, calls)
-		if calls != 1 {
-			t.Errorf("the server counts %v calls under %s, want 1", calls, cievents.RepairCaller)
+		t.Logf("the serving boot's envoy_dispatch_github_requests_total{caller=%q} with an installation's token: %v", cievents.RepairCaller, calls)
+		if want := len(s.lostRunReads()); calls != float64(want) {
+			t.Errorf("the server counts %v calls under %s, want %d", calls, cievents.RepairCaller, want)
 		}
 	})
 
@@ -697,6 +750,38 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
+	t.Run("the activation rule marks nothing: every gap of "+held+" is its own, each logged with its reason", func(t *testing.T) {
+		t.Logf("the lane's activation is stored at %s; the run's GitHub times count from %s", s.activatedAt.UTC().Format(time.RFC3339Nano), s.base.Format(time.RFC3339))
+		for _, sha := range heads {
+			head := s.head(sha)
+			for _, gap := range head.Missing {
+				t.Logf("%s: gap %q of suite %d, reason %s", sha, gap.Name, gap.SuiteID, gap.Reason)
+				if slices.Contains(bootReadsActivationReasons, gap.Reason) {
+					t.Errorf("%s holds the activation rule's gap %+v", sha, gap)
+				}
+			}
+		}
+	})
+
+	if approvalCheck {
+		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
+			lists, suites := s.github.approvalQueries()
+			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
+				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
+					n, suites, lists)
+			}
+		})
+		return
+	}
+	t.Run("production's merge window reads no approval check", func(t *testing.T) {
+		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
+			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+		}
+	})
+}
+
+func (s *bootReadsServer) assertGap() {
+	t := s.t
 	t.Run("the lane answer covers R2's receipt, and only it, and the record uses that answer", func(t *testing.T) {
 		repairs := s.lane.repairs(s.repairFloor)
 		if len(repairs) != 1 {
@@ -722,44 +807,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		if answered != int64(read.Boundary) {
 			t.Errorf("R2's receipt answered through %d, want boundary %d", answered, read.Boundary)
-		}
-	})
-
-	t.Run("R1, S's missing run and ci/marked carry their signed webhook copies", func(t *testing.T) {
-		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
-		for key, suffix := range map[string]string{
-			fmt.Sprintf("check_run %d", bootReadsRunR1):   "check_run.completed",
-			fmt.Sprintf("check_run %d", s.short.withheld): "check_run.completed",
-			"status " + bootReadsMarked:                   "status.success",
-		} {
-			row := rows[key]
-			if row.seq <= int64(s.restartSeq) || row.epoch != s.lostRunEpoch {
-				t.Fatalf("%s carries %+v, want a retained copy published after the purge", key, row)
-			}
-			msg, err := s.lane.js.GetMsg(cievidence.CopiesStream, uint64(row.seq))
-			if err != nil {
-				t.Fatalf("get the copy that wrote %s: %v", key, err)
-			}
-			var envelope contracts.Envelope
-			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-				t.Fatalf("decode the copy that wrote %s: %v", key, err)
-			}
-			if msg.Subject != cievidence.CopiesSubjectPrefix+bootReadsOwner+"."+bootReadsName+"."+suffix ||
-				envelope.SourceEventID != row.delivery || !strings.HasPrefix(row.delivery, "results-rules-") {
-				t.Errorf("%s carries %+v, but message %d is %s (delivery %q), want its signed webhook copy", key, row, row.seq, msg.Subject, envelope.SourceEventID)
-			}
-		}
-	})
-
-	t.Run("the results reads and the window pass cause zero additional CI repair sends", func(t *testing.T) {
-		want := []string{bootReadsLostRunTarget()}
-		if !slices.Equal(s.readsBeforeResults, want) || !slices.Equal(s.readsAfterWindow, want) {
-			t.Errorf("repair requests before the results reads: %v; after the window pass: %v; want only %v at both points",
-				s.readsBeforeResults, s.readsAfterWindow, want)
-		}
-		samples := gitHubSamples(t, bootReadsMetrics(t, s.process))
-		if sends := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "results"}); sends != 0 {
-			t.Errorf("the results routes sent %v GitHub requests, want zero", sends)
 		}
 	})
 
@@ -796,7 +843,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		if repair := counted(second, "envoy_dispatch_github_requests_total", map[string]string{"caller": cievents.RepairCaller}); repair == 0 {
 			t.Errorf("the second boot's counter shows no ci_repair call either, so its count of ci_backfill calls says nothing")
 		}
-		for _, r := range requests {
+		for _, r := range s.github.counter.Requests() {
 			if r.UserAgent == ciBackfillUserAgent {
 				t.Errorf("the fake took %s from the backfill's User-Agent", bootReadsTarget(r))
 			}
@@ -813,33 +860,46 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			}
 		}
 	})
+}
 
-	t.Run("the activation rule marks nothing: every gap of H1, H2 and M is its own, each logged with its reason", func(t *testing.T) {
-		t.Logf("the lane's activation is stored at %s; the run's GitHub times count from %s", s.activatedAt.UTC().Format(time.RFC3339Nano), s.base.Format(time.RFC3339))
-		for _, sha := range []string{bootReadsH1, bootReadsH2, bootReadsMergeGroupHead} {
-			head := s.head(sha)
-			for _, gap := range head.Missing {
-				t.Logf("%s: gap %q of suite %d, reason %s", sha, gap.Name, gap.SuiteID, gap.Reason)
-				if slices.Contains(bootReadsActivationReasons, gap.Reason) {
-					t.Errorf("%s holds the activation rule's gap %+v", sha, gap)
-				}
+func (s *bootReadsServer) assertSignedCopies() {
+	s.t.Run("R1, S's missing run and ci/marked carry their signed webhook copies", func(t *testing.T) {
+		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
+		for key, suffix := range map[string]string{
+			fmt.Sprintf("check_run %d", bootReadsRunR1):   "check_run.completed",
+			fmt.Sprintf("check_run %d", s.short.withheld): "check_run.completed",
+			"status " + bootReadsMarked:                   "status.success",
+		} {
+			row := rows[key]
+			if row.seq <= int64(s.copyFloor) || row.epoch != s.copyEpoch {
+				t.Fatalf("%s carries %+v, want a copy of epoch %d published after sequence %d", key, row, s.copyEpoch, s.copyFloor)
+			}
+			msg, err := s.lane.js.GetMsg(cievidence.CopiesStream, uint64(row.seq))
+			if err != nil {
+				t.Fatalf("get the copy that wrote %s: %v", key, err)
+			}
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+				t.Fatalf("decode the copy that wrote %s: %v", key, err)
+			}
+			if msg.Subject != cievidence.CopiesSubjectPrefix+bootReadsOwner+"."+bootReadsName+"."+suffix ||
+				envelope.SourceEventID != row.delivery || !strings.HasPrefix(row.delivery, "results-rules-") {
+				t.Errorf("%s carries %+v, but message %d is %s (delivery %q), want its signed webhook copy", key, row, row.seq, msg.Subject, envelope.SourceEventID)
 			}
 		}
 	})
+}
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
-	t.Run("production's merge window reads no approval check", func(t *testing.T) {
-		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+func (s *bootReadsServer) assertResultsReads() {
+	s.t.Run("the results reads and the window pass cause zero additional CI repair sends", func(t *testing.T) {
+		want := s.lostRunReads()
+		if !slices.Equal(s.readsBeforeResults, want) || !slices.Equal(s.readsAfterWindow, want) {
+			t.Errorf("repair requests before the results reads: %v; after the window pass: %v; want only %v at both points",
+				s.readsBeforeResults, s.readsAfterWindow, want)
+		}
+		samples := gitHubSamples(t, bootReadsMetrics(t, s.process))
+		if sends := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "results"}); sends != 0 {
+			t.Errorf("the results routes sent %v GitHub requests, want zero", sends)
 		}
 	})
 }
@@ -848,9 +908,16 @@ func bootReadsLostRunTarget() string {
 	return fmt.Sprintf("GET %s/check-runs/%d", bootReadsRepoPath, bootReadsRunR2)
 }
 
+func (s *bootReadsServer) lostRunReads() []string {
+	if s.lostRun.ObjectID == 0 {
+		return nil
+	}
+	return []string{bootReadsLostRunTarget()}
+}
+
 func (s *bootReadsServer) requireOnlyLostRunRead(t *testing.T) {
 	t.Helper()
-	if got, want := s.repairReads(), []string{bootReadsLostRunTarget()}; !slices.Equal(got, want) {
+	if got, want := s.repairReads(), s.lostRunReads(); !slices.Equal(got, want) {
 		t.Fatalf("automatic CI reads %v, want only %v (zero for retained rows)", got, want)
 	}
 }
