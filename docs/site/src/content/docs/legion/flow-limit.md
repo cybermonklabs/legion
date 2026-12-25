@@ -57,7 +57,11 @@ Priority does not exempt a new run from the flow limit, even at Dispatch's highe
 A run with no repository is not held by flow.
 The flow limit never stops an active run, takes its slot away, or holds its return from a wait.
 A force start, where available, is not an ordinary start and can exceed the flow limit.
-On this release, when a tree is admitted again, its members and a root that start a new run start without the flow check, in the order the daemon returned them before the flow limit existed; each such run counts in flight from its start.
+On this release, two kinds of new run start without the flow check.
+The first is a member of a tree that Legion admits again.
+The second is the root of such a tree when its design gate opens before the root's promotion from the waiting line.
+A root of such a tree that reaches its promotion first waits at the flow limit like any other new run.
+Runs of both kinds start in the order the daemon returned them before the flow limit existed, and each counts in flight from its start.
 
 The configured `admission_cap` is the safety ceiling across the project's repositories and counts slots, not runs.
 The five measured admission signals are also separate and can hold new starts across the project when enabled.
@@ -92,6 +96,8 @@ The periodic tick does not start a new run in a repository where the flow limit 
   `resume` is true only on the start of a parked issue in verification that resumes.
   The flow limit does not hold such a start, so its counts can stand at or above its limit.
   To check that ordinary starts kept to the limit, compare only the starts whose `force` and `resume` are both false.
+  On this release, the starts that [Which runs wait](#which-runs-wait) names as made without the flow check also have `force` and `resume` both false.
+  A check of ordinary starts against the limit must leave them out, but nothing in `legion state --json` tells them apart from ordinary starts.
   The entry also gives its `limit` as an exact integer string, or null if no target was configured.
   The daemon also logs these values as `admit: flow start` or `admit: flow hold`.
   Incremental admission events include the entries written since the previous published state.
