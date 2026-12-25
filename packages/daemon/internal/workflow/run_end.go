@@ -517,7 +517,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !s.awaitsMerge() {
 		return true, nil
 	}
-	canLand, err := e.mergeCanLand(ctx, tx, runs, s.issue, *root)
+	canLand, err := e.mergeCanLand(ctx, tx, s.issue, *root)
 	return !canLand, err
 }
 
@@ -560,10 +560,7 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 	return !record.AwaitsPromotion(*root, lifecycle, gate, holds), nil
 }
 
-func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
-	if !runs.closed[root.Tree] {
-		return true, nil
-	}
+func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, member, root record.Issue) (bool, error) {
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {
 		return false, err

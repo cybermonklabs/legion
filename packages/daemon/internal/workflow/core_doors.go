@@ -112,11 +112,7 @@ func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || root == nil || !root.TreeLeft() {
 		return true, err
 	}
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok {
-		runs = &factRuns{}
-	}
-	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
+	canLand, err := e.mergeCanLand(ctx, tx, issue, *root)
 	return !canLand, err
 }
 
