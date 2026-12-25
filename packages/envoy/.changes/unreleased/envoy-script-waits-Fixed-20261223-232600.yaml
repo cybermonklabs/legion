@@ -3,9 +3,12 @@ body: |-
   `airlock-check.sh`, `aws-moto-check.sh`, `dev-airlock.sh` and `dev-broker.sh` no longer give a
   step a fixed number of seconds. Each wait ends when its fact holds (a log line, an answer, a
   grant's decision), when the process it watches exits, which the script names, or at the caller's
-  own budget, where the script names the wait it was in when it stopped. `airlock/memscan.py` keeps
-  the scanned command running for the whole scan through a pipe on its standard input, in place of
-  a 120-second window.
+  own budget, where the script names the wait it was in when it stopped. `airlock-check.sh`,
+  `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print the wait that the
+  stack they stopped was in. A wait for a broker's log line reads the line as JSON, so a line that
+  is only partly written does not end it, and a broker may space its JSON as it likes.
+  `airlock/memscan.py` keeps the scanned command running for the whole scan through a pipe on its
+  standard input, in place of a 120-second window.
 time: 2026-12-23T23:26:00Z
 custom:
   Issue: envoy-script-waits

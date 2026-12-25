@@ -8,6 +8,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+source "$SCRIPT_DIR/lib/await.sh"
 
 usage() {
 	cat <<'EOF'
@@ -75,6 +77,7 @@ cleanup() {
 	if [ -n "$STACK_PID" ]; then
 		kill -TERM -- "-$STACK_PID" 2>/dev/null || true
 		wait "$STACK_PID" 2>/dev/null || true
+		await_inner_stop_lines "$STACK_LOG"
 	fi
 	if [ "$KEEP_STACK" = true ]; then
 		echo "github-profile-check: work directory kept at $WORK_DIR" >&2
@@ -123,7 +126,7 @@ answered() {
 	printf '%s' "${status:-nothing}"
 }
 
-await() {
+await_within() {
 	local i
 	for ((i = 0; i < $2 * 2; i++)); do
 		if grep -qE "$4" "$3" 2>/dev/null; then return 0; fi
@@ -143,9 +146,9 @@ DEV_BROKER_PROXIED_GITHUB_IP="$GITHUB_IP" DEV_BROKER_GITHUB_PERMISSIONS="$INSTAL
 	setsid bash "$SCRIPT_DIR/dev-broker.sh" >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
-await "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"
+await_within "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"
 echo "github-profile-check: the stack's binaries were built $((SECONDS - STACK_STARTED)) seconds after it was started; waiting for it to start them..." >&2
-await "the stack, once built," 150 "$STACK_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$STACK_PID"
+await_within "the stack, once built," 150 "$STACK_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$STACK_PID"
 rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 AGENT_SECRETS_BIN="$DEV_BROKER_DIR/bin/agent-secrets"
 STANDS_BIN="$DEV_BROKER_DIR/bin/dev-airlock-stands"

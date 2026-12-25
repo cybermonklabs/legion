@@ -9,6 +9,8 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
@@ -96,6 +98,7 @@ cleanup() {
 		kill "$STACK_PID" 2>/dev/null || true
 		wait "$STACK_PID" 2>/dev/null || true
 	fi
+	[ -z "$STACK_PID" ] || await_inner_stop_lines "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "judge-check: work directory kept at $WORK_DIR" >&2
 	else

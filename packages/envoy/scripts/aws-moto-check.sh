@@ -32,7 +32,7 @@ while :; do
   port="$(sed -n 's|^ \* Running on http://127\.0\.0\.1:\([1-9][0-9]*\)$|\1|p' "$work/moto.log" | head -n 1)"
   if [ -n "$port" ]; then
     url="http://127.0.0.1:$port"
-    curl -sf "$url/moto-api/" >/dev/null 2>&1 && break
+    curl -sf --max-time 10 "$url/moto-api/" >/dev/null 2>&1 && break
   fi
   if ! kill -0 "$moto_pid" 2>/dev/null; then
     awaiting_moto=""

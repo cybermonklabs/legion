@@ -5,6 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
+await_as dev-broker ' (see %s)'
+await_exited() { echo "dev-broker: $2 exited during startup (see $3)" >&2; }
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -151,10 +155,9 @@ STANDS_PID=""
 PROXY_FRONT_PID=""
 API_FRONT_PID=""
 CREATED_DB=false
-AWAITING=""
 cleanup() {
   local pid
-  [ -z "$AWAITING" ] || echo "dev-broker: stopped while waiting for $AWAITING" >&2
+  await_stop_line
   for pid in "$BROKER_PID" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$ISSUER_PID" "$STANDS_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -178,21 +181,21 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
-  AWAITING="$POSTGRES_CONTAINER to accept connections over TCP"
+  awaiting "$POSTGRES_CONTAINER to accept connections over TCP"
   until "${pg_ready[@]}" >/dev/null 2>&1; do
     if ! running="$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>"$WORK_DIR/postgres-inspect.err")"; then
-      AWAITING=""
+      awaited
       echo "dev-broker: docker container inspect $POSTGRES_CONTAINER failed while waiting for it to accept connections: $(cat "$WORK_DIR/postgres-inspect.err")" >&2
       exit 1
     fi
     if [ "$running" != true ]; then
-      AWAITING=""
+      awaited
       echo "dev-broker: $POSTGRES_CONTAINER stopped before it accepted connections" >&2
       exit 1
     fi
     sleep 1
   done
-  AWAITING=""
+  awaited
 fi
 
 admin_psql -c "create database ${DB_NAME};"
@@ -223,30 +226,6 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
-
-await_until() {
-  local what="$1" names=() pids=() logs=() i
-  shift
-  while [ "$1" != -- ]; do
-    names+=("$1") pids+=("$2") logs+=("$3")
-    shift 3
-  done
-  shift
-  AWAITING="$what (see ${logs[0]})"
-  until "$@"; do
-    for i in "${!pids[@]}"; do
-      if ! kill -0 "${pids[i]}" 2>/dev/null; then
-        AWAITING=""
-        echo "dev-broker: ${names[i]} exited during startup (see ${logs[i]})" >&2
-        exit 1
-      fi
-    done
-    sleep 0.5
-  done
-  AWAITING=""
-}
-
-await() { await_until "$1" "$1" "$4" "$2" -- grep -qsE "$3" "$2"; }
 
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
@@ -474,13 +453,9 @@ KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
-broker_line() {
-  BROKER_LINE="$(jq -Rnc --arg message "$1" '[inputs | fromjson? | objects | select(.message == $message)][0] // empty' "$BROKER_LOG" 2>/dev/null)"
-  [ -n "$BROKER_LINE" ]
-}
 await_logged_addr() {
-  await_until "$1" broker "$BROKER_PID" "$BROKER_LOG" -- broker_line "$2"
-  LOGGED_ADDR="$(printf '%s' "$BROKER_LINE" | jq -r '.addr // empty')"
+  await_until "$1" broker "$BROKER_PID" "$BROKER_LOG" -- log_record "$BROKER_LOG" message "$2"
+  LOGGED_ADDR="$(printf '%s' "$LOG_RECORD" | jq -r '.addr // empty')"
   if [ -z "$LOGGED_ADDR" ]; then
     echo "dev-broker: $1 logged no address (see $BROKER_LOG)" >&2
     exit 1
@@ -508,7 +483,7 @@ HEALTHZ_WATCHED=(broker "$BROKER_PID" "$BROKER_LOG")
 if [ -n "$API_FRONT_PID" ]; then
   HEALTHZ_WATCHED+=("the broker's front" "$API_FRONT_PID" "$API_FRONT_LOG")
 fi
-await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- curl -sfo /dev/null "${PUBLIC_URL}/healthz"
+await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- curl -sfo /dev/null --max-time 10 "${PUBLIC_URL}/healthz"
 
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \

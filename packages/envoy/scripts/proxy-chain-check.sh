@@ -7,6 +7,8 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
 CHECK_NAME=proxy-chain-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
@@ -99,6 +101,7 @@ cleanup() {
 	if [ -n "$STACK_PID" ]; then
 		kill "$STACK_PID" 2>/dev/null || true
 		wait "$STACK_PID" 2>/dev/null || true
+		await_inner_stop_lines "$STACK_LOG"
 	fi
 	if [ "$KEEP_STACK" = true ]; then
 		echo "proxy-chain-check: work directory kept at $WORK_DIR" >&2
@@ -481,7 +484,7 @@ check_k21() {
 		BROKER_AIRLOCK_CA_CERT_FILE="$WORK_DIR/unchained/chain.pem" BROKER_AIRLOCK_CA_KEY_FILE="$WORK_DIR/unchained/key.pem"
 	(with_broker_env "$(command -v timeout)" 60 "$BROKER_BIN") >"$refused" 2>&1 || status=$?
 	control "the same start with the intermediate alone and no root after it exited $status: $(grep -m1 -o 'no chain to its root[^"]*' "$refused" | cut -c1-160)"
-	assert "$([ "$status" != 0 ] && grep -q 'no chain to its root' "$refused" && ! grep -q '"message":"broker listening"' "$refused" && echo 0 || echo 1)" \
+	assert "$([ "$status" != 0 ] && grep -q 'no chain to its root' "$refused" && ! log_record "$refused" message 'broker listening' && echo 0 || echo 1)" \
 		"control: a mounted intermediate with no chain is refused at start, naming that" "exit $status"
 }
 

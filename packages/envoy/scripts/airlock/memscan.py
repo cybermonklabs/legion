@@ -7,14 +7,13 @@ reaches it in a file, never on a command line, which /proc shows to everybody.
 The command gets a pipe as its standard input, which the scanner closes once the scan is done:
 the command reads it to its end after its calls, so it is still running for the whole scan however
 long the scan takes, and it ends when the scanner does if the scanner dies first.
-
-Usage: memscan.py <ready file> <needles file> <out file> <working directory> <command>...
 """
 
 import json, os, subprocess, sys, time
 
+USAGE = "Usage: memscan.py <ready file> <needles file> <out file> <working directory> <command>..."
 if len(sys.argv) < 6 or not all(sys.argv[1:6]):
-    sys.exit(__doc__.strip().splitlines()[-1])
+    sys.exit(USAGE)
 ready, needles_file, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
 cwd, cmd = sys.argv[4], sys.argv[5:]
 needles = [bytes.fromhex(line.strip()) for line in open(needles_file) if line.strip()]
