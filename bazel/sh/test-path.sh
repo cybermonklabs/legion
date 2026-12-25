@@ -21,7 +21,7 @@ if [[ $incoming_path == /__legion_ci__:* ]]; then
   blocked=$(mktemp -d "${TEST_TMPDIR:?}/undeclared-tools.XXXXXX")
   for tool in actionlint bazel bun bunx changie claude codex crane gh go gofmt helm jj lake lean \
     node npm npx omp patch pg_dump pg_restore pg_ctl pg_isready initdb postgres psql \
-    pulumi quint shellcheck squawk tar tmux uv watchman yq; do
+    pulumi quint shellcheck squawk tar tmux uv watchman yq git jq; do
     if PATH="$host_path" command -v "$tool" >/dev/null; then
       ln -s "$refuse" "$blocked/$tool"
     fi
