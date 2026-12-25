@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -231,7 +232,19 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				streamActs.Lock()
 				defer streamActs.Unlock()
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
-				require.True(t, consumerExists(t, streams[a.Name], "aimed"), "the store side's %s made no consumer", consumerCreate)
+				type listing struct {
+					Consumers []string
+					Err       error
+				}
+				testwait.Until(t, "the store side's "+consumerCreate+" made the consumer aimed", func() (listing, bool) {
+					var got listing
+					lister := streams[a.Name].ConsumerNames(rigContext(t))
+					for name := range lister.Name() {
+						got.Consumers = append(got.Consumers, name)
+					}
+					got.Err = lister.Err()
+					return got, got.Err == nil && slices.Contains(got.Consumers, "aimed")
+				})
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)
 				require.Zero(t, streamMsgs(t, streams[a.Name]), "the store side's %s left a message", purge)
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, del, nil)), "the store side's %s", del)
