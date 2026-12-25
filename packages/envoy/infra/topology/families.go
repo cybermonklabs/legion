@@ -37,13 +37,15 @@ var gatedFamilies = []string{
 	"notifications.envoy.control.>",
 }
 
-type protectedFamily struct {
+// Family is a row of a family table: a subject the topology's streams capture, and the declared
+// publishers of it, each a writer identity, with a static user of auth.conf as static:<name>.
+type Family struct {
 	Capture string
 	Writers []string
 }
 
 type familyTable struct {
-	families []protectedFamily
+	families []Family
 	builders map[string]natsgrant.Permissions
 }
 
@@ -51,14 +53,22 @@ func tableOf[F ~struct {
 	Capture string
 	Writers []string
 }](families []F, builders map[string]natsgrant.Permissions) familyTable {
-	table := familyTable{families: make([]protectedFamily, len(families)), builders: builders}
+	table := familyTable{families: make([]Family, len(families)), builders: builders}
 	for i, family := range families {
-		table.families[i] = protectedFamily(family)
+		table.families[i] = Family(family)
 	}
 	return table
 }
 
-func releasedFamilies() familyTable { return tableOf[protectedFamily](nil, nil) }
+var released = tableOf[Family](nil, nil)
+
+func releasedFamilies() familyTable { return released }
+
+// ReleasedFamilies returns the rows of the release's own family table, the table the deny read of
+// `envoy-infra topology apply` and `deny-check` judges with: no rows until natsgrant exports the
+// declared ones, those rows after. StaticUserCensus takes them as its families, and refuses them
+// while they are empty.
+func ReleasedFamilies() []Family { return slices.Clone(releasedFamilies().families) }
 
 type familyVerdict struct {
 	family  string
@@ -160,11 +170,8 @@ func (d *denyRead) familyReasons(family string, users []staticUser) []string {
 				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", name, row.Capture))
 			}
 		}
-		for _, user := range users {
-			if !slices.Contains(row.Writers, user.identity()) && reaches(user.allow, user.deny, family) {
-				reasons = append(reasons, fmt.Sprintf("%s, no writer of %s, can publish on it", user, row.Capture))
-			}
-		}
+		_, refused := row.staticCensus(users, family)
+		reasons = append(reasons, refused...)
 	}
 	if !covered {
 		reasons = append(reasons, "no row of the release's family table covers it")

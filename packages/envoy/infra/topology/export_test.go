@@ -69,17 +69,11 @@ func CommandWithRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 	}})
 }
 
-// FixtureFamily is a row of a family table in the form natsgrant's ProtectedFamily takes.
-type FixtureFamily struct {
-	Capture string
-	Writers []string
-}
-
 // Fixture is what a test runs the command with in place of the release's family table and the
 // cluster's API: the table's rows and builders, and each ConfigMap by <namespace>/<name>, the
 // record among them. A ConfigMap it does not hold reads as the API's not found.
 type Fixture struct {
-	Families   []FixtureFamily
+	Families   []Family
 	Builders   map[string]natsgrant.Permissions
 	ConfigMaps map[string]*FakeRecord
 }
@@ -113,6 +107,15 @@ func ShortenProbeWait(t *testing.T, wait time.Duration) {
 	held := probeWait
 	probeWait = wait
 	t.Cleanup(func() { probeWait = held })
+}
+
+// PlantReleasedFamilies stands families and builders in for the release's own family table, the
+// one Command and ReleasedFamilies read, until the test ends.
+func PlantReleasedFamilies(t *testing.T, families []Family, builders map[string]natsgrant.Permissions) {
+	t.Helper()
+	held := released
+	released = tableOf(families, builders)
+	t.Cleanup(func() { released = held })
 }
 
 // ExpectedGrantOf is the grant the pod input env expects, "pre-cut" or "post-cut", or "" where the

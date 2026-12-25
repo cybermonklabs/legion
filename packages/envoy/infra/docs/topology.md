@@ -168,8 +168,18 @@ captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead whatever the in
 A family passes only where a row of the release's family table covers it, the auth service denies
 that row's capture, and no builder of the release and no static user of the hub that the row does
 not name a writer can publish on the family, compared as NATS subject wildcards; and the layout
-gate passes. The release's family table is empty until `natsgrant` exports its rows, so every
-protected family is refused until then.
+gate passes.
+A static user can publish on a subject where its publish allow minus deny reaches it, or reaches
+the local subject of an import that carries the publish onto it: a service import of the user's
+account, onto its subject in the exporting account and onto each subject that account's mappings
+map it to; a stream import another account takes from the user's account, onto its local subject
+there; and every chain of those.
+A mapping of the user's own account adds nothing, since nats-server checks the allow against the
+subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
+every subject from that token on.
+A static user whose name `auth.conf` does not give is a writer of no row.
+The release's family table is empty until `natsgrant` exports its rows, so every protected family
+is refused until then.
 Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait`, `apply` owes the stream to the auth service and exits 0;
 every other refusal owes it as a deny read and exits 1.
 
@@ -180,6 +190,15 @@ It prints `family <family> of stream <stream>: passed` or, under `wait`, `...: n
 stdout, and `family <family> of stream <stream> refused: <reasons>` on stderr, and exits 1 where it
 refused any family. A run that adds no such capture, or whose pod input makes `apply` exit without
 acting, passes.
+
+`StaticUserCensus` of `github.com/sjawhar/envoy/infra/topology` judges the static users of one
+stack's rendered `auth.conf` by the same rule, over each row of a family table its caller gives:
+it returns each row's capture with each static user that can publish on it, as `static:<name>`, or
+`nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each one the row does not
+name a writer. It refuses an empty table and an `auth.conf` it cannot read.
+`ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
+the deny read judges with, to pass it as that table: no rows until `natsgrant` exports them, so the
+census refuses it until then.
 
 `apply` and `deny-check` read their pod input from the environment, and a malformed value is a
 usage error:
