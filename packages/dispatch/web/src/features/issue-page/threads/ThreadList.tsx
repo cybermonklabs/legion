@@ -45,7 +45,7 @@ import {
   threadEventsQuery,
 } from "./thread-reads";
 import type { ThreadRecord, ThreadSource } from "./thread-records";
-import { type RowNames, threadRow } from "./thread-row";
+import { type RowNames, type RowText, threadRow } from "./thread-row";
 
 export function useRowNames(
   project: string,
@@ -507,27 +507,44 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
-const ListRow = memo(function ListRow({
-  issueKey,
-  mark,
-  names,
-  record,
-}: {
-  readonly issueKey: string;
-  readonly mark: string | undefined;
-  readonly names: RowNames;
-  readonly record: ThreadRecord;
-}): ReactNode {
+const ListRow = memo(
+  function ListRow({
+    issueKey,
+    mark,
+    record,
+    text,
+  }: {
+    readonly issueKey: string;
+    readonly mark: string | undefined;
+    readonly record: ThreadRecord;
+    readonly text: RowText;
+  }): ReactNode {
+    return (
+      <ThreadRow
+        href={buildIssuePath({ key: issueKey, kind: "threads", record: record.id })}
+        issueKey={issueKey}
+        mark={mark}
+        record={record}
+        text={text}
+      />
+    );
+  },
+  (before, after) =>
+    before.issueKey === after.issueKey &&
+    before.mark === after.mark &&
+    before.record === after.record &&
+    sameRowText(before.text, after.text)
+);
+
+function sameRowText(one: RowText, two: RowText): boolean {
   return (
-    <ThreadRow
-      href={buildIssuePath({ key: issueKey, kind: "threads", record: record.id })}
-      issueKey={issueKey}
-      mark={mark}
-      record={record}
-      text={threadRow(record, names)}
-    />
+    one.kind === two.kind &&
+    one.agent === two.agent &&
+    one.activity === two.activity &&
+    one.people.length === two.people.length &&
+    one.people.every((name, at) => name === two.people[at])
   );
-});
+}
 
 export function ThreadList({
   issue,
@@ -574,8 +591,8 @@ export function ThreadList({
               issueKey={issue.key}
               key={record.id}
               mark={recordMark(record, marks)}
-              names={names}
               record={record}
+              text={threadRow(record, names)}
             />
           ))}
         </ol>
