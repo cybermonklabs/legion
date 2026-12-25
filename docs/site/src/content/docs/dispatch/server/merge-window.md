@@ -86,8 +86,9 @@ This has the same effect as GitHub's destroyed event.
 A headless entry prevents this prune unless it is `QUEUED` or `UNMERGEABLE` with a read pull request.
 Other headless states, including unknown states, and headless incomplete entries still keep groups open.
 A present head is always recorded and protected.
-`merge_window_queues` holds each repository's merge queue as the last read of it found it, front first:
-each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
+`merge_window_queues` holds each repository's merge queue as the last read found it, front first.
+Each entry holds its pull request, head, queue position and state, and the merge group commit if GitHub builds one.
+The entry records `against_held` when the window's posted check was blocking at that head when the queue read first found it.
 `merge_window_code_owners` holds, for a repository whose rules require a code owner's review, the complete read's last read of its CODEOWNERS file at the default branch's head, the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` that holds one, or why the read failed;
 a failed read keeps a good read at the same head.
 The CODEOWNERS query uses the same bounded retries as the other GitHub fact reads.
@@ -653,10 +654,14 @@ Other checks are completed with the conclusion below.
 | Conflicts with the default branch | success | `#<n> conflicts with <default branch>: GitHub holds it until <default branch> is merged in` |
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
+| Confirmed hold with an unread comparison | failure | `Confirmed hold by #<q>[, #<q2>...]` |
 | Not judged | none (`in_progress`) | `Not judged: <the first fact not read>` |
 | Gives way | success | `Could not judge, holds nothing: GitHub not read since <time>` |
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
+
+The summary of a confirmed hold with an unread comparison names both the hold and the missing input.
+The structured verdict keeps the holder list unread until the window can finish it.
 
 A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, an issue's delivery rank (`the delivery rank of the Dispatch issue of #<n> (<why>)`), a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), its base's review rules (`the review rules of #<n>'s base`), a turned-on rule that readiness does not enforce (`the rule <rule> of #<n>'s base`), its code owners (`the code owners of #<n>`), GitHub's review decision where a team owns a changed file (`GitHub's review decision of #<n> at <sha7>`), the owners of a path that names an email as an owner (`the owners of <path> in #<n>`), `the stack of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), the merge bot's facts (`the merge bot's groups, exclusions and issue results of <repo>`), a fact the merge bot could not read of a pull request that may hold others by rank (`the Dispatch results of #<n>'s issue`, `the <fact> of #<n>` with the fact as `mergebot.factWords` names it, or `GitHub's mergeable answer of #<n>`; `window.botUnread`), or GitHub itself.
 None of these justifies a new success.

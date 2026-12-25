@@ -484,6 +484,27 @@ func TestALostInProgressCreateSupersedesAnEarlierSuccess(t *testing.T) {
 	requireLostCreateAdopted(t, h, logged, lost, attempts, posted)
 }
 
+func TestAnExpiredLostPendingRunDoesNotBlockAMeasuredSuccess(t *testing.T) {
+	t.Parallel()
+	x := newPair(t)
+	h := x.h
+	h.Pass()
+	h.ApproveUnread(1, x.p)
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, LoseResponse: true})
+	h.Pass()
+	lost := requireLatestPublication(t, h, x.p, "", "Not judged: the reviews of #1")
+	h.Clock.Advance(time.Minute)
+	h.GitHub.ExpireCheckRun(lost.ID, h.Clock.Now())
+	requireLatestPublication(t, h, x.p, "stale", lost.Title)
+
+	h.Refresh()
+	h.Pass()
+	resolved := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	if resolved.ID <= lost.ID {
+		t.Fatalf("read the review but reused expired run %d: %+v", lost.ID, resolved)
+	}
+}
+
 // foundLine is the line the window logs for run, the run of a create whose answer was lost, where
 // adopted says the run became its head's posted run. The head and the attempt are the ones the
 // create's external_id names.

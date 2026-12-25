@@ -94,8 +94,12 @@ func TestASubjectWithAnUnansweredQuestionIsNotHeldByFewer(t *testing.T) {
 	cutEval := requireCutAgrees(t, "#3's answer about #2 unanswered", s, whole, func(k int) bool {
 		return needed[k].Head != headOf(3) || needed[k].Protected != headOf(2)
 	})
-	if _, v := verdictOf(t, cutEval.Heads, 3); v.Kind != mergewindow.NotJudged {
+	head, v := verdictOf(t, cutEval.Heads, 3)
+	if v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#3 without its answer about #2: %+v, want not judged", v)
+	}
+	if head.Conclusion != "failure" || head.Title != "Confirmed hold by #1" {
+		t.Fatalf("#3's check after the independent comparison went unread has conclusion %q and title %q, want a completed failure naming its confirmed hold by #1", head.Conclusion, head.Title)
 	}
 }
 

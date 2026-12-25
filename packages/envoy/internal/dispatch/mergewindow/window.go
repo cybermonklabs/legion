@@ -975,6 +975,7 @@ func (w *window) stagedDecisionSubjects() map[int]bool {
 type judgement struct {
 	kind             VerdictKind
 	holders          []Holder
+	confirmedHolds   []Holder
 	unread           facts
 	subjectUnread    bool
 	unanswered       bool
@@ -1231,7 +1232,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true,
+		return judgement{kind: NotJudged, confirmedHolds: holders, unread: unread, subjectUnread: true, unanswered: true,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
@@ -1408,11 +1409,17 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 // its summary, and whether the run published there is kept as it is (kept).
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
+	var confirmed []int
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
+		for _, holder := range j.confirmedHolds {
+			if !slices.Contains(confirmed, holder.Number) {
+				confirmed = append(confirmed, holder.Number)
+			}
+		}
 	}
 	topNumbers := make([]int, len(h.tops))
 	for n, k := range h.tops {
@@ -1424,11 +1431,14 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		verdict.Conclusion = "success"
 		verdict.Title = fmt.Sprintf("In the merge queue: #%d lands", queuedNumber)
 	} else {
-		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers)
+		verdict.Title, verdict.Conclusion = headCheck(verdict.PullRequests, w.s.DefaultBranch, topNumbers, confirmed)
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
 		v.Line = w.line(i, *v, topNumbers)
+		for _, holder := range h.judged[k].confirmedHolds {
+			v.Line += " " + w.heldSentence(w.prs[i], holder)
+		}
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
 		}

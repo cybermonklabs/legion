@@ -525,6 +525,8 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 			adopt = adopt || run == observed.latest.id
 		}
 	}
+	// GitHub's stale conclusion confirms that the create landed. Only its receipt is useful.
+	adopt = adopt && observed.latest.conclusion != "stale"
 	if len(found) == 0 && !adopt {
 		return nil, nil
 	}
@@ -560,7 +562,7 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	for _, attempt := range found {
 		run := observed.byExternalID[createExternalID(head, attempt)]
 		e.log().Info(j.logPrefix+" found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
-			"check_run", run, "adopted", run == latest.id)
+			"check_run", run, "adopted", adopt && run == latest.id)
 	}
 	return found, nil
 }

@@ -238,6 +238,18 @@ func (g *GitHub) SetRunApp(id, appID int64) {
 	g.runApps[id] = appID
 }
 
+func (g *GitHub) ExpireCheckRun(id int64, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, p := range g.posted {
+		if p.ID == id && p.Method == http.MethodPost && p.Status == "in_progress" {
+			g.posted[i].Status, g.posted[i].Conclusion, g.posted[i].CompletedAt = "completed", "stale", at
+			return
+		}
+	}
+	g.t.Fatalf("cannot expire check run %d: no in-progress create", id)
+}
+
 // RefuseRunRead makes subsequent single-run reads return status; zero restores reads.
 func (g *GitHub) RefuseRunRead(status int) {
 	g.mu.Lock()
