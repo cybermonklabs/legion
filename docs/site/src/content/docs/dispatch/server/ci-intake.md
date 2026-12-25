@@ -2,8 +2,8 @@
 title: CI intake
 ---
 
-Dispatch reads CI copies from `ENVOY_NOTIFICATIONS` through the `dispatch-ci` durable consumer.
-The consumer covers GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses and Dispatch's repair messages.
+Dispatch reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
+The copies cover GitHub workflow jobs, workflow runs, check runs, check suites and commit statuses.
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A repair answer with no body about an object the record lacks leaves a stub row of its read facts, which the reader leaves out and the next delivery or answer with a body replaces whole ([CI repair](/legion/dispatch/server/ci-repair/)).
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
