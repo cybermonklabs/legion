@@ -10,6 +10,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   POST_HISTORY_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
@@ -913,6 +914,23 @@ const RESULT_RECORD_FIELDS = [
   "excluded",
   "screenshots",
 ] as const;
+const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
+
+const RESULT_CARRY_REQUIRED = ["issue", "check", "commit"] as const;
+const RESULT_CARRY_REFUSED = [
+  ["verdict", "--verdict"],
+  ["run", "--run"],
+  ["surface", "--surface"],
+  ["observed", "--observed"],
+  ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
+] as const;
+const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
+const RESULT_CARRY_RULE =
+  "Use --carried-from <earlier commit> with --issue, --check, --commit and --reason to carry a pass. " +
+  `Give a reason that the pass still holds. ${RESULT_CARRY_REASON} Omit ${RESULT_CARRY_REFUSED.map(([, flag]) => flag).join(", ")}.`;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
@@ -928,14 +946,15 @@ const RESULT_PROJECT_RULE =
 
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
+  "carried_from",
   "retract",
   "reason",
 ] as const;
 
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, verdict and commit. " +
-  RESULT_PROJECT_RULE;
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "A new result based on a run takes issue, check, verdict and commit. " +
+  `${RESULT_CARRY_RULE} ${RESULT_PROJECT_RULE}`;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
@@ -988,11 +1007,8 @@ function deployProblem(value: unknown): string | undefined {
 }
 
 function resultProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown> & {
-    readonly retract?: unknown;
-    readonly reason?: unknown;
-  };
-  const { project, verdict } = input;
+  const input = value as Record<string, unknown>;
+  const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1004,22 +1020,39 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
-  if (typeof input.retract === "string") {
-    const reason = input.reason;
+  if (typeof retract === "string") {
     if (typeof reason !== "string" || goTrimSpace(reason) === "") {
       return "retract needs reason, the words that say why the result is wrong.";
     }
+    const carried = RESULT_NOT_RETRACT_FIELDS.filter((field) => input[field] !== undefined);
     if (carried.length > 0) {
       return `retract takes reason alone, and this call also carries ${carried.join(", ")}. Retract the result, then record a new one with a call of its own.`;
     }
     return undefined;
   }
-  if (input.reason !== undefined) {
-    return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.";
+  if (carried_from !== undefined) {
+    const refused = RESULT_CARRY_REFUSED.filter(([field]) => input[field] !== undefined);
+    if (refused.length > 0) {
+      return `--carried-from cannot be used with ${refused.map(([, flag]) => flag).join(", ")}.`;
+    }
+    if (
+      typeof reason !== "string" ||
+      goTrimSpace(reason) === "" ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
+      [...reason].length > RESULT_CARRY_REASON_MAX
+    ) {
+      return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
+    }
+    const missing = RESULT_CARRY_REQUIRED.filter((field) => input[field] === undefined);
+    return missing.length === 0
+      ? undefined
+      : `--carried-from needs ${missing.map((field) => `--${field}`).join(", ")}.`;
+  }
+  if (verdict === "could_not_run") {
+    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (reason !== undefined) {
+    return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
@@ -2257,13 +2290,13 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record a check result, retract a result, or submit a result from a CI job. " +
-      "To record an issue result, pass --issue, --check, --verdict and --commit. " +
+      "To record an issue result from a run, pass --issue, --check, --verdict and --commit. " +
       "Record against --issue, even when the check belongs to a parent issue. Dispatch uses your role on --issue. " +
       "If the project requires proven sessions, Dispatch needs proof of both your session and the daemon's role assignment. " +
       "The check owner's issue receives the event and lists the result. " +
       "If either issue is closed, only after_merge and default_branch checks accept new results. " +
       "A pass cannot report failed, skipped or excluded cases. " +
-      "A before_merge pass requires --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. " +
+      "For a before_merge pass from a run, give --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. " +
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
@@ -2282,6 +2315,11 @@ export const dispatchToolSpecs = [
       "Dispatch filters the observation in that line but keeps the check ID and role as written. The record keeps the full observation. " +
       "At handoff, the pull request body owner writes one `Checks:` line. " +
       "It names `dispatch results --issue <KEY>` and the head, in place of individual result lines. " +
+      `\n\n${RESULT_CARRY_RULE} Both commits must be current or former heads of the same open or merged pull request of the issue. ` +
+      "Otherwise Dispatch returns 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. " +
+      "If the current check revision has no standing pass at the earlier commit, Dispatch returns 409 CARRY_SOURCE_HAS_NO_PASS. " +
+      "For live checks, Dispatch returns 409 CHECK_CANNOT_BE_CARRIED. " +
+      "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. Dispatch does not compare the commits. " +
       "\n\nTo retract, pass only --retract and --reason. " +
       "The recorder session, the session holding the recording issue's claim, or a caller with a person credential can retract. " +
       "They can retract any check's result, even on a closed issue. If Dispatch returns RESULT_RETRACTED, the result already stopped counting. " +
@@ -2324,7 +2362,13 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .describe(`The commit to record the result at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
+      carried_from: z
+        .string()
+        .describe(
+          `The earlier pull request head where the pass still stands: ${COMMIT_ID_RULE_WORDS}. Use reason to say why the pass holds at commit.`
+        )
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -2337,7 +2381,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "Required for a before_merge pass. Say how you broke the behavior and saw the check fail. " +
+          "Required for a before_merge pass from a run. Omit it when using carried_from. Say how you broke the behavior and saw the check fail. " +
             "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough. " +
             "A fail, after_merge pass or default_branch pass can omit it."
         )
@@ -2364,7 +2408,12 @@ export const dispatchToolSpecs = [
         .string()
         .describe("ID of the result to retract. Pass only reason with it.")
         .optional(),
-      reason: z.string().describe("Why the result is wrong. Use with retract.").optional(),
+      reason: z
+        .string()
+        .describe(
+          `With retract, say why the result is wrong. With carried_from, say why the pass still holds. ${RESULT_CARRY_REASON}`
+        )
+        .optional(),
     }),
     validation: {
       check: (value) => resultProblem(value) === undefined,
@@ -2804,6 +2853,9 @@ export const dispatchToolSpecs = [
       "Open a result to check that it meets the original conditions.\n\n" +
       "Live comments and documents must match by keyword first. Meaning can change their rank. " +
       "A document result can link to a block. A comment result opens the comment itself. " +
+      "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +
+      "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
+      "If any of the issue's matching documents are on the page, the issue shows the matched passage of the highest-ranked one on that page instead of its title. " +
       "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
       `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a capped count. ` +
       "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +

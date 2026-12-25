@@ -54,6 +54,7 @@ import {
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
+import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -65,9 +66,6 @@ interface Recorded {
 const makeDirectory = temporaryDirectories("dispatch-cli");
 
 const TOKEN = fixtureSecret("dsp");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
@@ -4147,7 +4145,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const { code, stdout } = await run(["projects"], fromFile);
 
     expect(stdout).toBe(
-      `dispatch: warning: ${old} is not read: mkdir -p ${join(stateDir, ".envoy")} && mv ${old} ${join(stateDir, ".envoy", "envoy.json")}\nCORE Core\nSMOKE684 Smoke\n`
+      `dispatch: warning: ${old} is not read: mkdir -p ${shellQuote(join(stateDir, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(join(stateDir, ".envoy", "envoy.json"))}\nCORE Core\nSMOKE684 Smoke\n`
     );
     expect(code).toBe(0);
   });

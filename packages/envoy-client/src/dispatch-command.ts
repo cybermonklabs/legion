@@ -29,6 +29,7 @@ import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-comma
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { shellQuote } from "./shell-quote";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
 
@@ -117,7 +118,6 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/proc/self/fd/0",
 ]);
 const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
-const BARE_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const OPTION_SEPARATOR = ": ";
 
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
@@ -498,7 +498,7 @@ export function parseCommand(
     ].join(", ");
     return {
       kind: "refused",
-      problems: [`unknown command ${quoteWord(command)}; the commands are: ${commands}`],
+      problems: [`unknown command ${shellQuote(command)}; the commands are: ${commands}`],
     };
   }
   const { tool } = named;
@@ -603,16 +603,16 @@ export function parseCommand(
         } else {
           const earlier = setBy.get("issue");
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = quoteWord(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${quoteWord(token)}`;
+          const current = shellQuote(String(args["issue"]));
+          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
           if (earlier === "--issue") reason = `--issue is already ${current}`;
           else if (earlier?.startsWith("--"))
             reason = `${earlier} already set --issue to ${current}`;
-          problems.push(`unexpected argument ${quoteWord(token)}: ${reason}`);
+          problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${quoteWord(token)}: every value follows its flag`);
+      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -702,7 +702,7 @@ export function parseCommand(
           const name = value.slice(prefix.text.length);
           const own = `--${singular(flagName(field))}`;
           problems.push(
-            `${flag} takes ${prefix.names} alone, so ${flag} ${quoteWord(value)} would send ${prefix.text}${value}: write ${flag} ${quoteWord(name)}, or ${own} ${quoteWord(value)}`
+            `${flag} takes ${prefix.names} alone, so ${flag} ${shellQuote(value)} would send ${prefix.text}${value}: write ${flag} ${shellQuote(name)}, or ${own} ${shellQuote(value)}`
           );
           break;
         }
@@ -789,12 +789,8 @@ const IDENTIFIER_FIELDS: readonly {
   { field: "parent", noun: "parent", tools: ["dispatch_issues", "dispatch_issue"] },
 ];
 
-function quoteWord(value: string): string {
-  return BARE_WORD.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 function flagWithValue(flag: string, value: string): string[] {
-  return value.startsWith("--") ? [`${flag}=${quoteWord(value)}`] : [flag, quoteWord(value)];
+  return value.startsWith("--") ? [`${flag}=${shellQuote(value)}`] : [flag, shellQuote(value)];
 }
 
 function scalarText(value: unknown): string {
@@ -846,7 +842,7 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   const words = ["dispatch", surface.command];
   for (const field of surface.positional?.fields ?? []) {
     const value = args[field];
-    if (value !== undefined) words.push(quoteWord(scalarText(value)));
+    if (value !== undefined) words.push(shellQuote(scalarText(value)));
   }
   for (const [field, info] of surface.fields) {
     if (surface.positional?.fields.includes(field)) continue;
