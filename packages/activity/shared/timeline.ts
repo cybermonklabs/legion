@@ -110,7 +110,17 @@ const measures = {
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
 };
-const evidence = z.enum(["title", "folder", "parent", "claim", "experiment_path", "trial_folder"]);
+// `other` is a link kind the store gave that this version does not name. A link always has at
+// least one word, so a new kind never leaves the list empty.
+const evidence = z.enum([
+  "title",
+  "folder",
+  "parent",
+  "claim",
+  "experiment_path",
+  "trial_folder",
+  "other",
+]);
 /**
  * A lane's marks: at most one per bucket, the event a lane draws there. A pull request event wins
  * over an alert (a compaction, a failure or a request for changes); other events are not drawn,

@@ -127,6 +127,12 @@ That amount is part of the issue row, and the tree still counts the session and 
 
 The session key is `(host, session ID)`.
 An issue link may hold several evidence kinds.
+The reader takes a title or a folder from the session's own title and working directory, whatever kind the store names, so a store that renames a link's kind does not move the session's hours.
+A kind the store names that this version does not know becomes the word `other`, which is a tie of its own, so such a link keeps its whole span.
+A row whose claim periods name it is a claim row even with no kind, and belongs during those periods.
+A claim-only row with no stored period belongs from its recorded start to its recorded end, inside the session's observed span, while a row that also holds `other` belongs for the whole observed span.
+No live row is claim-only today, so this moves no hours yet; it starts to matter with the first row whose kind is `claim` or whose claim periods the store fills.
+A row the reader cannot read at all is dropped, counted and named in the issue-link coverage, so one row never stops a refresh; a read that drops more than a thousand rows fails instead, because that is a change of the answer, not a bad row.
 A title, folder, or parent link does not say when work belonged to an issue.
 The writer keeps experiment membership separate from issue links.
 Both populations use the same host-qualified activity and interval facts.

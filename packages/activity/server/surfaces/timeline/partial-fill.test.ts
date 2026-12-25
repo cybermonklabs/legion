@@ -169,7 +169,8 @@ function rowsByTable(db: Database): Record<string, string[]> {
   );
 }
 
-const checkpointOf = (db: Database) => surfacePreparation(db, timelineSurface)?.completeFrom ?? null;
+const checkpointOf = (db: Database) =>
+  surfacePreparation(db, timelineSurface)?.completeFrom ?? null;
 
 async function timeline(handle: (request: Request) => Promise<Response>, query: string) {
   const response = await handle(
@@ -264,7 +265,9 @@ test("the step takes the part that fits its budget and leaves the rest pending",
     expect(preparedTargets(model.db, first.id, cut.from)).toBe(true);
     expect(
       model.db
-        .query<{ msPerHour: number }, []>("SELECT ms_per_hour AS msPerHour FROM timeline_write_cost")
+        .query<{ msPerHour: number }, []>(
+          "SELECT ms_per_hour AS msPerHour FROM timeline_write_cost"
+        )
         .get()?.msPerHour
     ).toBeGreaterThan(0);
 

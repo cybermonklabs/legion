@@ -54,7 +54,7 @@ const membership = session
     role: nullableText,
     startedAt: integer,
     endedAt: nullableInteger,
-    evidence: z.array(z.enum(["title", "folder", "parent", "claim"])).min(1),
+    evidence: z.array(z.enum(["title", "folder", "parent", "claim", "other"])).min(1),
     claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
   })
   .transform(({ claimPeriods, ...row }) => ({
@@ -122,6 +122,23 @@ function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) =
     const result = schema.safeParse(raw);
     if (!result.success) throw new Error(`The activity store returned an invalid ${name} row.`);
     return result.data;
+  };
+}
+
+/**
+ * A decoder that drops a row the schema refuses, instead of ending the read. The caller counts
+ * each drop and says how many it dropped; a read of a million rows must not end for one of them.
+ */
+function skippable<S extends z.ZodType>(
+  schema: S,
+  onDrop: (field: string) => void
+): (raw: unknown) => z.output<S> | undefined {
+  return (raw) => {
+    const result = schema.safeParse(raw);
+    if (result.success) return result.data;
+    const issue = result.error.issues[0];
+    onDrop(issue === undefined ? "the row" : issue.path.map(String).join(".") || "the row");
+    return undefined;
   };
 }
 
@@ -311,6 +328,12 @@ export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
  * 40. All three return the same marks.
  */
 export const stagePartIssues = 32;
+/**
+ * How many membership rows one read may drop before it fails instead. One row the schema refuses
+ * is a bad row; many are a change of the answer's shape, and then a refresh that publishes would
+ * drop links the page still needs.
+ */
+export const droppedMembershipLimit = 1_000;
 
 export function createSources(
   env: NodeJS.ProcessEnv = process.env,
@@ -321,6 +344,9 @@ export function createSources(
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
+  // The membership rows of the last read that the schema refused, for the issue-link coverage. A
+  // refresh reads the memberships before the coverage, so the coverage names this read's count.
+  let droppedMemberships = 0;
 
   async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
@@ -500,12 +526,35 @@ export function createSources(
         signal
       ))
         found = n;
-      yield* read(
+      // One row the schema refuses must not stop a refresh of a million links: drop it, count it,
+      // and name the count in the log and in the issue-link coverage. Many refused rows are a
+      // change of the answer's shape, not one bad row, so above the cap the read fails as before
+      // and the generation keeps its last whole state.
+      let dropped = 0;
+      let firstField = "";
+      droppedMemberships = 0;
+      for await (const row of read(
         found > 0 ? queries.membersWithClaimPeriods : queries.members,
         parameters(cut),
-        decoder("membership", membership),
+        skippable(membership, (field) => {
+          dropped += 1;
+          droppedMemberships = dropped;
+          if (dropped === 1) firstField = field;
+          if (dropped > droppedMembershipLimit) {
+            // The case that matters most keeps the same signal as the small one.
+            console.error(
+              `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
+            );
+            throw new Error("The activity store returned an invalid membership row.");
+          }
+        }),
         signal
-      );
+      ))
+        if (row !== undefined) yield row;
+      if (dropped > 0)
+        console.error(
+          `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
+        );
     },
     experiments(cut, signal) {
       return readExperimentMemberships(read, cut, legacy, signal);
@@ -841,7 +890,7 @@ export function createSources(
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
       });
       return result;
     },

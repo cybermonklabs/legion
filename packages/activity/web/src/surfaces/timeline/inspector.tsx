@@ -26,6 +26,7 @@ import {
   activeEffortLabel,
   countLabel,
   hours,
+  linkEvidence,
   measured,
   stamp,
   unknownTimeLabel,
@@ -411,7 +412,7 @@ export function Inspector({
                 </div>
                 <div>
                   <dt>Link evidence</dt>
-                  <dd>{target.session.evidence.map(words).join(", ")}</dd>
+                  <dd>{target.session.evidence.map(linkEvidence).join(", ")}</dd>
                 </div>
                 <div>
                   <dt>Recorded from</dt>
