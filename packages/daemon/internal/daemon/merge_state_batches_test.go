@@ -906,9 +906,17 @@ func TestAFailingBaseReadReturnsItsDocumentLaneToTheOutbox(t *testing.T) {
 				t.Fatalf("queued %d first reads, want both targets", len(requests))
 			}
 			key := baseReadKey(repo, "main")
-			for range mergeStateLadderReads {
+			const ladderReads = 5
+			for read := 1; read <= ladderReads; read++ {
 				clock.Advance(30 * time.Minute)
 				w.readBase(ctx, key)
+				if read < ladderReads {
+					select {
+					case <-requests[1].first.done:
+						t.Fatalf("the durable target returned its lane after read %d, want it held until read %d", read, ladderReads)
+					default:
+					}
+				}
 			}
 			select {
 			case <-requests[1].first.done:
@@ -948,7 +956,7 @@ func TestAFailingBaseReadReturnsItsDocumentLaneToTheOutbox(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if len(asked) != mergeStateLadderReads+2 || !slices.Equal(asked[0], []int{86}) || slices.ContainsFunc(asked[1:], func(numbers []int) bool {
+			if len(asked) != ladderReads+2 || !slices.Equal(asked[0], []int{86}) || slices.ContainsFunc(asked[1:], func(numbers []int) bool {
 				return !slices.Equal(numbers, []int{87})
 			}) {
 				t.Fatalf("GitHub was asked for %v, want 86 once and 87 until it recovers", asked)
