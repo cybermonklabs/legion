@@ -43,8 +43,6 @@ func projectReleaseRefusalFixture() PauseFailure {
 	return releasePausedRefusal(controllerPause(false))
 }
 
-// releasePausedRefusal builds the body this entry's release refusal served and its committed
-// fixtures hold; releaseEpisodeContract removed the refusal, so no route builds it now.
 func releasePausedRefusal(standing store.Pause) PauseFailure {
 	view := pauseViewOf(standing)
 	return PauseFailure{
