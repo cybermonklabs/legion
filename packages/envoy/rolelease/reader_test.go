@@ -24,6 +24,7 @@ const (
 var (
 	rdRequest        = native.RoleLeaseReadRequest{Role: "reviewer", Project: recProject}
 	errNoRoleService = errors.New("the stack runs no role service")
+	errRDTimeout     = errors.New("nats: timeout")
 )
 
 type rdImpl struct {
@@ -123,7 +124,7 @@ func (w *rdWorld) listenerRead(ctx context.Context, role string) (rolelease.List
 	if w.listenerSilent > 0 {
 		w.listenerSilent--
 		<-ctx.Done()
-		return rolelease.ListenerAnswer{}, ctx.Err()
+		return rolelease.ListenerAnswer{}, errRDTimeout
 	}
 	return w.listener, w.listenerErr
 }
@@ -352,16 +353,23 @@ func rdOneTry(ctx context.Context, r rolelease.Reader, role string) (rolelease.R
 }
 
 func rdAsksAgainAfterNoResponders(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
-	service := r.ServiceRead
-	r.ServiceRead = func(try context.Context, request []byte) ([]byte, error) {
-		answer, err := service(try, request)
-		if errors.Is(err, errGuardNoResponders) {
-			<-try.Done()
-			return nil, try.Err()
-		}
-		return answer, err
+	read, err := r.Read(ctx, role)
+	if errors.Is(err, errGuardNoResponders) {
+		return r.Read(ctx, role)
 	}
-	return r.Read(ctx, role)
+	return read, err
+}
+
+func rdTriesAtTheDeadline(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	read, err := r.Read(ctx, role)
+	if errors.Is(err, context.DeadlineExceeded) {
+		request, encodeErr := native.EncodeRoleLeaseReadRequest(rdRequest)
+		if encodeErr != nil {
+			return read, encodeErr
+		}
+		_, _ = r.ServiceRead(ctx, request)
+	}
+	return read, err
 }
 
 func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
@@ -624,8 +632,8 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 }
 
 func TestAReaderOnAStackWithNoRoleServiceAnswersUnavailable(t *testing.T) {
-	unavailable := func(what string, w *rdWorld, read rolelease.RoleRead, err, cause error) error {
-		if err := w.reads(1, 0); err != nil {
+	unavailable := func(what string, w *rdWorld, tries int, read rolelease.RoleRead, err, cause error) error {
+		if err := w.reads(tries, 0); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		if err := rdUnavailable(what, read, err); err != nil {
@@ -643,16 +651,16 @@ func TestAReaderOnAStackWithNoRoleServiceAnswersUnavailable(t *testing.T) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), rolelease.ReadTryLimit+time.Second)
 			defer cancel()
 			read, err := w.read(ctx)
-			return unavailable("a read the role service does not answer", w, read, err, context.DeadlineExceeded)
+			return unavailable("a read the role service does not answer", w, 2, read, err, context.DeadlineExceeded)
 		}},
 		{"no-responders", func(impl rdImpl) error {
 			w := newRDWorld(impl)
 			w.service = func(context.Context) ([]byte, error) { return nil, errGuardNoResponders }
 			read, err := w.read(context.Background())
-			return unavailable("a read with NATS's no-responders answer", w, read, err, errGuardNoResponders)
+			return unavailable("a read with NATS's no-responders answer", w, 1, read, err, errGuardNoResponders)
 		}},
 	}
 	fallback := rdWith(func(i *rdImpl) { i.read = rdFallsBackToListener })
@@ -721,7 +729,13 @@ func TestAReaderAsksAgainAfterASilentTry(t *testing.T) {
 		}},
 		{"no-responders-once", func(impl rdImpl) error {
 			w := newRDWorld(impl)
-			w.service = func(context.Context) ([]byte, error) { return nil, errGuardNoResponders }
+			w.service = func(ctx context.Context) ([]byte, error) {
+				if len(w.requests) == 1 {
+					return nil, errGuardNoResponders
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
 			got, after, err := read(w)
 			const what = "a read with NATS's no-responders answer"
 			if err := rdUnavailable(what, got, err); err != nil {
@@ -735,10 +749,10 @@ func TestAReaderAsksAgainAfterASilentTry(t *testing.T) {
 	}
 	oneTry := rdWith(func(i *rdImpl) { i.read = rdOneTry })
 	faults := []recFault[rdImpl]{
-		{"a one-try Reader", "silent-then-lease", oneTry},
-		{"a one-try Reader", "listener-silent-then-claim", oneTry},
-		{"a one-try Reader", "always-silent", oneTry},
-		{"asking again after no-responders", "no-responders-once", rdWith(func(i *rdImpl) { i.read = rdAsksAgainAfterNoResponders })},
+		{"send each try once under the caller's whole deadline", "silent-then-lease", oneTry},
+		{"send each try once under the caller's whole deadline", "listener-silent-then-claim", oneTry},
+		{"ask again after a no-responders answer", "no-responders-once", rdWith(func(i *rdImpl) { i.read = rdAsksAgainAfterNoResponders })},
+		{"start a try once the caller's deadline is reached", "always-silent", rdWith(func(i *rdImpl) { i.read = rdTriesAtTheDeadline })},
 	}
 	recRunRows(t, rdReal(), rows, faults)
 }
