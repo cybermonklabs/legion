@@ -14,7 +14,8 @@ import {
 } from "node:fs/promises";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { settled } from "@legion/test-fixtures/wait";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
+import { timeLeft } from "@legion/test-fixtures/wait";
 
 const caches = new Map<string, Promise<string>>();
 
@@ -27,6 +28,7 @@ export function nativesCache(binary: string): Promise<string> {
   if (cache === undefined) {
     cache = fillNativesCache(nativesCacheRoot(), binary);
     caches.set(binary, cache);
+    cache.catch(() => caches.delete(binary));
   }
   return cache;
 }
@@ -177,21 +179,17 @@ async function resolveBinary(binary: string): Promise<string> {
 }
 
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
-  const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const { done } = await settled(
-    `flock to take the exclusive lock on ${lockFile}`,
-    holder.stdout.getReader().read()
-  ).catch(async (error: unknown) => {
-    holder.kill();
-    await holder.exited;
-    throw error;
-  });
+  const { source } = deadlineFor(performance.now(), "holdLock");
+  const seconds = (timeLeft() / 1_000).toFixed(3);
+  const holder = Bun.spawn(
+    ["flock", "--exclusive", "--timeout", seconds, lockFile, "sh", "-c", "echo && read _"],
+    { stdin: "pipe", stdout: "pipe", stderr: "inherit" }
+  );
+  const { done } = await holder.stdout.getReader().read();
   if (done)
-    throw new Error(`flock --exclusive ${lockFile} exited ${await holder.exited} without the lock`);
+    throw new Error(
+      `flock --exclusive ${lockFile} exited ${await holder.exited} without the lock; its wait ends ${source}`
+    );
   return async () => {
     holder.stdin.end();
     await holder.exited;

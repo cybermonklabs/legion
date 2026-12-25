@@ -4,7 +4,13 @@ import path from "node:path";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache, keptParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
-process.env.LEGION_PROOF_DEADLINE_MS ||= String(Date.now() + 600_000);
+const DEADLINE_MARGIN_MS = 5_000;
+const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
+if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
+  process.env.LEGION_PROOF_DEADLINE_MS = String(
+    Number(LEGION_DEADLINE_END) * 1000 - DEADLINE_MARGIN_MS
+  );
+}
 
 const binary = process.env.LEGION_TEST_OMP;
 if (!binary) throw new Error("Oh My Pi cache setup requires the pinned binary (LEGION_TEST_OMP)");
