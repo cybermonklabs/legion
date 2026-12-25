@@ -59,6 +59,7 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RIG_LEAVE_OUT` (`rigLeaveOutEnv`) | the part a control leaves out | refuses any value but `listener` and the empty one |
 | `LEGION_E2E_DAEMON_LOG` | `daemon.log` in the evidence | writes the daemon's log there, and beside it the nats-server's log, each pane's log and what a step keeps |
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
+| `LEGION_E2E_RIG_WORK` (`rigWorkEnv`) | the wrapper's owned work directory | puts bulk scratch there for the wrapper to remove after the process sweep |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
 An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. Configured Bazel tests use binaries built from their own tree: they refuse a `LEGION_E2E_PREBUILT_ENVOY` override, and a `LEGION_E2E_REPO_ROOT` other than the test's own copy of its declared files under `TEST_TMPDIR`, which a live proof's Bazel target (`scripts/e2e/lib/proofs.bzl`) runs its script from.
@@ -97,7 +98,7 @@ The last line is `LABEL e2e: PASS in <n>s (evidence: <dir>)`, or `LABEL e2e: FAI
 
 | Check | What it holds |
 | :--- | :--- |
-| `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or built |
+| `prerequisites` | `go`, `git`, `bun`, `awk`, `python3` and GNU `timeout` on PATH; `LEGION_TEST_PG_DSN` on a loopback host; the checkout's `node_modules`, which the driver packs the two plugins through; an executable `LEGION_OMP_PATH`; the model `MODEL` and the inputs give (`live_rig_model`); and a nats-server, named or built |
 | `pinned-listener` | both pins, read from `testenvoy`'s `pinned.go`; each commit fetched into a git repository of the run's own and checked out detached there; the listener built as its image's Dockerfile builds it (`testenvoy.PinnedBuild`), after `bun run gen:go` left its tracked files as they were, and its build information naming `PinnedRevision` and an unmodified tree (`vcs.revision`, `vcs.modified`), as `testenvoy.CheckPinned` holds the driver's listener to; and `lib/live-rig-grants.go` run in the grants tree's `packages/envoy/infra`, whose answer the evidence keeps as `grants.json` |
 | `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
 | `proof` | the driver, with `-test.run PATTERN` and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables; it fails when the pattern matched no test or the test skipped, and, with `EXPECT` `pass`, when the driver exited non-zero or printed no `--- PASS` line for the test |
@@ -133,9 +134,12 @@ It holds:
 
 - `daemon.log`, `nats.log` and `panes/`, one log for each pane's launch, which the driver writes;
 
+- `work-removal.log`, the attempts to remove the wrapper's work directory;
+
 - what a step keeps beside them, such as the smoke's `stored-role-message.json`.
 
-The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's own git repository, the two pinned trees, the listener, the driver and the driver's own `TMPDIR`, and is removed on any exit.
+The work directory, `legion-e2e-SLUG.<pid>.*` under `TMPDIR`, holds the run's Git repository, pinned trees, binaries, and bulk driver scratch.
+The EXIT trap attempts to remove it after the process sweep.
 Nothing of the run writes to the checkout's git: a pinned commit the checkout's git holds is fetched from it by its path, a fetch that only reads it, and any other from the public repository with no credential.
 
 Run the proof as a standalone script with the prerequisites listed in its header.
@@ -304,12 +308,13 @@ With none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence:
 
 ## The teardown
 
-Every process of a run carries its mark.
 `lib/live-rig.sh` exports `LEGION_E2E_RUN`, its work directory, once its transcript runs and before it starts anything else (`run_marks`, `scripts/e2e/lib/process-tree.sh`), so the driver carries it, the nats-server inherits it, testenvoy passes it on to the listener, whose environment it builds from nothing, and every pane is told it through `localRuntime.environment`.
 Once a pane's process group has ended, the rig ends what that generation left under the claim's state home (`endRoleProcesses`), Oh My Pi's worker-daemon broker among it, which a kill of the group does not reach, as the end of a generation's PID namespace does in a pod.
 After the driver exits, whatever its status, the `teardown` check reads the run's processes by their mark (`marked_processes`), waiting up to 10 seconds for one the driver's cleanup has just signalled.
 One still there fails the check, each named (`proc_describe`), and is ended (`stop_marked_processes`).
-The run's EXIT trap ends every process of the run still alive the same way before it removes the work directory, so a run a signal ended leaves none either.
+The run's EXIT trap sweeps any marked processes still alive, then attempts bounded scratch removal.
+A failed process sweep fails the run; a removal failure only names the directory that may remain.
+See [the wrapper's teardown](../../../../scripts/e2e/docs/lib/live-rig.md) for the limits and log location.
 Both sweeps run with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in `scripts/e2e/lib/live-rig.sh` gives.
 
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.
