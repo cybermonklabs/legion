@@ -52,24 +52,30 @@ func TestAReadyWhoseGenerationEndsAfterItsSecretCheckPublishesNothing(t *testing
 	wantRefusal(t, response, claim.StaleGeneration.Status, claim.StaleGeneration.Message)
 }
 
-func relaunchBeforeTheFact(t *testing.T, worker liveClaim, matches func(intake.Fact) bool) *bool {
+type relaunchedDuringAFact struct {
+	happened bool
+	next     claim.RegisterResponse
+}
+
+func relaunchBeforeTheFact(t *testing.T, worker liveClaim, matches func(intake.Fact) bool) *relaunchedDuringAFact {
 	t.Helper()
-	advanced := new(bool)
+	relaunched := &relaunchedDuringAFact{}
 	restore := intake.UseTestHooks(intake.TestHooks{
 		BeforeTransaction: func(_ context.Context, _, _ string, fact intake.Fact) error {
-			if *advanced || !matches(fact) {
+			if relaunched.happened || !matches(fact) {
 				return nil
 			}
-			*advanced = true
+			relaunched.happened = true
 			held := worker.claimNow(t)
-			if current := worker.h.registered(worker.h.relaunch(worker.token), worker.session); current.Generation != held.Generation+1 {
-				t.Fatalf("the relaunch registered generation %d, want %d", current.Generation, held.Generation+1)
+			relaunched.next = worker.h.registered(worker.h.relaunch(worker.token), worker.session)
+			if relaunched.next.Generation != held.Generation+1 {
+				t.Fatalf("the relaunch registered generation %d, want %d", relaunched.next.Generation, held.Generation+1)
 			}
 			return nil
 		},
 	})
 	t.Cleanup(restore)
-	return advanced
+	return relaunched
 }
 
 func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T) {
@@ -85,7 +91,7 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 			WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 		}, nil)
 
-		if !*advanced {
+		if !advanced.happened {
 			t.Fatal("the claim did not begin its next generation between the secret check and the fact; the test proves nothing")
 		}
 		if run := storedWorkerRun(t, worker); run.Wait != nil {
@@ -107,7 +113,7 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID,
 		}, nil)
 
-		if !*advanced {
+		if !advanced.happened {
 			t.Fatal("the claim did not begin its next generation between the secret check and the fact; the test proves nothing")
 		}
 		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt != nil {
@@ -117,6 +123,34 @@ func TestAWaitWhoseGenerationEndsAfterItsSecretCheckRecordsNothing(t *testing.T)
 		decodeInto(t, response, &answer)
 		if response.Code != http.StatusOK || answer.Ended {
 			t.Fatalf("the news of the generation that ended during the request = %d %+v, want 200 and the wait not ended", response.Code, answer)
+		}
+	})
+	t.Run("the next generation's news still ends the wait", func(t *testing.T) {
+		_, _, worker := newWaitWorker(t)
+		wait := declareWorkerWait(t, worker, "the check result")
+		advanced := relaunchBeforeTheFact(t, worker, func(fact intake.Fact) bool {
+			news, ok := fact.(intake.WaitNews)
+			return ok && news.Claim == worker.token
+		})
+		worker.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: wait.ID,
+		}, nil)
+		if !advanced.happened {
+			t.Fatal("the claim did not begin its next generation during the first news; the test proves nothing")
+		}
+
+		response := worker.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: advanced.next.Secret, WaitID: wait.ID,
+		}, nil)
+
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		if response.Code != http.StatusOK || !answer.Ended {
+			t.Fatalf("the news of generation %d after the refused news of %d = %d %+v, want 200 and the wait ended",
+				advanced.next.Generation, advanced.next.Generation-1, response.Code, answer)
+		}
+		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.EndedAt == nil {
+			t.Fatalf("the wait after the news of generation %d = %+v, want it ended", advanced.next.Generation, run.Wait)
 		}
 	})
 }

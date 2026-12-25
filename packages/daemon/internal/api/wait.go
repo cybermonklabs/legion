@@ -137,7 +137,7 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
 		return
 	}
-	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
+	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, held.Generation, req.WaitID), intake.WaitNews{
 		Issue: held.Issue, Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
@@ -147,8 +147,8 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{Ended: result.WaitEnded})
 }
 
-func waitNewsFactID(token claim.Token, id string) string {
-	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + id
+func waitNewsFactID(token claim.Token, generation uint64, id string) string {
+	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {
