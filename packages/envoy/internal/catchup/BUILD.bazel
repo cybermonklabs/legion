@@ -359,8 +359,12 @@ go_tagged_test(
     name = "catchup_natslive_sharded_test",
     of = "catchup_test",
     data = [
+        "//packages/contracts:fixtures/envoy-native/scope-permits.json",
+        "//packages/contracts:fixtures/envoy-native/transfer.json",
         "//packages/envoy/cmd/catchup",
         "//packages/envoy/cmd/catchup:catchup_natslive",
+        "//packages/envoy/listenerwire:test_files",
+        "//packages/envoy/scripts:files_fixtures_github_any",
     ],
     deadline = 60,
     env = {

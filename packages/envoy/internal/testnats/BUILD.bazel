@@ -273,6 +273,7 @@ go_test(
         "fatal_recorder_test.go",
         "main_test.go",
         "memory_linux_test.go",
+        "process_test.go",
         "proxy_announce_test.go",
         "proxy_drop_test.go",
         "proxy_relayed_test.go",

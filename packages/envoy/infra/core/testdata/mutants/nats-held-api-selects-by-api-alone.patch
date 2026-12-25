@@ -4,12 +4,12 @@
 # must fail: TestTheHeldRenderRollsThePods/ack-writer
 --- a/packages/envoy/infra/core/permissions.go
 +++ b/packages/envoy/infra/core/permissions.go
-@@ -62,7 +62,7 @@
- }
- 
+@@ -65,7 +65,7 @@
+ // requests or the acknowledgements (natsgrant.SubjectsOverlap): a publish of either can have the
+ // server store an answer on a reply subject of the publisher's choosing.
  func overlapsJetStream(entry string) bool {
 -	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">") || natsgrant.SubjectsOverlap(entry, "$JS.ACK.>")
 +	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">")
  }
  
- func (u User) heldGrant() (Permissions, bool) {
+ // heldGrant is u's grant in the held render, which replaces the grant of each static writer with
