@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -159,15 +160,33 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		if !boot.TestHooksEnabled {
 			problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_NO_LONGER_OWED_INDEXES"))
 		}
-		for value := range strings.SplitSeq(raw, ",") {
-			entry := strings.TrimSpace(value)
-			if schema, index, ok := strings.Cut(entry, "."); !ok || schema == "" || index == "" {
-				problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", fmt.Errorf("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: entry %q (expected an index's schema and name joined by a dot, such as public.my_index)", entry))
-				break
+		var entries []string
+		if strings.HasPrefix(raw, "[") {
+			var names [][]string
+			invalid := json.Unmarshal([]byte(raw), &names) != nil
+			for _, pair := range names {
+				if len(pair) != 2 || pair[0] == "" || pair[1] == "" {
+					invalid = true
+					break
+				}
+				entries = append(entries, store.IndexLifecycleName(pair[0], pair[1]))
 			}
-			if boot.TestHooksEnabled {
-				boot.NoLongerOwedIndexes = append(boot.NoLongerOwedIndexes, entry)
+			if invalid {
+				problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", errors.New("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: expected a JSON array of [schema,index] pairs"))
+				entries = nil
 			}
+		} else {
+			for value := range strings.SplitSeq(raw, ",") {
+				entry := strings.TrimSpace(value)
+				if _, _, ok := store.ParseIndexLifecycleName(entry); !ok {
+					problems.invalid("DISPATCH_TEST_NO_LONGER_OWED_INDEXES", fmt.Errorf("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: entry %q (expected an index's schema and name joined by a dot, such as public.my_index, or a JSON array of [schema,index] pairs)", entry))
+					break
+				}
+				entries = append(entries, entry)
+			}
+		}
+		if boot.TestHooksEnabled {
+			boot.NoLongerOwedIndexes = append(boot.NoLongerOwedIndexes, entries...)
 		}
 	}
 	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))

@@ -44,13 +44,12 @@ type madeKey struct {
 }
 
 type seededTemplateMade struct {
-	Set         string               `json:"set"`
-	Keys        []madeKey            `json:"keys"`
-	Roles       []string             `json:"roles,omitempty"`
-	Memberships []templateMembership `json:"memberships,omitempty"`
-	Settings    []templateSetting    `json:"settings,omitempty"`
-	Migrated    time.Duration        `json:"migrated"`
-	Seeded      time.Duration        `json:"seeded"`
+	Set      string            `json:"set"`
+	Keys     []madeKey         `json:"keys"`
+	Isolated bool              `json:"isolated,omitempty"`
+	Settings []templateSetting `json:"settings,omitempty"`
+	Migrated time.Duration     `json:"migrated"`
+	Seeded   time.Duration     `json:"seeded"`
 }
 
 func writeSeededTemplate(keys string) int {
@@ -127,18 +126,18 @@ func seedTemplateDatabase(ctx context.Context, keys string) error {
 	if err := os.WriteFile(keys, text, 0o644); err != nil {
 		return err
 	}
-	log.Printf("the set (%s): its migration took %v, its seed %v; %d made keys, %d role dependencies", digest, migrated, seeded, len(named), len(written.Roles))
+	log.Printf("the set (%s): its migration took %v, its seed %v; %d made keys; isolated=%t", digest, migrated, seeded, len(named), written.Isolated)
 	return nil
 }
 
-func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, dump string) (made map[uint32]string, migrated, seeded time.Duration) {
+func restoreSeededTemplate(t *testing.T, admin url.URL, name string, set fs.FS, dump string) (made map[uint32]string, migrated, seeded time.Duration) {
 	t.Helper()
 	written := readSeededTemplateMade(t, dump)
-	if written.Set != set {
-		t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, set)
+	if digest := migrationSetDigest(t, set); written.Set != digest {
+		t.Fatalf("%s is the seeded template of the set %s, not of %s", dump, written.Set, digest)
 	}
-	if err := ensureTemplateRoles(t.Context(), admin, written); err != nil {
-		t.Fatalf("prepare the role dependencies of %s (the destination login needs CREATEROLE): %v", dump, err)
+	if written.Isolated {
+		t.Fatal("a role-dependent template requires an isolated migration, not a dump restore")
 	}
 	restoreDump(t, databaseOn(admin, name), dump)
 	conn, err := pgx.Connect(t.Context(), databaseOn(admin, name))
@@ -149,7 +148,6 @@ func restoreSeededTemplate(t *testing.T, admin url.URL, name, set, dump string) 
 	if err := applyTemplateSettings(t.Context(), conn, name, written.Settings); err != nil {
 		t.Fatalf("restore the seeded template's database-specific defaults: %v", err)
 	}
-	rememberTemplateSettings(name, written.Settings)
 	made, err = madeKeyOIDs(t.Context(), conn, written.Keys)
 	if err != nil {
 		t.Fatalf("the template restored from %s: %v", dump, err)
@@ -256,6 +254,20 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		testdb.SkipOutsideCI(t, "%s is unset: bazel test gives this test's part the embedded set's seeded template (BUILD.bazel)", embeddedSeededTemplate)
 	}
 	t.Run("role and policy dependencies", testRolePolicyTemplateRestore)
+	referenceAdmin := adminDatabaseURL(t)
+	if readSeededTemplateMade(t, runfilesPath(t, embeddedSeededTemplate)).Isolated {
+		referenceAdmin = isolatedTemplateAdmin(t)
+	}
+	referenceURL := testdb.DatabaseOn(t, referenceAdmin.String(), "", "dispatch_test")
+	reference, err := Open(t.Context(), referenceURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reference.Pool.Close)
+	referenceMade, _, err := migrateRecordingKeys(t.Context(), reference, migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var restored, slow databaseFacts
 	var leftOut []madeKey
 	var left uint32
@@ -264,7 +276,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		t.Run("restored", func(t *testing.T) {
 			t.Parallel()
 			template := seededEmbeddedTemplate(t)
-			copied := openTemplateCopy(t, adminDatabaseURL(t), template.name)
+			copied := openTemplateCopy(t, template.admin, template.name)
 			restored = factsOf(t, copied, template.made)
 			missing := maps.Clone(template.made)
 			left = slices.Min(slices.Collect(maps.Keys(missing)))
@@ -273,11 +285,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 		})
 		t.Run("the slow way", func(t *testing.T) {
 			t.Parallel()
-			store := openEmptyTestStore(t)
-			made, _, err := migrateRecordingKeys(context.Background(), store, migrationFiles)
-			if err != nil {
-				t.Fatal(err)
-			}
+			store, made := reference, referenceMade
 			t.Run("seeded", func(t *testing.T) {
 				t.Parallel()
 				if _, err := seedStore(context.Background(), store, t.Logf); err != nil {
@@ -289,7 +297,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 				t.Parallel()
 				archive := filepath.Join(t.TempDir(), "slow.dump")
 				dumpSchema(t, store.Pool.Config().ConnString(), archive)
-				admin := adminDatabaseURL(t)
+				admin := referenceAdmin
 				canonical := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 				restoreDump(t, canonical, archive)
 				canonicalSchema = schemaDump(t, canonical)

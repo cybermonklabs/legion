@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+    "store_main_cache_boundaries_test": "TestMainCacheKeepsInventoryHistoryApartFromTheReleaseBoundary",
 }
 
 # keep
@@ -72,6 +73,22 @@ ADDED_MIGRATIONS_TEMPLATE_PARTS = {
 # keep
 SEEDED_TEMPLATE_WRITER = ":added_migrations_other_test_inner"
 
+# keep
+ADDED_MIGRATIONS_ISOLATED_DATA = [
+    "//bazel/postgres:pg_start.sh",
+    "//bazel/postgres:bin_postgres",
+    "//bazel/postgres:locale_ctype",
+    "//bazel/postgres:postgres",
+    "//bazel/postgres:locale",
+]
+
+# keep
+ADDED_MIGRATIONS_ISOLATED_ENV = {
+    "DISPATCH_TEMPLATE_PG_START": "$(rlocationpath //bazel/postgres:pg_start.sh)",
+    "DISPATCH_TEMPLATE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    "DISPATCH_TEMPLATE_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+}
+
 go_library(
     name = "store",
     srcs = glob(
@@ -120,16 +137,9 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        "//:.github/scripts/ci-selection-inputs.py",  # keep
-        "//:.github/workflows/main-cache.yaml",  # keep
-        "//:MODULE.bazel",  # keep
-        "//bazel:change-base.sh",  # keep
-        "//bazel:change-base-archive.sh",  # keep
-        "//bazel:stage-change-base.py",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
-        "//packages/envoy/scripts:dispatch_build_prepare",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
@@ -143,7 +153,6 @@ go_test(
         "git",
         "jq",
         "postgresql",
-        "pyyaml",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -235,7 +244,10 @@ go_test_part(
         "-test.skip",
         anchored([test for tests in ADDED_MIGRATIONS_PARTS.values() for test in tests]),
     ],
+    data = list(native.existing_rule("store_test_inner")["data"]) + ADDED_MIGRATIONS_ISOLATED_DATA,
     deadline = 60,
+    env = native.existing_rule("store_test_inner")["env"] | ADDED_MIGRATIONS_ISOLATED_ENV,
+    tools = ["postgresql_server"],
 )
 
 # keep
@@ -249,7 +261,10 @@ go_test_part(
             "-test.run",
             anchored(tests),
         ],
+        data = list(native.existing_rule("store_test_inner")["data"]) + ADDED_MIGRATIONS_ISOLATED_DATA,
         deadline = 60,
+        env = native.existing_rule("store_test_inner")["env"] | ADDED_MIGRATIONS_ISOLATED_ENV,
+        tools = ["postgresql_server"],
     )
     for name, tests in ADDED_MIGRATIONS_PARTS.items()
     if name not in ADDED_MIGRATIONS_TEMPLATE_PARTS
@@ -269,15 +284,15 @@ go_test_part(
         data = [
             "@dispatch_migrations_base//:base",
             template,
-        ] + ([":role_policy_seeded_template"] if name == "added_migrations_restore_test" else []),
+        ] + ADDED_MIGRATIONS_ISOLATED_DATA + ([":role_policy_seeded_template"] if name == "added_migrations_restore_test" else []),
         deadline = 60,
         env = {
             "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
             variable: "$(rlocationpath %s)" % template,
-        } | ({
+        } | ADDED_MIGRATIONS_ISOLATED_ENV | ({
             "DISPATCH_ROLE_POLICY_SEEDED_TEMPLATE": "$(rlocationpath :role_policy_seeded_template)",
         } if name == "added_migrations_restore_test" else {}),
-        tools = ["postgresql"],
+        tools = ["postgresql_server"],
     )
     for name, (variable, template) in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
 ]
@@ -328,7 +343,43 @@ dispatch_seeded_template(
         tools = ["postgresql"],
     )
     for name, test in ISOLATED.items()
+    if name != "store_main_cache_boundaries_test"
 ]
+
+# keep
+go_test_part(
+    name = "store_main_cache_boundaries_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([ISOLATED["store_main_cache_boundaries_test"]]),
+    ],
+    data = [
+        "//:.github/scripts/ci-selection-inputs.py",
+        "//:.github/workflows/main-cache.yaml",
+        "//:MODULE.bazel",
+        "//bazel:change-base.sh",
+        "//bazel:change-base-archive.sh",
+        "//bazel:change_base.bzl",
+        "//bazel:stage-change-base.py",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ],
+    deadline = 60,
+    env = {},
+    package_test_files = False,
+    services = [],
+    tags = [
+        "block-network",
+        "no-test-services",
+    ],
+    tools = [
+        "git",
+        "pyyaml",
+        "tar",
+    ],
+)
 
 # keep
 go_test_part(

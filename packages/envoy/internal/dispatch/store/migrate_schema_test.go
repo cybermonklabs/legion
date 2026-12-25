@@ -141,7 +141,7 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, path, buildSQL, index string
-		refused                     bool
+		refused, superseded         bool
 	}{
 		{
 			name:     "transactional_after_usage_grant",
@@ -156,6 +156,14 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			buildSQL: string(markedBuildText("ib_usage_marked", "t (k)")),
 			index:    "ib_usage_marked",
 			refused:  true,
+		},
+		{
+			name:       "superseded_after_usage_grant",
+			path:       `"$user", public`,
+			buildSQL:   "create index ib_usage_superseded on t (k)",
+			index:      "ib_usage_superseded",
+			refused:    true,
+			superseded: true,
 		},
 		{
 			name:     "control_pinned_public",
@@ -234,6 +242,9 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			fsys := fstest.MapFS{
 				"migrations/0001_grant.up.sql": {Data: []byte("grant usage on schema " + quoted + " to public")},
 				"migrations/0002_build.up.sql": {Data: []byte(tc.buildSQL)},
+			}
+			if tc.superseded {
+				runner.superseded = []SupersededMigration{{Version: 2}}
 			}
 			migrateErr := runner.migrate(ctx, fsys)
 

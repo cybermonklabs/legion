@@ -185,3 +185,36 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", state}, fixtureSet(t), nil), store.NoLongerOwedIndexesFile)
 	})
 }
+
+func TestReleaseOrderPreservesQuotedSnapshotIdentities(t *testing.T) {
+	t.Parallel()
+	set := []pgmigrate.Migration{
+		{Version: 1, Name: "0001_tables.up.sql", SQL: `create schema "a.b"; create schema a; create table "a.b".t (n int); create table a.t (n int); create table public.t (n int)`},
+		{Version: 2, Name: "0002_first.up.sql", NonTransactional: true, SQL: `create index concurrently if not exists c on "a.b".t (n)`},
+		{Version: 3, Name: "0003_collision.up.sql", NonTransactional: true, SQL: `create index concurrently if not exists "b.c" on a.t (n)`},
+		{Version: 4, Name: "0004_spaces.up.sql", NonTransactional: true, SQL: `create index concurrently if not exists "with ""quotes " on public.t (n)`},
+	}
+	retired := []string{`["a.b","c"]`, `["public","with \"quotes "]`}
+	for _, row := range []struct {
+		name, list string
+		want       int
+	}{
+		{"exact quoted names", "[\"a.b\",\"c\"]\n[\"public\",\"with \\\"quotes \"]\n", 0},
+		{"colliding display and trimmed name", "[\"a\",\"b.c\"]\n[\"public\",\"with \\\"quotes\"]\n", 1},
+		{"ordinary list does not name quoted indexes", "public.unrelated\n", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			state := releaseState(t, "base", &row.list)
+			got := runCommand(t, []string{"--previous-release-state", state}, set, retired)
+			if got.code != row.want || got.stderr != "" {
+				t.Errorf("release-order exited %d with stderr %q, want %d and no stderr", got.code, got.stderr, row.want)
+			}
+			if row.want == 0 && got.stdout != "release-order: against the previous release: 0 refused\n" {
+				t.Errorf("the exact snapshot list gave %q", got.stdout)
+			}
+			if row.want != 0 && !strings.Contains(got.stdout, "release-order: against the previous release: 2 refused\n") {
+				t.Errorf("the unrelated identities gave %q, want both retirements refused", got.stdout)
+			}
+		})
+	}
+}

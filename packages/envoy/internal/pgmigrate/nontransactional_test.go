@@ -617,6 +617,43 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	}
 }
 
+func TestOutlivingBuildDefersItsOwnLeftoverWithoutSendingAStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
+		t.Fatal(err)
+	}
+	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	if _, err := conn.Exec(ctx, "set statement_timeout = '45s'"); err != nil {
+		t.Fatal(err)
+	}
+	sent := false
+	err := (Locking{}).ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx, conn, uniqueIndexMigration(), nil, func() { sent = true })
+	if !errors.Is(err, ErrIndexBuildLeftover) || sent {
+		t.Fatalf("the deferring build = %v, sent %t; want ErrIndexBuildLeftover and no statement sent", err, sent)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != leftover {
+		t.Fatalf("the deferring build left %+v, want the INVALID index untouched (%+v)", got, leftover)
+	}
+	var timeout string
+	if err := conn.QueryRow(ctx, "show statement_timeout").Scan(&timeout); err != nil || timeout != "45s" {
+		t.Fatalf("statement_timeout after deferral = %q, %v; want 45s", timeout, err)
+	}
+	if _, err := conn.Exec(ctx, "delete from things; insert into things values ('a')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Locking{}).ExecNonTransactionalOutlivingCancel(ctx, conn, uniqueIndexMigration(), nil, func() { sent = true }); err != nil {
+		t.Fatalf("the ordinary outliving build after removing duplicates: %v", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); !sent || !got.Valid || got.OID == leftover.OID {
+		t.Errorf("the ordinary outliving build sent %t and left %+v; want a valid replacement of %d", sent, got, leftover.OID)
+	}
+	if err := (Locking{}).ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx, conn, uniqueIndexMigration(), nil, func() {}); err != nil {
+		t.Fatalf("the deferring entrypoint over a valid index: %v", err)
+	}
+}
+
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {

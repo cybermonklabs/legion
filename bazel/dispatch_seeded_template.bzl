@@ -54,15 +54,14 @@ dispatch_seeded_template = rule(
     The action starts a PostgreSQL 18 server of its own as bazel/postgres/pg_start.sh starts the
     tests' servers, listening only on a Unix socket, and runs writer, the store's test binary, as the
     writer of the database: its TestMain migrates the database through the set and seeds it, and
-    writes the set's digest, the made keys by schema, table and constraint name, and the role names
-    that policies and grants depend on to <name>.keys, since a restore keeps names and not oids.
+    writes the set's digest, the made keys by schema, table and constraint name, database/login
+    defaults and whether the set needs role isolation to <name>.keys.
     pg_dump writes the database to <name>.dump. The target's file is the dump, and its runfiles hold
-    the keys beside it. No role credentials or privileged role attributes are copied: a restore
-    creates missing dependencies as NOLOGIN roles, preserves required membership options among new
-    dependencies, and leaves existing roles unchanged. Incompatible existing memberships, dependency
-    memberships involving the migrating login or predefined roles, and unsupported role defaults
-    fail explicitly. Database-specific defaults for the database and its login are restored and
-    copied with the template. The set is the
+    the keys beside it. A role-free set restores the dump and its database/login defaults.
+    A role-dependent set instead runs its original migrations and seed on a private PostgreSQL
+    cluster, so policy, ownership and membership semantics come from PostgreSQL without importing
+    credentials or granting authority to a shared login. Each copy reads its source database's
+    actual defaults and applies them before opening its sessions. The set is the
     writer's embedded one, or, where base names @dispatch_migrations_base//:base, the change base's,
     which the writer reads from the base's state and the files below migrations, the action's only
     inputs of the base; with a base whose state is not base, both files are empty.

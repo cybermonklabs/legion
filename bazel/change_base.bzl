@@ -18,6 +18,11 @@ reads LEGION_PREVIOUS_RELEASE_SHA, the previous release, which the CI job passes
 LEGION_BASE_SHA, and stage-change-base.py stages it with --commit
 LEGION_PREVIOUS_RELEASE_SHA=<commit>.
 
+A declaration with fallback_commit_variable uses that variable when commit_variable is unset or
+empty. Migration repositories read LEGION_MIGRATION_BASE_SHA when supplied, otherwise LEGION_BASE_SHA.
+main-cache keeps general comparisons at the last passed run and migrations at the push's before
+commit. The archive manifest records the selected commit, with the same format for either input.
+
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
              local run that names no base or a job that runs no test (the targets job's
@@ -83,6 +88,9 @@ def _change_base_impl(rctx):
             fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
     variable = rctx.attr.commit_variable
     commit = rctx.getenv(variable, "")
+    if not commit and rctx.attr.fallback_commit_variable:
+        variable = rctx.attr.fallback_commit_variable
+        commit = rctx.getenv(variable, "")
     kind = rctx.getenv("CI_COMPARISON_KIND", None)
     if kind != None:
         if kind != "none":
@@ -111,6 +119,7 @@ change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "commit_variable": attr.string(default = "LEGION_BASE_SHA", doc = "The variable of Bazel's client environment that names the commit the repository reads: the change base, LEGION_BASE_SHA, by default, or another commit CI exports beside it, such as LEGION_PREVIOUS_RELEASE_SHA."),
+        "fallback_commit_variable": attr.string(doc = "The variable naming the commit when commit_variable is unset or empty; empty means no fallback."),
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),

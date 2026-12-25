@@ -95,6 +95,18 @@ go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
 ```
 
+Direct `go test` runs of `internal/dispatch/store`'s main-cache workflow fixture need `python3`
+with PyYAML, `git`, `flock`, `timeout` and GNU `tar` on `PATH`.
+Its Bazel target, `//packages/envoy/internal/dispatch/store:store_main_cache_boundaries_test`,
+declares its Git, PyYAML and tar tools and workflow inputs.
+
+Added-migrations tests that need role isolation require `PGBIN` for the full PostgreSQL 18
+server and client tree and `LOCPATH` for its locale data in a direct `go test` run.
+Set `DISPATCH_TEMPLATE_PG_START` to the absolute path of `bazel/postgres/pg_start.sh`,
+`DISPATCH_TEMPLATE_POSTGRES` to that tree's `bin/postgres`, and
+`DISPATCH_TEMPLATE_LOCALE_CTYPE` to the absolute path of its `C.utf8/LC_CTYPE` locale file.
+Their Bazel parts declare the server, startup helper and locale data only where those tests run.
+
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
 It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.

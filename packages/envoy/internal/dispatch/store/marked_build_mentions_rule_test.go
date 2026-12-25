@@ -54,7 +54,7 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	switch {
 	case c.onEmbedded:
 		template := seededEmbeddedTemplate(t)
-		database, made = openTemplateCopy(t, adminDatabaseURL(t), template.name), template.made
+		database, made = openTemplateCopy(t, template.admin, template.name), template.made
 	default:
 		database = openEmptyTestStore(t)
 		if len(c.base) > 0 {
@@ -129,7 +129,7 @@ func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	template := seededChangeBaseTemplate(t)
-	database := openTemplateCopy(t, adminDatabaseURL(t), template.name)
+	database := openTemplateCopy(t, template.admin, template.name)
 	oweStanding(t, ctx, database)
 	if got := laterMigrationRefusals(t, ctx, database, nil, changeBaseNoLongerOwed(t), template.made); len(got) != 0 {
 		t.Errorf("the change's added migrations: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
@@ -208,252 +208,6 @@ func TestChangeBaseReadersUseTheSameValidatedInput(t *testing.T) {
 	}
 	if got := changeBaseNoLongerOwed(t); !slices.Equal(got, []string{"public.t_k"}) {
 		t.Fatalf("read no-longer-owed indexes %q; want [public.t_k] from the same base", got)
-	}
-}
-
-func TestMainCacheKeepsInventoryHistoryApartFromTheReleaseBoundary(t *testing.T) {
-	t.Parallel()
-	root := testcheckout.RepositoryRoot(t)
-	scratch := t.TempDir()
-	run := func(directory string, environment []string, command string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(testwait.Context(t), command, args...)
-		cmd.Dir = directory
-		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(value string) bool {
-			name, _, _ := strings.Cut(value, "=")
-			return strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "LEGION_BASE_") ||
-				strings.HasPrefix(name, "LEGION_INVENTORY_") || name == "CI_COMPARISON_KIND" ||
-				name == "TWO_BUILDS_PREVIOUS"
-		}), environment...)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s %q: %v\n%s", command, args, err, output)
-		}
-		return string(output)
-	}
-	write := func(path, text string, mode fs.FileMode) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	source := func(path string) string {
-		t.Helper()
-		text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
-	}
-	var steps map[string]string
-	extracted := run(root, nil, "python3", "-c", `
-import ast, json, sys, yaml
-from pathlib import Path
-root = Path(sys.argv[1])
-steps = yaml.safe_load((root / ".github/workflows/main-cache.yaml").read_text())["jobs"]["main-cache"]["steps"]
-result = {step["name"]: step["run"] for step in steps if "name" in step and "run" in step}
-module_text = (root / "MODULE.bazel").read_text()
-wanted = {"dispatch_migrations_base", "previous_release_lists"}
-
-
-def declared(stmt):
-    return next(ast.literal_eval(keyword.value) for keyword in stmt.value.keywords if keyword.arg == "name")
-
-
-result["module"] = 'module(name = "fixture")\n' + "\n".join(
-    ast.get_source_segment(module_text, stmt)
-    for stmt in ast.parse(module_text).body
-    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-    and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "change_base"
-    and declared(stmt) in wanted
-) + "\n"
-print(json.dumps(result))
-`, root)
-	if err := json.Unmarshal([]byte(extracted), &steps); err != nil {
-		t.Fatal(err)
-	}
-	origin := filepath.Join(scratch, "origin")
-	run(scratch, nil, "git", "init", "-q", "-b", "main", origin)
-	git := func(args ...string) string {
-		t.Helper()
-		return strings.TrimSpace(run(origin, nil, "git", append([]string{
-			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-			"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
-		}, args...)...))
-	}
-	git("config", "uploadpack.allowFilter", "true")
-	git("config", "uploadpack.allowAnySHA1InWant", "true")
-	for _, path := range []string{
-		"bazel/stage-change-base.py", "bazel/change-base.sh", "bazel/change-base-archive.sh",
-		".github/scripts/ci-selection-inputs.py", "packages/envoy/scripts/dispatch-build-prepare.sh",
-		"packages/envoy/scripts/build-dispatch-build.sh",
-	} {
-		write(filepath.Join(origin, path), source(path), 0o755)
-	}
-	write(filepath.Join(origin, "MODULE.bazel"), steps["module"], 0o644)
-	write(filepath.Join(origin, ".bazelversion"), "8.9.0\n", 0o644)
-	write(filepath.Join(origin, ".bazelrc"), "test:ci --test_timeout=60,300,900,4200\n", 0o644)
-	write(filepath.Join(origin, "bazel/bazel_patterns.py"), "", 0o644)
-	write(filepath.Join(origin, "bazel/test-inventory.sh"), "", 0o644)
-	for i, sql := range []string{ibTables, ibBuild} {
-		write(filepath.Join(origin, applyOrderPackage, "migrations", baseName(i+1)), sql, 0o644)
-	}
-	write(filepath.Join(origin, NoLongerOwedIndexesFile), "", 0o644)
-	git("add", ".")
-	git("commit", "-qm", "S")
-	successful := git("rev-parse", "HEAD")
-	git("tag", "legion-envoy-v30.11.0")
-	write(filepath.Join(origin, NoLongerOwedIndexesFile), ibIndex+"\n", 0o644)
-	write(filepath.Join(origin, ".bazelrc"), "test:ci --test_timeout=60,300,900,4200\ntest --test_env=FIXTURE=1\n", 0o644)
-	git("add", ".")
-	git("commit", "-qm", "U lists the index without a release")
-	unreleased := git("rev-parse", "HEAD")
-	git("commit", "--allow-empty", "-qm", "A releases the listing")
-	listed := git("rev-parse", "HEAD")
-	git("tag", "legion-envoy-v30.11.1")
-	write(filepath.Join(origin, "retired.txt"), ibIndex+"\n", 0o644)
-	git("add", ".")
-	git("commit", "-qm", "B retires the index")
-	head := git("rev-parse", "HEAD")
-	git("tag", "legion-envoy-v30.11.2")
-	checkout := filepath.Join(scratch, "checkout")
-	run(scratch, nil, "git", "clone", "-q", "--depth=1", "--no-tags", "file://"+origin, checkout)
-	bin := filepath.Join(scratch, "bin")
-	write(filepath.Join(bin, "gh"), "#!/usr/bin/env bash\n[[ \"$1\" == api && \"$2\" == *'page=1' ]] || exit 2\nprintf '1\\n%s\\n' \"$FIXTURE_SUCCESSFUL\"\n", 0o755)
-	write(filepath.Join(bin, "bazel"), "#!/usr/bin/env bash\nprintf 'unexpected Bazel invocation\\n' >&2\nexit 2\n", 0o755)
-	write(filepath.Join(bin, "bazel-diff"), "#!/usr/bin/env bash\nprintf 'unexpected bazel-diff invocation\\n' >&2\nexit 2\n", 0o755)
-	environment := []string{
-		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"PYTHONDONTWRITEBYTECODE=1", "PUSH_HEAD=" + head, "PUSH_BEFORE=" + listed,
-		"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=" + head,
-		"GITHUB_REPOSITORY=example/project", "FIXTURE_SUCCESSFUL=" + successful,
-	}
-	envFile := filepath.Join(scratch, "environment")
-	write(envFile, "", 0o644)
-	runner := filepath.Join(scratch, "runner")
-	if err := os.MkdirAll(runner, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	environment = append(environment, "RUNNER_TEMP="+runner, "GITHUB_ENV="+envFile, "TMPDIR="+scratch)
-	step := func(name string, environment []string) string {
-		t.Helper()
-		script, ok := steps[name]
-		if !ok {
-			t.Fatalf("main-cache has no run step %q", name)
-		}
-		return run(checkout, environment, "bash", "-c", script)
-	}
-	step("Find the comparison base", environment)
-	readEnvironment := func() map[string]string {
-		t.Helper()
-		values := map[string]string{}
-		text, err := os.ReadFile(envFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for line := range strings.Lines(string(text)) {
-			key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
-			if !ok {
-				t.Fatalf("unreadable workflow environment line %q", line)
-			}
-			values[key] = value
-		}
-		return values
-	}
-	values := readEnvironment()
-	if values["LEGION_BASE_SHA"] != listed || values["LEGION_INVENTORY_BASE_SHA"] != successful || values["LEGION_SELECT_ALL"] != "" {
-		t.Fatalf("B's boundaries = %v; want change base A, inventory base S, and a usable comparison", values)
-	}
-	for key, value := range values {
-		environment = append(environment, key+"="+value)
-	}
-	step("Select affected targets with bazel-diff", environment)
-	selected, err := os.ReadFile(filepath.Join(runner, "affected-targets.txt"))
-	if err != nil || string(selected) != "//...\n" {
-		t.Fatalf("selected %q, %v; want every target because .bazelrc changed between S and A", selected, err)
-	}
-	snapshot := func(environment []string, directory string) (base, release []string) {
-		t.Helper()
-		step("Resolve the previous release the release-order check reads", environment)
-		previous := readEnvironment()["LEGION_PREVIOUS_RELEASE_SHA"]
-		environment = append(environment, "LEGION_PREVIOUS_RELEASE_SHA="+previous, "RUNNER_TEMP="+directory)
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		step("Stage the base files used by sandboxed tests", environment)
-		output := run(checkout, environment, "python3", "-c", `
-import json, sys, tarfile
-from pathlib import Path
-snapshots = Path(sys.argv[1]) / "change-base"
-result = {}
-for name in ("dispatch_migrations_base", "previous_release_lists"):
-    with tarfile.open(snapshots / (name + ".tar")) as archive:
-        manifest = json.load(archive.extractfile("snapshot.json"))
-        result[name] = {
-            "commit": manifest["commit"],
-            "list": archive.extractfile("files/" + sys.argv[2]).read().decode(),
-            "migrations": sorted(entry.name.rsplit("/", 1)[-1] for entry in archive
-                                 if entry.name.startswith("files/" + sys.argv[3] + "/migrations/")),
-        }
-print(json.dumps(result))
-`, directory, NoLongerOwedIndexesFile, applyOrderPackage)
-		var snapshots map[string]struct {
-			Commit     string
-			List       string
-			Migrations []string
-		}
-		if err := json.Unmarshal([]byte(output), &snapshots); err != nil {
-			t.Fatal(err)
-		}
-		migrationBase, released := snapshots["dispatch_migrations_base"], snapshots["previous_release_lists"]
-		current := map[string]string{}
-		for _, value := range environment {
-			key, value, _ := strings.Cut(value, "=")
-			current[key] = value
-		}
-		if migrationBase.Commit != current["LEGION_BASE_SHA"] || released.Commit != previous ||
-			!slices.Equal(migrationBase.Migrations, []string{baseName(1), baseName(2)}) {
-			t.Fatalf("staged migration/release metadata = %s; want the declared commits and both base migrations", output)
-		}
-		if current["LEGION_BASE_SHA"] == listed && previous != listed {
-			t.Fatalf("B's previous tagged release = %s; want A, not S or B", previous)
-		}
-		if current["LEGION_BASE_SHA"] == unreleased && previous != successful {
-			t.Fatalf("an untagged listing's previous release = %s; want S, not the untagged listing", previous)
-		}
-		return NoLongerOwedIndexesIn(migrationBase.List), NoLongerOwedIndexesIn(released.List)
-	}
-	base, release := snapshot(environment, filepath.Join(scratch, "split"))
-	set, err := pgmigrate.Load(os.DirFS(filepath.Join(checkout, applyOrderPackage, "migrations")), ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	retiredText, err := os.ReadFile(filepath.Join(checkout, "retired.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	retired := strings.Fields(string(retiredText))
-	judge := func(base, release []string) (change, order []string) {
-		change = laterRuleVerdict(readLaterMigrations(set), retired, base)
-		return change, ReleaseOrderRefusals(set, retired, release)
-	}
-	if change, order := judge(base, release); len(change) != 0 || len(order) != 0 {
-		t.Fatalf("B against A: change refusals %q, release refusals %q; want neither", change, order)
-	}
-	untagged := append(slices.Clone(environment), "LEGION_BASE_SHA="+unreleased)
-	base, release = snapshot(untagged, filepath.Join(scratch, "untagged"))
-	if change, order := judge(base, release); len(change) != 0 || len(order) != 1 || !strings.Contains(order[0], releaseFirst) {
-		t.Fatalf("B against an untagged listing: change refusals %q, release refusals %q; want release order to refuse", change, order)
-	}
-	control := append(slices.Clone(environment), "LEGION_BASE_SHA="+successful)
-	base, release = snapshot(control, filepath.Join(scratch, "unified"))
-	if change, order := judge(base, release); len(change) != 1 || len(order) != 1 ||
-		!strings.Contains(change[0], listFirst) || !strings.Contains(order[0], releaseFirst) {
-		t.Fatalf("old unified boundary: change refusals %q, release refusals %q; want both to refuse B against S", change, order)
 	}
 }
 
@@ -559,7 +313,7 @@ func (c *laterCheck) lastAdded() string {
 }
 
 func (c *laterCheck) owed(b *markedBuild, version int) bool {
-	return owedBefore(b, version) && !slices.Contains(c.retired, b.index) && !slices.Contains(c.noLongerOwed, b.index)
+	return owedBefore(b, version) && !indexListed(c.retired, b.Schema, b.Index) && !indexListed(c.noLongerOwed, b.Schema, b.Index)
 }
 
 func (c *laterCheck) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
@@ -1012,12 +766,12 @@ func (c *laterCheck) jobRefusals(t *testing.T, ctx context.Context, database *St
 			return refusals
 		}
 		failure, ok := errors.AsType[*IndexBuildFailure](err)
-		if !ok || failed[failure.Index] {
+		if !ok || failed[failure.LifecycleName] {
 			t.Fatalf("the job's build path: %v", err)
 		}
-		failed[failure.Index] = true
+		failed[failure.LifecycleName] = true
 		described := failure.Index
-		if i := slices.IndexFunc(c.builds, func(b *markedBuild) bool { return b.index == failure.Index }); i >= 0 {
+		if i := slices.IndexFunc(c.builds, func(b *markedBuild) bool { return IndexLifecycleName(b.Schema, b.Index) == failure.LifecycleName }); i >= 0 {
 			described = c.builds[i].described()
 		}
 		refusals = append(refusals, fmt.Sprintf("%s: after it, the background job's build path refuses the owed index %s for good (%v), and the overdue check would report it", last, described, failure.Err))

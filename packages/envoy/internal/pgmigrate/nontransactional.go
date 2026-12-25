@@ -177,8 +177,8 @@ func (l Locking) ExecNonTransactionalBefore(ctx context.Context, conn *pgx.Conn,
 	return l.execNonTransactional(ctx, conn, migration, signIn, nil, before, false, true)
 }
 
-// ErrIndexBuildLeftover means ExecNonTransactionalBefore found an INVALID index of the build's own
-// name on its target table. It leaves the index untouched so its caller can defer the build.
+// ErrIndexBuildLeftover means an executor deferring leftover cleanup found an INVALID index of
+// the build's own name on its target table. It leaves the index untouched so its caller can defer.
 var ErrIndexBuildLeftover = errors.New("an INVALID index of this build's own name stands on its target table")
 
 func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
@@ -187,6 +187,14 @@ func (l Locking) ExecNonTransactionalWaiting(ctx context.Context, conn *pgx.Conn
 
 func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false, false)
+}
+
+// ExecNonTransactionalOutlivingCancelDeferringLeftover runs migration as
+// ExecNonTransactionalOutlivingCancel does, except an INVALID index of the build's own name on
+// its target table returns ErrIndexBuildLeftover without sending a drop or a build. A background
+// job can keep its cleanup's bounds and progress checks separate from the build's.
+func (l Locking) ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+	return l.execNonTransactional(ctx, conn, migration, signIn, sent, nil, false, true)
 }
 
 type IndexBuild struct {

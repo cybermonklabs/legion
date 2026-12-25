@@ -33,6 +33,7 @@ exports_files(
 exports_files(
     [
         "change-base-archive.sh",
+        "change_base.bzl",
         "stage-change-base.py",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],

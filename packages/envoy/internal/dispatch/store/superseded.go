@@ -80,6 +80,9 @@ func (s *Store) recordSupersededMigration(ctx context.Context, run pgmigrate.Loc
 			if err := run.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
+			if err := refuseAnotherSchema(ctx, tx); err != nil {
+				return fmt.Errorf("migration %s refused (earlier migrations of this run may already be applied): %w", migration.Name, err)
+			}
 			applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 			if err != nil {
 				return fmt.Errorf("check migration: %w", err)

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -18,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -25,16 +29,7 @@ const (
 	templateExistingRole  = "dispatch_seeded_existing"
 	templateMemberRole    = "dispatch_seeded_membership"
 	templateUnrelatedRole = "dispatch_seeded_unrelated"
-	templateRolesLock     = "dispatch-seeded-template-roles"
 )
-
-type templateMembership struct {
-	Role    string `json:"role"`
-	Member  string `json:"member"`
-	Admin   bool   `json:"admin"`
-	Inherit bool   `json:"inherit"`
-	Set     bool   `json:"set"`
-}
 
 type templateSetting struct {
 	Login bool   `json:"login"`
@@ -54,246 +49,242 @@ func rolePolicyTemplateSet() fstest.MapFS {
 			"create role " + templateMemberRole + " nologin;\nend if;\n" +
 			"if not exists (select from pg_roles where rolname = '" + templateUnrelatedRole + "') then\n" +
 			"create role " + templateUnrelatedRole + " nologin;\nend if;\nend $$;\n" +
-			"grant " + templateMemberRole + " to " + templateReaderRole + " with admin false, inherit true, set false;\n" +
+			"grant " + templateMemberRole + " to " + templateExistingRole + " with admin true, inherit false, set true;\n" +
+			"grant " + templateMemberRole + " to " + templateReaderRole + " with admin false, inherit true, set false granted by " + templateExistingRole + ";\n" +
+			"grant " + templateReaderRole + " to current_user with set true, inherit false;\n" +
 			"create policy t_read on t for select to " + templateReaderRole + ", " + templateExistingRole + " using (c > 0);\n" +
 			"grant select (c) on t to " + templateReaderRole + ", " + templateExistingRole + ";\n" +
 			"grant select (k) on t to " + templateMemberRole + ";\n" +
 			"alter table t enable row level security;\n" +
-			"do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '37s'); end $$;\n",
+			"create table owned_probe (c int);\ninsert into owned_probe values (1);\nalter table owned_probe owner to " + templateReaderRole + ";\n" +
+			"do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$;\n",
 	})
 }
 
 func templateRoleDependencies(ctx context.Context, q pgmigrate.Querier) (seededTemplateMade, error) {
 	var written seededTemplateMade
-	var login string
-	if err := q.QueryRow(ctx, "select current_user::text").Scan(&login); err != nil {
+	if err := q.QueryRow(ctx, `select
+		exists (select from pg_catalog.pg_roles where oid >= 16384 and rolname <> current_user)
+		or exists (select from pg_catalog.pg_auth_members
+			where roleid = (select oid from pg_catalog.pg_roles where rolname = current_user)
+			or member = (select oid from pg_catalog.pg_roles where rolname = current_user))
+		or exists (select from pg_catalog.pg_shdepend d
+			where d.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
+			and d.refclassid = 'pg_catalog.pg_authid'::regclass
+			and d.refobjid not in (select oid from pg_catalog.pg_roles where rolname in (current_user, 'pg_database_owner')))
+		or exists (select from pg_catalog.pg_db_role_setting s
+			where s.setdatabase = 0 or s.setdatabase = (select oid from pg_catalog.pg_database where datname = current_database())
+			and s.setrole not in (0, (select oid from pg_catalog.pg_roles where rolname = current_user)))
+		or exists (select from pg_catalog.pg_roles where rolname = current_user
+			and (not rolsuper or not rolinherit or not rolcreaterole or not rolcreatedb
+				or not rolcanlogin or not rolreplication or not rolbypassrls or rolconnlimit <> -1 or rolvaliduntil is not null))`).Scan(&written.Isolated); err != nil {
 		return written, err
 	}
-	rows, err := q.Query(ctx, `select distinct r.rolname::text
-		from pg_catalog.pg_shdepend d join pg_catalog.pg_roles r on r.oid = d.refobjid
-		where d.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
-		and d.refclassid = 'pg_catalog.pg_authid'::regclass and d.deptype in ('a', 'i', 'r')
-		and r.rolname <> current_user and r.oid >= 16384
-		order by 1`)
-	if err != nil {
-		return written, fmt.Errorf("read the seeded template's policy and grant role dependencies: %w", err)
-	}
-	written.Roles, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return written, err
-	}
-	if len(written.Roles) != 0 {
-		rows, err = q.Query(ctx, `select r.rolname::text, u.rolname::text, m.admin_option, m.inherit_option, m.set_option
-			from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member
-			order by r.rolname, u.rolname, m.grantor`)
-		if err != nil {
-			return written, err
-		}
-		edges, err := pgx.CollectRows(rows, pgx.RowToStructByPos[templateMembership])
-		if err != nil {
-			return written, err
-		}
-		roles := map[string]bool{}
-		for _, role := range written.Roles {
-			roles[role] = true
-		}
-		for changed := true; changed; {
-			changed = false
-			for _, edge := range edges {
-				if !roles[edge.Role] && !roles[edge.Member] {
-					continue
-				}
-				for _, role := range []string{edge.Role, edge.Member} {
-					if role == login || strings.HasPrefix(role, "pg_") {
-						return written, fmt.Errorf("unsupported seeded template: required membership %q to %q reaches the migrating login or a predefined role; restoring it would change existing cluster authority", edge.Role, edge.Member)
-					}
-					if !roles[role] {
-						roles[role], changed = true, true
-					}
-				}
-			}
-		}
-		written.Roles = slices.Sorted(maps.Keys(roles))
-		for _, edge := range edges {
-			if roles[edge.Role] && roles[edge.Member] && !slices.Contains(written.Memberships, edge) {
-				for _, prior := range written.Memberships {
-					if prior.Role == edge.Role && prior.Member == edge.Member {
-						return written, fmt.Errorf("unsupported seeded template: required membership %q to %q has different options from different grantors", edge.Role, edge.Member)
-					}
-				}
-				written.Memberships = append(written.Memberships, edge)
-			}
-		}
-		var unsafe string
-		if err := q.QueryRow(ctx, `select coalesce(string_agg(rolname, ', ' order by rolname), '') from pg_roles
-			where rolname = any($1::text[]) and (rolsuper or rolbypassrls or rolreplication or not rolinherit)`, written.Roles).Scan(&unsafe); err != nil {
-			return written, err
-		}
-		if unsafe != "" {
-			return written, fmt.Errorf("unsupported seeded template: policy/ACL roles %s need SUPERUSER, BYPASSRLS, REPLICATION or NOINHERIT semantics that NOLOGIN placeholders cannot preserve safely", unsafe)
-		}
-	}
-	rows, err = q.Query(ctx, `select coalesce(r.rolname::text, ''), s.setdatabase = 0, s.setrole = 0, x.setting
-		from pg_db_role_setting s left join pg_roles r on r.oid = s.setrole
-		cross join lateral unnest(s.setconfig) x(setting)
-		where (s.setdatabase = 0 and (s.setrole = 0 or r.rolname = current_user or r.rolname = any($1::text[])))
-		or (s.setdatabase = (select oid from pg_database where datname = current_database()))
-		order by s.setrole, x.setting`, written.Roles)
-	if err != nil {
-		return written, err
-	}
-	type settingRow struct {
-		Role   string
-		Global bool
-		All    bool
-		Text   string
-	}
-	settings, err := pgx.CollectRows(rows, pgx.RowToStructByPos[settingRow])
-	if err != nil {
-		return written, err
-	}
-	for _, setting := range settings {
-		if setting.Global || !setting.All && setting.Role != login {
-			return written, fmt.Errorf("unsupported seeded template: role %q has a global or another role's database-specific default; copying it would change existing cluster authority", setting.Role)
-		}
-		name, value, ok := strings.Cut(setting.Text, "=")
-		if !ok {
-			return written, fmt.Errorf("the seeded template's default %q is not name=value", setting.Text)
-		}
-		written.Settings = append(written.Settings, templateSetting{Login: !setting.All, Name: name, Value: value})
-	}
-	return written, nil
-}
-
-func ensureTemplateRoles(ctx context.Context, admin url.URL, written seededTemplateMade) error {
-	if len(written.Roles) == 0 && len(written.Memberships) == 0 {
-		return nil
-	}
-	admin.Path = "/postgres"
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		return fmt.Errorf("connect to prepare the seeded template's roles: %w", err)
-	}
-	defer conn.Close(context.Background())
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtextextended($1, 0))", templateRolesLock); err != nil {
-			return err
-		}
-		created := map[string]bool{}
-		for _, role := range written.Roles {
-			var exists, safe bool
-			if err := tx.QueryRow(ctx, `select exists (select from pg_roles where rolname = $1),
-				coalesce((select not rolsuper and not rolbypassrls and not rolreplication and rolinherit from pg_roles where rolname = $1), true)`, role).Scan(&exists, &safe); err != nil {
-				return err
-			}
-			if !safe {
-				return fmt.Errorf("unsupported seeded template: existing role %q has incompatible SUPERUSER, BYPASSRLS, REPLICATION or NOINHERIT semantics", role)
-			}
-			if !exists {
-				if _, err := tx.Exec(ctx, "create role "+pgx.Identifier{role}.Sanitize()+" nologin"); err != nil {
-					return fmt.Errorf("create the seeded template's role %q as NOLOGIN: %w", role, err)
-				}
-				created[role] = true
-			}
-		}
-		for _, edge := range written.Memberships {
-			rows, err := tx.Query(ctx, `select r.rolname::text, u.rolname::text, m.admin_option, m.inherit_option, m.set_option
-				from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member
-				where r.rolname = $1 and u.rolname = $2`, edge.Role, edge.Member)
-			if err != nil {
-				return err
-			}
-			existing, err := pgx.CollectRows(rows, pgx.RowToStructByPos[templateMembership])
-			if err != nil {
-				return err
-			}
-			if len(existing) != 0 {
-				if slices.ContainsFunc(existing, func(got templateMembership) bool { return got != edge }) {
-					return fmt.Errorf("unsupported seeded template: existing membership %q to %q has different options", edge.Role, edge.Member)
-				}
-				continue
-			}
-			if !created[edge.Role] || !created[edge.Member] {
-				return fmt.Errorf("unsupported seeded template: adding required membership %q to %q would change an existing role's authority", edge.Role, edge.Member)
-			}
-			statement := fmt.Sprintf("grant %s to %s with admin %t, inherit %t, set %t", pgx.Identifier{edge.Role}.Sanitize(), pgx.Identifier{edge.Member}.Sanitize(), edge.Admin, edge.Inherit, edge.Set)
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return err
-			}
-		}
-		rows, err := tx.Query(ctx, `select r.rolname::text, u.rolname::text, m.admin_option, m.inherit_option, m.set_option
-			from pg_auth_members m join pg_roles r on r.oid = m.roleid join pg_roles u on u.oid = m.member
-			where r.rolname = any($1::text[]) or u.rolname = any($1::text[])`, written.Roles)
-		if err != nil {
-			return err
-		}
-		actual, err := pgx.CollectRows(rows, pgx.RowToStructByPos[templateMembership])
-		if err != nil {
-			return err
-		}
-		for _, edge := range actual {
-			if !slices.Contains(written.Memberships, edge) {
-				return fmt.Errorf("unsupported seeded template: existing membership %q to %q adds authority outside the required membership graph", edge.Role, edge.Member)
-			}
-		}
-		var defaults bool
-		if err := tx.QueryRow(ctx, `select exists (select from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
-			where r.rolname = any($1::text[]) and cardinality(s.setconfig) > 0)`, written.Roles).Scan(&defaults); err != nil {
-			return err
-		}
-		if defaults {
-			return fmt.Errorf("unsupported seeded template: an existing dependency role has defaults outside the required database/login settings")
-		}
-		return nil
-	})
-}
-
-var seededTemplateSettings = struct {
-	sync.Mutex
-	byDatabase map[string][]templateSetting
-}{byDatabase: map[string][]templateSetting{}}
-
-func rememberTemplateSettings(database string, settings []templateSetting) {
-	seededTemplateSettings.Lock()
-	seededTemplateSettings.byDatabase[database] = slices.Clone(settings)
-	seededTemplateSettings.Unlock()
-}
-
-func rememberSeededTemplateRoleSettings(t *testing.T, store *Store) {
-	t.Helper()
-	rows, err := store.Pool.Query(t.Context(), `select s.setrole <> 0, split_part(x.setting, '=', 1),
+	rows, err := q.Query(ctx, `select s.setrole <> 0, split_part(x.setting, '=', 1),
 		substring(x.setting from position('=' in x.setting) + 1)
-		from pg_db_role_setting s cross join lateral unnest(s.setconfig) x(setting)
-		where s.setdatabase = (select oid from pg_database where datname = current_database())
-		and s.setrole in (0, (select oid from pg_roles where rolname = current_user))
+		from pg_catalog.pg_db_role_setting s cross join lateral unnest(s.setconfig) x(setting)
+		where s.setdatabase = (select oid from pg_catalog.pg_database where datname = current_database())
+		and s.setrole in (0, (select oid from pg_catalog.pg_roles where rolname = current_user))
 		order by s.setrole, x.setting`)
 	if err != nil {
-		t.Fatal(err)
+		return written, err
 	}
-	settings, err := pgx.CollectRows(rows, pgx.RowToStructByPos[templateSetting])
+	written.Settings, err = pgx.CollectRows(rows, pgx.RowToStructByPos[templateSetting])
+	return written, err
+}
+
+func templateSetNeedsIsolation(t *testing.T, set fs.FS) bool {
+	t.Helper()
+	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rememberTemplateSettings(store.Pool.Config().ConnConfig.Database, settings)
+	for _, migration := range migrations {
+		statements, err := pgmigrate.ReadStatements(migration.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			switch s := statement.(type) {
+			case pgmigrate.NoTable:
+				switch s.Head {
+				case "create role", "create user", "create group", "alter role", "alter user", "alter group",
+					"drop role", "drop user", "drop group":
+					return true
+				}
+				if strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ") ||
+					s.Head == "alter default" || s.Head == "alter schema" || s.Head == "alter database" ||
+					s.Head == "alter function" || s.Head == "alter procedure" || s.Head == "alter routine" ||
+					s.Head == "alter sequence" || s.Head == "alter type" || s.Head == "alter view" ||
+					s.Head == "reassign owned" || s.Head == "drop owned" {
+					return true
+				}
+			case pgmigrate.TableStatement:
+				switch s.Kind {
+				case pgmigrate.TablePolicy, pgmigrate.TableGrant, pgmigrate.TableRevoke:
+					return true
+				case pgmigrate.TableSafeAlter:
+					if s.Column == "" && s.Index == (pgmigrate.RelationName{}) && s.Detached == (pgmigrate.RelationName{}) && !s.DropsColumn {
+						return true
+					}
+				}
+			case pgmigrate.AlterFunction, pgmigrate.AlterDomain, pgmigrate.AlterIndexOther:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type templateServer struct {
+	admin  url.URL
+	work   string
+	socket string
+	cmd    *exec.Cmd
+	done   chan struct{}
+	err    error
+}
+
+func startTemplateServer(t *testing.T) *templateServer {
+	t.Helper()
+	inputs := make([]string, 3)
+	for i, variable := range []string{"DISPATCH_TEMPLATE_PG_START", "DISPATCH_TEMPLATE_POSTGRES", "DISPATCH_TEMPLATE_LOCALE_CTYPE"} {
+		value := os.Getenv(variable)
+		if value == "" {
+			t.Fatalf("%s is required for a role-dependent template; use its declared Bazel part or supply the pinned PostgreSQL input's absolute path", variable)
+		}
+		if !filepath.IsAbs(value) {
+			value = runfilesPath(t, variable)
+		}
+		inputs[i] = value
+	}
+	work, err := os.MkdirTemp(os.Getenv("TMPDIR"), "ibpg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := os.MkdirTemp("/tmp", "ibpg-")
+	if err != nil {
+		_ = os.RemoveAll(work)
+		t.Fatal(err)
+	}
+	log, err := os.Create(filepath.Join(work, "server.log"))
+	if err != nil {
+		_ = os.RemoveAll(socket)
+		_ = os.RemoveAll(work)
+		t.Fatal(err)
+	}
+	server := &templateServer{work: work, socket: socket, done: make(chan struct{}), admin: url.URL{
+		Scheme: "postgres", User: url.User("postgres"), Path: "/postgres",
+	}}
+	query := url.Values{"host": {socket}, "sslmode": {"disable"}}
+	server.admin.RawQuery = query.Encode()
+	probe := server.admin
+	query.Set("connect_timeout", "1")
+	probe.RawQuery = query.Encode()
+	script := `set -e
+source "$1"
+bin=${2%/*}
+locales=${3%/*}
+locales=${locales%/*}
+pg_pin_locales_and_timezone isolated-template "$bin" "$locales" "$4/locale-bin"
+pg_initdb "$bin" "$4/data"
+pg_exec_server "$bin" "$4/data" "" "$5" -c max_connections=64 -c shared_buffers=16MB -c unix_socket_permissions=0700`
+	server.cmd = exec.Command("bash", "-c", script, "isolated-template", inputs[0], inputs[1], inputs[2], work, socket)
+	server.cmd.Stdout, server.cmd.Stderr = log, log
+	server.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := server.cmd.Start(); err != nil {
+		_ = log.Close()
+		_ = os.RemoveAll(socket)
+		_ = os.RemoveAll(work)
+		t.Fatalf("start the isolated template server: %v", err)
+	}
+	go func() {
+		server.err = server.cmd.Wait()
+		_ = log.Close()
+		close(server.done)
+	}()
+	ready := false
+	defer func() {
+		if !ready {
+			_ = server.stop()
+		}
+	}()
+	testwait.Until(t, "the isolated template server to accept a connection", func() (string, bool) {
+		select {
+		case <-server.done:
+			text, _ := os.ReadFile(filepath.Join(work, "server.log"))
+			t.Fatalf("the isolated template server exited before accepting a connection: %v\n%s", server.err, text)
+		default:
+		}
+		conn, err := pgx.Connect(testwait.Context(t), probe.String())
+		if err == nil {
+			_ = conn.Close(context.Background())
+			return "", true
+		}
+		text, _ := os.ReadFile(filepath.Join(work, "server.log"))
+		return fmt.Sprintf("%v\n%s", err, text), false
+	})
+	ready = true
+	return server
+}
+
+func (s *templateServer) stop() error {
+	select {
+	case <-s.done:
+	default:
+		_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGINT)
+		if _, stopped := testwait.Within(s.done, testwait.CleanupShare()); !stopped {
+			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+			if _, stopped := testwait.Within(s.done, testwait.CleanupShare()); !stopped {
+				return fmt.Errorf("the isolated template server in %s did not exit after SIGKILL", s.work)
+			}
+		}
+	}
+	if s.err != nil {
+		text, _ := os.ReadFile(filepath.Join(s.work, "server.log"))
+		return fmt.Errorf("the isolated template server exited: %w\n%s", s.err, text)
+	}
+	if err := os.RemoveAll(s.socket); err != nil {
+		return err
+	}
+	return os.RemoveAll(s.work)
+}
+
+func isolatedTemplateAdmin(t *testing.T) url.URL {
+	t.Helper()
+	server := startTemplateServer(t)
+	t.Cleanup(func() {
+		if err := server.stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return server.admin
 }
 
 func copySeededTemplateRoleSettings(t *testing.T, admin url.URL, template, destination string) {
 	t.Helper()
-	seededTemplateSettings.Lock()
-	settings := seededTemplateSettings.byDatabase[template]
-	seededTemplateSettings.Unlock()
-	if len(settings) == 0 {
-		return
-	}
-	conn, err := pgx.Connect(t.Context(), admin.String())
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	if err := applyTemplateSettings(t.Context(), conn, destination, settings); err != nil {
+	rows, err := conn.Query(ctx, `select s.setrole <> 0, split_part(x.setting, '=', 1),
+		substring(x.setting from position('=' in x.setting) + 1)
+		from pg_db_role_setting s cross join lateral unnest(s.setconfig) x(setting)
+		where s.setdatabase = (select oid from pg_database where datname = $1)
+		and s.setrole in (0, (select oid from pg_roles where rolname = current_user))
+		order by s.setrole, x.setting`, template)
+	if err != nil {
+		t.Fatalf("read the seeded template's database-specific defaults: %v", err)
+	}
+	settings, err := pgx.CollectRows(rows, pgx.RowToStructByPos[templateSetting])
+	if err != nil {
+		t.Fatalf("read the seeded template's database-specific defaults: %v", err)
+	}
+	if err := applyTemplateSettings(ctx, conn, destination, settings); err != nil {
 		t.Fatalf("copy the seeded template's database-specific defaults: %v", err)
 	}
-	rememberTemplateSettings(destination, settings)
 }
 
 func applyTemplateSettings(ctx context.Context, conn *pgx.Conn, database string, settings []templateSetting) error {
@@ -345,48 +336,35 @@ func testRolePolicyTemplateRestore(t *testing.T) {
 		testdb.SkipOutsideCI(t, "%s is unset: the restore part needs the real writer's role/policy fixture dump", rolePolicySeededTemplate)
 	}
 	ctx := t.Context()
-	admin := adminDatabaseURL(t)
+	set := rolePolicyTemplateSet()
+	referenceAdmin := isolatedTemplateAdmin(t)
+	reference, err := Open(ctx, testdb.DatabaseOn(t, referenceAdmin.String(), "", "dispatch_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reference.Pool.Close)
+	made, _, _ := migrateAndSeed(t, ctx, reference, set)
+	want := factsOf(t, reference, made)
+	requireTemplatePolicySemantics(t, reference)
 	written := readSeededTemplateMade(t, dump)
-	wantRoles := []string{templateExistingRole, templateMemberRole, templateReaderRole}
-	wantMemberships := []templateMembership{{Role: templateMemberRole, Member: templateReaderRole, Inherit: true}}
-	if !slices.Equal(written.Roles, wantRoles) || !slices.Equal(written.Memberships, wantMemberships) {
-		t.Fatalf("the role/policy writer recorded roles %q and memberships %+v, want %q and %+v", written.Roles, written.Memberships, wantRoles, wantMemberships)
+	if !written.Isolated {
+		t.Fatal("the real writer did not require faithful isolation for the canonical login membership, ownership and grantor")
 	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := ensureTemplateRoles(canceled, url.URL{}, seededTemplateMade{}); err != nil {
-		t.Fatalf("a manifest without roles needs no destination connection: %v", err)
-	}
+	admin := adminDatabaseURL(t)
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	for _, role := range []string{templateReaderRole, templateMemberRole, templateUnrelatedRole} {
-		var exists bool
-		if err := conn.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", role).Scan(&exists); err != nil {
-			t.Fatal(err)
-		}
-		if exists {
-			t.Fatalf("the writer's private-cluster role %q already exists before any fixture restore; the missing-role control needs a fresh target service", role)
-		}
-	}
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtextextended($1, 0))", templateRolesLock); err != nil {
-			return err
-		}
-		var exists bool
-		if err := tx.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", templateExistingRole).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return nil
-		}
-		_, err := tx.Exec(ctx, "create role "+pgx.Identifier{templateExistingRole}.Sanitize()+" login connection limit 7 password 'existing-fixture-not-a-secret'")
-		return err
-	}); err != nil {
+	var login string
+	if err := conn.QueryRow(ctx, "select current_user::text").Scan(&login); err != nil {
 		t.Fatal(err)
 	}
+	loginBefore := templateRoleState(t, conn, login)
+	if _, err := conn.Exec(ctx, "create role "+templateExistingRole+" login connection limit 7"); err != nil {
+		t.Fatal(err)
+	}
+	dropRolesAtEnd(t, templateExistingRole)
 	existingBefore := templateRoleState(t, conn, templateExistingRole)
 	missing := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 	if err := restoreDumpError(t, missing, dump); err == nil || !strings.Contains(err.Error(), `role "`+templateReaderRole+`" does not exist`) {
@@ -394,65 +372,55 @@ func testRolePolicyTemplateRestore(t *testing.T) {
 	} else {
 		t.Logf("missing-role-before control: %v", err)
 	}
-	set := rolePolicyTemplateSet()
-	digest := migrationSetDigest(t, set)
 	var restored [2]databaseFacts
-	t.Run("concurrent destination restores", func(t *testing.T) {
+	t.Run("concurrent destination copies", func(t *testing.T) {
 		for i := range restored {
-			t.Run(fmt.Sprintf("restore %d", i+1), func(t *testing.T) {
+			t.Run(fmt.Sprintf("copy %d", i+1), func(t *testing.T) {
 				t.Parallel()
-				store := openEmptyTestStore(t)
-				made, _, _ := restoreSeededTemplate(t, admin, store.Pool.Config().ConnConfig.Database, digest, dump)
-				restored[i] = factsOf(t, store, made)
+				template := seededTemplateOf(t, "the role/policy fixture", set, rolePolicySeededTemplate)
+				store := openCountingCopy(t, template.admin, template.name)
+				restored[i] = factsOf(t, store, template.made)
 				requireTemplatePolicySemantics(t, store)
 				requireTemplateDatabaseDefaults(t, store)
+				head := craftedSet(fsFiles(set), map[string]string{
+					"0003_membership.up.sql": "do $$ begin if not exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid where r.rolname = '" + templateReaderRole + "' and m.member = (select oid from pg_roles where rolname = current_user) and m.set_option and not m.inherit_option) then raise exception 'required login membership lost'; end if; end $$;\n",
+				})
+				migrations, err := pgmigrate.LoadBuilt(head, "migrations")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run := runAdded(t, ctx, store, migrations); len(run.refusals) != 0 {
+					t.Fatalf("the real rule cannot use the canonical membership after transfer: %v", run.refusals)
+				}
 			})
 		}
 	})
-	if t.Failed() {
-		return
+	if after := templateRoleState(t, conn, login); after != loginBefore {
+		t.Error("using the transferred template changed the shared login's authority or settings")
 	}
 	if after := templateRoleState(t, conn, templateExistingRole); after != existingBefore {
-		t.Error("restoring the fixture changed an existing destination role's attributes, credential, settings or memberships")
+		t.Error("using the transferred template changed an existing shared role")
 	}
-	var safe bool
-	if err := conn.QueryRow(ctx, `select not rolcanlogin and not rolsuper and not rolcreatedb
-		and not rolcreaterole and not rolreplication and not rolbypassrls and rolinherit
-		and rolconnlimit = -1 and rolpassword is null and rolvaliduntil is null
-		from pg_authid where rolname = $1`, templateReaderRole).Scan(&safe); err != nil {
-		t.Fatal(err)
+	for _, role := range []string{templateReaderRole, templateMemberRole, templateUnrelatedRole} {
+		var exists bool
+		if err := conn.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", role).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists {
+			t.Errorf("using the transferred template imported role %q into the shared cluster", role)
+		}
 	}
-	if !safe {
-		t.Error("the restored reader is not a credential-free unprivileged NOLOGIN placeholder")
-	}
-	var unrelatedExists bool
-	if err := conn.QueryRow(ctx, "select exists (select from pg_roles where rolname = $1)", templateUnrelatedRole).Scan(&unrelatedExists); err != nil {
-		t.Fatal(err)
-	}
-	if unrelatedExists {
-		t.Error("restoring the fixture copied an unrelated writer-cluster role")
-	}
-	if err := ensureTemplateRoles(ctx, admin, written); err != nil {
-		t.Fatalf("prepare the same role dependencies again: %v", err)
-	}
-	if after := templateRoleState(t, conn, templateExistingRole); after != existingBefore {
-		t.Error("repeating role preparation changed the existing destination role")
-	}
-	slow := openEmptyTestStore(t)
-	made, _, _ := migrateAndSeed(t, ctx, slow, set)
-	want := factsOf(t, slow, made)
 	for i, got := range restored {
 		if diff := schemaDiff(want.schema, got.schema); diff != "" {
-			t.Errorf("role/policy restore %d differs from the real migration/seed path (- migrated, + restored):\n%s", i+1, diff)
+			t.Errorf("role/policy copy %d differs from the independent migration/seed path (- migrated, + copied):\n%s", i+1, diff)
 		}
 		if !maps.Equal(want.rows, got.rows) {
-			t.Errorf("role/policy restore %d has row counts %v, want %v", i+1, got.rows, want.rows)
+			t.Errorf("role/policy copy %d has row counts %v, want %v", i+1, got.rows, want.rows)
 		}
 		if !slices.Equal(want.keys, got.keys) {
-			t.Errorf("role/policy restore %d has made keys %v, want %v", i+1, got.keys, want.keys)
+			t.Errorf("role/policy copy %d has made keys %v, want %v", i+1, got.keys, want.keys)
 		}
 	}
-	t.Run("unsupported role semantics", testUnsupportedTemplateRoles)
 }
 
 func templateRoleState(t *testing.T, q pgmigrate.Querier, role string) string {
@@ -501,76 +469,174 @@ func requireTemplatePolicySemantics(t *testing.T, store *Store) {
 	}); err != nil {
 		t.Fatalf("use the restored policy, inherited grant and SET FALSE membership as its role: %v", err)
 	}
+	var faithful bool
+	if err := store.Pool.QueryRow(ctx, `select
+		exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid
+			where r.rolname = $1 and m.member = (select oid from pg_roles where rolname = current_user)
+			and m.set_option and not m.inherit_option and not m.admin_option
+			and m.grantor = (select oid from pg_roles where rolname = current_user))
+		and exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid
+			join pg_roles u on u.oid = m.member join pg_roles g on g.oid = m.grantor
+			where r.rolname = $2 and u.rolname = $1 and g.rolname = $3
+			and not m.admin_option and m.inherit_option and not m.set_option)
+		and exists (select from pg_roles where rolname = $1 and rolcanlogin and rolcreatedb
+			and rolcreaterole and rolinherit and rolconnlimit = 3 and not rolsuper and not rolbypassrls)
+		and exists (select from pg_class c join pg_roles r on r.oid = c.relowner
+			where c.oid = 'public.owned_probe'::regclass and r.rolname = $1)`,
+		templateReaderRole, templateMemberRole, templateExistingRole).Scan(&faithful); err != nil {
+		t.Fatal(err)
+	}
+	if !faithful {
+		t.Error("the canonical login membership, grantor, role attributes or required owner changed")
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtextextended('dispatch-template-grantor-probe', 0))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "revoke admin option for "+templateMemberRole+" from "+templateExistingRole+" cascade"); err != nil {
+		t.Fatal(err)
+	}
+	var remains bool
+	if err := tx.QueryRow(ctx, `select exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid
+		join pg_roles u on u.oid = m.member where r.rolname = $1 and u.rolname = $2)`,
+		templateMemberRole, templateReaderRole).Scan(&remains); err != nil {
+		t.Fatal(err)
+	}
+	if remains {
+		t.Error("REVOKE CASCADE did not remove the membership issued by the administrator role")
+	}
 }
 
 func requireTemplateDatabaseDefaults(t *testing.T, store *Store) {
 	t.Helper()
-	admin := adminDatabaseURL(t)
-	template := store.Pool.Config().ConnConfig.Database
-	store.Pool.Close()
-	copy := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
-	parsed, err := url.Parse(copy)
-	if err != nil {
-		t.Fatal("the copy's URL does not parse")
-	}
-	copySeededTemplateRoleSettings(t, admin, template, strings.TrimPrefix(parsed.Path, "/"))
-	conn, err := pgx.Connect(t.Context(), copy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
 	var got string
-	if err := conn.QueryRow(t.Context(), "show statement_timeout").Scan(&got); err != nil {
+	if err := store.Pool.QueryRow(t.Context(), "show statement_timeout").Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got != "37s" {
-		t.Errorf("a copy of the restored fixture starts statement_timeout at %s, want 37s", got)
+	if got != "30s" {
+		t.Errorf("a counting copy of the transferred fixture starts statement_timeout at %s, want 30s", got)
+	}
+	for _, pinned := range pinnedSettings {
+		if !pinned.startup {
+			continue
+		}
+		if err := store.Pool.QueryRow(t.Context(), "select current_setting($1)", pinned.name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != pinned.value {
+			t.Errorf("a counting copy starts %s at %q, want %q", pinned.name, got, pinned.value)
+		}
 	}
 }
 
-func testUnsupportedTemplateRoles(t *testing.T) {
+func TestSeededTemplateCopiesPreserveDatabaseDefaults(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	suffix := randomDatabaseSuffix(t)
-	role, member := "ib_template_"+suffix, "ib_template_member_"+suffix
-	dropRolesAtEnd(t, role, member)
-	store := openEmptyTestStore(t)
+	admin := adminDatabaseURL(t)
+	ladder := ladderOver(t, admin, ladderTestSet)
+	template := ladder.template(t, admin, 1)
 	for _, statement := range []string{
-		"create role " + role + " nologin",
-		"create role " + member + " nologin",
-		"create table template_role_probe (c int)",
-		"grant select on template_role_probe to " + role,
+		"alter database " + template + " set statement_timeout = '45s'",
+		"alter database " + template + " set lock_timeout = '11s'",
+		"alter database " + template + " set dispatch.template_probe = E'catalog=it''s\\\\exact'",
+		"alter role current_user in database " + template + " set statement_timeout = '30s'",
 	} {
-		if _, err := store.Pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
+		adminExec(t, admin, statement)
+	}
+	control, err := pgx.Connect(ctx, testdb.DatabaseOn(t, admin.String(), template, "dispatch_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing *string
+	err = control.QueryRow(ctx, "select current_setting('dispatch.template_probe', true)").Scan(&missing)
+	_ = control.Close(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing != nil {
+		t.Fatalf("a file-copy-only control kept the template's database default %q", *missing)
 	}
 	for _, row := range []struct {
-		name, setup, reset, want string
+		name    string
+		version int
 	}{
-		{"login membership", "grant " + role + " to current_user", "revoke " + role + " from current_user", "reaches the migrating login"},
-		{"role default", "alter role " + role + " set work_mem = '5MB'", "alter role " + role + " reset work_mem", "global or another role's database-specific default"},
-		{"RLS bypass", "alter role " + role + " bypassrls", "alter role " + role + " nobypassrls", "BYPASSRLS"},
+		{name: "a direct copy", version: 1},
+		{name: "a later ladder rung", version: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if _, err := store.Pool.Exec(ctx, row.setup); err != nil {
+			source := ladder.template(t, admin, row.version)
+			store := openTemplateCopy(t, admin, source)
+			for _, setting := range []struct {
+				name, want string
+			}{
+				{name: "statement_timeout", want: "30s"},
+				{name: "lock_timeout", want: "11s"},
+				{name: "dispatch.template_probe", want: "catalog=it's\\exact"},
+			} {
+				var got string
+				if err := store.Pool.QueryRow(t.Context(), "select current_setting($1)", setting.name).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got != setting.want {
+					t.Errorf("%s starts %s at %q, want %q", row.name, setting.name, got, setting.want)
+				}
+			}
+			destination := store.Pool.Config().ConnConfig.Database
+			adminExec(t, admin, "alter role current_user in database "+pgx.Identifier{destination}.Sanitize()+" reset statement_timeout")
+			conn, err := pgx.ConnectConfig(t.Context(), store.Pool.Config().ConnConfig)
+			if err != nil {
 				t.Fatal(err)
 			}
-			_, refused := templateRoleDependencies(ctx, store.Pool)
-			if _, err := store.Pool.Exec(ctx, row.reset); err != nil {
+			defer conn.Close(context.Background())
+			var got string
+			if err := conn.QueryRow(t.Context(), "show statement_timeout").Scan(&got); err != nil {
 				t.Fatal(err)
 			}
-			if refused == nil || !strings.Contains(refused.Error(), row.want) {
-				t.Fatalf("the writer did not explicitly refuse %s: %v", row.name, refused)
+			if got != "45s" {
+				t.Errorf("after resetting the login's default, %s starts statement_timeout at %q, want the database's 45s", row.name, got)
 			}
 		})
 	}
-	admin := adminDatabaseURL(t)
-	before := templateRoleState(t, store.Pool, member)
-	written := seededTemplateMade{Roles: []string{role, member}, Memberships: []templateMembership{{Role: role, Member: member, Inherit: true, Set: true}}}
-	if err := ensureTemplateRoles(ctx, admin, written); err == nil || !strings.Contains(err.Error(), "would change an existing role's authority") {
-		t.Fatalf("restoring a missing membership between existing roles did not refuse: %v", err)
+}
+
+func TestAddedMigrationsCountingCopyPreservesCatalogDefaults(t *testing.T) {
+	t.Parallel()
+	base := newFixtureBase(t, rolePolicyTemplateSet(), nil)
+	admin := base.admin
+	for _, statement := range []string{
+		"alter database " + base.name + " set statement_timeout = '45s'",
+		"alter database " + base.name + " set lock_timeout = '11s'",
+		"alter database " + base.name + " set enable_partition_pruning = on",
+		"alter database " + base.name + " set constraint_exclusion = partition",
+		"alter database " + base.name + " set max_parallel_workers_per_gather = 1",
+		"alter database " + base.name + " set debug_parallel_query = on",
+		"alter database " + base.name + " with allow_connections false",
+	} {
+		adminExec(t, admin, statement)
 	}
-	if after := templateRoleState(t, store.Pool, member); after != before {
-		t.Error("a refused restore changed an existing role")
+	store := openCountingCopy(t, admin, base.name)
+	requireTemplatePolicySemantics(t, store)
+	for _, setting := range []struct {
+		name, want string
+	}{
+		{name: "statement_timeout", want: "30s"},
+		{name: "lock_timeout", want: "11s"},
+		{name: "enable_partition_pruning", want: "off"},
+		{name: "constraint_exclusion", want: "off"},
+		{name: "max_parallel_workers_per_gather", want: "0"},
+		{name: "debug_parallel_query", want: "off"},
+	} {
+		var got string
+		if err := store.Pool.QueryRow(t.Context(), "select current_setting($1)", setting.name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != setting.want {
+			t.Errorf("a counting-copy session starts %s at %q, want %q", setting.name, got, setting.want)
+		}
 	}
 }
+

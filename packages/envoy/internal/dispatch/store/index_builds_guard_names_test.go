@@ -63,7 +63,8 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 		})
 	}
 	const snapshot = `create table ib_index_before as
-		select c.relname::text as index_name, i.indexrelid as index_oid, i.indrelid as table_oid, c.relfilenode as file
+		select c.relname::text as index_name, i.indexrelid as index_oid, i.indrelid as table_oid, c.relfilenode as file,
+			pg_total_relation_size(i.indrelid) as table_bytes
 		from pg_class c join pg_index i on i.indexrelid = c.oid
 		where c.relname in ('old_key', 'big_key', 'small_key')`
 	for _, statement := range []struct {
@@ -75,7 +76,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	} {
 		for _, rename := range []struct {
 			name, before, sql, table string
-			refused                  bool
+			refused, drops            bool
 		}{
 			{name: "large to small constraint renames",
 				before: "alter table things add constraint old_key unique (id);\ncreate table ib_small (id integer constraint small_key unique);\ninsert into ib_small values (1)",
@@ -85,6 +86,22 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				before: "alter table things add constraint big_key unique (id);\ncreate table ib_small (id integer constraint old_key unique);\ninsert into ib_small values (1)",
 				sql:    "alter table ib_small rename constraint old_key to small_key;\nalter table things rename constraint big_key to old_key",
 				table:  "things", refused: true},
+			{name: "large to small index adoptions",
+				before: "create unique index old_key on things (id);\ncreate table ib_small (id integer);\ninsert into ib_small values (1);\ncreate unique index small_key on ib_small (id)",
+				sql:    "alter table things add constraint big_key unique using index old_key;\nalter table ib_small add constraint old_key unique using index small_key",
+				table:  "ib_small"},
+			{name: "small to large index adoptions",
+				before: "create unique index big_key on things (id);\ncreate table ib_small (id integer);\ninsert into ib_small values (1);\ncreate unique index old_key on ib_small (id)",
+				sql:    "alter table ib_small add constraint small_key unique using index old_key;\nalter table things add constraint old_key unique using index big_key",
+				table:  "things", refused: true},
+			{name: "indexed column dropped and index name reused",
+				before: "alter table things add constraint old_key unique (note);\ncreate table ib_small (id integer constraint small_key unique);\ninsert into ib_small values (1)",
+				sql:    "alter table things drop column note;\nalter table ib_small rename constraint small_key to old_key",
+				table:  "ib_small", drops: true},
+			{name: "small indexed column dropped and index name reused on large table",
+				before: "alter table things add constraint big_key unique (id);\ncreate table ib_small (id integer, c integer constraint old_key unique);\ninsert into ib_small values (1, 1)",
+				sql:    "alter table ib_small drop column c;\nalter table things rename constraint big_key to old_key",
+				table:  "things", refused: true, drops: true},
 		} {
 			t.Run(statement.name+" after "+rename.name, func(t *testing.T) {
 				row := guardRow{before: []string{rename.before + ";\n" + snapshot},
@@ -95,7 +112,7 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				}
 				outcome := rig.run(t, row)
 				outcome.check(t, row)
-				if !rename.refused {
+				if !rename.refused && !rename.drops {
 					outcome.requireFilesKept(t)
 				}
 				var index, targetIndex, previousIndex uint32
@@ -106,7 +123,9 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 					(select index_oid from ib_index_before where index_name = 'old_key'),
 					i.indrelid::regclass::text, k.conname,
 					i.indisvalid and i.indisready and i.indislive and i.indisunique,
-					c.relfilenode <> b.file, pg_total_relation_size('things'), pg_total_relation_size('ib_small')
+					c.relfilenode <> b.file,
+					(select max(table_bytes) from ib_index_before where table_oid = 'things'::regclass),
+					pg_total_relation_size('ib_small')
 					from pg_index i join pg_class c on c.oid = i.indexrelid
 					join pg_constraint k on k.conindid = i.indexrelid and k.conrelid = i.indrelid
 					join ib_index_before b on b.table_oid = i.indrelid

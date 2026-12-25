@@ -40,12 +40,14 @@ body: |-
   stopped.
   Owed builds and declarations exclude indexes dropped by a later migration, including names
   with escaped quotes.
-  The budgeted executor leaves an INVALID leftover untouched for the background job.
-  Constraint renames refresh index ownership, and partition attaches compare definitions with
-  PostgreSQL's quoted identities. Seeded test templates preserve policy and ACL dependencies,
-  membership options, and database-specific defaults without copying credentials or unrelated
-  cluster authority. CI keeps its successful inventory anchor separate from migration and
-  previous-release comparison boundaries.
+  The budgeted executor and the job's build executor leave a newly observed INVALID leftover
+  untouched for the job's bounded cleanup; its final check respects migration runs and build progress.
+  Implicit index renames and indexed-column removals refresh ownership, and partition attaches
+  compare definitions with PostgreSQL's quoted identities. Lifecycle lists encode catalog names
+  losslessly without changing the failed or overdue log fields. Seeded test templates reproduce
+  role-dependent sets on isolated PostgreSQL clusters and copy database/login defaults from the
+  catalog, without importing credentials or granting shared-login authority. CI keeps its
+  successful comparison anchor separate from migration and previous-release boundaries.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

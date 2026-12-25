@@ -16,7 +16,6 @@ HERE = Path(__file__).resolve().parent
 
 
 def declarations(module):
-    # The declarations are literal calls, so neither Bazel nor Starlark evaluation is needed.
     repos = {}
     for stmt in ast.parse(module.read_text(), filename=str(module)).body:
         if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
@@ -30,9 +29,15 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths", "commit_variable"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "names", "paths", "commit_variable", "fallback_commit_variable"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
-        repos[name] = {"archive": False, "names": [], "commit_variable": "LEGION_BASE_SHA", **config}
+        repos[name] = {
+            "archive": False,
+            "names": [],
+            "commit_variable": "LEGION_BASE_SHA",
+            "fallback_commit_variable": "",
+            **config,
+        }
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
@@ -87,7 +92,11 @@ def stage(root, destination, fetch_missing_blobs, repository, commits):
         staged_count = 0
         for name, config in configs.items():
             variable = config.pop("commit_variable")
+            fallback = config.pop("fallback_commit_variable")
             at = commits.get(variable)
+            if not at and fallback:
+                variable = fallback
+                at = commits.get(variable)
             if not at:
                 print(f"Not staging {name}: no --commit {variable}=<commit>")
                 continue
@@ -130,7 +139,7 @@ def main():
         default=[],
         dest="variable_commits",
         metavar="VARIABLE=COMMIT",
-        help="the commit of each declaration whose commit_variable is VARIABLE, such as LEGION_PREVIOUS_RELEASE_SHA; a declaration of another variable with none is not staged",
+        help="the commit of each declaration whose commit_variable is VARIABLE, such as LEGION_MIGRATION_BASE_SHA or LEGION_PREVIOUS_RELEASE_SHA; without it, use fallback_commit_variable when declared, otherwise do not stage the declaration",
     )
     args = parser.parse_args()
     commits = {"LEGION_BASE_SHA": args.commit}

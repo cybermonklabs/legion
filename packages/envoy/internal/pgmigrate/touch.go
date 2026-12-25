@@ -24,12 +24,12 @@ type Touch struct {
 // Touches gives each object st may change, so a guard that judges a later statement by facts read
 // before a run knows which of them an earlier statement may have changed. A relation's touch is
 // TouchPart where st changes only a column or a constraint of it: an AddColumn, a RenameColumn,
-// and an alter table subcommand that changes no index (a TableStatement other than a detach or a
-// TableRename, a trigger, a grant, a lock and the like among them). Every other relation st names
+// and an alter table subcommand that changes no index (a trigger, a grant, a lock and the like
+// among them). Every other relation st names
 // is TouchRelation: a table it creates, drops, renames, truncates, attaches, detaches or makes a
 // partition or an inheritance child of, the table whose indexes it builds, rebuilds, drops or may
-// rename, a drop constraint's or a constraint rename's table among them, since PostgreSQL drops
-// or renames the index a constraint owns with it, and an index it names by its own name. A domain
+// rename, a drop column's or a constraint's table among them, since PostgreSQL can drop or rename
+// its index implicitly, and an index it names by its own name. A domain
 // or a type it alters, renames or drops gives TouchType, and a function or a procedure it defines,
 // alters, renames or drops TouchFunction. A data statement, a CreateType, whose type is new, the
 // other NoTable statements, a RenameSchema, an Unclassified statement and DynamicSQL give none.
@@ -62,7 +62,7 @@ func Touches(st Statement) []Touch {
 	case DropConstraint:
 		on(TouchRelation, s.Table)
 	case TableStatement:
-		if s.Kind == TableRename || s.Detached != (RelationName{}) {
+		if s.Kind == TableRename || s.Detached != (RelationName{}) || s.Index != (RelationName{}) || s.DropsColumn {
 			on(TouchRelation, s.Table, s.Detached)
 			break
 		}

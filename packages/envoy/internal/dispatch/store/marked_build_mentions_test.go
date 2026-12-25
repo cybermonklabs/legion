@@ -808,10 +808,7 @@ func releaseOrderRows() []releaseOrderRow {
 	}
 }
 
-// The release before a release may still serve, and its job builds and its check reports each
-// index its own set owes, so a later migration takes a marked build's index out of the owed set
-// only once a released build lists it as no longer owed. Each row's files follow the embedded set
-// as the rule read it once (releaseOrder.with).
+// A released list must admit the exact index before a later release retires or changes it.
 func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
@@ -819,9 +816,13 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
 	embedded := readReleaseOrder(set)
-	if got := embedded.refusals(RetiredIndexes(), nil); len(got) != 0 {
-		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
-	}
+	t.Run("an unchanged fixed set needs no list", func(t *testing.T) {
+		fixed := loadFiles(t, "create table ib_t (a int)",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)")
+		checkRefusals(t, ReleaseOrderRefusals(fixed, nil, nil), 2, nil, releaseFirst)
+		checkRefusals(t, ReleaseOrderRefusals(fixed, []string{"public.ib_t_a"}, nil), 2,
+			[]wantRefusal{retiredEntry("public.ib_t_a")}, releaseFirst)
+	})
 	const words = "the listing ships in a release of its own first"
 	for _, row := range releaseOrderRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -850,12 +851,7 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 	})
 }
 
-// The release's list of indexes no longer owed reads one name a line: NoLongerOwedIndexesIn leaves
-// out blank lines and comments, and NoLongerOwedIndexes reads the embedded file so. Each name of
-// that file, whichever it lists, is one index's schema.name, unquoted, with no space around it, of
-// a marked build of the embedded set. A list of the test's own is refused at a name of no marked
-// build, a name without its schema, a quoted name and a name with space around it, and at no
-// comment and no marked build's name.
+// Lifecycle entries name a marked build, either as ordinary schema.name text or a JSON pair.
 func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 	t.Parallel()
 	text := "# indexes this release no longer reads\n\npublic.graph_tuples_current_in\npublic.ib_t_a\n"
@@ -872,7 +868,7 @@ func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 	marked := map[string]bool{}
 	for _, migration := range set {
 		if index, ok := indexBuildOf(migration); ok {
-			marked[index.qualified()] = true
+			marked[IndexLifecycleName(index.Schema, index.Index)] = true
 		}
 	}
 	refusals := func(list string) []string {
@@ -884,11 +880,11 @@ func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 			if name := strings.TrimSpace(line); name == "" || strings.HasPrefix(name, "#") {
 				continue
 			}
-			schema, index, ok := strings.Cut(line, ".")
+			schema, index, ok := ParseIndexLifecycleName(line)
 			switch {
-			case !ok || schema == "" || index == "" || strings.Contains(index, ".") || strings.ContainsAny(line, " \t\r\""):
-				refused = append(refused, fmt.Sprintf("line %d: %q is not one index's schema.name, unquoted, with no space around it", n, line))
-			case !marked[line]:
+			case !ok:
+				refused = append(refused, fmt.Sprintf("line %d: %q is not an ordinary schema.name or a JSON [schema,index] pair", n, line))
+			case !marked[IndexLifecycleName(schema, index)]:
 				refused = append(refused, fmt.Sprintf("line %d: %s names no marked build's index of the set", n, line))
 			}
 		}
@@ -897,14 +893,20 @@ func TestTheNoLongerOwedListReadsOneNameALine(t *testing.T) {
 	for _, refusal := range refusals(noLongerOwedIndexesText) {
 		t.Errorf("no_longer_owed_indexes.txt %s", refusal)
 	}
-	own := "# a comment\n" + graphEdgeIndex + "\npublic.ib_no_such_index\ngraph_tuples_current_in\npublic.\"graph_tuples_current_in\"\n " + graphEdgeIndex + "\n"
+	own := "# a comment\n" + graphEdgeIndex + "\npublic.ib_no_such_index\ngraph_tuples_current_in\npublic.\"graph_tuples_current_in\"\n " + graphEdgeIndex + "\n" +
+		"[\"public\",\"graph_tuples_current_in\"]\n[\"public\",\"graph_tuples_current_in \"]\n"
 	got := refusals(own)
 	for _, want := range []string{"line 3: public.ib_no_such_index names no marked build's index", "line 4: \"graph_tuples_current_in\" is not", "line 5: \"public.\\\"graph_tuples_current_in\\\"\" is not", "line 6: \" " + graphEdgeIndex + "\" is not"} {
 		if !slices.ContainsFunc(got, func(refusal string) bool { return strings.HasPrefix(refusal, want) }) {
 			t.Errorf("the refusals of a list of the test's own %q lack %q", got, want)
 		}
 	}
-	if len(got) != 4 {
-		t.Errorf("a list of the test's own has %d refusals, want 4, none at its comment or at %s:\n%s", len(got), graphEdgeIndex, strings.Join(got, "\n"))
+	if !slices.ContainsFunc(got, func(refusal string) bool {
+		return strings.HasPrefix(refusal, `line 8: ["public","graph_tuples_current_in "] names no marked build's index`)
+	}) {
+		t.Errorf("the list accepted a trailing-space name of no marked build: %v", got)
+	}
+	if len(got) != 5 {
+		t.Errorf("a list of the test's own has %d refusals, want 5, none at its comment or exact ordinary/JSON names:\n%s", len(got), strings.Join(got, "\n"))
 	}
 }

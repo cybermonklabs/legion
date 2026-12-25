@@ -63,14 +63,14 @@ func runOwedIndexBuildOn(ctx context.Context, c clock.Clock, build func(ctx cont
 				sqlstate = pgErr.Code
 			}
 			slog.Error(indexBuildFailedLine, "index", failure.Index, "table", failure.Table, "sqlstate", sqlstate, "error", failure.Err)
-			failed[failure.Index] = true
+			failed[failure.LifecycleName] = true
 			continue
 		case errors.Is(err, store.ErrOwedIndexBuildHeld), errors.Is(err, store.ErrIndexBuildDeferred):
 			slog.Info(owedIndexBuildWaitsLine, "why", err)
 		default:
 			slog.Warn(owedIndexBuildRetryLine, "error", err)
 			if errors.As(err, &retried) {
-				retryLast = append(slices.DeleteFunc(retryLast, func(index string) bool { return index == retried.Index }), retried.Index)
+				retryLast = append(slices.DeleteFunc(retryLast, func(index string) bool { return index == retried.LifecycleName }), retried.LifecycleName)
 			}
 		}
 		if c.Sleep(ctx, retry) != nil {
@@ -131,14 +131,14 @@ func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.O
 }
 
 func writeOverdueLines(owed []store.OwedIndex, declared []store.DeclaredIndex, after time.Duration) {
-	written := make(map[string]bool)
+	written := make(map[[2]string]bool)
 	overdue := func(schema, table, index string, since time.Time, age time.Duration, building bool) {
-		name := schema + "." + index
-		if age <= after || written[name] {
+		key := [2]string{schema, index}
+		if age <= after || written[key] {
 			return
 		}
-		written[name] = true
-		slog.Error(indexBuildOverdueLine, "index", name, "table", schema+"."+table, "owed_since", since, "building", building)
+		written[key] = true
+		slog.Error(indexBuildOverdueLine, "index", schema+"."+index, "table", schema+"."+table, "owed_since", since, "building", building)
 	}
 	for _, index := range owed {
 		overdue(index.Schema, index.Table, index.Index, index.OwedSince, index.Age, index.Building)

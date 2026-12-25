@@ -43,7 +43,7 @@ type buildRefusal struct {
 func (s *markedBuildSet) unlisted(refused []buildRefusal, retired, noLongerOwed []string) []string {
 	var refusals []string
 	for _, r := range refused {
-		if index := s.builds[r.build].index; !slices.Contains(retired, index) && !slices.Contains(noLongerOwed, index) {
+		if b := s.builds[r.build]; !indexListed(retired, b.Schema, b.Index) && !indexListed(noLongerOwed, b.Schema, b.Index) {
 			refusals = append(refusals, r.text)
 		}
 	}
@@ -162,8 +162,8 @@ func remade(table pgmigrate.RelationName, b *markedBuild) string {
 func retirementRefusals(builds []*markedBuild, retired, list []string, route string) []string {
 	var refusals []string
 	for _, entry := range retired {
-		i := slices.IndexFunc(builds, func(b *markedBuild) bool { return b.index == entry })
-		if i >= 0 && !slices.Contains(list, entry) {
+		i := slices.IndexFunc(builds, func(b *markedBuild) bool { return indexListed([]string{entry}, b.Schema, b.Index) })
+		if i >= 0 && !indexListed(list, builds[i].Schema, builds[i].Index) {
 			refusals = append(refusals, "store.RetiredIndexes: it retires the index "+builds[i].described()+"; "+route)
 		}
 	}

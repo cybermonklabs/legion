@@ -206,7 +206,7 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the loop's lines.
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
-		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists u_k on u (k);",
+		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
 	})
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -233,7 +233,7 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 	if len(failed) != 1 {
 		t.Fatalf("the loop wrote %d failed lines; want 1", len(failed))
 	}
-	want := map[string]string{"index": "public.u_k", "table": "public.u", "sqlstate": "23505"}
+	want := map[string]string{"index": "public.u.k", "table": "public.u", "sqlstate": "23505"}
 	for key, value := range want {
 		if got, ok := attrOf(failed[0], key); !ok || got.String() != value {
 			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
@@ -242,11 +242,11 @@ func TestTheOwedIndexBuildWritesTheFailedLineOnceAndLeavesTheIndexAlone(t *testi
 	if value, ok := attrOf(failed[0], "error"); !ok || !store.ReadSQLState(errorOf(value)).Is(pgerrcode.UniqueViolation) {
 		t.Errorf("the failed line's error is %v (present %t); want the build's SQLSTATE 23505", value, ok)
 	}
-	if building := linesFor(linesOf(records, slog.LevelInfo, "dispatch: building an owed index"), "public.u_k"); len(building) != 1 {
-		t.Errorf("%d building lines name public.u_k; want 1", len(building))
+	if building := linesFor(linesOf(records, slog.LevelInfo, "dispatch: building an owed index"), "public.u.k"); len(building) != 1 {
+		t.Errorf("%d building lines name public.u.k; want 1", len(building))
 	}
-	if found, _ := indexStands(t, later, "u_k"); found {
-		t.Error("an INVALID u_k stands after the loop's rounds; want the failed build's index dropped")
+	if found, _ := indexStands(t, later, `"u.k"`); found {
+		t.Error("an INVALID u.k stands after the loop's rounds; want the failed build's index dropped")
 	}
 }
 
@@ -265,7 +265,7 @@ func TestTheOwedIndexBuildWritesAnEmptySQLStateForAFailureThatCarriesNone(t *tes
 		calls++
 		leftAlone <- alone("public.ib_x")
 		if calls == 1 {
-			return nil, &store.IndexBuildFailure{Index: "public.ib_x", Table: "public.t", Err: refusal}
+			return nil, &store.IndexBuildFailure{Index: "public.ib_x", LifecycleName: "public.ib_x", Table: "public.t", Err: refusal}
 		}
 		return nil, nil
 	}
@@ -579,4 +579,39 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	startOverdueCheck(t, laterFake, owedIndexBuildReads(later), time.Hour, 6*time.Hour)
 	laterFake.AwaitArmed(t, "the later build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 3, "at the later build's first read")
+}
+
+//nolint:paralleltest // logtest.SetDefault changes the process logger.
+func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
+	since := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	first := store.OwedIndex{
+		OwableIndex: store.OwableIndex{Schema: "a.b", Table: "first", Index: "c"},
+		OwedSince: since, Age: 7 * time.Hour,
+	}
+	second := store.OwedIndex{
+		OwableIndex: store.OwableIndex{Schema: "a", Table: "second", Index: "b.c"},
+		OwedSince: since, Age: 7 * time.Hour,
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	writeOverdueLines([]store.OwedIndex{first, second}, []store.DeclaredIndex{{
+		Schema: first.Schema, Table: first.Table, Index: first.Index,
+		OwedSince: since, Age: first.Age,
+	}}, 6*time.Hour)
+	lines := linesOf(records, slog.LevelError, indexBuildOverdueLine)
+	var tables []string
+	for _, line := range lines {
+		value, ok := attrOf(line, "table")
+		if !ok {
+			t.Fatal("the overdue line has no table")
+		}
+		tables = append(tables, value.String())
+		if index, ok := attrOf(line, "index"); !ok || index.String() != "a.b.c" {
+			t.Errorf("index field = %v, present %t; want the unchanged catalog display a.b.c", index, ok)
+		}
+	}
+	slices.Sort(tables)
+	if !slices.Equal(tables, []string{"a.b.first", "a.second"}) {
+		t.Errorf("overdue tables = %q; want both distinct indexes once, including one also declared", tables)
+	}
 }

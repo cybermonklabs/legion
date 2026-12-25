@@ -100,10 +100,9 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	}
 }
 
-// WithNoLongerOwedIndexes adds names to NoLongerOwedIndexes for this store alone, each an index's
-// schema and name as the catalog spells them, unquoted, joined by a dot, so a test process stops
-// owing a marked build of its own. cmd/dispatch passes it only from a test setting under
-// DISPATCH_TEST_HOOKS=1, which no deployment sets.
+// WithNoLongerOwedIndexes adds IndexLifecycleName entries to NoLongerOwedIndexes for this store
+// alone. cmd/dispatch passes it only from a test setting under DISPATCH_TEST_HOOKS=1, which no
+// deployment sets.
 func WithNoLongerOwedIndexes(names ...string) OpenOption {
 	return func(options *openOptions) {
 		options.noLongerOwed = append(options.noLongerOwed, names...)
@@ -143,8 +142,7 @@ func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes in
 // (pgmigrate.BuiltIndexSQL): no later migration of the set drops the index, and the release neither
 // retires it (RetiredIndexes) nor lists it as no longer owed (NoLongerOwedIndexes). An index lives
 // in its table's schema, and Schema is public where the migration names none, as the catalog
-// spells it, so Schema + "." + Index is the form in which RetiredIndexes and NoLongerOwedIndexes
-// name an index.
+// spells it. IndexLifecycleName encodes its identity for lifecycle lists.
 type OwableIndex struct {
 	Migration            string
 	Version              int
@@ -200,7 +198,7 @@ func owableAt(texts *setTexts, i int, noLongerOwed []string) (OwableIndex, bool)
 	if !ok {
 		return OwableIndex{}, false
 	}
-	if IndexRetired(index.qualified()) || slices.Contains(noLongerOwed, index.qualified()) {
+	if IndexRetired(IndexLifecycleName(index.Schema, index.Index)) || indexListed(noLongerOwed, index.Schema, index.Index) {
 		return index, false
 	}
 	build := indexReadings.get(set[i].SQL, readIndexes).build
@@ -236,11 +234,23 @@ func (t *setTexts) dropsIndex(i int, index pgmigrate.RelationName) bool {
 	}
 	return text.lowered != "" &&
 		(strings.Contains(text.lowered, strings.ToLower(index.Name)) ||
-			strings.ContainsRune(index.Name, '"') || strings.Contains(text.lowered, "u&")) &&
+			strings.ContainsAny(index.Name, "'\"") || strings.ContainsAny(text.lowered, "'\"") || strings.Contains(text.lowered, "u&")) &&
 		slices.ContainsFunc(indexReadings.get(t.set[i].SQL, readIndexes).drops, index.Same)
 }
 
 func holdsIndexDrop(lowered string) bool {
+	for rest := lowered; ; {
+		at := strings.IndexByte(rest, '\'')
+		if at < 0 {
+			break
+		}
+		rest = rest[at+1:]
+		gap := strings.TrimLeft(rest, " \t\n\r\f\v")
+		if strings.HasPrefix(gap, "/*") || strings.HasPrefix(gap, "--") ||
+			strings.ContainsAny(rest[:len(rest)-len(gap)], "\n\r") && strings.HasPrefix(gap, "'") {
+			return true
+		}
+	}
 	for rest := lowered; ; {
 		at := strings.Index(rest, "drop")
 		if at < 0 {
@@ -297,7 +307,7 @@ func readIndexes(sql string) indexReading {
 	return reading
 }
 
-const indexBuildDeclarations = `create table if not exists index_build_declarations (
+const indexBuildDeclarations = `create table if not exists public.index_build_declarations (
 	version bigint not null,
 	schema text not null,
 	table_name text not null,
@@ -307,7 +317,7 @@ const indexBuildDeclarations = `create table if not exists index_build_declarati
 	primary key (schema, index_name)
 )`
 
-const declareIndexBuild = `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+const declareIndexBuild = `insert into public.index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
 	values ($1::bigint, $2, $3, $4, $5, now()) on conflict do nothing`
 
 var (
@@ -329,7 +339,7 @@ func windowIndexException(ctx context.Context, conn *pgx.Conn, migrations []pgmi
 		return false, nil
 	}
 	var recorded int
-	if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{versionTable}.Sanitize()+" where version = any($1::bigint[])",
+	if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{migrationSchema, versionTable}.Sanitize()+" where version = any($1::bigint[])",
 		pgx.QueryExecModeExec, drops).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("migration %s: read whether the drops of its index are pending: %w", migration.Name, err)
 	}

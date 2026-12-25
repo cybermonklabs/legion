@@ -4,7 +4,10 @@ load(":defs.bzl", "postgres_server")
 
 exports_files(
     ["pg_start.sh"],
-    visibility = ["//bazel:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 alias(
@@ -34,6 +37,7 @@ alias(
     visibility = [
         "//bazel:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 
@@ -46,6 +50,7 @@ alias(
     visibility = [
         "//bazel:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
 

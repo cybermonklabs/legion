@@ -106,7 +106,7 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          previous=$(LEGION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA} packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
           printf 'LEGION_PREVIOUS_RELEASE_SHA=%s\n' "$previous" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-bazel
@@ -127,6 +127,7 @@ jobs:
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
           python3 bazel/stage-change-base.py --fetch-missing-blobs \
+            --commit "LEGION_MIGRATION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}" \
             --commit "LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA" \
             "$LEGION_BASE_SHA" "$snapshots"
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
@@ -136,12 +137,12 @@ jobs:
         run: |
           set -euo pipefail
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
-          LEGION_BASE_SHA=${LEGION_INVENTORY_BASE_SHA-$LEGION_BASE_SHA} bash bazel/check-inventory.sh
+          bash bazel/check-inventory.sh
 
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
-          selection_base=${LEGION_INVENTORY_BASE_SHA-$LEGION_BASE_SHA}
+          selection_base=$LEGION_BASE_SHA
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -223,6 +224,7 @@ jobs:
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_MIGRATION_BASE_SHA=${LEGION_MIGRATION_BASE_SHA:-$LEGION_BASE_SHA}"
             "--repo_env=LEGION_PREVIOUS_RELEASE_SHA=$LEGION_PREVIOUS_RELEASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"

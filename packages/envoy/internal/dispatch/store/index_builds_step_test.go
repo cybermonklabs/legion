@@ -1151,6 +1151,12 @@ func TestTheOwableIndexesLeaveOutTheRetiredAndTheDroppedLater(t *testing.T) {
 		{index: `Ib"Quoted`, drop: `drop index if exists "Ib""Quoted"`},
 		{index: `ib"quoted`, drop: `drop index if exists "public"."ib""quoted"`},
 		{index: `ib"quoted`, drop: `drop index if exists ib_other, "ib""quoted"`},
+		{index: "ib_spelled", drop: "do $$ begin execute format('dr'\n'op index ib_spelled'); end $$"},
+		{index: "ib_spelled", drop: "do $$ begin execute format('drop index ib_'\n'spelled'); end $$"},
+		{index: "ib_spelled", drop: "do 'begin drop index ib_spelled; end'"},
+		{index: "ib_spelled", drop: "do 'begin dr'\n'op index ib_spelled; end'"},
+		{index: "ib_spelled", drop: `do 'begin drop index U&"ib\005Fspelled"; end'`},
+		{index: "ib_spelled", drop: "do $$ begin execute format('dr'\n-- 'a continued literal'\n'op index ib_'\n'spelled'); end $$"},
 	} {
 		set, err := extendedMigrations(fstest.MapFS{
 			"29991231000004_spelled.up.sql": {Data: markedBuildText(pgx.Identifier{row.index}.Sanitize(), "issues (title)")},

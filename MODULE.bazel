@@ -393,6 +393,8 @@ change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 change_base(
     name = "daemon_migrations_base",
     archive = True,
+    commit_variable = "LEGION_MIGRATION_BASE_SHA",
+    fallback_commit_variable = "LEGION_BASE_SHA",
     paths = ["packages/daemon/internal/store/migrations/"],
 )
 
@@ -406,6 +408,8 @@ change_base(
 
 change_base(
     name = "dispatch_migrations_base",
+    commit_variable = "LEGION_MIGRATION_BASE_SHA",
+    fallback_commit_variable = "LEGION_BASE_SHA",
     paths = [
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt",
@@ -414,6 +418,8 @@ change_base(
 
 change_base(
     name = "envoy_migrations_base",
+    commit_variable = "LEGION_MIGRATION_BASE_SHA",
+    fallback_commit_variable = "LEGION_BASE_SHA",
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",

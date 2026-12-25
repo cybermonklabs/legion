@@ -434,6 +434,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: " public.ib_gone_x , public.graph_tuples_current_in "}); !slices.Equal(boot.NoLongerOwedIndexes, want) {
 			t.Errorf("%s: NoLongerOwedIndexes = %q, want %q", name, boot.NoLongerOwedIndexes, want)
 		}
+		jsonList := `[["a.b","c"],["a","b.c"],["public","index with \"quotes, and spaces "]]`
+		wantJSON := []string{`["a.b","c"]`, `["a","b.c"]`, `["public","index with \"quotes, and spaces "]`}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: jsonList}); !slices.Equal(boot.NoLongerOwedIndexes, wantJSON) {
+			t.Errorf("%s JSON: NoLongerOwedIndexes = %q, want %q", name, boot.NoLongerOwedIndexes, wantJSON)
+		}
+		for _, invalid := range []string{`[["public"]]`, `[["public","x","y"]]`, `[["public",null]]`, `[["","x"]]`, `[`} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				name+": expected a JSON array of [schema,index] pairs")
+		}
 		for raw, entry := range map[string]string{"ib_gone_x": "ib_gone_x", "public.": "public.", ".ib_gone_x": ".ib_gone_x", "public.a,,public.b": ""} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw},
 				fmt.Sprintf("%s: entry %q (expected an index's schema and name joined by a dot", name, entry))
@@ -443,6 +452,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]bool{"public.graph_tuples_current_in": false, "": true} {
 			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.graph_tuples_current_in"); got != want {
 				t.Errorf("%s=%q: the server's store owes public.graph_tuples_current_in %t, want %t", name, value, got, want)
+			}
+		}
+		migration := writeFile(t, "migrations/29991231000001_quoted_lifecycle.up.sql",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists \"reader, quoted \" on issues (id);\n")
+		for value, want := range map[string]bool{`[["public","reader, quoted "]]`: false, `[["public","reader, quoted"]]`: true, "": true} {
+			database := openedServerStore(t, databaseURL, map[string]string{name: value, "DISPATCH_TEST_MIGRATIONS": filepath.Dir(migration)})
+			owable, err := database.OwableIndexes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.ContainsFunc(owable, func(index store.OwableIndex) bool {
+				return index.Schema == "public" && index.Index == "reader, quoted "
+			})
+			if got != want {
+				t.Errorf("%s=%q: the server owes the exact quoted index %t, want %t", name, value, got, want)
 			}
 		}
 	},
