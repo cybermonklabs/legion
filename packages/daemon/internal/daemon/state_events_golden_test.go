@@ -151,6 +151,7 @@ func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx p
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = record.WithIssueWrites(ctx)
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
@@ -162,6 +163,7 @@ func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx p
 		if err != nil {
 			return err
 		}
+		judged.Block.FlowEntries = record.TakeFlowEntries(ctx)
 		_, err = r.scoped.QueueAdmissionBlock(ctx, tx, r.cfg.Project, judged.Block)
 		return err
 	}); err != nil {
@@ -444,6 +446,16 @@ func TestStateEventsGolden(t *testing.T) {
 				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
 					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
 					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
+			})
+		}},
+		{"the flow limit first holds the waiting issue", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
+				_, err := record.WriteFlowEntry(ctx, tx, r.cfg.Project, record.FlowHold, record.FlowEntry{At: r.now, Issue: "LEGION-2",
+					Repo: "acme/widgets", InFlight: 1, Delivered: 0, TargetHours: new("85.5"), Limit: new("1"), HoldsOn: true, Known: true})
+				return err
 			})
 		}},
 	}
