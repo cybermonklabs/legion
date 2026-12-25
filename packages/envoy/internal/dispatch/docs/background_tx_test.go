@@ -216,6 +216,7 @@ type backgroundLockWait struct {
 func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan struct{}, whileBlocked func()) {
 	f.t.Helper()
 	holderPID := holder.Conn().PgConn().PID()
+	observing := poolguard.ForConcurrentWorker(f.ctx)
 	defer func() {
 		releaseBackgroundPGLock(f.t, holder)
 		testwait.Receive(f.t, "the background callback to return after releasing its lock", done)
@@ -227,7 +228,7 @@ func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan str
 		default:
 		}
 		var waiter backgroundLockWait
-		err := f.database.Pool.QueryRow(f.ctx, `
+		err := f.database.Pool.QueryRow(observing, `
 			select a.pid, a.query from pg_stat_activity a
 			where a.datname = current_database() and a.wait_event_type = 'Lock'
 			  and $1 = any(pg_blocking_pids(a.pid))
