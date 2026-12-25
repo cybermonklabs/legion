@@ -40,7 +40,7 @@ const (
 const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen|broker-check [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
-  prepare  --workflow W --reason R   (and the writer's options below)
+  prepare  --workflow W --reason R --nats URL...   (and the writer's options below)
   set      (--hold ID | --workflow W) --reason R (and the serving broker below)
            [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R --nats URL...
@@ -59,6 +59,11 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
   prepare's stdout is the hold id alone.
+  prepare, set --workflow, and a buckets or streams command that sets its own hold, first read
+  each live session's plugin and version from KV_envoy_sessions. Any workflow but hub-restore,
+  selection-recovery and buckets-restore is refused while a session runs a claude-envoy or
+  codex-envoy channel server that a refused dial ends (4.7.0 to 4.15.2), and UNKNOWN when the read
+  is not whole, each with the row still released.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
   --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
   running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
@@ -175,6 +180,11 @@ func (o options) usageProblem() string {
 		if o.holdID != "" {
 			add("--hold is not taken: prepare makes the hold's id")
 		}
+		// The start reads the live sessions' builds on an operator connection (checkSessionBuilds);
+		// with no URL nats.go would dial its own default with the operator's token.
+		if len(o.NATS) == 0 {
+			add("--nats is required: the hub's client URLs")
+		}
 	case actionSet:
 		if o.holdID == "" && o.workflow == "" {
 			add("--hold, for a prepared hold, or --workflow, for a hold with no prepare step, is required")
@@ -269,7 +279,7 @@ func dispatch(ctx context.Context, o options, stdout, stderr io.Writer, d Deps) 
 	case actionRestore:
 		return restore(ctx, records, o, stdout)
 	case actionPrepare:
-		return prepare(ctx, records, op, o, stdout)
+		return prepare(ctx, records, op, o, stdout, stderr)
 	case actionAbort:
 		return abort(ctx, records, op, d.Readers.Stores, o, stdout)
 	case actionRelease:
@@ -311,6 +321,7 @@ func status(ctx context.Context, records *holdrecord.Client, holdID string, stdo
 // printJournal prints a hold's journal: its workflow, completion and each entry.
 func printJournal(stdout io.Writer, holdID string, d holdrecord.Done, gen uint64) {
 	fmt.Fprintf(stdout, "hold %s: workflow %s, record gen %d, complete %t, hold_gen %d\n", holdID, d.Workflow, gen, d.Complete, d.HoldGen)
+	printStep1Sessions(stdout, d.Step1)
 	for i, op := range d.Ops {
 		fmt.Fprintf(stdout, "  %d. %s %s%s%s\n", i+1, op.Command, op.State, mapLine(" inputs", op.Inputs), mapLine(" outputs", op.Outputs))
 	}

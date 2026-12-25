@@ -994,6 +994,7 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"$JS.API.DIRECT.GET.KV_envoy_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
@@ -1052,31 +1053,49 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.INFO.KV_envoy_listener",
-		"$JS.API.STREAM.CREATE.KV_envoy_listener",
-		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
-		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
-		measureUpdate,
+		"$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.CREATE.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.UPDATE.ENVOY_MAILBOXES",
+		"$JS.API.STREAM.INFO.ENVOY_CONTROL",
+		"$JS.API.STREAM.CREATE.ENVOY_CONTROL",
+		"$JS.API.STREAM.UPDATE.ENVOY_CONTROL",
 		"$JS.API.STREAM.INFO.KV_legion_tasks",
 		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		taskBucketUpdate,
-		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
-		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
-		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		measureUpdate,
 		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
 		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
 		"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
 		"$JS.API.STREAM.CREATE.ENVOY_INTAKE_DELIVERIES",
 		"$JS.API.STREAM.UPDATE.ENVOY_INTAKE_DELIVERIES",
 		"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
 		"$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
 		"$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
-		"$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
-		"$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
-		"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
-		"$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+		"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
+		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.CREATE.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.UPDATE.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.INFO.KV_envoy_fanout",
+		"$JS.API.STREAM.CREATE.KV_envoy_fanout",
+		"$JS.API.STREAM.UPDATE.KV_envoy_fanout",
+		"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
+		"$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness",
+		"$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
@@ -1131,6 +1150,29 @@ func TestOperatorIsExactly(t *testing.T) {
 	}, natsgrant.HoldProbe())
 	require.Equal(t, "_INBOX_envoy._operator", natsgrant.OperatorInbox)
 	require.Equal(t, "ENVOY_HOLD_BARRIER", natsgrant.HoldBarrierStream)
+}
+
+func TestOperatorPublishTakesTheHeldStoresFromItsCaller(t *testing.T) {
+	added := topology.Store{Stream: &natsgo.StreamConfig{Name: "ENVOY_ADDED"}}
+	for phase, gained := range map[natsgrant.OperatorPhase][]string{
+		natsgrant.OperatorPhaseReleased: nil,
+		natsgrant.OperatorPhasePrepare:  nil,
+		natsgrant.OperatorPhaseHeld: {
+			"$JS.API.STREAM.INFO.ENVOY_ADDED",
+			"$JS.API.STREAM.CREATE.ENVOY_ADDED",
+			"$JS.API.STREAM.UPDATE.ENVOY_ADDED",
+		},
+	} {
+		declared := natsgrant.Operator(phase).Publish
+		require.Equal(t, declared, natsgrant.OperatorPublish(phase, topology.Declared()), "OperatorPublish(%s) over the declared stores", phase)
+		var got []string
+		for _, entry := range natsgrant.OperatorPublish(phase, append(topology.Declared(), added)) {
+			if !slices.Contains(declared, entry) {
+				got = append(got, entry)
+			}
+		}
+		require.Equal(t, gained, got, "what OperatorPublish(%s) gains from one more store", phase)
+	}
 }
 
 var streamConfigurationCalls = []string{

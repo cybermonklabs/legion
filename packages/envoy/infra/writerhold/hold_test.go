@@ -161,7 +161,7 @@ func (h *heldStack) run(args ...string) (int, string, string) {
 	if args[0] == actionSet || args[0] == actionProve {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
-	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionRelease {
+	if args[0] == actionPrepare || args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionRelease {
 		full = append(full, "--nats", h.s.Cluster.URL())
 	}
 	if args[0] == actionSet || args[0] == actionBrokerCheck {
@@ -265,6 +265,7 @@ func TestHoldASecondHoldAndStaleIds(t *testing.T) {
 // release moves the row over a journal that is not complete.
 func TestHoldReleaseRefusedUntilComplete(t *testing.T) {
 	h := newHeldStack(t)
+	h.seedProtectedStreams()
 	ctx := context.Background()
 
 	nothingChanged := h.prepared(holdrecord.WorkflowBucketsRestore)

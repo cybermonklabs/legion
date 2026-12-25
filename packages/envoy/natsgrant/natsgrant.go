@@ -1041,6 +1041,7 @@ func operatorReleased() []string {
 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
 	}
 	return append(publish,
+		jsAPI+"DIRECT.GET."+kvStream+bus.SessionBucket,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
 		bus.StreamConsumerNamesSubject,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
@@ -1056,7 +1057,7 @@ func operatorPrepare() []string {
 	return publish
 }
 
-func operatorHeld() []string {
+func operatorHeld(stores []topology.Store) []string {
 	publish := append(operatorPrepare(),
 		jsAPI+"STREAM.CREATE."+HoldBarrierStream,
 		jsAPI+"STREAM.DELETE."+HoldBarrierStream,
@@ -1093,7 +1094,7 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
-	for _, store := range topology.Declared() {
+	for _, store := range stores {
 		stream := store.Name()
 		publish = union(publish, []string{
 			jsAPI + "STREAM.INFO." + stream,
@@ -1116,16 +1117,24 @@ func operatorHeld() []string {
 }
 
 func Operator(phase OperatorPhase) Permissions {
-	var publish []string
+	var stores []topology.Store
+	if phase == OperatorPhaseHeld {
+		stores = topology.Declared()
+	}
+	return Permissions{Publish: OperatorPublish(phase, stores), Subscribe: []string{OperatorInbox + ".>"}}
+}
+
+// OperatorPublish is the publish list of Operator(phase) with stores in place of
+// topology.Declared(). Only the held phase reads stores.
+func OperatorPublish(phase OperatorPhase, stores []topology.Store) []string {
 	switch phase {
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		return operatorPrepare()
 	case OperatorPhaseHeld:
-		publish = operatorHeld()
+		return operatorHeld(stores)
 	default:
-		publish = operatorReleased()
+		return operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}}
 }
 
 const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"

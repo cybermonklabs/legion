@@ -101,7 +101,6 @@ PARTS = [
         "TestStreamInfoIsSentAgainUntilAnswered",
     ],
     [
-        "TestHoldReleaseRefusedUntilComplete",
         "TestAHostWithNoPersistentDisksRefusesHubRestore",
     ],
     [
@@ -241,6 +240,24 @@ PARTS = [
     ],
     [
         "TestHoldTheNextHoldsBarriersFitAJustLoweredBucket",
+    ],
+    [
+        "TestHoldEveryCommandThatBeginsAHoldWaitsForAnExitingBuildAndAHubRestoreDoesNot",
+    ],
+    [
+        "TestHoldAStartRefusesEachLiveBuildThatExitsWhenRefused",
+        "TestHoldAStartListsSourceBuildsAndRefusesAVersionItCannotRead",
+        "TestHoldARefusedStartLeavesTheRowReleasedAndTakesNoHoldID",
+        "TestHoldOnlyARecoveryStartsOverABuildThatExitsOrAnUnreadRegistry",
+    ],
+    [
+        "TestHoldAStartReadsTheSessionsWithOneGetForEachUntilNoneFollows",
+        "TestHoldAReadOfTheSessionsThatDoesNotReachTheEndIsNoReading",
+        "TestHoldAReadOfTheSessionsThatTheGrantRefusesNamesItsSubject",
+        "TestHoldAStartReadsEverySessionThroughAnImportThatPassesOneReply",
+    ],
+    [
+        "TestHoldReleaseRefusedUntilComplete",
     ],
 ]
 

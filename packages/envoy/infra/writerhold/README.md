@@ -62,7 +62,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 
 | Command | What it does |
 |---|---|
-| `hold prepare --workflow W --reason R` | Refuses a row that is not `released` (a second hold is refused), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it. |
+| `hold prepare --workflow W --reason R --nats URL...` | Refuses a row that is not `released` (a second hold is refused), reads the live sessions' builds, which can refuse the hold too (see "The live sessions' builds" below), and otherwise moves the row to `prepare` under a new hold id and starts the hold's journal. It prints the hold id alone on stdout, so `id=$(envoy-infra hold prepare …)` takes it, and what it reports of the sessions on stderr. |
 | `hold set (--hold ID \| --workflow W) --reason R --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | Runs the steps listed below and moves the row to `held`. Last before its intent it reads the serving broker (see "The serving broker's read" below) and prints what it read on stdout. |
 | `hold abort --hold ID --reason R --nats URL...` | The way out of a hold: see "Abort" below. It takes `--nats`, since from `held` it removes the barrier key from every bucket before its row move (see "The barrier key at a hold's end" below), and a hub-restore abort reconciles the daemon stores on the hub. |
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
@@ -79,6 +79,30 @@ also need:
 - `--probe-token-file`;
 - the hub's Kubernetes objects, through `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`)
   and `--configmap` (`envoy-nats-config`), read with the in-cluster or KUBECONFIG configuration.
+
+### The live sessions' builds
+
+The channel servers of `@sjawhar/claude-envoy` and `@sjawhar/codex-envoy` from 4.7.0 to 4.15.2 exit
+when a hold refuses their first dial, and nothing restarts one. So every hold begins with a read of
+each entry of `envoy_sessions`, which names its session's plugin and version. The read runs in the
+one start that `hold prepare`, `hold set --workflow` and each `buckets` or `streams` command with no
+`--hold` share (`startHold`), under the operator's `released` grant and before the row's move to
+`prepare`: a refusal leaves the row `released`, takes no hold id and needs no `hold abort`.
+
+- The hold is refused (exit 1), naming each session and its build, while an entry names either
+  plugin at 4.7.0 to 4.15.2, both included, or at a version that names no release, an absent one or
+  a prerelease among them. An entry counts whatever the age of its last heartbeat. End or update
+  each session, then run the command again.
+- `source` is the version of a channel server that Claude Code did not load from its plugin cache,
+  such as a worker image's or a checkout's. The hold's report lists each such session, and no hold is
+  refused for one. It also lists an entry whose value does not decode.
+- The read is one direct get for each entry, `next_by_subj` from one above the last sequence read,
+  until the server answers 404. Any other answer, none within 10 s, or a read past 5 minutes leaves
+  the hold UNKNOWN (exit 2). A hub with no `KV_envoy_sessions` answers so too: make the bucket first
+  (`envoy-infra buckets create`, or `buckets restore`).
+- A `hub-restore`, `selection-recovery` or `buckets-restore` hold recovers from a loss, and starts
+  whatever the read finds, with clients already cut off. It reports each session that the hold ends,
+  and a read that failed, and records them in its journal's step-1 map, which `hold status` prints.
 
 ### How the hold reaches the hub
 
@@ -571,10 +595,11 @@ change reaches none of these targets runs none of them.
 
 - 0: done.
 - 1: refused, naming what. Examples: "no command has stopped"; a claim not on its expected disk;
-  "the hold has ended".
+  "the hold has ended"; a live session whose build a refused dial ends.
 - 2: a usage error, or UNKNOWN, a reading that is not whole, which is never a pass. Examples: a
   record the broker answers below its floor; no hold row for `hold status` to verify; a daemon
-  store left unreconciled; a monitoring page missing.
+  store left unreconciled; a monitoring page missing; a read of the live sessions' builds that did
+  not reach its end.
 
 The operator's grant per phase is `natsgrant.Operator(phase)`. Only the clustered hub is built: no
 VM hub path, no `compute.instances.*` read, and no IAP forwarding.

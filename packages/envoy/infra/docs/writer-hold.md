@@ -10,7 +10,7 @@ The hold row and its journal live in the secrets broker's Postgres, signed by th
 
 ```text
 envoy-infra hold status        [--hold ID]
-envoy-infra hold prepare       --workflow W --reason R
+envoy-infra hold prepare       --workflow W --reason R --nats URL...
 envoy-infra hold set           (--hold ID | --workflow W) --reason R
                                --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
                                [--restored T=D]... [--snapshot T=S]...
@@ -21,6 +21,10 @@ envoy-infra hold prove         --hold ID --restored T=D...
 envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
 envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
 ```
+
+Every command that begins a hold, `hold prepare`, `hold set --workflow` and a `buckets` or `streams` command with no `--hold`, first reads which plugin and version each live session runs.
+It is refused, with the row still `released`, while a session runs a `claude-envoy` or `codex-envoy` channel server that a refused dial ends for good, but for the workflows that recover from a loss ([The live sessions' builds](../writerhold/README.md#the-live-sessions-builds)).
+Deploy the broker of the same release first: the read is a row of the operator's `released` grant, which the broker's auth service answers, and without that row each hold but a recovery is UNKNOWN.
 
 
 ## `envoy-infra streams`

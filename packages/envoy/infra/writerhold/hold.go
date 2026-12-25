@@ -108,10 +108,12 @@ func MissingAccepted(w holdrecord.Workflow) []string {
 // (its done record) for workflow, with the limit ledger of the hold before it
 // (holdrecord.PreviousLimits) and the step-1 map: for hub-restore, each claim's disk id and
 // volume, read before the row turns held, so every later comparison with a target's step-1 disk
-// reads this record and never a fresh read. A claim it cannot read is UNKNOWN, with the row still
-// released, and so is a ledger the broker does not answer. A second hold is refused: a prepare is
-// accepted only from released.
-func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason string) (string, error) {
+// reads this record and never a fresh read, and for a recovery what checkSessionBuilds found. A
+// claim it cannot read is UNKNOWN, with the row still released, and so is a ledger the broker does
+// not answer. A second hold is refused: a prepare is accepted only from released.
+//
+// checkSessionBuilds runs before the move, so its refusal takes no hold id and needs no abort.
+func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w holdrecord.Workflow, reason string, report io.Writer) (string, error) {
 	row, err := releasedRow(ctx, records)
 	if err != nil {
 		return "", err
@@ -120,12 +122,17 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 	if err != nil {
 		return "", unknownf(StepPreflight, err, "the limits the hold before this one recorded")
 	}
-	var step1 map[string]string
+	step1 := map[string]string{}
 	if w == holdrecord.WorkflowHubRestore {
 		if step1, err = readStep1(ctx, op); err != nil {
 			return "", err
 		}
 	}
+	sessions, err := checkSessionBuilds(ctx, op, w, report)
+	if err != nil {
+		return "", err
+	}
+	maps.Copy(step1, sessions)
 	id := newHoldID()
 	if _, err := records.MoveRow(ctx, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
 		return "", err
@@ -167,9 +174,9 @@ func readStep1(ctx context.Context, op *Operator) (map[string]string, error) {
 // prepare is `hold prepare` (startHold): the row read, and refused unless released, then moved from
 // released to prepare with a new hold id and the hold's journal inserted for its workflow. Clients
 // are still admitted. It prints the hold id alone on stdout, so a runbook's `id=$(envoy-infra hold
-// prepare …)` takes it.
-func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
-	id, err := startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason)
+// prepare …)` takes it, and the start's report on stderr.
+func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout, stderr io.Writer) error {
+	id, err := startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason, stderr)
 	if err != nil {
 		return err
 	}
@@ -423,7 +430,7 @@ func set(ctx context.Context, records *holdrecord.Client, op *Operator, o option
 	if id == "" {
 		w := holdrecord.Workflow(o.workflow)
 		var err error
-		if id, err = startHold(ctx, records, op, w, o.reason); err != nil {
+		if id, err = startHold(ctx, records, op, w, o.reason, stdout); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "prepared hold %s (%s)\n", id, w)

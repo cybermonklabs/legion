@@ -791,7 +791,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
 - `released`, no hold, and the grant whenever the auth service cannot read the row, which names no
   subject that writes: `$JS.API.INFO`; the infos of `ENVOY_NOTIFICATIONS`,
   `KV_envoy_session_consumers` and each copied bucket (`envoy_interests`, `envoy_roles`,
-  `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the stored-message get of
+  `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the direct get of `KV_envoy_sessions`,
+  `$JS.API.DIRECT.GET.KV_envoy_sessions`, by which a hold's start reads each live session's build
+  ([the writer hold](../writerhold/README.md#the-live-sessions-builds)); the stored-message get of
   `KV_envoy_session_consumers`, the consumer names and infos of `ENVOY_NOTIFICATIONS`, and the info
   of `ENVOY_MEASURE`. Its one backup is a records-only copy of `KV_envoy_session_consumers`, its
   messages read one by one with that get (`internal/bus/kvrecords`, format `envoy-kv-records-v1`),
@@ -826,7 +828,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   While some client subscribes to the chosen subject, any stream capturing it stores each message
   the consumer's filters admit (`EdgePermissions`, above, says what such a delivery reaches).
   Topology can set a republish or source on the streams it creates or updates. The released
-  operator grant itself can store only a server JSON document, and the held operator writes
+  operator grant can copy an entry of `envoy_sessions`, with its headers, onto any captured subject
+  by its direct get, and can otherwise store only a server JSON document; the held operator writes
   keys by design. Session grants hold no `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is

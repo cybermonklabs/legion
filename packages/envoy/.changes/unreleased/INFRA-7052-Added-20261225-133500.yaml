@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Every writer hold now begins with a read of the live sessions' builds, before the hold row moves.
+  `envoy-infra hold prepare`, `hold set --workflow` and each `buckets` or `streams` command that sets
+  its own hold are refused, naming each session, while one runs a `claude-envoy` or `codex-envoy`
+  channel server of 4.7.0 to 4.15.2, which exits for good when a hold refuses its first dial, or of a
+  version that names no release. They are UNKNOWN when the read is not whole. The row stays
+  `released`, so neither needs a `hold abort`. A session of a `source` build is listed and refuses no
+  hold. A `hub-restore`, `selection-recovery` or `buckets-restore` hold starts all the same, and
+  reports and journals what it read.
+
+  `hold prepare` now requires `--nats`. The operator's `released` grant gains the read-only
+  `$JS.API.DIRECT.GET.KV_envoy_sessions`, so deploy the broker of this release before you begin a hold
+  with this `envoy-infra`. `natsgrant.OperatorPublish(phase, stores)` derives the operator's publish
+  list from a given topology table.
+time: 2026-12-25T13:35:00Z
+custom:
+  Issue: INFRA-7052
