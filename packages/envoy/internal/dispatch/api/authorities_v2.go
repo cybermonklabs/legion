@@ -1,7 +1,5 @@
 package api
 
-// held to that session by withinSessionScope (the row's SessionPath); a row that declares any
-
 import (
 	"context"
 	"encoding/json"
@@ -33,7 +31,6 @@ func addressesSessions(body requestBody) bool {
 	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return typ.Implements(sessionAddressingType) })
 }
 
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
 	if len(rules) == 0 && !sessions {

@@ -194,7 +194,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 	})
 }
 
-// sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)

@@ -47,7 +47,6 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
-// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
 var (
 	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
 	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
@@ -421,7 +420,6 @@ const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
-// it is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so a descendant
 var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`)
 
@@ -881,7 +879,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, login)
 	}
 	inSQL := page != nil && routeStatus == ""
-	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	_, atCut := asof.CutFrom(r.Context())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); !atCut && onePriority {
 		if source, served := s.priorityPageSource(r.Context()); served {
@@ -977,7 +974,6 @@ func (s *server) finishIssueListing(
 ) ([]displaymodel.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
 		prefix := ""
 		if inSQL {
 			prefix = "/issues"

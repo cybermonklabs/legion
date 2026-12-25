@@ -61,7 +61,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -313,7 +312,6 @@ func (s *server) planStatusChangeUnderLocks(
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {

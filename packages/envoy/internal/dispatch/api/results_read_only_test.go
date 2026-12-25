@@ -1366,7 +1366,6 @@ func (p *parityPair) record(t *testing.T, issueKey, check, commit string) {
 	})
 }
 
-// only a repository the issue links a pull request in holds (refuseUnknownCommit).
 func (p *parityPair) takenAsLinked(t *testing.T, index int) {
 	t.Helper()
 	p.each(func(stack *parityStack) {

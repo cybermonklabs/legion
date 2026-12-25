@@ -1,4 +1,3 @@
-// document to (withinSeenDocument): a caller who does not read a private project is answered for
 package api
 
 import (
