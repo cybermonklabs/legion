@@ -415,6 +415,28 @@ interface ChannelTurnStop {
   ) => () => void
 }
 
+interface ChannelTurnStopParts<Host, Mod> {
+  readonly terminalMod: (context: {
+    readonly options: { readonly claudeStop?: Host }
+  }) => Mod | undefined
+  readonly stopInput: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly terminalMod: Mod | undefined
+  }) => Pick<
+    ChannelDeliveryInputOf<unknown, unknown, unknown>,
+    "bridgeQueue" | "unreadPersonMessages"
+  >
+  readonly start: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly identity: Pick<SessionIdentity, "id">
+    readonly delivery: { markWaitingPersonMessages(): ChannelWaitingMark }
+    readonly sessionStderr: (line: string) => void
+  }) => {
+    readonly turnStopLifetime: AbortController | undefined
+    readonly turnStop: ChannelTurnStop | undefined
+  }
+}
+
 interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
   readonly turnStop?: ChannelTurnStop
@@ -1583,6 +1605,13 @@ function startTurnStop(context: TurnStopContext) {
   return { turnStopLifetime, turnStop }
 }
 
+/** Claude Code's turn stop, as the parts that `runEnvoyChannelServer` passes into `startChannelSession`. */
+export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSession> = {
+  terminalMod: terminalModOf,
+  stopInput: personStopInput,
+  start: startTurnStop,
+}
+
 interface HandoffFileContext {
   readonly options: Pick<DispatchSessionOptions, "handoffPid" | "stateDirectory">
 }
@@ -1594,7 +1623,11 @@ function handoffFileOf(context: HandoffFileContext): string | undefined {
     : sessionHandoffFile(options.stateDirectory, options.handoffPid)
 }
 
-function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessionLater) {
+function installChannelSetup<Host, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  later: ChannelSessionLater,
+  turnStopParts: ChannelTurnStopParts<Host, Mod> | undefined,
+) {
   const openRelay: ChannelSessionLater["openRelay"] = (...args) => later.openRelay(...args)
   const { identity } = options
   const directSubject = legacyAgentSubject(identity.id)
@@ -1618,7 +1651,7 @@ function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessi
     { once: true },
   )
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
-  const terminalMod = terminalModOf({ options })
+  const terminalMod = turnStopParts?.terminalMod({ options })
   const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
   const delivery = createChannelDelivery({
     identity,
@@ -1628,16 +1661,18 @@ function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessi
     routing: () => vars.routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
-    ...personStopInput({ options, terminalMod }),
+    ...(turnStopParts === undefined
+      ? { bridgeQueue: false }
+      : turnStopParts.stopInput({ options, terminalMod })),
     stderr: sessionStderr,
     stopping: () => vars.shuttingDown,
   })
-  const { turnStopLifetime, turnStop } = startTurnStop({
+  const { turnStopLifetime, turnStop } = turnStopParts?.start({
     options,
     identity,
     delivery,
     sessionStderr,
-  })
+  }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
   const handoffFile = handoffFileOf({ options })
@@ -2682,9 +2717,12 @@ function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> 
   yield landing.idle()
 }
 
-export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
+export async function startChannelSession<Host = never, Mod = never>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts?: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession> {
   const later = {} as ChannelSessionLater
-  const channelSetupPart = installChannelSetup(options, later)
+  const channelSetupPart = installChannelSetup(options, later, turnStopParts)
   const { vars } = channelSetupPart
   const turnRestorePart = installTurnRestore(options, channelSetupPart, vars, later)
   const relayPart = installRelay(options, channelSetupPart, vars, later)
@@ -3591,45 +3629,48 @@ export async function runEnvoyChannelServer(): Promise<void> {
           agentStream?.useConnection(next)
         },
       })
-      const started = await startChannelSession({
-        identity,
-        connection,
-        notifier,
-        claudeStop: {
-          inboxSocket,
-          stopSocket,
-          ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
-          ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+      const started = await startChannelSession(
+        {
+          identity,
+          connection,
+          notifier,
+          claudeStop: {
+            inboxSocket,
+            stopSocket,
+            ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
+            ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+          },
+          capabilities,
+          router,
+          ...(phaseHook === undefined
+            ? {}
+            : {
+                deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+              }),
+          client,
+          heartbeatMs: envoy.heartbeatMs,
+          configFile,
+          dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+          stateDirectory,
+          clientInstanceID,
+          title,
+          pluginVersion: installedPluginVersion(bundlePath) ?? "source",
+          pluginName: packageName,
+          ...(stamping ? { stampTitle } : {}),
+          ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
+          ...(followSession === undefined ? {} : { followSession }),
+          ...(dialled.reportOutagesTo === undefined
+            ? {}
+            : { reportOutagesTo: dialled.reportOutagesTo }),
+          adopted: (previous, next) => {
+            if (agentStream === undefined) paneCards?.move(next)
+            else agentStream.sessionAdopted(previous, next)
+          },
+          reopen,
+          startSignal: booting.signal,
         },
-        capabilities,
-        router,
-        ...(phaseHook === undefined
-          ? {}
-          : {
-              deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
-            }),
-        client,
-        heartbeatMs: envoy.heartbeatMs,
-        configFile,
-        dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
-        stateDirectory,
-        clientInstanceID,
-        title,
-        pluginVersion: installedPluginVersion(bundlePath) ?? "source",
-        pluginName: packageName,
-        ...(stamping ? { stampTitle } : {}),
-        ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
-        ...(followSession === undefined ? {} : { followSession }),
-        ...(dialled.reportOutagesTo === undefined
-          ? {}
-          : { reportOutagesTo: dialled.reportOutagesTo }),
-        adopted: (previous, next) => {
-          if (agentStream === undefined) paneCards?.move(next)
-          else agentStream.sessionAdopted(previous, next)
-        },
-        reopen,
-        startSignal: booting.signal,
-      }).catch((error: unknown) => {
+        claudeTurnStopParts,
+      ).catch((error: unknown) => {
         if (stopping) return undefined
         throw error
       })
