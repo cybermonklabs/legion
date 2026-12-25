@@ -12,7 +12,7 @@ import {
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { primarySpec } from "../../../api/issue-cache";
+import { artifactAtAddress, primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import {
   abortOnReaderAct,
@@ -58,11 +58,9 @@ export function StageSlot({
   const press = useViewPress(following);
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   const saved =
-    address.version === undefined
+    address.version === undefined || address.document === undefined
       ? undefined
-      : props.issue.artifacts?.find(
-          (artifact) => artifact.slug === address.document && artifact.kind === "doc"
-        );
+      : artifactAtAddress(props.issue.artifacts, address.document);
   const preset = press?.preset ?? address.preset;
   const beside =
     press === undefined && address.target !== undefined && address.document === undefined;
@@ -120,7 +118,7 @@ export function StageSlot({
         </p>
       ) : null}
       <KeptSlot kept={mounting} key={`mount-${mounts}`}>
-        {mounting ? null : saved !== undefined ? (
+        {mounting ? null : saved?.kind === "doc" ? (
           <StageBox>
             <ArtifactDocument
               artifact={saved}

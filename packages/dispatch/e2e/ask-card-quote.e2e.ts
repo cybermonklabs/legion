@@ -1340,7 +1340,9 @@ for (const surface of [
         await field.press("End");
         await page.keyboard.insertText("Why does the ledger move first?");
         await form.getByRole("button", { name: "Send", exact: true }).click();
-        const link = page.locator(`a[data-dispatch-href="${reference}"]`);
+        const link = page.locator(
+          `a:is([data-dispatch-ref="${reference}"], [data-dispatch-href="${reference}"])`
+        );
         await expect(link).toBeVisible();
         await link.click();
         await expect(page).toHaveURL(`${path}#b-${block}`);
