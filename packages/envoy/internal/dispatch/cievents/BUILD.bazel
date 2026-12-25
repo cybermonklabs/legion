@@ -71,6 +71,7 @@ go_test(
         "lane_hold_rename_lock_test.go",
         "lane_hold_replay_lock_test.go",
         "lane_hold_retry_lock_test.go",
+        "lane_hold_same_batch_stub_test.go",
         "lane_hold_stored_head_test.go",
         "lane_hold_unparsed_lock_test.go",
         "lane_mixed_build_deadlock_test.go",

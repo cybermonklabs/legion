@@ -38,6 +38,11 @@ func applyWhileHeadHeld(t *testing.T, pool *store.Pool, repo, sha string, raw Ra
 
 func applyWhileHeld(t *testing.T, pool *store.Pool, lock string, args []any, raw Raw, whileHeld func()) error {
 	t.Helper()
+	return applyBatchWhileHeld(t, pool, lock, args, []Raw{raw}, whileHeld)
+}
+
+func applyBatchWhileHeld(t *testing.T, pool *store.Pool, lock string, args []any, batch []Raw, whileHeld func()) error {
+	t.Helper()
 	ctx := t.Context()
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -50,7 +55,7 @@ func applyWhileHeld(t *testing.T, pool *store.Pool, lock string, args []any, raw
 	done := make(chan error, 1)
 	go func() {
 		done <- commitIn(context.Background(), pool, func(tx pgx.Tx) error {
-			_, err := ApplyBatch(context.Background(), tx, NewRegistry(CheckRunHandler(), CheckSuiteHandler(), StatusHandler()), []Raw{raw})
+			_, err := ApplyBatch(context.Background(), tx, NewRegistry(CheckRunHandler(), CheckSuiteHandler(), StatusHandler()), batch)
 			return err
 		})
 	}()
