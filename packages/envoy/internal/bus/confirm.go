@@ -10,31 +10,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// ErrPublishDenied is returned, wrapping nats.ErrPermissionViolation and the server's own text,
-// for a publish the server refused under its connection's publish permissions: a core publish
-// confirmPublished names, and a publish whose subject's violation the connection recorded
-// (deniedPublish), which a JetStream publish and a window's Request both read.
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
-// ErrPublishUnconfirmed is wrapped, with the reason, by a publish that is not known to have been
-// accepted: a core publish confirmPublished cannot confirm - not known to be denied, and not known
-// to be accepted either - and the timeout of a window's Request whose flush failed or could not
-// confirm the publish (window.request). That second case is what it is exported for: a caller that
-// counts a request which ran out of time reads it to tell a forward NATS took, which the stream
-// did not acknowledge, from one that is not known to have reached the server at all.
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
-// ErrWindowEndedBeforePublish is also the error of a publish whose window had already ended when
-// publishConfirmed came to make it, its deadline spent or its context cancelled, so that nothing
-// was sent. Its text is no part of that error's, which stays the spent window's (errWindowElapsed)
-// for whatever matches it. A caller reads it with errors.Is to tell a publish that never left this
-// process from one whose window ended after it was made (a flush or an acknowledgement that did not
-// come in time), which may have reached its subscribers; the listener marks a role forward that
-// failed so (finishRoleForward).
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
 type windowEndedBeforePublish struct{ err error }
@@ -46,12 +29,26 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 }
 
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+	return c.publishConfirmedWith(ctx, false, conn, msg, publish)
+}
+
+var errHeldStateUnread = errors.New("bus: the read of the connection's state before the publish did not answer within ConnLockWait")
+
+func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := observeWithin(ctx, conn)
+	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
 	if !answered {
+		if held {
+			if ctx.Err() == nil {
+				return errHeldStateUnread
+			}
+			if reportsConnected(conn) {
+				return windowEndedBeforePublish{ctx.Err()}
+			}
+		}
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
@@ -72,7 +69,10 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmed(requestCtx, watch.conn, msg, watch.conn.PublishMsg)
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	if errors.Is(err, errHeldStateUnread) {
+		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)

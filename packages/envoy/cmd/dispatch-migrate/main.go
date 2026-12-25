@@ -1,12 +1,3 @@
-// Command dispatch-migrate applies Dispatch migrations without starting the server. It prints
-// newly recorded versions in order, one per line. It reads the embedded migrations unless
-// --migrations-dir names a directory containing migration files from another tree.
-// It applies all migrations in that set unless --versions-file lists specific versions.
-// The versions file takes one integer per line. Blank lines are ignored.
-//
-// Usage:
-//
-//	go run ./cmd/dispatch-migrate --database-url <url> [--migrations-dir <dir>] [--versions-file <path>]
 package main
 
 import (
@@ -41,7 +32,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
-	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
+	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory and apply this build's earlier-text list. Use a directory from main's history at or after the listed texts (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {

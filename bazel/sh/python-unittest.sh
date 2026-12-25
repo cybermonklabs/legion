@@ -8,4 +8,5 @@ root=$TEST_TMPDIR/root
 mkdir -p "$root"
 cp -RL "$TEST_SRCDIR/_main/." "$root/"
 cd "$root/$directory"
+# -B: the copy is new in each run, so bytecode written into it would never be read again.
 exec python3 -B -m unittest -v "$@"

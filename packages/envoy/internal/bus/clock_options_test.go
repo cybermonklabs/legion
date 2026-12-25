@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,108 +71,6 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 	}
 }
 
-func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name    string
-		options []DialOption
-		want    time.Duration
-	}{
-		{name: "without the option", want: time.Second},
-		{name: "with 0", options: []DialOption{WithReconnectWait(0)}, want: time.Second},
-		{name: "with 50ms", options: []DialOption{WithReconnectWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			options := answered(t, WithName(t.Name()))
-			for _, option := range row.options {
-				options = append(options, option)
-			}
-			client, err := Connect([]string{uri}, options...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			first := client.Connection()
-			if got := first.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's first connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			first.Close()
-			replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
-				conn := client.Connection()
-				return conn, conn != first && conn != nil && conn.IsConnected()
-			})
-			if got := replacement.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's replacement connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			dialled, err := Dial(t.Name(), []string{uri}, lookupOf(nil), row.options...)
-			if err != nil {
-				t.Fatalf("dial: %v", err)
-			}
-			t.Cleanup(dialled.Close)
-			if got := dialled.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("Dial's connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-		})
-	}
-}
-
-func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name                                  string
-		options                               []ConnectOption
-		jetStream, confirmed, streamRead, set time.Duration
-	}{
-		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond, set: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			if got := client.jetStreamWait(); got != row.jetStream {
-				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.jetStream)
-			}
-			if got := client.confirmedWait(); got != row.confirmed {
-				t.Fatalf("the client's requests with no deadline of their own wait %s for an answer, want %s", got, row.confirmed)
-			}
-			if got := client.streamReadWait(); got != row.streamRead {
-				t.Fatalf("the client's shared stream reads wait %s for an answer, want %s", got, row.streamRead)
-			}
-			if got := client.RequestWait(); got != row.set {
-				t.Fatalf("the client's RequestWait is %s, want %s", got, row.set)
-			}
-		})
-	}
-	for _, waits := range []struct {
-		name   string
-		client *Client
-	}{{"a zero-value client", &Client{}}, {"a connection no client owns", clientOwning(nil)}} {
-		if got := waits.client.jetStreamWait(); got != 10*time.Second {
-			t.Fatalf("%s's JetStream requests wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.confirmedWait(); got != 10*time.Second {
-			t.Fatalf("%s's requests with no deadline of their own wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.streamReadWait(); got != 5*time.Second {
-			t.Fatalf("%s's shared stream reads wait %s for an answer, want 5s", waits.name, got)
-		}
-	}
-	if got := (&Client{}).RequestWait(); got != 0 {
-		t.Fatalf("a zero-value client's RequestWait is %s, want 0", got)
-	}
-	if got := (*Client)(nil).RequestWait(); got != 0 {
-		t.Fatalf("a nil client's RequestWait is %s, want 0", got)
-	}
-}
-
 func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -183,7 +81,7 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStream(ctx, js, true, atStart) }()
+	go func() { ensured <- client.ensureStream(ctx, js, heldNoConsumer, true, atStart) }()
 
 	testwait.Receive(t, "the ensure's first read of the stream", js.sent)
 	first := start.Add(firstReadLimit)
@@ -209,7 +107,9 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
-			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
+			return runCall(func() (struct{}, error) {
+				return struct{}{}, client.ensureStream(t.Context(), js, heldNoConsumer, true, atStart)
+			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))

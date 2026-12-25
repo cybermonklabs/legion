@@ -1,14 +1,60 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
+load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 
-# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
+
+# keep
+delivery_rank_tests()
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
+
+bun_script_test(
+    name = "check_biome_design",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.sh",
+    ],
+    data = [
+        "check-biome-design.sh",
+        "//:.gitignore",
+        "//:biome.design.jsonc",
+        "//packages/dispatch:design_lint_sources",
+        "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
+    ] + glob(["biome-design/*.grit"]),
+    directory = "",
+    env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
+    tools = [
+        "git",
+        "node",
+    ],
+)
+
+bun_script_test(
+    name = "check_biome_design_test",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/check-biome-design.test.sh",
+    ],
+    data = [
+        "check-biome-design.sh",
+        "check-biome-design.test.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    directory = "",
+    tools = [
+        "git",
+        "node",
+    ],
+)
 
 # keep
 tool_harness_test(
@@ -17,17 +63,69 @@ tool_harness_test(
     src = "e2e/stage1-skeleton.sh",
     data = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//scripts/e2e/lib:reads_stage1_skeleton",
     ],
-    env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
+    env = {
+        "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
         "jq",
         "postgresql",
+        "tmux",
+    ],
+)
+
+tool_harness_test(
+    name = "epoch_gate_two_daemons_test",
+    size = "small",
+    src = "e2e/epoch-gate-two-daemons.sh",
+    data = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//scripts/e2e/lib:reads_stage1_skeleton",
+    ],
+    deadline = 60,
+    env = {
+        "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
+    services = ["postgres"],
+    tools = [
+        "jj",
+        "jq",
+        "postgresql",
+        "tmux",
+    ],
+)
+
+# keep
+daemon_proof_test(
+    size = "small",
+    data = [
+        "//packages/pi-legion:forward_count_proof_bundle",
+        "//packages/pi-legion:scripts/forward-count/control-readings.jsonl",
+    ],
+    deadline = 60,
+    env = {"FORWARD_COUNT_RUNFILE": "$(rlocationpath //packages/pi-legion:forward_count_proof_bundle)/forward-count.js"},
+    envoy = [
+        "LEGION_TEST_BUILD_DISPATCH",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
+        "LEGION_TEST_BUILD_LISTENER",
+    ],
+    script = "forward-count-control.sh",
+    tools = [
+        "bun",
+        "git",
         "tmux",
     ],
 )
@@ -59,6 +157,143 @@ with_tools_test(
     ],
 )
 
+_VERIFICATION_RESULTS_CASES = {
+    "bases": ["k-compared-commit-the-bases-each-check-names"],
+    "attribution": [
+        "k-attribution-what-decides-a-pull-request-issue",
+        "k-explicit-trailer-ownership",
+    ],
+    "quoted_evidence": ["k-quoted-evidence-moves-nothing"],
+}
+
+# keep
+bun_build(
+    name = "verification_results_bundle",
+    srcs = [
+        "e2e/testdata/quoted-metadata-neutral.json",
+        "e2e/verification-results.sh",
+        "e2e/verification-results.ts",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:verification_results_proof",
+        "//scripts/e2e/lib:dispatch-results-rig.ts",
+    ],
+    command = [
+        "bash",
+        "scripts/e2e/verification-results.sh",
+        "--bundle",
+        "bundle",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "verification_results_" + part + "_test",
+        size = "small",
+        data = [
+            ":verification_results_bundle",
+            "//:bazel_pins",
+            "//packages/dispatch:e2e/fake-listener-account-token",
+            "//packages/envoy-client:dispatch_cli_bundle",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            "//scripts/e2e/lib:reads_verification_results",
+        ],
+        deadline = 60,
+        env = {
+            "VERIFICATION_RESULTS_BUNDLE_RUNFILE": "$(rlocationpath :verification_results_bundle)",
+            "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "VERIFICATION_RESULTS_E2E_CASES": ",".join(cases),
+            "VERIFICATION_RESULTS_NATSD_RUNFILE": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+        },
+        services = ["postgres"],
+        test = ":e2e/verification-results.sh",
+        tools = [
+            "bun",
+            "git",
+            "postgresql",
+        ],
+    )
+    for part, cases in _VERIFICATION_RESULTS_CASES.items()
+]
+
+test_suite(
+    name = "verification_results_test",
+    tests = [":verification_results_" + part + "_test" for part in _VERIFICATION_RESULTS_CASES],
+)
+
+# keep
+bun_build(
+    name = "dispatch_broker_clients_bundle",
+    srcs = [
+        "e2e/dispatch-broker-clients.ts",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-envoy:dispatch_broker_proof",
+    ],
+    command = [
+        "bun",
+        "build",
+        "e2e/dispatch-broker-clients.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/dispatch-broker-clients.js",
+    ],
+    out_dir = "bundle",
+)
+
+_BROKER_PROOFS = {
+    "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "controller": "TestBrokerDaemonPublishesProjectController",
+    "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
+}
+
+# keep
+[
+    with_tools_test(
+        name = "dispatch_broker_" + part + "_test",
+        size = "small",
+        args = [test_name],
+        data = [
+            ":dispatch_broker_clients_bundle",
+            "//:bazel_pins",
+            "//packages/daemon/internal/daemon:rig_binary",
+            "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
+            "//packages/envoy-client:dispatch_cli_bundle",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//scripts/e2e/lib:reads_live_daemon_proof",
+        ],
+        deadline = 60,
+        env = {
+            "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)/dispatch.js",
+            "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
+            "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        },
+        services = [
+            "postgres",
+            "nats_jetstream",
+        ],
+        test = ":e2e/dispatch-broker.sh",
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "postgresql",
+            "tmux",
+        ],
+    )
+    for part, test_name in _BROKER_PROOFS.items()
+]
+
+test_suite(
+    name = "dispatch_broker_test",
+    tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
@@ -66,6 +301,18 @@ harness_test(
     data = [
         "daemon-contract-order.sh",
         "//bazel/go:contract-order-status.sh",
+    ],
+)
+
+harness_test(
+    name = "daemon_api_contract_checker_test",
+    size = "small",
+    src = "check-daemon-api-contract.test.sh",
+    cacheable = True,
+    data = [
+        "check-daemon-api-contract.sh",
+        "//bazel:fetch-main-history.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
@@ -106,6 +353,34 @@ bun_test(
     data = [
         "same-code.ts",
         "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_project_key",
+    size = "small",
+    srcs = ["e2e/single-node-project-key.test.ts"],
+    bun_args = ["scripts/e2e/single-node-project-key.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_toolchain_homes",
+    size = "small",
+    srcs = ["e2e/single-node-toolchain-homes.test.ts"],
+    bun_args = ["scripts/e2e/single-node-toolchain-homes.test.ts"],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
     ],
     directory = "",
     script = None,
@@ -166,7 +441,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/tsconfig.guide-layout.json",
@@ -177,6 +453,7 @@ bun_script_test(
         "semantic-line-breaks*.ts",
     ]),
     directory = "",
+    tools = ["node"],
 )
 
 filegroup(
@@ -185,10 +462,33 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+exports_files(
+    ["e2e/dispatch-live-stop.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 filegroup(
-    name = "e2e_proofs",
-    srcs = glob(["e2e/*.sh"]),
-    visibility = ["//.github/scripts:__pkg__"],
+    name = "fetch_ci_tool",
+    srcs = [
+        "fetch-ci-tool.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/scripts/ci-tools.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+tool_harness_test(
+    name = "fetch_ci_tool_test",
+    size = "small",
+    src = "fetch-ci-tool.test.sh",
+    data = [
+        ":fetch_ci_tool",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "pyyaml",
+        "tar",
+    ],
 )
 
 exports_files(
@@ -199,6 +499,7 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
@@ -211,13 +512,21 @@ exports_files(
 )
 
 exports_files(
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(
@@ -249,6 +558,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
@@ -265,20 +575,9 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# keep
-exports_files(
-    [
-        "e2e/automatic-upgrade-kind.sh",
-        "e2e/broker-boot-recovery.sh",
-        "e2e/issue-pod-start-kind.sh",
-        "e2e/role-profile-kind.sh",
-        "e2e/stage1-skeleton.sh",
-        "e2e/tar-pin.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
+
+workspace_sources(name = "tree")
 
 # keep
 exports_files(
@@ -287,7 +586,6 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

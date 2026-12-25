@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// A database that already holds direct messages when 0051 lands has replies nobody ever marked
-// read, because read marks did not exist. 0051 marks every such conversation read as of the
-// migration, so the deploy does not turn every past reply into an unread one; replies stored
-// afterwards still count. The mark is keyed on the canonical login, as the unread count reads it.
 func TestUserAgentReadBackfillMarksEveryExistingDirectConversationRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -95,6 +95,15 @@ class PullTest(unittest.TestCase):
             self.assertEqual(len(labels), 1)
             self.assertEqual(owner_labels(labels, OWNER), [])
 
+    def test_read_labels_drops_a_label_without_a_valid_time_zone_aware_time(self):
+        from labels import read_labels
+        rows = [{'case_id': f'case-{i}', 'labeler': 'test@example.com', 'identity_source': 'tailscale',
+                 'verdict': 'agree', 'at': at} for i, at in enumerate(('not-a-date', '2026-01-01T10:00:00', AT))]
+        with TemporaryDirectory() as path:
+            file = Path(path) / 'labels.jsonl'
+            file.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.assertEqual([label.case_id for label in read_labels(file)], ['case-2'])
+
     def test_pages_by_id_and_does_not_stop_at_an_out_of_order_timestamp(self):
         from pull import dispatch_events
         paths = []
@@ -229,11 +238,17 @@ class PullTest(unittest.TestCase):
         from unittest.mock import patch
         from labels import read_labels
         from sources import SourceError
-        command = ['gcloud', 'storage', 'cat']
-        with patch('labels.subprocess.run', return_value=CompletedProcess(
-                command, 1, '', 'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.\n')):
-            self.assertEqual(read_labels('gs://example-test/labels'), [])
-        with patch('labels.subprocess.run', return_value=CompletedProcess(
-                command, 1, '', 'ERROR: (gcloud.storage.cat) HTTPError 403: access denied.\n')):
-            with self.assertRaises(SourceError):
-                read_labels('gs://example-test/labels')
+        prefix = 'gs://example-test/labels'
+        uri = f'{prefix}/**.json'
+        command = ['gcloud', 'storage', 'cat', uri]
+        header = 'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:\n'
+        for stderr in ('ERROR: (gcloud.storage.cat) One or more URLs matched no objects.\n', f'{header}{uri}\n'):
+            with self.subTest(stderr=stderr), patch('labels.subprocess.run', return_value=CompletedProcess(
+                    command, 1, '', stderr)) as run:
+                self.assertEqual(read_labels(prefix), [])
+                self.assertEqual(run.call_args.args[0], command)
+        for stderr in ('ERROR: (gcloud.storage.cat) HTTPError 403: access denied.\n',
+                       f'{header}gs://example-test/elsewhere/**.json\n'):
+            with self.subTest(stderr=stderr), patch('labels.subprocess.run', return_value=CompletedProcess(
+                    command, 1, '', stderr)), self.assertRaises(SourceError):
+                read_labels(prefix)

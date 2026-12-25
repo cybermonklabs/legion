@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -401,9 +401,7 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 	subjects := func() []string { return []string{subject} }
 	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
 	awaitCancel := func(t *testing.T, sendCtx context.Context) {
-		if _, ok := testwait.Within(sendCtx.Done(), 30*time.Second); !ok {
-			t.Error("the watch never cancelled the send after the refusal was recorded")
-		}
+		testwait.Receive(t, "the watch to cancel the send once the refusal is recorded", sendCtx.Done())
 	}
 	t.Run("its caller's context ends before the send returns", func(t *testing.T) {
 		t.Parallel()

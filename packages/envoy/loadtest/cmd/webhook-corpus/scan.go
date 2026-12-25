@@ -51,6 +51,14 @@ var hostExemptions = map[string][]string{
 		"merge_group-checks_requested.json .merge_group.head_commit.message",
 		"pull_request_review_comment-created.json .comment.path",
 	},
+	"github.run": {
+		"suite-full-rerun-136214116973.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-failed-rerun-136210303757.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-partial-rerun-136193127280.json .latest.check_runs[].name .all.check_runs[].name",
+		"suite-cancelled-skipped-136221886086.json .latest.check_runs[].name .all.check_runs[].name",
+	},
+	"host-go.test.sh": {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
+	"test-lib.sh":     {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
 }
 
 func bareHost(name string) string {

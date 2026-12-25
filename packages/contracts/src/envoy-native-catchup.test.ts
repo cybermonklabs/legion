@@ -59,9 +59,6 @@ import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
-// Both languages read these committed inputs, bytes, decoded values and refusals. Each decoder
-// reads a form's bytes as it reads its text, and refuses each refusal for its reason where it names
-// one, a form that is not UTF-8 among them.
 function read<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
@@ -268,14 +265,17 @@ describe("TestInheritedReadVectors", () => {
       expect(asVector(decodeInheritedReadAnswer(textBytes(vector.encoded)))).toEqual(vector.answer);
     });
   }
-  for (const [vectors, decode] of [
-    [inherited.progress_report_refusals, decodeProgressReport],
-    [inherited.predecessor_mail_refusals, decodePredecessorMail],
-    [inherited.request_refusals, decodeInheritedReadRequest],
-    [inherited.answer_refusals, decodeInheritedReadAnswer],
+  const refusalNames = new Set<string>();
+  for (const [kind, vectors, decode] of [
+    ["progress report", inherited.progress_report_refusals, decodeProgressReport],
+    ["predecessor mail", inherited.predecessor_mail_refusals, decodePredecessorMail],
+    ["request", inherited.request_refusals, decodeInheritedReadRequest],
+    ["answer", inherited.answer_refusals, decodeInheritedReadAnswer],
   ] as const) {
     for (const vector of vectors) {
-      test(`refuses ${vector.name}`, () => {
+      const name = refusalNames.has(vector.name) ? `${vector.name} (${kind})` : vector.name;
+      refusalNames.add(vector.name);
+      test(`refuses ${name}`, () => {
         const body = vectorBody(vector.encoded, vector.splice);
         expect(refusalOf(() => decode(body))).toEndWith(vector.reason ?? "");
       });
@@ -322,7 +322,6 @@ describe("TestInheritedReadVectors", () => {
         expect(decodeInheritedReadAnswer(read.answer_encoded)).toEqual(built);
         expect(Buffer.byteLength(read.answer_encoded)).toBeLessThanOrEqual(budget);
         if (built.next !== null) {
-          // The first answer reaches the budget exactly; adding the next entry must overflow it.
           expect(Buffer.byteLength(read.answer_encoded)).toBe(budget);
           const tooMany = {
             request: req.request,
@@ -425,7 +424,6 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
         expect(acceptFrameMailbox({ ...decoded.value, kind: "role" }, context)).toBe(false);
       }
     }
-    // Mailbox coverage is the only changed header in this refusal, independently of request id.
     const accepted = inherited.acceptance[0];
     const uncovered = inherited.acceptance[1];
     if (accepted === undefined || uncovered === undefined) throw new Error("no coverage pair");
@@ -545,8 +543,6 @@ describe("TestRoleCatchupPageBoundVectors", () => {
       }
     });
   }
-  // A page that stops below the tail names its own last frame, the last of the frames its bound
-  // allows, and no gap past it.
   for (const vector of bounds.answers) {
     test(vector.name, () => {
       const req = roleRequest(vector.request);
@@ -573,12 +569,6 @@ describe("TestRoleCatchupPageBoundVectors", () => {
   }
 });
 
-// The largest role frame the frame builder makes: a role copy whose header block is at its bound,
-// its subjects at SUBJECT_MAX_BYTES, its project at PROJECT_KEY_MAX_BYTES, its stream identity at
-// STREAM_ID_MAX_BYTES and its sequences at 20 digits, in a role frame of the longest holder with
-// its generation and epoch at 20 digits, and a body at the source-limit floor. A role copy carries
-// no Envoy-Session-Contexts, so the frame is the same at the largest context cap the contracts
-// admit as at every other, and it is within that cap's service frame bound.
 describe("TestTheLargestRoleServiceFrame", () => {
   test("the exported largest role service frame is the largest role frame with its wire overhead", () => {
     const mailboxSubject = roleMailboxSubject(

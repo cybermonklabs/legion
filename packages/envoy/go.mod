@@ -226,6 +226,12 @@ require (
 //   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Server.OnPeerSend's hook decides when each message to a peer goes: a message waits until the
+//   channel the hook returns closes, held messages keep their order and only awareness, Pong and
+//   Auth pass them, every close path drops them, and a panic in the hook closes the peer with 4205
+//   (internal/dispatch/docs/send_hold.go). Server.AnswerParkedNotApplied answers 0 a frame whose
+//   apply leaves part of it past the store, and Server.ResyncPeer asks a peer for its state again
+//   (internal/dispatch/docs/parked_resync.go).
 // - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
 //   before the answer was decided is stored, numbered from the document's update log under its
 //   lock; a frame that only parks is answered as one that commits nothing. The update log also
@@ -236,33 +242,12 @@ require (
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
-// workspace; this line holds it for a build with no workspace: the server image
-// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
+// workspace; this line also holds it for release binaries and images built with GOWORK=off.
+// The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
-// nats-server from the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server
-// 9e6ca93e: v2.15.4 with its interest-retention, file-store, WebSocket and monitoring fixes, bound
-// upstream), the release whose binary the nats-hub image (//bazel/images/nats-hub) runs: every
-// in-process server and the build below run it.
-// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace,
-// and MODULE.bazel's nats_hub_server_linux_* archives are that release's binaries: move all of
-// them together. Go refuses a workspace whose modules disagree on a replace, and
-// //bazel/images/nats-hub:nats_hub_image_test fails where the three replaces disagree or the
-// image's server announces another commit.
-replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
-
-// The nats-server built at this module's pin, here, with `GOWORK=off go build
-// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts, the load test's stack and packages/claude-envoy/scripts/smoke-session-title.sh), the
-// natslive tests of infra/gcp and the build packages/envoy/scripts/clickhouse-identity-rig.sh
-// names for RIG_NATS_SERVER. The build reads the module the replace above names for the version the
-// require above names, the checksums of go.sum, and no list of versions from the module proxy (`go
-// install <package>@<version>` loads the newest release's go.mod, and fails while a release is on
-// the proxy and not yet in the checksum database). This directive keeps go mod tidy from dropping
-// a checksum the command's own imports need beyond the server package's.
 tool github.com/nats-io/nats-server/v2
