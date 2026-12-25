@@ -288,9 +288,16 @@ func refusalReason(pol *policy, rule, module, note, imp string) (why, fix string
 		}
 		edge := "dispatch-" + held
 		why := fmt.Sprintf("its depends_on does not reach %s, which holds the imported package", edge)
-		move := fmt.Sprintf("%s to a module whose depends_on reaches %s", remove, edge)
+		move := fmt.Sprintf("%s into %s", remove, edge)
+		if pol.reachedByAnother(held, module) {
+			move += " or into a module whose depends_on reaches it"
+		}
 		if problems := pol.set.EdgeProblems(module, held); len(problems) > 0 {
-			return fmt.Sprintf("%s, and the order of the notes refuses that edge: %s", why, problems[0].Message), move
+			messages := make([]string, 0, len(problems))
+			for _, p := range problems {
+				messages = append(messages, p.Message)
+			}
+			return fmt.Sprintf("%s, and the order of the notes refuses that edge: %s", why, strings.Join(messages, "; ")), move
 		}
 		return why, fmt.Sprintf("%s; or add %s to depends_on in %s", move, edge, note)
 	case rule == libEnvoyRule:
@@ -299,7 +306,7 @@ func refusalReason(pol *policy, rule, module, note, imp string) (why, fix string
 		if claimer := pol.set.NoteClaiming(target); claimer != "" {
 			return why, fmt.Sprintf("%s out of lib; or add %s to depends_on in %s, since that note claims %s", remove, claimer, note, target)
 		}
-		return why, fmt.Sprintf("%s out of lib, since no note claims %s", remove, target)
+		return why, fmt.Sprintf("%s out of lib, since no note claims %s by its own path", remove, target)
 	case strings.HasPrefix(rule, contractPrefix):
 		return "a contract package imports only the standard library but net/http, routing, model, the packages of lib and the wire families of its module's closure",
 			remove + " out of the contract package"

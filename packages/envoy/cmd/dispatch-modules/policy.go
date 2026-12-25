@@ -224,6 +224,12 @@ func (p *policy) closure(m string) []string {
 	return closure
 }
 
+func (p *policy) reachedByAnother(held, importer string) bool {
+	return slices.ContainsFunc(p.set.Modules, func(m tables.Module) bool {
+		return m.ID != held && m.ID != importer && slices.Contains(p.closure(m.ID), held)
+	})
+}
+
 func (p *policy) orderRefuses(owner, imp, target string, own bool) bool {
 	if owner == "lib" && (pgx(imp) || netHTTP(imp)) {
 		return true
