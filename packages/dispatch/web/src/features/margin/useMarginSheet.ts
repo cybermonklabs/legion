@@ -190,13 +190,17 @@ export function useMarginSheet(
         ? primarySpec(issue.data)
         : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
       : documentArtifact.data;
+  // Today's Conversation tab reads every ask with its thread and every comment thread of the issue,
+  // so the margin beside it draws from those reads instead of sending the open document's pair.
+  const fromConversation = !newPage && issueRoute?.kind === "conversation";
   const asksRead = useMemo(
     () => ({
       everyAskAtOnce: newPage,
+      fromConversation,
       issueRead: !issue.isPending,
       reached: issueKey !== undefined && reachedIssue === issueKey,
     }),
-    [issue.isPending, issueKey, newPage, reachedIssue]
+    [fromConversation, issue.isPending, issueKey, newPage, reachedIssue]
   );
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
@@ -271,6 +275,7 @@ export function useMarginSheet(
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
     asksRead,
+    fromConversation,
     documentShown: placementsPublished,
     held: heldReplyKeys,
     // kept for one release: compat-objects

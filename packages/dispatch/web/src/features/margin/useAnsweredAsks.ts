@@ -9,6 +9,9 @@ import type { MarginOwner } from "./useMarginItems";
 
 export interface MarginAsksRead {
   readonly everyAskAtOnce: boolean;
+  // A surface that draws the conversation holds every ask with its thread already, and that answer
+  // carries each field the document-scoped read carries.
+  readonly fromConversation?: boolean;
   readonly issueRead: boolean;
   readonly reached: boolean;
 }
@@ -27,13 +30,20 @@ function everyAskRead(key: string): AsksRead {
 function scopedRead(
   owner: MarginOwner | undefined,
   artifactID: string | undefined,
-  everyAskAtOnce: boolean
+  everyAskAtOnce: boolean,
+  fromConversation: boolean
 ): AsksRead | undefined {
   if (owner === undefined) return undefined;
   if (owner.kind === "document") {
     return {
       queryFn: () => api.listArtifactAsks(owner.artifactId, "all"),
       queryKey: ["artifact", owner.artifactId, "asks"],
+    };
+  }
+  if (fromConversation) {
+    return {
+      queryFn: () => api.listIssueAskThreads(owner.key, "all"),
+      queryKey: ["asks", owner.key, "thread"],
     };
   }
   if (everyAskAtOnce) return everyAskRead(owner.key);
@@ -48,10 +58,11 @@ export function useAnsweredAsks(
   read: MarginAsksRead
 ) {
   const freshness = useNewIssuePageFreshness();
-  const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
+  const fromConversation = read.fromConversation === true && owner?.kind === "issue";
+  const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce, fromConversation);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const reachedEvery =
-    issueKey === undefined || read.everyAskAtOnce || !read.reached
+    issueKey === undefined || read.everyAskAtOnce || fromConversation || !read.reached
       ? undefined
       : everyAskRead(issueKey);
   const query = useQuery<AskWithTrees[]>({

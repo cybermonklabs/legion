@@ -1,5 +1,5 @@
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -37,6 +37,10 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
+import {
+  conversationCommentsQuery,
+  useCommentRows,
+} from "../conversation/conversation-comments";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
@@ -352,6 +356,7 @@ export function useMarginItems(
   {
     asksRead,
     documentShown = false,
+    fromConversation = false,
     held = NO_THREADS,
     issue,
     issueClosed,
@@ -359,6 +364,7 @@ export function useMarginItems(
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
+    readonly fromConversation?: boolean;
     readonly held?: ReadonlySet<string>;
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
@@ -374,6 +380,7 @@ export function useMarginItems(
     owner?.kind === "document" ||
     readsOutlineComments ||
     (issueKey !== undefined && artifactId !== undefined);
+  const readsConversationComments = fromConversation && !newPage && issueKey !== undefined;
   const commentsQueryKey =
     owner?.kind === "issue"
       ? newPage
@@ -383,8 +390,8 @@ export function useMarginItems(
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
   const freshness = useNewIssuePageFreshness();
-  const comments = useQuery({
-    enabled: readsComments,
+  const marginComments = useQuery({
+    enabled: readsComments && !readsConversationComments,
     queryKey: commentsQueryKey,
     queryFn: (context) => {
       if (owner?.kind === "document") return api.listArtifactComments(owner.artifactId);
@@ -396,6 +403,22 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  // The conversation reads every thread of the issue, so the margin beside it draws from that read
+  // rather than reading the open document's threads again.
+  const conversationComments = useInfiniteQuery({
+    ...conversationCommentsQuery(issueKey ?? ""),
+    enabled: readsConversationComments,
+  });
+  const conversationRows = useCommentRows(conversationComments.data);
+  const comments = readsConversationComments
+    ? {
+        data: conversationComments.data === undefined ? undefined : conversationRows,
+        isError: conversationComments.isError,
+        isFetching: conversationComments.isFetching,
+        isPending: conversationComments.isPending,
+        refetch: conversationComments.refetch,
+      }
+    : marginComments;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -414,6 +437,7 @@ export function useMarginItems(
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
     everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
+    fromConversation: fromConversation && !newPage,
     issueRead: asksRead?.issueRead ?? true,
     reached: (asksRead?.reached ?? false) || tab === "pinned",
   });

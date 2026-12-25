@@ -1474,3 +1474,90 @@ test("an issue document that is not its spec reads no decisions and shows none",
     getIssueDecisions.mockRestore();
   }
 });
+
+function ConversationMargin({ out }: { out: { asks: AskWithTrees[] } }): ReactNode {
+  const { answeredAsksPending, needsYou } = useMarginItems(
+    ISSUE_OWNER,
+    "comments",
+    artifact,
+    new Map(),
+    new Map(),
+    undefined,
+    { fromConversation: true }
+  );
+  out.asks = [...needsYou];
+  return createElement(
+    "output",
+    { "aria-label": "Conversation margin" },
+    answeredAsksPending ? "pending" : needsYou.map((ask) => ask.id).join(" ")
+  );
+}
+
+// The margin beside the conversation draws from the conversation's own reads, and this row fails if
+// a field it draws is missing from the thread-shaped ask row the conversation read answers with.
+test("the margin beside the conversation reads no asks or threads of its own", async () => {
+  const at = "2026-09-09T00:00:00Z";
+  const approval = {
+    artifact_id: artifact.id,
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 2,
+    state: "awaiting" as const,
+    version: 1,
+  };
+  const anchored = {
+    ...issueAskRow("ask-anchored", {
+      anchor: anchorOn(artifact.id),
+      anchor_artifact: { id: artifact.id, kind: "doc", name: artifact.name, slug: artifact.slug },
+      approval,
+      approval_artifact: { id: artifact.id, kind: "doc", name: artifact.name, slug: artifact.slug },
+      created_at: at,
+      question_tree: { children: [], kind: "root" },
+    }),
+    thread: { answers: [], edits: [], followers: [], replies: [] },
+  };
+  const threadList = spyOn(api, "listIssueAskThreads").mockResolvedValue([anchored] as never);
+  const scopedAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const pages = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([]));
+  const myState = spyOn(api, "getMyState").mockResolvedValue({});
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const out = { asks: [] as AskWithTrees[] };
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(ConversationMargin, { out })
+      )
+    )
+  );
+  try {
+    await waitFor(() =>
+      expect(screen.getByLabelText("Conversation margin").textContent).toBe("ask-anchored")
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const drawn = out.asks[0];
+    expect(drawn?.anchor?.artifact_id, "the thread-shaped row carries the ask's anchor").toBe(
+      artifact.id
+    );
+    expect(drawn?.approval, "the thread-shaped row carries the ask's approval").toEqual(approval);
+    expect(
+      drawn?.question_tree,
+      "the thread-shaped row carries the ask's question tree"
+    ).toBeDefined();
+    expect(threadList).toHaveBeenCalledTimes(1);
+    expect(scopedAsks, "the margin read the issue's asks again").not.toHaveBeenCalled();
+    for (const call of pages.mock.calls) {
+      expect(call[1], "the margin read the open document's threads again").not.toHaveProperty(
+        "artifact"
+      );
+    }
+  } finally {
+    view.unmount();
+    for (const spy of [threadList, scopedAsks, pages, myState]) spy.mockRestore();
+  }
+});
