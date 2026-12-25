@@ -20,7 +20,9 @@ func TestOperatorHeapChecksMemoryBeforeStartingCapture(t *testing.T) {
 	}{
 		{"low cgroup headroom", 256 << 20, true, 2 << 20, true, http.StatusServiceUnavailable, 0},
 		{"unreadable cgroup budget", 0, false, 2 << 20, true, http.StatusServiceUnavailable, 0},
-		{"large profiler", 1 << 30, true, 16 << 20, true, http.StatusServiceUnavailable, 0},
+		{"large profiler with room to encode", 1 << 30, true, 16 << 20, true, http.StatusOK, 1},
+		{"same profiler without room to encode", 550 << 20, true, 16 << 20, true, http.StatusServiceUnavailable, 0},
+		{"small profiler with no surplus above reserve", 512 << 20, true, 2 << 20, true, http.StatusServiceUnavailable, 0},
 		{"unreadable profiler size", 1 << 30, true, 0, false, http.StatusServiceUnavailable, 0},
 		{"available memory and small profiler", 1 << 30, true, 2 << 20, true, http.StatusOK, 1},
 	} {

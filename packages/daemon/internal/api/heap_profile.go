@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	heapProfileCooldown       = 3 * time.Second
-	heapProfileWriteTimeout   = 5 * time.Second
-	heapProfileMinHeadroom    = 512 << 20
-	heapProfileMaxBucketBytes = 4 << 20
-	heapProfileMaxBytes       = 4 << 20
+	heapProfileCooldown         = 3 * time.Second
+	heapProfileWriteTimeout     = 5 * time.Second
+	heapProfileMinHeadroom      = 512 << 20
+	heapProfileEncodingOverhead = 16 << 20
+	heapProfileEncodingFactor   = 4
+	heapProfileMaxBytes         = 4 << 20
 )
 
 type heapProfileInputs struct {
@@ -77,12 +78,16 @@ func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.nextHeapProfileAt = started.Add(heapProfileCooldown)
 
-	if headroom, ok := s.heapProfileInputs.readHeadroom(); !ok || headroom < heapProfileMinHeadroom {
+	headroom, ok := s.heapProfileInputs.readHeadroom()
+	if !ok || headroom < heapProfileMinHeadroom {
 		s.refuse(w, r, http.StatusServiceUnavailable, "heap profile requires at least 512 MiB of verified memory cgroup headroom")
 		return
 	}
-	if buckets, ok := s.heapProfileInputs.readBuckets(); !ok || buckets > heapProfileMaxBucketBytes {
-		s.refuse(w, r, http.StatusServiceUnavailable, "heap profile requires a verified runtime profiling bucket size of at most 4 MiB")
+	surplus := headroom - heapProfileMinHeadroom
+	buckets, ok := s.heapProfileInputs.readBuckets()
+	if !ok || surplus < heapProfileEncodingOverhead ||
+		buckets > (surplus-heapProfileEncodingOverhead)/heapProfileEncodingFactor {
+		s.refuse(w, r, http.StatusServiceUnavailable, "heap profile requires a verified runtime profiling bucket size that fits the encoding budget above the memory reserve")
 		return
 	}
 

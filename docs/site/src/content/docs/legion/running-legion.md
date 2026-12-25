@@ -568,7 +568,8 @@ Save the response in access-controlled storage outside the daemon.
 The raw profile includes source and executable paths, so remove absolute paths before sharing it beyond the authorized operators.
 
 The API admits one capture at a time and allows an attempt every three seconds.
-It requires at least 512 MiB of readable cgroup memory headroom, declines a capture when Go reports more than 4 MiB of profiler buckets, and limits the download to 4 MiB with a five-second socket write deadline.
+It estimates encoding memory from the runtime profiler’s bucket size and admits the capture only when that estimate fits the available cgroup memory above a 512 MiB reserve.
+The download is limited to 4 MiB, with a five-second socket write deadline.
 Go’s heap profiler can lag by two garbage collections, and an in-flight runtime snapshot runs to completion.
 
 On Linux, `GET /healthz` returns `X-Legion-Resident-Memory-Bytes` and `X-Legion-Peak-Resident-Memory-Bytes` when both kernel measurements are readable.
