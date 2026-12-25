@@ -1246,7 +1246,8 @@ test.each([
   185_000
 );
 
-// Without its bound the dump below waits on the daemon past the row's own limit.
+// Without its bound (SKILL_SCENARIOS_DOCKER_TIMEOUT=1 here) the dump below waits on the daemon past
+// the row's own 5 s.
 test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", () => {
   const { code, out } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
     silent: true,
@@ -1255,7 +1256,7 @@ test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", 
     code,
     unknown: out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:")),
   }).toEqual({ code: 3, unknown: [`UNKNOWN dispatch: pg_dump of ${database} failed`] });
-});
+}, 5_000);
 
 test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is refused as such, before any dump", () => {
   const { code, out, err, record } = searchGivenDispatch(
@@ -1271,7 +1272,7 @@ test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is ref
     namesIt: err.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
     dumped: record.length > 0 || out.includes("pg_dump of"),
   }).toEqual({ code: 2, namesIt: true, dumped: false });
-});
+}, 5_000);
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",

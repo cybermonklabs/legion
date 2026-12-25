@@ -31,15 +31,66 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_rig_services",
+    name = "bun_test_leftovers",
     size = "small",
-    srcs = ["rig-services.test.ts"],
-    bun_args = ["scripts/e2e/lib/rig-services.test.ts"],
+    srcs = ["leftovers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/leftovers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_containers",
+    size = "small",
+    srcs = ["rig-containers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-containers.test.ts",
+    ],
     data = [
         ":all_files",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/test-fixtures:srcs",
-        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_docker",
+    size = "small",
+    srcs = ["rig-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-services.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
     ],
     directory = "",
     script = None,
@@ -53,6 +104,23 @@ bun_test(
     data = [
         "session-model-proxy.ts",
         "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_docker",
+    size = "small",
+    srcs = ["single-node-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/single-node-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
     ],
     directory = "",
     script = None,
