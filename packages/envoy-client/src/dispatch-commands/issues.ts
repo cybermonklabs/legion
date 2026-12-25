@@ -312,7 +312,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  // A nonempty list adds links without losing the existing links' kinds; an empty list clears it.
   const sentLinks =
     remainingLinks ??
     (requestedLinks === undefined
@@ -323,8 +322,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const closeBasis = {
     ...defined("external_links", sentLinks),
     ...defined("repo", repo === "" ? null : repo),
-    // The server clears a parent on null and refuses a blank key. Unlike the going catalogue,
-    // the CLI also accepts an empty --parent as a request to clear it.
     ...defined("parent", parent === "" ? null : parent),
   };
   if (reason !== undefined) await checkStatusChange(context, options, closeBasis);

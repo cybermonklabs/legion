@@ -1010,8 +1010,6 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
-    // These keyed close refusals happen before the status write. Retry them without treating
-    // the attempt as a possible commit, but keep any uncertainty from earlier attempts.
     if (
       status === 503 &&
       answer.echoed &&

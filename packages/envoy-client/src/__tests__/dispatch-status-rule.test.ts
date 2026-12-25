@@ -291,8 +291,6 @@ async function run(
 }
 
 async function runOnRetryClock(argv: readonly string[]) {
-  // Run the same keyed stand-in without sockets so the clock can follow the retry schedule
-  // without charging the waits for a real response against the command's deadline.
   const fetchImpl = (async (input, init) => server.fetch(new Request(input, init))) as typeof fetch;
   jest.useFakeTimers();
   try {

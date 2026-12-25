@@ -594,8 +594,6 @@ export function useIssueTableActions({
         apply([{ key, input: { title } }])
       );
   };
-  /** Check the source before any merge write. The current members can hold the close until they
-   * move, so the parent conflict is left to `refuseHeldClose` after the moves. */
   const preflightMergeClose = async (source: string) => {
     try {
       await dryRunStatusChange(client, source, { status: "done" });
@@ -826,8 +824,6 @@ export function useIssueTableActions({
       const resend = resendsStep(record);
       const resending = recovery.refused(record.id).some(resend);
       const source = record.kind === "merge" ? record.source : undefined;
-      // A Finish of a merge checks the source before both the refused writes that go again
-      // and the new moves in resume. Waiting on writes already sent above is not a retry.
       const beforeResends =
         source !== undefined || (kind.guard !== null && resending) ? await listAll() : undefined;
       if (!held()) return undefined;

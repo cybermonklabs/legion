@@ -1588,14 +1588,17 @@ The release is available.
     const response = await refused;
     const answer: DispatchServiceErrorShape = await response.json();
     expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
-    expect(answer.error).toContain("release");
-    expect((await getIssue(member.key)).parent).toBe(source.key);
+    const message = answer.error ?? "";
+    expect(message).toContain("release");
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText(message);
+    expect((await getIssue(member.key)).parent, "the refused merge must not move the member").toBe(
+      source.key
+    );
     expect((await getIssue(target.key)).status).toBe(target.status);
     expect((await getIssue(source.key)).status).toBe(source.status);
     expect(await listIssueMessages(source.key)).toHaveLength(0);
-    await expect(page.getByRole("alert")).toHaveText(
-      `The source epic ${source.key} remains open: ${answer.error}`
-    );
+    await expect(alert).toHaveText(`The source epic ${source.key} remains open: ${message}`);
     expect(writes).toEqual([{ method: "POST", path: dryRun, key: expect.any(String) }]);
     expect(response.request().postDataJSON()).toEqual({ status: "done", dry_run: true });
   } finally {
@@ -1846,7 +1849,6 @@ test("reload mid merge moves current open descendants then records one reason an
       title: "New descendant created during interruption",
     });
     mode = "through";
-    // Finish must check before either retrying an old move or sending a newly discovered one.
     checksUnreadable = true;
     const attempts = watchWritesUnder(page, [
       sourcePath,

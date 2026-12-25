@@ -2497,7 +2497,6 @@ test.each([
       const board = await screen.findByRole("region", { name: "Project board" });
       const retro = within(board).getByRole("region", { name: "Retro" });
       const done = within(board).getByRole("region", { name: "Done" });
-      // Hold the next read so only the failed move, not the read, can restore the card.
       listIssues.mockReturnValue(refresh.promise);
       act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
       await user.keyboard("{Shift>}L{/Shift}");
