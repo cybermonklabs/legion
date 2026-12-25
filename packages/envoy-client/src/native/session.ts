@@ -108,7 +108,7 @@ import {
   presenceEntry,
   putPresence,
 } from "./presence";
-import { NativeSends, type PreparedSendResult, type SenderBudget } from "./publish";
+import { NativeSends, type PreparedSendResult } from "./publish";
 import {
   inboxRoleServiceTransport,
   ROLE_RECEIPT_COUNTERS,
@@ -377,9 +377,6 @@ export interface NativeSessionOptions {
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
   /** The roles the context holds from its start, each as its claim was granted. */
   readonly roles?: readonly HeldRole[];
-  /** Whether the deployment sets a sender rate, which makes each counted send reserve first
-   *  (`./publish`). The token answer carries no rate, so the caller supplies it. */
-  readonly senderBudget: SenderBudget;
 }
 
 /** How a change of scope starts its new context (`changeNativeScope`, `./scope`). */
@@ -414,7 +411,7 @@ export interface NativeSession {
   roleReceiptQueue(project: string, role: string): RoleReceiptQueueView | undefined;
   /**
    * A send of `body` on `subject` from this context, with its publication id drawn; or why the
-   * body cannot be sent, found before anything is reserved or published (`NativeSends.prepare`).
+   * body cannot be sent, found before anything is charged or published (`NativeSends.prepare`).
    */
   prepareSend(subject: string, body: Uint8Array): PreparedSendResult;
   /**
@@ -998,10 +995,8 @@ class Session implements NativeSession {
       this.sends = new NativeSends({
         inbox,
         client: this.client,
-        clock: this.clock,
         periods,
         random: options.random,
-        senderBudget: options.senderBudget,
         open: () => !this.stopped,
       });
       this.keeper = new PositionKeeper({

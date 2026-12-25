@@ -6,6 +6,7 @@ import {
   decodeFrame,
   encodeCatchup,
   NATS_MSG_ID_HEADER,
+  sourcePublicationId,
 } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -62,12 +63,11 @@ otherTest(
     const id = randomId128();
     const tail = encodeCatchup("CatchupTailRequest", { request_id: id });
     expect(decodeCatchup("CatchupTailRequest", tail).request_id).toBe(id);
-    const reserve = encodeCatchup("CatchupReserveRequest", {
-      request_id: randomId128(),
-      publication_id: id,
-      source: "agent",
+    // Fan-out and catch-up read a copy's publication id from its Nats-Msg-Id this way.
+    expect(sourcePublicationId(id, IDENTITY_I, 1n)).toEqual({
+      publicationId: { kind: "msg_id", text: id },
+      msgIdRefused: false,
     });
-    expect(decodeCatchup("CatchupReserveRequest", reserve).publication_id).toBe(id);
     const frame = buildServiceFrame({
       kind: "catchup",
       stored: {
@@ -112,7 +112,7 @@ const TAKEN = 32;
 /**
  * The publication id a library that derives it would give session `sid`'s context `ctx` for its
  * `count`-th send: 128 bits of SHA-256 over the session id, the context and the counter, written
- * as the random ids are, so a reservation could carry it.
+ * as the random ids are, so a send could publish it as its Nats-Msg-Id.
  */
 function derivedPublicationId(sid: string, ctx: string, count: number): string {
   return new Bun.CryptoHasher("sha256").update(`${sid}.${ctx}.${count}`).digest("hex").slice(0, 32);

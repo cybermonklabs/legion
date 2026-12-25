@@ -92,6 +92,13 @@ export class ContextInbox {
     return { ...this.drops };
   }
 
+  /** Whether a message of `bytes`, its payload and header block together, fits the max payload of
+   *  the server the connection holds now, past which nats.js refuses it before sending. */
+  fits(bytes: number): boolean {
+    const max = this.connection.info?.max_payload;
+    return max === undefined || bytes <= max;
+  }
+
   /**
    * Publishes `payload` on `subject` with a reply subject of its own and resolves with the first
    * message `read` takes, or as lost once `waitMs` of the injected clock pass. The publish is made

@@ -69,10 +69,10 @@ export interface NativePeriods {
   readonly reconnectMs: number;
   /** How long a request other than catch-up waits for its answer before its result is unknown. */
   readonly requestTimeoutMs: number;
-  /** How long a sender reservation or its settle waits for the catch-up service's answer before
-   *  the send counts it unanswered: a reservation unanswered by then answers the send's caller
-   *  `unavailable` and publishes nothing. */
-  readonly reservationWaitMs: number;
+  /** How long a sender charge waits for the catch-up service's answer before the send counts it
+   *  unanswered: a charge unanswered by then answers the send's caller `unavailable` and
+   *  publishes nothing. */
+  readonly chargeWaitMs: number;
   /** The wait before the library asks its host again about a copy or gap it answered `wait`. */
   readonly hostRetryMs: number;
   /** How long the library waits for its host's answer to a challenge's report or to
@@ -105,9 +105,9 @@ export const NATIVE_PERIOD_DEFAULTS: Readonly<Record<NativePeriodName, number>> 
   reconnectMs: NATS_RECONNECT_WAIT_MS,
   // The bound one envoy-client call to the listener waits for its answer.
   requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
-  // A send through the listener, whose sender-limit take the reservation replaces, waits that same
-  // bound for its whole answer, so a native send waits no longer for its reservation.
-  reservationWaitMs: LISTENER_CALL_TIMEOUT_MS,
+  // A send through the listener, whose sender-limit take the charge replaces, waits that same
+  // bound for its whole answer, so a native send waits no longer for its charge.
+  chargeWaitMs: LISTENER_CALL_TIMEOUT_MS,
   // A host answers `wait` while its authority is away; asking again at the interval catch-up
   // gives its own `unavailable` neither floods the authority nor holds mail long once it is back.
   hostRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,

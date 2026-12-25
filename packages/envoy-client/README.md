@@ -591,18 +591,21 @@ refusal receipt instead. A copy whose envelope names a newer `format` waits for 
 receipt, no dead letter and no position move, with nothing after it handed over, counted once
 (`newerFormat`) and reported once to the host's `waitsForNewerReader`.
 `prepareSend(subject, body)` reads a send's body once and draws its
-publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
-reserving through the sender budget first where the deployment sets a rate, and settling the
-reservation under the instance its answer named. A reservation the sender's empty budget refuses
-makes `publish()` answer `unavailable` with the reason `sender_rate_limited` and the wait until
-the budget holds one message again (`retryAfterMs`): nothing is published, and a `publish()`
-again after the wait goes under the same id and is decided again. A stream at one of its limits
-that discards new messages makes `publish()` answer `refused` with the reason `store_full` and the
-`limit` it is at (`bytes`, `messages` or `messages_per_subject`): the reservation is settled
-`refused`, nothing is sent again and nothing the stream holds is dropped, and a `publish()` again
-once the stream has room stores the message under the same id. `follow(topics)` and
-`unfollow(topics)` change the context's follow set, each one change on the context's catch-up
-endpoint under one change id for retries after a lost answer, `unavailable` or recovery. Changes
+publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id.
+Each `publish()` of an `agent` send first takes one charge of the sender budget through
+catch-up's `charge`, whether or not the deployment sets a rate, which only catch-up knows; nothing
+gives a charge back, and a send past the server's max payload is refused before its charge. A
+charge with no answer makes `publish()` answer `unavailable` with a one-second retry, and one the
+sender's empty budget refuses makes it answer `unavailable` with the reason `sender_rate_limited`
+and the wait until the budget holds one message again (`retryAfterMs`): nothing is published,
+and a `publish()` again after the wait goes under the same id, takes a charge of its own and is
+decided again. A stream at one of its limits that discards new messages makes `publish()` answer
+`refused` with the reason `store_full` and the `limit` it is at (`bytes`, `messages` or
+`messages_per_subject`): nothing is sent again and nothing the stream holds is dropped, and a
+`publish()` again once the stream has room stores the message under the same id.
+`follow(topics)` and `unfollow(topics)` change the context's follow set, each one change on the
+context's catch-up endpoint under one change id for retries after a lost answer, `unavailable` or
+recovery. Changes
 run in call order. A commit answer changes the library's follow set only once any registration
 under way has answered, since that registration sends the set it read at its start.
 
@@ -675,9 +678,8 @@ the topics the context's first registration takes as its follow set. The
 rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages
-(`onAgentStreamControl`), the granted role snapshots (`roles`) and whether the deployment sets a
-sender rate (`senderBudget`). `counters()` counts every message the context dropped and every
-refusal it made.
+(`onAgentStreamControl`) and the granted role snapshots (`roles`). `counters()` counts every
+message the context dropped and every refusal it made.
 
 ## The listener's relay socket
 

@@ -17,7 +17,7 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
 
 - Native sessions: the session API that connects directly to NATS in the session account, with no listener between.
-  It accepts frames, catches up, hands copies to its host, writes presence, positions and receipts, reserves sender budget, sends, changes scope and ends a session.
+  It accepts frames, catches up, hands copies to its host, writes presence, positions and receipts, charges the sender budget, sends, changes scope and ends a session.
   Its periods and clocks are injected, and its wire forms come only from `@legion/contracts/envoy-native`.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.

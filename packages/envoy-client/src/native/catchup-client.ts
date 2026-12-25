@@ -28,9 +28,9 @@ import { wireText } from "./wire-text";
  * request on `sessionServiceSubject(verb, sid, ctx)`, its body written by the contracts'
  * `encodeCatchup`, on the context inbox (`ContextInbox`).
  *
- * A tail check, a catch-up read, an inherited read, a dead letter, a reservation and a settle are
- * answered in catch-up's envelope, which `decodeCatchup` reads: taken only when it decodes as that
- * verb's answer type and names the request's id. A tail check over a context whose head holds no
+ * A tail check, a catch-up read, an inherited read, a dead letter and a charge are answered in
+ * catch-up's envelope, which `decodeCatchup` reads: taken only when it decodes as that verb's
+ * answer type and names the request's id. A tail check over a context whose head holds no
  * registration is answered with the native challenge answer in place of a result.
  *
  * A context change (a registration, a follow, an unfollow or a retirement) goes as its requests
@@ -50,17 +50,11 @@ import { wireText } from "./wire-text";
  * counted. The answer of every verb comes through the session export, whose response threshold R
  * keeps its reply subject open, so a request waits R (`NativePeriods.catchupAnswerWaitMs`) on the
  * injected clock before its answer counts as lost, unless its caller gives a shorter wait of its
- * own (a send's reservation, which answers its caller sooner).
+ * own (a send's charge, which answers its caller sooner).
  */
 
 /** The verbs answered in catch-up's envelope that the session sends in this library. */
-export type CatchupClientVerb =
-  | "tail"
-  | "catchup"
-  | "inherited"
-  | "deadletter"
-  | "reserve"
-  | "settle";
+export type CatchupClientVerb = "tail" | "catchup" | "inherited" | "deadletter" | "charge";
 
 /** The verbs of a context change, each answered bare. */
 export type ContextChangeVerb = "register" | "follow" | "unfollow" | "retire";

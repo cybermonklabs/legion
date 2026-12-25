@@ -37,7 +37,6 @@ import type { NativeHost } from "../../src/native/host";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import type { PositionEvent } from "../../src/native/positions";
 import type { NativePresenceMetadata } from "../../src/native/presence";
-import type { SenderBudget } from "../../src/native/publish";
 import type { HeldRole } from "../../src/native/roles";
 import {
   type AgentStreamControl,
@@ -441,8 +440,6 @@ export interface SessionStart {
   /** The token answer the session presents: TOKEN unless given. */
   readonly token?: TokenAnswer;
   readonly roles?: readonly HeldRole[];
-  /** Whether the deployment sets a sender rate: `unrated` unless given. */
-  readonly senderBudget?: SenderBudget;
   /** The session's random source: the platform's cryptographic one unless given. */
   readonly random?: RandomBytes;
 }
@@ -490,7 +487,6 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
       start.controls?.push(control);
     },
     ...(start.roles === undefined ? {} : { roles: start.roles }),
-    senderBudget: start.senderBudget ?? "unrated",
   };
 }
 

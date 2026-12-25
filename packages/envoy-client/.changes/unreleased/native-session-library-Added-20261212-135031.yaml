@@ -24,12 +24,13 @@ body: |-
   once within a run as a `retention` gap of that predecessor's mailbox at its sequence, and the
   predecessor's progress passes it only after the host's `applied` or `already-applied`.
   `prepareSend` refuses a body of no bytes (`empty`) and one that holds no such envelope or names
-  a newer format (`envelope`) before anything is reserved
-  or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
-  reservation where the deployment sets a rate, whose empty budget answers the retryable
-  `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing, and a
-  send to a stream at its limits is refused `store_full`, naming the limit, with its charge given
-  back and nothing retried, so the same send is stored under its id once the stream has room;
+  a newer format (`envelope`) before anything is charged
+  or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, each publish of
+  an `agent` send first taking one charge of the sender budget through catch-up's `charge`, which
+  nothing gives back, a charge with no answer or one the empty budget refuses answering the
+  retryable `unavailable`, the latter with the reason `sender_rate_limited` and its wait, and
+  publishing nothing, and a send to a stream at its limits is refused `store_full`, naming the
+  limit, with nothing retried, so the same send is stored under its id once the stream has room;
   `follow` and `unfollow` change a context's follow set, each one change under a change id every
   retry keeps, applied when its commit answer comes and one at a time in call order, and a change
   refused `retired` or `unknown` runs the tail check before any registration again;

@@ -193,9 +193,9 @@ export interface CatchupServiceOptions {
    */
   readonly markRegistrations?: boolean;
   /**
-   * The sender rate the service's reservations count by, in its own settings
+   * The sender rate the service's charges count by, in its own settings
    * (ENVOY_SENDER_MESSAGES_PER_MINUTE, and ENVOY_SENDER_MESSAGE_BURST, which is the rate unless
-   * given): none unless given, and with none the service answers every reservation uncounted.
+   * given): none unless given, and with none the service answers every charge uncounted.
    */
   readonly senderRate?: { readonly perMinute: number; readonly burst?: number };
   /**
