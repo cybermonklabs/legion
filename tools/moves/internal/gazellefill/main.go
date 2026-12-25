@@ -49,13 +49,12 @@ func run(args []string) (err error) {
 	if err := sealedbazel.Unpack(tree, checkout); err != nil {
 		return err
 	}
-	base := filepath.Join(work, "output-base")
 	for _, command := range [][]string{
 		{"build", "--disk_cache=" + disk, "//:gazelle"},
 		{"vendor", "--vendor_dir=" + vendor, "--repo=@@hermetic_cc_toolchain++toolchains+zig_config"},
 		{"clean", "--expunge"},
 	} {
-		cmd := exec.Command(bazel, append([]string{"--output_base=" + base}, command...)...)
+		cmd := exec.Command(bazel, command...)
 		cmd.Dir = checkout
 		cmd.Env = append(os.Environ(), "PATH="+sealed.Path, "HOME="+sealed.Home)
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
