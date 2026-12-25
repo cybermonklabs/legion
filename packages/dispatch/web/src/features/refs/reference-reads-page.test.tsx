@@ -1,7 +1,7 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
+import { memo, type ReactNode, StrictMode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -38,6 +38,7 @@ import {
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
+  useReadsTogether,
 } from "./reference-reads-together";
 import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
@@ -256,6 +257,32 @@ test("a route change closes the old loader without opening the next document ear
     view.unmount();
     client.clear();
     reads.mockRestore();
+  }
+});
+
+test("a change of tab on one issue keeps that issue's reads together, so a margin card is not drawn again", () => {
+  let draws = 0;
+  const Card = memo(function Card(): ReactNode {
+    useReadsTogether();
+    draws += 1;
+    return null;
+  });
+  const tree = (page: string) => (
+    <PageReadTogether page={page}>
+      <MarginReadTogether gathered>
+        <Card />
+      </MarginReadTogether>
+    </PageReadTogether>
+  );
+  const view = render(tree("/issues/CORE-1"));
+  try {
+    view.rerender(tree("/issues/CORE-1/conversation"));
+    view.rerender(tree("/issues/CORE-1/spec"));
+    expect(draws).toBe(1);
+    view.rerender(tree("/issues/CORE-2/conversation"));
+    expect(draws).toBe(2);
+  } finally {
+    view.unmount();
   }
 });
 
