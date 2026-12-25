@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -140,7 +143,8 @@ func TestTheGateRemovalLeavesOnlyRowsThisReleaseReads(t *testing.T) {
 		doneByChecksRow("supervise", "LEGION-15", `{"op": "start", "tree": "LEGION-2", "role": "architect", "generation": 1,
 			"awaiting": {"Ask": "ask-1", "GateVersion": 0, "Artifact": "", "AnsweredBy": "ask", "AnsweredDetail": "", "Since": {}}}`),
 		doneByChecksRow("notice", "LEGION-16", `{"kind": "catch-up", "role": "architect", "catch_up": {"generation": 1, "launch": 1,
-			"gates": [{"step": "spec", "gated": true, "open": true}], "issues": [], "kept": {"step": "spec", "approved": 3, "latest": 4}}}`),
+			"carried": true, "gates": [{"step": "spec", "gated": true, "open": true}], "issues": [],
+			"kept": {"step": "spec", "approved": 3, "latest": 4}}}`),
 		doneByChecksRow("supervise", "LEGION-17", `{"op": "start", "tree": "LEGION-2", "role": "architect", "generation": 1, "task": "Resume.",
 			"kept": {"decisions": [{"ref": "r-2", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-2", "decision": "ask-answered",
 				"actor": "user:alice", "seq": 8, "artifact": "doc-2", "version": 2}], "step": "spec", "approved": 3, "latest": 4}}`),
@@ -175,4 +179,37 @@ func TestTheGateRemovalLeavesOnlyRowsThisReleaseReads(t *testing.T) {
 			t.Errorf("%s after the migration = %q, want %q", check.what, got, check.want)
 		}
 	}
+	if decoded, refused := decodedOutboxRows(t, st); len(refused) != 0 || decoded != 4 {
+		t.Errorf("this release decoded %d outbox rows after the migration and refused %q, want the 4 it keeps decoded and none refused",
+			decoded, refused)
+	}
+}
+
+func decodedOutboxRows(t *testing.T, st *Store) (int, []string) {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox order by id`)
+	if err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	defer rows.Close()
+	decoded := 0
+	var refused []string
+	for rows.Next() {
+		var row record.OutboxRow
+		var kind string
+		var payload []byte
+		if err := rows.Scan(&row.ID, &kind, &row.Issue, &payload); err != nil {
+			t.Fatalf("scan an outbox row: %v", err)
+		}
+		row.Kind, row.Payload = record.OutboxKind(kind), json.RawMessage(payload)
+		if _, err := record.DecodeOutboxPayload(row); err != nil {
+			refused = append(refused, fmt.Sprintf("%s %s: %v", row.Issue, kind, err))
+			continue
+		}
+		decoded++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the outbox: %v", err)
+	}
+	return decoded, refused
 }

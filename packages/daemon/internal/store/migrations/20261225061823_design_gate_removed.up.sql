@@ -19,12 +19,12 @@
 -- design_gates_publish, design_changes, pending_basis_seed and reparent_seed are deleted, and so are
 -- notices of the gate's kinds and controller notices that relay a gate decision. A supervise start of
 -- news alone is deleted. A queued answered wait loses GateVersion, Artifact and AnsweredDocument, a
--- catch-up loses its gates, and a kept-decisions record loses its approval and each decision's seq,
--- artifact and version; one that names no decision then is removed. A state change loses its
--- designGate changes, and one left with none is deleted. Parked decisions of the gate's kinds are
--- deleted. The unique indexes of the two gate publishes are dropped, and outbox_project_kind_due is
--- built again without the three seed kinds (record.projectKindDueKinds). The outbox has no kind
--- check, so none changes.
+-- notice loses its review and artifact, a catch-up loses its gates and its carried mark, and a
+-- kept-decisions record loses its approval and each decision's seq, artifact and version; one that
+-- names no decision then is removed. A state change loses its designGate changes, and one left with
+-- none is deleted. Parked decisions of the gate's kinds are deleted. The unique indexes of the two
+-- gate publishes are dropped, and outbox_project_kind_due is built again without the three seed kinds
+-- (record.projectKindDueKinds). The outbox has no kind check, so none changes.
 --
 -- Run the way back below with every daemon sharing the database stopped, before the earlier image is
 -- pinned. It recreates each dropped table, column, function, sequence, index, constraint and tree
@@ -359,9 +359,9 @@ delete from outbox where kind in ('notice', 'controller_notice')
 update outbox set payload = payload - 'review' - 'artifact'
   where kind in ('notice', 'controller_notice') and (payload ? 'review' or payload ? 'artifact');
 
-update outbox set payload = jsonb_set(payload, '{catch_up}', (payload->'catch_up') - 'gates')
+update outbox set payload = jsonb_set(payload, '{catch_up}', (payload->'catch_up') - 'gates' - 'carried')
   where kind in ('notice', 'controller_notice') and jsonb_typeof(payload->'catch_up') = 'object'
-    and payload->'catch_up' ? 'gates';
+    and payload->'catch_up' ?| array['gates', 'carried'];
 
 update outbox set payload = case
     when jsonb_typeof(payload->'catch_up'->'kept'->'decisions') = 'array'
