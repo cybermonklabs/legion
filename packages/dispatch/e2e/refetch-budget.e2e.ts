@@ -419,6 +419,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ after a rename: ${renaming.length}`
     );
+    // The windows below are compared with this one, and two empty lists compare equal, so a
+    // rename that read nothing would make each later comparison pass on nothing.
+    expect(issueReads(renaming), "issue reads after a rename").not.toEqual([]);
 
     for (const { before, glyph, status, words } of [
       { before: "Triage", glyph: "◐", status: "in_progress", words: "In progress" },
@@ -819,7 +822,11 @@ const projectTableRead: CountedRead = (url) =>
 async function projectBoard(
   browser: Browser,
   testInfo: TestInfo,
-  { counted = boardCellRead, drawsBoard = true } = {}
+  {
+    counted = boardCellRead,
+    drawsBoard = true,
+    saw,
+  }: { counted?: CountedRead; drawsBoard?: boolean; saw?: (reads: number) => void } = {}
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issues = await createIssues(20, (index) => ({
@@ -877,6 +884,7 @@ async function projectBoard(
     await expect(shown(last.key, `${last.title} renamed`)).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
     console.log(`REFETCH-BOARD [${testInfo.project.name}] counted reads: ${cellReads}`);
+    saw?.(cellReads);
     expect(cellReads, "reads of the counted path in the window").toBeGreaterThan(0);
     expect(cellReads, "the counted path's reads against the budget").toBeLessThanOrEqual(
       BOARD_CELL_READS
@@ -909,21 +917,33 @@ for (const { counted, drawsBoard, what } of [
     browser,
   }, testInfo) => {
     test.setTimeout(60_000);
-    const failure = await projectBoard(browser, testInfo, { counted, drawsBoard }).then(
+    let observed: number | undefined;
+    const failure = await projectBoard(browser, testInfo, {
+      counted,
+      drawsBoard,
+      saw: (reads) => {
+        observed = reads;
+      },
+    }).then(
       () => undefined,
       (error: unknown) => error
     );
     const message = failure instanceof Error ? failure.message : String(failure);
     console.log(
-      `REFETCH-BOARD-CONTROL [${testInfo.project.name}] ${what}: ${message.replaceAll("\n", " | ")}`
+      `REFETCH-BOARD-CONTROL [${testInfo.project.name}] ${what}: counted ${String(observed)}: ${message.replaceAll("\n", " | ")}`
     );
+    // The count the row read, which the body hands out before it asserts anything: an error
+    // from the seed or the writes leaves it unset, so no such error can stand in for the floor.
+    expect(observed, "the reads the row counted").toBe(0);
     expect(failure, "the project board row fails").toBeInstanceOf(Error);
-    // The floor alone carries this label, and `toBeGreaterThan(0)` can fail on no other count,
-    // so a message holding it says the counter saw nothing where the row needs a read.
+    // Each assertion of the row carries its own label, and Playwright colours the values it
+    // prints but not these, so the labels say which one failed where `> 0` would not.
     expect(message, "the row fails at its floor").toContain(
       "reads of the counted path in the window"
     );
-    expect(message, "the row fails at its floor").toContain("> 0");
+    expect(message, "the row fails at its floor").not.toContain(
+      "the counted path's reads against the budget"
+    );
   });
 }
 
@@ -953,13 +973,13 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    let projectReads = 0;
+    let listReads = 0;
+    let parentReads = 0;
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (request.method() !== "GET") return;
-      if (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE")
-        projectReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) projectReads += 1;
+      if (projectTableRead(url)) listReads += 1;
+      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
@@ -989,7 +1009,8 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       )
       .toBe(true);
     await drainRefreshWindow(page, traffic);
-    projectReads = 0;
+    listReads = 0;
+    parentReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of [...issues].reverse().entries()) {
@@ -1000,9 +1021,14 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       table.getByRole("row", { name: `${first.key} ${first.title} renamed` })
     ).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(`REFETCH-TABLE [${testInfo.project.name}] project reads: ${projectReads}`);
-    expect(projectReads, "reads of the counted path in the window").toBeGreaterThan(0);
-    expect(projectReads, "the counted path's reads against the budget").toBeLessThanOrEqual(7);
+    console.log(
+      `REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads + parentReads} (list ${listReads}, parents ${parentReads})`
+    );
+    expect(listReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(
+      listReads + parentReads,
+      "the counted paths' reads against the budget"
+    ).toBeLessThanOrEqual(7);
   } finally {
     await alice.close();
   }
