@@ -19,9 +19,6 @@ type Refusal struct {
 	Code      Code
 }
 
-// The conditions a verified close (POST /api/v2/issues/{key}/close) refuses on: its body, its
-// caller, the revision its caller read, and each basis of the close Dispatch judges under the
-// issue's lock.
 var (
 	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
 	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}

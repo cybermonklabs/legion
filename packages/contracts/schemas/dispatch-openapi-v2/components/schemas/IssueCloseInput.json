@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "expected_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "expected_revision"
+  ],
+  "type": "object"
+}

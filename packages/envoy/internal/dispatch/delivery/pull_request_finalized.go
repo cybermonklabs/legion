@@ -11,21 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// FinalizedEventType is the event a head write appends on a pull request's issue once the pull
-// request's row is attributed to that issue by a complete read (attribution_complete) and stands
-// merged or closed: the write that merges or closes an attributed row, and the write that
-// attributes a row already merged or closed. Each issue holds at most one such event for each
-// repository, pull request and final state, so a row written again appends nothing.
 const FinalizedEventType = "pull_request.finalized"
 
-// FinalizedEventActor writes every pull_request.finalized: a system actor, since GitHub's merge or
-// close of the pull request, and no person or session, decided it.
 var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalized"}
 
-// PullRequestFinalizedEventPayload is a pull_request.finalized event's payload: the fields and
-// meaning of the issue workflow snapshot's pull request (workflowstore.TaskPull). Merge is the
-// merge commit, "" for a pull request closed without merging. Protected is whether the pull
-// request merged into its repository's default branch with a merge commit.
 type PullRequestFinalizedEventPayload struct {
 	Repository string `json:"repository"`
 	Number     int    `json:"number"`

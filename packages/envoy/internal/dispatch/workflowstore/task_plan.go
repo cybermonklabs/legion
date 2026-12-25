@@ -100,10 +100,6 @@ func validateTaskPlan(tasks []PlanTask) error {
 	return nil
 }
 
-// SyncTaskPlan brings the issue's task slots to selected, the plan its newest run took over
-// previous: it adds a slot for each new task, stores on each slot the defect its task fixes, and
-// cancels the slot of each task selected removes, storing on it the reason reasons gives for that
-// task's id, and none where it gives none.
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil

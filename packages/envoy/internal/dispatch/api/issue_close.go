@@ -320,10 +320,6 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	return blocks, nil
 }
 
-// closeDefectRule names each open defect of the issue by the receipt of the report that recorded
-// it. A defect is answered once a task that names it in fixes_defect is delivered (its slot's
-// attempt is Delivered), or once that task's slot is cancelled with a recorded reason; a defect no
-// task names is open.
 func closeDefectRule(workflow *workflowstore.TaskWorkflow) []string {
 	answered := func(receipt string) bool {
 		for _, slot := range workflow.Tasks {
@@ -348,8 +344,6 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow) []string {
 	return open
 }
 
-// closeAskRule names each ask of the issue that is neither answered nor resolved, the open request
-// of R22 that Dispatch records.
 func closeAskRule(ctx context.Context, q queryer, key string) ([]string, error) {
 	rows, err := q.Query(ctx, `select id::text from asks where issue_key = $1 and state = 'open' order by created_at, id`, key)
 	if err != nil {

@@ -2526,16 +2526,11 @@ type IssueEventPayload struct {
 	Close                    *IssueCloseMark  `json:"close,omitempty"`
 }
 
-// IssueCloseVerified and IssueCloseOrdinary are the dispositions of an issue.closed event's Close.
 const (
 	IssueCloseVerified = "verified"
 	IssueCloseOrdinary = "ordinary"
 )
 
-// IssueCloseMark is the close member of an issue.closed event: Disposition is IssueCloseVerified
-// for a close the verified close route (POST /api/v2/issues/{key}/close) committed, with RequestID
-// the request that committed it, and IssueCloseOrdinary for any other done write, with no
-// RequestID. Actor is the close's actor.
 type IssueCloseMark struct {
 	Disposition string  `json:"disposition"`
 	RequestID   *string `json:"request_id"`

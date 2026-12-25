@@ -7,6 +7,12 @@
     "attempt": {
       "type": "string"
     },
+    "cancel_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "cancelled": {
       "type": "boolean"
     },
@@ -39,6 +45,7 @@
     "key",
     "readiness_revision",
     "cancelled",
+    "cancel_reason",
     "ready"
   ],
   "type": "object"

@@ -29,8 +29,6 @@ type TaskSlot struct {
 	fixesDefect       string
 }
 
-// FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
-// version that held the task named it in fixes_defect, and "" where that version named none.
 func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
 
 type TaskArchive struct {
