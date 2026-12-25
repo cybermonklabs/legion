@@ -282,6 +282,46 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestGoogleMintSourceRequiresADeployedTarget(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "OTHER=other-target@example-project.iam.gserviceaccount.com"
+	e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = "MISSING=" + source
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "MISSING has no target") {
+		t.Fatalf("config for an unbound mint source: %v; want a refusal before the broker starts", err)
+	}
+}
+
+func TestGoogleMintSourceConfiguration(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	const target = "target-reader@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "READER=" + target
+	for _, tc := range []struct {
+		setting string
+		wantErr string
+		want    string
+	}{
+		{setting: ""},
+		{setting: "READER=" + source, want: source},
+		{setting: "READER=" + target, wantErr: "its own target"},
+		{setting: "READER=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", wantErr: "Google-managed service agent"},
+		{setting: "READER=" + source + " READER=" + source, wantErr: "names the secret READER twice"},
+	} {
+		e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = tc.setting
+		cfg, err := Load(env(e))
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Load with mint source %q = %v, want %q", tc.setting, err, tc.wantErr)
+			}
+			continue
+		}
+		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1"
