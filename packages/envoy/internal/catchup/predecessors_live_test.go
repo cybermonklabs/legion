@@ -29,6 +29,7 @@ import (
 
 func (c *client) inherit(from string, progress native.ProgressReport) (listenerwire.CatchupInheritedAnswer, []delivery) {
 	c.t.Helper()
+	c.awaitDequeued()
 	id := c.sendInherited(from, progress)
 	got := waitFor(c.t, "the inherited answer "+id, c.log, func(log []delivery) (delivery, bool) {
 		for _, d := range log {

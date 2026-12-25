@@ -127,7 +127,7 @@ type ClusteredHubCatchupArgs struct {
 	Identity string `pulumi:"identity"`
 	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
-	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
+	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND (above 20s),
 	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the
 	// session export's response threshold, so it is the value the store account's export is
 	// rendered with. Unset, each variable is unset and the program takes its default; envoy-catchup
@@ -295,12 +295,19 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	}
 	// envoy-catchup refuses to start on a duration outside its row's rule, so the component refuses
 	// it rather than render pods that exit at start.
+	if c.ReadBound != nil {
+		const minReadBoundAbove = 20 * time.Second
+		if parsed, err := time.ParseDuration(*c.ReadBound); err != nil || parsed <= minReadBoundAbove {
+			return nil, core.InputErrorf("catchup.readBound", "catchup.readBound %q must be a Go duration such as 5m, above %s: envoy-catchup reads it as %s and refuses to start on any other",
+				*c.ReadBound, minReadBoundAbove, catchupReadBoundSetting)
+		}
+		env = append(env, catchupReadBoundSetting+"="+*c.ReadBound)
+	}
 	for _, d := range []struct {
 		input, setting string
 		value          *string
 		minimum        time.Duration
 	}{
-		{"catchup.readBound", catchupReadBoundSetting, c.ReadBound, time.Second},
 		{"catchup.maxQueueAge", catchupMaxQueueAgeSetting, c.MaxQueueAge, time.Second},
 		{"catchup.responseThreshold", catchupResponseThresholdSetting, c.ResponseThreshold, time.Second},
 	} {

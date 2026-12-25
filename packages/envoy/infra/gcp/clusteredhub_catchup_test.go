@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -350,8 +351,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 		{"no context cap", func(a *A) { withCatchup(a).ContextCap = 0 }, "catchup.contextCap", []string{"catchup.contextCap 0 must be at least 2"}},
 		{"a context cap of 65", func(a *A) { withCatchup(a).ContextCap = 65 }, "catchup.contextCap",
 			[]string{"catchup.contextCap 65 must be at most 64"}},
-		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
-			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
+		{"a read bound at or below twenty seconds", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
+			[]string{`catchup.readBound "500ms"`, "above 20s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
 		{"an empty response threshold", func(a *A) { withCatchup(a).ResponseThreshold = str("") }, "catchup.responseThreshold",
 			[]string{`catchup.responseThreshold ""`}},
@@ -577,4 +578,22 @@ func TestAHubWithoutCatchupRendersNoCatchupWorkload(t *testing.T) {
 		require.NotEqual(t, clusteredCatchupName, r.Name, "%s %s", r.Type, r.Name)
 	}
 	t.Logf("%d registration(s) read, none of the catch-up service", len(registrations))
+}
+
+func TestTheCatchupReadBoundRefusesTwentySecondsAndRendersTwentyOne(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"20s", "1s"} {
+		t.Run("refuses_"+value, func(t *testing.T) {
+			args := clusteredArgs()
+			withCatchup(args).ReadBound = pulumi.StringRef(value)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			require.ErrorAs(t, err, new(*core.InputError), "read bound %s", value)
+			require.Contains(t, err.Error(), "catchup.readBound")
+		})
+	}
+	args := clusteredArgs()
+	withCatchup(args).ReadBound = pulumi.StringRef("21s")
+	m := runClusteredHub(t, args)
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, clusteredCatchupName), "catchup"))
+	require.Equal(t, "21s", env["ENVOY_CATCHUP_READ_BOUND"])
 }

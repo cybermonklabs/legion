@@ -2049,7 +2049,7 @@ func TestASecondReadOfOneContextInFlightOnAReplicaIsRefused(t *testing.T) {
 		t.Fatalf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"in_flight\"} on %s = %d, want 1", a.name, n)
 	}
 	testwait.Until(t, "the context's read served by a replica other than "+a.name, func() (listenerwire.CatchupStoredReadAnswer, bool) {
-		answer := c.storedRead(readSince(alphaTopic, time.Now(), 1))
+		answer := c.storedReadOnce(readSince(alphaTopic, time.Now(), 1))
 		if answer.Result == nil {
 			requireAdmissionRefusal(t, "the context's read while one is in flight on "+a.name, answer.Refusal)
 		}

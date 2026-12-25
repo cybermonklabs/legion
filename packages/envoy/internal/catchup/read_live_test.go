@@ -170,9 +170,28 @@ func waiting(request listenerwire.CatchupStoredReadRequest, waitMs uint64) liste
 	return request
 }
 
-// storedRead sends request as a stored read of the client's context through the session account's
-// import, and returns its answer.
+func (c *client) awaitStoredReadIdle() {
+	c.t.Helper()
+	context := c.sid + "." + c.ctx
+	testwait.Until(c.t, "the context's earlier stored read to release its admission", func() (string, bool) {
+		c.replicas.mu.Lock()
+		defer c.replicas.mu.Unlock()
+		for _, p := range c.replicas.all {
+			if catchup.StoredReadInFlightForTest(p.service, context) {
+				return p.name, false
+			}
+		}
+		return "", true
+	})
+}
+
 func (c *client) storedRead(request listenerwire.CatchupStoredReadRequest) listenerwire.CatchupStoredReadAnswer {
+	c.t.Helper()
+	c.awaitStoredReadIdle()
+	return c.storedReadOnce(request)
+}
+
+func (c *client) storedReadOnce(request listenerwire.CatchupStoredReadRequest) listenerwire.CatchupStoredReadAnswer {
 	c.t.Helper()
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
@@ -209,6 +228,8 @@ func (c *client) storedReadBody(ctx context.Context, body []byte) (listenerwire.
 // storedReadLater sends request as storedRead does on a goroutine of its own, and returns the
 // channel its answer, or what failed, comes on.
 func (c *client) storedReadLater(request listenerwire.CatchupStoredReadRequest) <-chan readAnswer {
+	c.t.Helper()
+	c.awaitStoredReadIdle()
 	answers := make(chan readAnswer, 1)
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
@@ -2243,7 +2264,7 @@ func TestARefusedStoredReadHoldsItsContextUntilItsAnswerIsSent(t *testing.T) {
 	refused := c.storedReadLater(readAfter(native.AuthorityPassSubject, rc.identity, 0, 10))
 	testwait.Receive(t, "the refusal of the read of a restricted lane to wait for its send", held)
 	before, _ := storedReadRefusals(t, rc.a.service, "session", "in_flight")
-	requireAdmissionRefusal(t, "the context's read while its first read's refusal waits for its send", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)).Refusal)
+	requireAdmissionRefusal(t, "the context's read while its first read's refusal waits for its send", c.storedReadOnce(readAfter(alphaTopic, rc.identity, 0, 10)).Refusal)
 	if after, _ := storedReadRefusals(t, rc.a.service, "session", "in_flight"); after != before+1 {
 		t.Errorf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"in_flight\"} went from %d to %d, want one more", before, after)
 	}

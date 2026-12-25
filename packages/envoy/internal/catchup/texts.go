@@ -134,7 +134,7 @@ func (s *Service) admitTextsRequest(req *bus.ServiceRequest, _ listenerwire.Catc
 }
 
 func (s *Service) recentRegistrationTexts(ctx context.Context, conn *bus.Client, c classification, covered map[string]bool) error {
-	if c.head.value != nil && s.now().Sub(c.head.at) > collectionDeleteAge {
+	if c.head.value != nil && s.now().Sub(c.head.at) > collectionDeleteAge+2*s.clockSkew {
 		return nil
 	}
 	_, subject, err := headSubjects(c.head.sid, c.head.cid)

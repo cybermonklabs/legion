@@ -38,11 +38,20 @@ func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *test
 	follow := *h.Value
 	follow.StatusBefore = listenerwire.CatchupStatusRegistered
 	revision := h.Revision
+	landed := r.writer.Landed(c.sid, c.ctx, revision)
+	reader := &bus.Client{Conn: r.operator}
 	for range 1000 {
 		follow.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
 		revision = r.writer.WriteHead(c.sid, c.ctx, follow, revision)
+		landed = testwait.Until(t, "the follow's head record to land before its next replacement", func() (uint64, bool) {
+			msg, err := reader.NextBySubject(testnats.Context(t), bus.Stream, c.contextSubject(), landed+1)
+			if err != nil {
+				return 0, false
+			}
+			origin, sourced := contextstate.ReadSourceOrigin(headerValueOf(msg.Header, "Nats-Stream-Source"), catchuptest.ContextRecordsStream, "")
+			return msg.Sequence, sourced && origin.Revision == revision
+		})
 	}
-	r.writer.Landed(c.sid, c.ctx, revision)
 	retained := len(c.records())
 	if retained < 1000 {
 		t.Fatalf("the head subject retains %d records, want at least 1,000", retained)

@@ -248,7 +248,7 @@ input:
   than 2 `replicas`, an empty `natsAudience`, a `natsAudience` without `authCallout`, whose auth
   service alone admits a token, or holding whitespace or a control character anywhere, as the
   listener's is refused, an empty `identity`, one that the role chain's builder refuses, as `envoy-catchup` does at its start, or one that no `BROKER_NATS_SERVICES` entry can name, since it holds `/` or `=` or is `-`, a `contextCap` below 2 or above 64, a
-  `readBound`, `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
+  `readBound` that is not a Go duration above `20s`, a `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
   `1s`, a `pageBytes` below 1, a `landingWait` below `1ms`, above `10s` (the component renders no request time, and the program refuses a landing wait that, beside the stored read's 30-second wait, passes the request time's 40-second default) or not a Go duration, a sender limit refused as the listener's is, a `senderMessageBurst` that refills in more than 1,000,000,000 seconds,
   and a `dispatchHealthUrl` that is not an absolute http or https URL with a nonempty hostname and no user,
   or whose port is outside 1 to 65535, which the refusal does not quote;
@@ -261,7 +261,7 @@ input:
   though the shared machine-id rule takes it. A listener with `natsAudience` has no user, so a
   dotted `machineId` is taken there, as the auth service takes it.
 - an `accountLayout` that names no step (`accountLayout: natslayout: "<value>" is no layout step;
-  the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside a
+  the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside `catchup`, naming both `accountLayout` and `catchup`; a step beside a
   `clickHouse` user, naming the user by its index alone, since no step places a static reader; an
   `accountLayoutEdgeMachines` without `accountLayout`; with a step, an `accountLayoutEdgeMachines`
   entry that is empty, holds a wildcard, a space, a control character or `%`, makes the edge
@@ -607,6 +607,8 @@ and `ENVOY_CATCHUP_PAGE_BYTES` exactly when `readBound`, `maxQueueAge`, `respons
 `pageBytes` are given,
 `ENVOY_CATCHUP_DRAIN_LIMIT` 45s, and `ENVOY_SENDER_MESSAGES_PER_MINUTE` and
 `ENVOY_SENDER_MESSAGE_BURST` exactly when the sender limit is given.
+`readBound` and the production program's `ENVOY_CATCHUP_READ_BOUND` must be Go durations above `20s`; `20s` is refused and `21s` is accepted.
+The default stays `5m`.
 `landingWait` renders `ENVOY_CATCHUP_LANDING_WAIT` only when supplied; otherwise the program uses its 10-second default.
 `dispatchHealthUrl` renders `ENVOY_CATCHUP_DISPATCH_HEALTH_URL` only when supplied; unset, the program's start check takes Dispatch's native removal step as off and the replica serves nothing.
 Dispatch's app Service `<hostname>` listens on port 8766 in Dispatch's namespace, `dispatch` by default, so the address is `http://<hostname>.dispatch.svc.cluster.local:8766/healthz`, and Dispatch's NetworkPolicy admits that port only from the namespaces its `allowedNamespaces` lists, which must hold `namespace`.

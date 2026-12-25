@@ -247,6 +247,9 @@ func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string)
 	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != want {
 		t.Errorf("while the replica waits on %s, %s is %d, want %d", fact, catchup.StartWaitingSeries, got, want)
 	}
+	if got := counter(t, c.service, catchup.SlotsHeldSeries); got != 0 {
+		t.Errorf("while the replica waits on %s, %s is %d, want 0", fact, catchup.SlotsHeldSeries, got)
+	}
 }
 
 func putReadiness(t *testing.T, r *rig, data []byte) {
@@ -767,5 +770,23 @@ func TestABadConfirmationRecordDoesNotSuppressTheNoSlotAlertDuringTheStartWait(t
 	}
 	if got := counter(t, a.service, catchup.StartWaitingSeries); got != 0 {
 		t.Fatalf("after reading a bad confirmation record during the start wait, start_waiting is %d, want 0 so the no-slot alert is not suppressed", got)
+	}
+}
+
+func TestAFailedRecoveryReadExportsNoSlotAndNoSuppressedStartWait(t *testing.T) {
+	r := newStartRig(t)
+	catchuptest.FanoutOwned(t, r.cluster)
+	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+"unreadable"] = "{"
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+	c.requireServesNothing(t, r, catchup.FactBucketRecovery)
+	if lines := c.logs.Lines(`"fact":"bucket_recovery"`); !strings.Contains(lines, `"error":`) {
+		t.Fatalf("the failed recovery read did not log its error:\n%s", lines)
 	}
 }
