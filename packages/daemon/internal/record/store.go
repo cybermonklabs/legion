@@ -100,8 +100,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	pods.RunningColumn("issues.key", "issues.generation"))
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -283,7 +282,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -930,8 +929,6 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
-		and not (outbox.kind = $2 and exists (select 1 from outbox publish
-			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox teardown
 			where teardown.project = outbox.project and teardown.kind = $5 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
@@ -992,7 +989,6 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindTaskAttestationRead,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)

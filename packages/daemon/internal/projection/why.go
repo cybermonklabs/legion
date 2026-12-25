@@ -110,7 +110,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 func treeStopped(reason record.HeldReason) bool {
-	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
 }
 
 func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
@@ -170,10 +170,6 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 }
 
 var heldSentences = map[record.HeldReason]heldSentence{
-	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
-			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
-	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +

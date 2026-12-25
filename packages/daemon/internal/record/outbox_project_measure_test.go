@@ -504,7 +504,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}, []outboxStatementPlan{dueProject}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e

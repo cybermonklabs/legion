@@ -384,16 +384,11 @@ func (r *outbox) logWait(ctx context.Context, level slog.Level, row record.Outbo
 		"attempts", row.Attempts, "error", text)
 }
 
-const (
-	leftoverLinkReadAttempts = 24
-	leftoverGateSeedAge      = 24 * time.Hour
-)
+const leftoverGateSeedAge = 24 * time.Hour
 
 func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause error) bool {
 	var bound string
 	switch {
-	case row.Kind == record.OutboxKindPullRequestLinkRead && row.Attempts+1 >= leftoverLinkReadAttempts:
-		bound = fmt.Sprintf("%d failed attempts", leftoverLinkReadAttempts)
 	case row.Kind == record.OutboxKindGateSeed && r.now().Sub(row.CreatedAt) >= leftoverGateSeedAge:
 		bound = fmt.Sprintf("%dh after queueing", int(leftoverGateSeedAge.Hours()))
 	default:

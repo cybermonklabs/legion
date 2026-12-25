@@ -36,5 +36,3 @@ type ForwardMergeRead struct {
 	Head       string `json:"head"`
 	Carry      bool   `json:"carry,omitempty"`
 }
-
-func (ForwardMergeRead) OutboxKind() OutboxKind { return OutboxKindForwardMergeRead }

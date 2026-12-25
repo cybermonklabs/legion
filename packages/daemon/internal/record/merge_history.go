@@ -86,25 +86,12 @@ func (s *Postgres) MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (M
 	return rows[0], nil
 }
 
-func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*PendingMergeRead, MergeHistoryRow, error) {
-	pending, err := store.PendingMergeRead(ctx, tx, issue)
-	if err != nil {
-		return nil, MergeHistoryRow{}, err
-	}
-	history, err := store.MergeHistoryOf(ctx, tx, issue)
-	return pending, history, err
-}
-
-func ClosedHistory(issue Issue, pending *PendingMergeRead) bool {
-	return pending != nil || issue.Status == DoneStatus
-}
-
 func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
-	pending, history, err := MergeReadsOf(ctx, store, tx, issue.Key)
+	history, err := store.MergeHistoryOf(ctx, tx, issue.Key)
 	if err != nil || history.Class == MergeHistoryAnswered {
 		return false, err
 	}
-	return !ClosedHistory(issue, pending), nil
+	return issue.Status != DoneStatus, nil
 }
 
 func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
