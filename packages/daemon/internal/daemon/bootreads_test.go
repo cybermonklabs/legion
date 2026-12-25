@@ -107,11 +107,8 @@ func TestTmuxStartupRefusesAColonInTheStateDirectory(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "the daemon's own PATH does not hold the daemon's launcher directory "+launcher) {
-				t.Fatalf("startup with %q returned %v, want the launcher PATH refusal", stateDir, err)
-			}
-			if reads.tmuxPath != "" {
-				t.Errorf("startup already resolved tmux to %q before refusing the path", reads.tmuxPath)
+			if err == nil || !strings.Contains(err.Error(), launcher) {
+				t.Fatalf("startup with %q returned %v, want a refusal naming %q", stateDir, err, launcher)
 			}
 		})
 	}

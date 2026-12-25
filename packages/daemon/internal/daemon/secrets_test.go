@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -178,7 +179,7 @@ case "$1" in
   *) exit 2 ;;
 esac
 `, shellprefix.Word(capture), os.Getpid())
-			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			if err := execfile.Write(bin, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			rt, err := tmux.New(tmux.Options{
