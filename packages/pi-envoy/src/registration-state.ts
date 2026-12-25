@@ -394,7 +394,13 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
       }
       if (!result.claimed) {
-        if (result.holder === id) return { claimed: false };
+        if (result.holder === id) {
+          if (previousTopic === topic && previousHoldID !== id) {
+            landHold(topic, id);
+            holdUnconfirmed = true;
+          }
+          return { claimed: false };
+        }
         endRole();
         const waitingOnReap = await holds.observeAbandonedHold(topic, role, result.holder, live);
         refuseOnceStopping(

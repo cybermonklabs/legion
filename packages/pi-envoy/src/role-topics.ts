@@ -121,7 +121,8 @@ export interface RoleTopicFollows {
 
 export interface RoleTopicFollowsDeps {
   readonly roleTopics: RoleTopics;
-  readonly follow: (topic: string) => readonly string[];
+  readonly follow: (topic: string, sessionID: string) => readonly string[] | undefined;
+  readonly owns?: (sessionID: string, subject: string) => boolean;
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
@@ -146,9 +147,16 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
       for (const topic of deps.roleTopics.topicsFor(role)) {
         const subjects = expandSubscriptionTopics([topic]);
         if (subjects.some((subject) => refused.has(subject))) continue;
-        const added = new Set(deps.follow(topic));
+        const followedNow = deps.follow(topic, sessionID);
+        const added = new Set(followedNow);
         for (const subject of subjects) {
-          if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
+          const unowned = deps.owns?.(sessionID, subject) !== true;
+          const inherited = dropped.includes(subject) || onlyRole.has(subject);
+          if (added.has(subject) || (unowned && (followedNow === undefined || inherited))) {
+            onlyRole.add(subject);
+          } else {
+            onlyRole.delete(subject);
+          }
           if (added.has(subject)) owed = true;
           wanted.add(subject);
         }
