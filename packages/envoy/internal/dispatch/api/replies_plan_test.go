@@ -136,17 +136,16 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			name, sql, relation, cursorID, index string
 			args                                 []any
 		}
+		filteredReplyArgs := []any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}
 		reads := []read{
 			{"Reply page after its cursor", myRepliesDismissedForwardQuery(nil), "user_threads", "thread_id",
 				replyIndex, withAfter(replyArgs(&dismissedPage), after)},
 			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_thread_dismissed", "message_id",
 				agentIndex, withAfter(agentArgs(&dismissedPage), after)},
-			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "", replyIndex,
-				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}},
+			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "", replyIndex, filteredReplyArgs},
 			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_thread_dismissed", "", agentIndex,
 				agentArgs(cursorAt)},
-			{"Mark all read", inboxReadReplyThreads, "user_threads", "", "user_threads_unread_covering",
-				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}},
+			{"Mark all read", inboxReadReplyThreads, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
 		explain := func(t *testing.T, conn queryer, read read) json.RawMessage {
 			t.Helper()
