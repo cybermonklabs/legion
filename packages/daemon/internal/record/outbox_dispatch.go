@@ -73,26 +73,28 @@ type StateBoot stateevent.Boot
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 
 type StepRecord struct {
-	ID          string        `json:"id"`
-	Task        string        `json:"task"`
-	Step        int           `json:"step"`
-	Kind        string        `json:"kind"`
-	Role        string        `json:"role"`
-	Type        string        `json:"type"`
-	Agent       string        `json:"agent"`
-	Generation  uint64        `json:"generation"`
-	Session     *string       `json:"session,omitempty"`
-	Model       *string       `json:"model,omitempty"`
-	SetModel    *string       `json:"set_model,omitempty"`
-	Answers     *[]ModelCalls `json:"answers,omitempty"`
-	Profile     *string       `json:"profile,omitempty"`
-	StartedAt   *time.Time    `json:"started_at,omitempty"`
-	EndedAt     *time.Time    `json:"ended_at,omitempty"`
-	Result      *string       `json:"result,omitempty"`
-	ReturnedTo  *int          `json:"returned_to,omitempty"`
-	Report      *string       `json:"report,omitempty"`
-	StartCommit *string       `json:"startCommit,omitempty"`
-	EndCommit   *string       `json:"endCommit,omitempty"`
+	ID           string        `json:"id"`
+	Task         string        `json:"task"`
+	Step         int           `json:"step"`
+	Kind         string        `json:"kind"`
+	Role         string        `json:"role"`
+	Type         string        `json:"type"`
+	Agent        string        `json:"agent"`
+	Generation   uint64        `json:"generation"`
+	Reportable   bool          `json:"reportable,omitempty"`
+	StartOrdinal int64         `json:"startOrdinal,omitempty"`
+	Session      *string       `json:"session,omitempty"`
+	Model        *string       `json:"model,omitempty"`
+	SetModel     *string       `json:"set_model,omitempty"`
+	Answers      *[]ModelCalls `json:"answers,omitempty"`
+	Profile      *string       `json:"profile,omitempty"`
+	StartedAt    *time.Time    `json:"started_at,omitempty"`
+	EndedAt      *time.Time    `json:"ended_at,omitempty"`
+	Result       *string       `json:"result,omitempty"`
+	ReturnedTo   *int          `json:"returned_to,omitempty"`
+	Report       *string       `json:"report,omitempty"`
+	StartCommit  *string       `json:"startCommit,omitempty"`
+	EndCommit    *string       `json:"endCommit,omitempty"`
 	*PlanRating
 	*StepExperiment
 	*StepPullRequest

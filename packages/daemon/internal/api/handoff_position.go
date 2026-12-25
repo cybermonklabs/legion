@@ -108,6 +108,11 @@ func (p completionPosition) stepWorker(project string, role claim.Role) (claim.T
 
 func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
 	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
+	return s.completionLocation().handoffPosition(ctx, key, role, completing, checkOpenedAt, claimSnapshot, owes)
+}
+
+func (s completionLocation) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time,
+	claimSnapshot *supervise.Claim, owes bool) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -194,6 +199,10 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 }
 
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {
+	return s.completionLocation().completionStanding(ctx, tx, issue, completing, served)
+}
+
+func (s completionLocation) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {
 	key := issue.Key
 	rows, err := s.records.Phases(ctx, tx, key)
 	if err != nil {
@@ -246,7 +255,7 @@ func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.S
 	return pos
 }
 
-func (s *server) runOfServedEntry(ctx context.Context, tx pgx.Tx, pos completionPosition, c supervise.Claim, token claim.Token) (record.Run, bool, error) {
+func (s completionLocation) runOfServedEntry(ctx context.Context, tx pgx.Tx, pos completionPosition, c supervise.Claim, token claim.Token) (record.Run, bool, error) {
 	role := pos.stepRole(c.Role)
 	serving, entry, _ := pos.claimServes(c, role, 0)
 	if serving != pos.issue.Generation || entry <= 0 {

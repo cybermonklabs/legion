@@ -50,6 +50,9 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
+	completeReport                                                     api.ReportCompleter
+	reportAdmission                                                    reportAdmission
+	reportDrain                                                        sync.Mutex
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route
@@ -308,6 +311,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
+	if err := w.restoreReportAdmission(ctx); err != nil {
+		return nil, err
+	}
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
 			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
@@ -354,7 +360,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err

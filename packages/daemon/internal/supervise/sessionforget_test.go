@@ -80,7 +80,22 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 		} {
 			t.Run(clear.name+": "+tc.name, func(t *testing.T) {
 				h, asked := processless(t, tc.elsewhere, tc.a)
+				launch := h.claim()
+				if !launch.Launched() || launch.Session != session {
+					t.Fatalf("the claim has no bound launch to protect: %+v", launch)
+				}
+				retired := false
+				h.deps.RetireBoundReports = func(_ context.Context, c Claim) (ReportRetirement, error) {
+					if c.Session == launch.Session && c.Generation == launch.Generation {
+						retired = true
+					}
+					return ReportRetirement{}, nil
+				}
+				h.restart()
 				err := h.handle(clear.event(h))
+				if want := tc.refused == nil; retired != want {
+					t.Errorf("retiring the bound launch = %t, want %t; the clear returned %v", retired, want, err)
+				}
 				if *asked != 1 {
 					t.Errorf("the listener was asked %d times, want once", *asked)
 				}

@@ -1,6 +1,10 @@
 package sessiontiming
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 const (
 	Heartbeat      = contracts.SessionHeartbeat
@@ -10,3 +14,6 @@ const (
 	CallRetryDelay = contracts.ListenerCallRetryDelay
 	CallAttempts   = contracts.ListenerCallAttempts
 )
+
+// KnownSessionRetention is how long Envoy keeps the registration of a stopped session.
+const KnownSessionRetention = 30 * 24 * time.Hour

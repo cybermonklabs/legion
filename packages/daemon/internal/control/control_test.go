@@ -231,3 +231,57 @@ func TestListenRejectsAPeerOutsideTheOwnerUID(t *testing.T) {
 		t.Fatalf("foreign peer: %v", err)
 	}
 }
+
+func TestReportDowngradeCannotReopenDuringTheVerifiedStop(t *testing.T) {
+	t.Parallel()
+	dir := testtmp.Dir(t, SocketName)
+	socket := filepath.Join(dir, SocketName)
+	id := Identity{Project: "ONE", PID: os.Getpid(), StateDir: dir}
+	stopped := make(chan struct{})
+	server, err := Listen(dir, id, func() { close(stopped) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	entered, verified := make(chan struct{}), make(chan struct{})
+	reopened := make(chan struct{}, 1)
+	server.SetReportDowngrade(func(ctx context.Context) error {
+		close(entered)
+		select {
+		case <-verified:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, func(context.Context) error {
+		reopened <- struct{}{}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	restart := make(chan error, 1)
+	go func() { restart <- StopForDowngrade(ctx, socket, id) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the stop never reached preparation")
+	}
+	if err := CancelDowngrade(ctx, socket, id); err == nil {
+		t.Fatal("the daemon reopened admission during drain verification")
+	}
+	close(verified)
+	if err := <-restart; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("the verified drain did not initiate shutdown")
+	}
+	if err := CancelDowngrade(ctx, socket, id); err == nil {
+		t.Fatal("the daemon reopened admission after initiating downgrade shutdown")
+	}
+	if len(reopened) != 0 {
+		t.Fatal("a refused cancellation reached the report admission callback")
+	}
+}

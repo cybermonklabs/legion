@@ -419,11 +419,91 @@ func IsSessionHeldElsewhere(err error) bool {
 	return errors.As(err, &held)
 }
 
+// HoldsSuspendedSession reports whether a manual suspension retains the claim's original session.
+func (c Claim) HoldsSuspendedSession() bool {
+	return c.State == StateSuspended && c.SuspendedBy.Holds() && c.Locator == nil && c.Session != ""
+}
+
+func (m *Machine) suspendAfterReportCustody(ctx context.Context, request RequestSuspend,
+	reportPending func(context.Context, Claim) (bool, error)) error {
+	if m.held != nil {
+		return &RefusedError{State: m.claim.State, Request: "suspend", Err: ErrSuspendHeld}
+	}
+	request, err := suspendRequest(m, request)
+	if err != nil {
+		return err
+	}
+	const decision = "fresh-session"
+	if session := m.claim.Session; session != "" {
+		if err := m.checkSessionBeforeForgetting(ctx, decision, session); err != nil {
+			return err
+		}
+		if err := m.checkPendingReportWork(ctx, decision, "stopped", reportPending); err != nil {
+			return err
+		}
+		if m.deps.CheckBoundReports != nil {
+			waiting, err := m.deps.CheckBoundReports(ctx, m.current())
+			if err != nil {
+				return fmt.Errorf("fresh-session: check the recorded session's report custody before stopping it: %w", err)
+			}
+			if waiting != (ReportWait{}) {
+				return &RefusedError{State: m.claim.State, Request: decision,
+					Err: wait.New("the recorded session has an accepted report that must settle before it can be stopped")}
+			}
+		}
+	}
+	return m.suspendNow(ctx, request, false)
+}
+
+func (m *Machine) checkPendingReportWork(ctx context.Context, request, action string,
+	reportPending func(context.Context, Claim) (bool, error)) error {
+	if reportPending == nil || m.deps.RetireBoundReports == nil {
+		return nil
+	}
+	pending, err := reportPending(ctx, m.current())
+	if err != nil {
+		return err
+	}
+	if pending {
+		return &RefusedError{State: m.claim.State, Request: request,
+			Err: wait.Errorf("the recorded session has a report read or a return notice that must finish before it can be %s", action)}
+	}
+	return nil
+}
+
 func (m *Machine) mayForget(ctx context.Context, request string) error {
+	return m.mayForgetAfterReportWork(ctx, request, nil)
+}
+
+func (m *Machine) mayForgetAfterReportWork(ctx context.Context, request string,
+	reportPending func(context.Context, Claim) (bool, error)) error {
 	session := m.claim.Session
 	if session == "" {
 		return nil
 	}
+	if err := m.checkSessionBeforeForgetting(ctx, request, session); err != nil {
+		return err
+	}
+	if m.claim.HoldsSuspendedSession() {
+		if err := m.checkPendingReportWork(ctx, request, "cleared", reportPending); err != nil {
+			return err
+		}
+	}
+	if m.deps.RetireBoundReports == nil || !m.claim.Launched() {
+		return nil
+	}
+	retired, err := m.deps.RetireBoundReports(ctx, m.current())
+	if err != nil {
+		return fmt.Errorf("%s: check reports for the recorded session before clearing it: %w", request, err)
+	}
+	if retired.Waiting != (ReportWait{}) {
+		return &RefusedError{State: m.claim.State, Request: request,
+			Err: wait.New("the recorded session has an accepted report that must settle before it can be cleared")}
+	}
+	return nil
+}
+
+func (m *Machine) checkSessionBeforeForgetting(ctx context.Context, request, session string) error {
 	err := m.holdRecorded(ctx, session, m.claim.SessionFile)
 	if err == nil {
 		return nil

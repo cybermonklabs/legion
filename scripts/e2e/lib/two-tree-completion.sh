@@ -61,6 +61,7 @@ two_tree_seed_prepare() {
   esac
   engine=279
   [ "$contract" -lt 371 ] || engine=371
+  [ "$contract" -lt 386 ] || engine=386
   base=scripts/e2e/lib/two-tree-seed.go.txt
   adapter=scripts/e2e/lib/two-tree-seed-native-$native.go.txt
   form=scripts/e2e/lib/two-tree-seed-engine-$engine.go.txt

@@ -446,6 +446,18 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 	return run, found, nil
 }
 
+// ReportStarts reads the exact started runs in one plan generation and slot.
+// Ended runs still participate in report ordering during a writer upgrade.
+func ReportStarts(ctx context.Context, tx pgx.Tx, ref StepRef) ([]Run, error) {
+	if ref.zero() {
+		return nil, errNoRun
+	}
+	return queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5
+		  and started_at is not null order by starts`,
+		ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position())
+}
+
 func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
 		where issue = $1 and generation = (select generation from issues where key = $1)

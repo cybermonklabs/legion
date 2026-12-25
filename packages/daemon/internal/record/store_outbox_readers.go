@@ -361,7 +361,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

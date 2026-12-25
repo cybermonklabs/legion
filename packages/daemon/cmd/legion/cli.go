@@ -26,6 +26,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			newConfigReferenceCommand(stdout, own),
 		),
 		newStopCommand(stdout, own),
+		newPrepareDowngradeCommand(stdout, own),
+		newCancelDowngradeCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),

@@ -126,7 +126,7 @@ func keepsWakePlace(cause string) bool {
 
 func stopsFirst(cause string) bool {
 	switch cause {
-	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:
+	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn, endReportReissue:
 		return true
 	}
 	return strings.HasPrefix(cause, stalledTurnCause) || strings.HasPrefix(cause, stalledClaimCause) ||

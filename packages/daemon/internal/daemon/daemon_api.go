@@ -41,6 +41,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
+	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
@@ -66,6 +67,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
+		claimRegistered = workflow.prepareReport
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -99,9 +101,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
+	var beginReportCancellation func() (func(), bool)
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
+		beginReportCancellation = workflow.reportAdmission.begin
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                   state,
@@ -153,6 +157,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Trees:                   st,
 		Experiments:             cfg.ExperimentsDeclared(),
 		ClaimReady:              claimReadyHook(keeper, claimReady),
+		ClaimRegistered:         claimRegistered,
 		HandoffCompleted:        handoffCompleted,
 		ConfirmReportedMerge:    confirmReportedMerge,
 		WorkingCopyArg:          workingCopyArg,
@@ -170,6 +175,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimTasks:              claimTasks,
 		Completions:             completions,
 		IssueLocks:              issueLocks,
+		BeginReportCancellation: beginReportCancellation,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
 		PodReleases:             st,

@@ -117,6 +117,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
+	if s.claimRegistered != nil {
+		s.claimRegistered(c)
+	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{

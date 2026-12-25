@@ -254,13 +254,18 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 }
 
 func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
-	by supervise.SuspendSource) error {
+	by supervise.SuspendSource, retained bool) error {
 	if s.beforeForgetSessionHandle != nil {
 		s.beforeForgetSessionHandle()
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {
+	request := supervise.RequestForgetSession{Claim: token, Session: session, By: by}
+	if retained {
+		defer s.issueLocks.Lock(m.View().Issue)()
+		request.PendingReportWork = s.freshSessionReportPending
+	}
+	if err := m.Handle(ctx, request); err != nil {
 		return err
 	}
 	s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", session)

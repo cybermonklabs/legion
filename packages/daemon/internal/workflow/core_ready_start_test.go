@@ -62,6 +62,13 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 			if ended < 0 || *writes[ended].Result != string(ResultPassed) || started < ended {
 				t.Fatalf("the step records of %s = %+v, want a's run ended passed before d's step started", root.Key, writes)
 			}
+			var ordinal int64
+			err := pool.QueryRow(t.Context(), `select coalesce((payload->>'startOrdinal')::bigint, 0) from outbox
+				where issue = $1 and kind = $2 and payload->>'id' = $3 and payload ? 'started_at'`,
+				root.Key, record.OutboxKindStepRecord, writes[started].ID).Scan(&ordinal)
+			if err != nil || ordinal != 1 {
+				t.Fatalf("the first persisted projection of d's run holds ordinal %d, error %v; want 1", ordinal, err)
+			}
 		})
 	}
 }

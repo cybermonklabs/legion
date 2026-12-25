@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
+  LEGION_PHASES,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
@@ -23,6 +24,7 @@ import {
   legionPlanReasonRules,
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -30,7 +32,12 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+import {
+  type HandoffReporter,
+  type StepCopy,
+  stepCopy,
+  taskReportStepCopy,
+} from "./handoff-record";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -61,7 +68,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+  const { check_opened_at: openedAt } = args;
+  return openedAt !== undefined;
 }
 
 const requiredString = (op: PhaseOp, field: string) => {
@@ -227,6 +235,38 @@ export const PhaseOpArguments = z.discriminatedUnion(
       plan_reason: planReason.optional(),
       return_to: returnTo("handoff_complete").optional(),
       report: handoffReport.optional(),
+      task_report: z
+        .strictObject(
+          {
+            run: requiredString("handoff_complete", "task_report.run"),
+            launch: z.number().int().min(1),
+            binding_id: z
+              .string()
+              .check(z.uuid({ error: "Copy task_report.binding_id from the current task." })),
+            after_receipt: z
+              .string()
+              .check(
+                z.uuid({ error: "Copy after_receipt from the returned report's task identity." })
+              )
+              .optional(),
+            phase: z.enum(LEGION_PHASES),
+            branch: requiredString("handoff_complete", "task_report.branch").optional(),
+            pull_request: z
+              .strictObject(
+                {
+                  state: requiredString("handoff_complete", "task_report.pull_request.state"),
+                  head: requiredString(
+                    "handoff_complete",
+                    "task_report.pull_request.head"
+                  ).optional(),
+                },
+                { error: "Copy task_report.pull_request from the current task." }
+              )
+              .optional(),
+          },
+          { error: "Copy task_report from the current task." }
+        )
+        .optional(),
       failed_tasks: z
         .array(requiredString("handoff_complete", "failed_tasks input"))
         .min(1)
@@ -453,9 +493,14 @@ export function legionToolDescription(host: {
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
-    "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
-    "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
+    "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
+    "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
+    "If a report answer is lost, repeat the same call. To correct a returned report, use the identity from the return notice, including `after_receipt`. " +
+    "With `task_report`, Dispatch returns a receipt for that run. `accepted` means Dispatch recorded the report. `applied` means the daemon acted on it. `returned` gives the reason it did not apply. " +
+    "Without `task_report`, the daemon writes a handoff in Dispatch and hands it to the next step. " +
+    "This route reads the phase the daemon's record names for your claim's completion (`completionPhase`), " +
+    "the phase you work or, once the issue has moved on, the one your run left. " +
+    "The call sends `commit`, the head your report names. In implementing, the implementer's must be the commit its " +
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
     "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
@@ -562,6 +607,7 @@ export interface PhaseOpRuntime {
   readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
+  readonly dispatch?: () => Promise<DispatchClient | undefined>;
   readonly now?: () => Date;
 }
 
@@ -684,6 +730,9 @@ export async function executePhaseOp(
           "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to"
         );
       }
+      if (args.task_report !== undefined) {
+        return completeTaskReport(runtime, args, args.task_report);
+      }
       const { plan_rating: planRating, plan_reason: planReason } = args;
       const rating =
         planRating === undefined || planReason === undefined
@@ -759,9 +808,11 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      const head =
-        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
+      let head = args.head;
+      if (pullRequest === undefined) {
+        const { LEGION_REVIEW_HEAD: configured } = runtime.env ?? process.env;
+        head = configured;
+      }
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
@@ -885,9 +936,69 @@ interface PlanRatingGiven {
   readonly planReason: string;
 }
 
+type Completion = Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>;
+
+async function completeTaskReport(
+  runtime: PhaseOpRuntime,
+  args: Completion,
+  task: NonNullable<Completion["task_report"]>
+): Promise<Readonly<Record<string, unknown>>> {
+  const { phase } = task;
+  if (
+    (phase !== "planning" &&
+      phase !== "implementing" &&
+      phase !== "testing" &&
+      phase !== "reviewing" &&
+      phase !== "retro" &&
+      phase !== "step") ||
+    namesCheck(args) ||
+    args.verdict === "pending" ||
+    args.wake_at !== undefined ||
+    args.merged_pull_request !== undefined
+  ) {
+    throw new Error("task_report reports a regular task or a retro.");
+  }
+  const dispatch = await runtime.dispatch?.();
+  if (dispatch === undefined) {
+    throw new Error("Dispatch is not configured for this session. The task report was not sent.");
+  }
+  const env = runtime.env ?? { LEGION_ISSUE: runtime.claim.issue };
+  const { commit, report } = await runtime.handoffReport(
+    {
+      phase,
+      completionPhase: phase,
+      step: taskReportStepCopy(env, phase, task.branch, task.pull_request),
+      deferMissingBookmark: true,
+    },
+    runtime.claim.role,
+    args.report
+  );
+  const rating =
+    phase === "retro" && args.plan_rating !== undefined && args.plan_reason !== undefined
+      ? { rating: args.plan_rating, rating_reason: args.plan_reason }
+      : {};
+  return dispatch.reportWorkflowRun(
+    runtime.claim.issue,
+    task.run,
+    {
+      launch: task.launch,
+      binding_id: task.binding_id,
+      ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
+      summary: args.summary,
+      ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
+      ...(commit === undefined ? {} : { commit }),
+      ...(report === undefined ? {} : { body: report }),
+      ...(args.return_to === undefined ? {} : { return_to: args.return_to }),
+      ...(args.failed_tasks === undefined ? {} : { failed_tasks: args.failed_tasks }),
+      ...rating,
+    },
+    runtime.restart?.signal
+  );
+}
+
 async function completeHandoff(
   runtime: PhaseOpRuntime,
-  args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,
+  args: Completion,
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;

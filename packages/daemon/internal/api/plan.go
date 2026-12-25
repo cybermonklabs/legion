@@ -389,7 +389,18 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+	unlock := s.issueLocks.Lock(req.Issue)
+	defer unlock()
+	answer := &heldAnswer{header: w.Header()}
+	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+	if answer.status < 400 {
+		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
+			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
+			w.Header().Set("Legion-Task-Stop-Warning", "The task stopped. The daemon will retry retiring its report launch in Dispatch.")
+		}
+	}
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(answer.body.Bytes())
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {

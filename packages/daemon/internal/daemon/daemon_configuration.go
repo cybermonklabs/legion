@@ -88,6 +88,7 @@ type overrides struct {
 	listen                  func(network, address string) (net.Listener, error)
 	release                 string
 	paneLegion              string
+	reportDowngrade         func(prepare, cancel func(context.Context) error)
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
@@ -152,6 +153,10 @@ type plan struct {
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
+	checkBoundReports       func(context.Context, supervise.Claim) (supervise.ReportWait, error)
+	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
+	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)

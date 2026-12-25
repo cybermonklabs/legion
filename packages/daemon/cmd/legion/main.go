@@ -82,6 +82,51 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
+func newPrepareDowngradeCommand(stdout, stderr io.Writer) *cobra.Command {
+	return newReportDowngradeCommand(stdout, stderr, "prepare-downgrade",
+		"close report binding admission and verify report retirement before rolling back",
+		"report binding admission closed and retirement verified", control.PrepareDowngrade)
+}
+
+func newCancelDowngradeCommand(stdout, stderr io.Writer) *cobra.Command {
+	return newReportDowngradeCommand(stdout, stderr, "cancel-downgrade",
+		"reopen report binding admission after cancelling a downgrade or upgrading again",
+		"report binding admission reopened", control.CancelDowngrade)
+}
+
+func newReportDowngradeCommand(stdout, stderr io.Writer, use, short, answer string, controlCall func(context.Context, string, control.Identity) error) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  clicmd.ConfigOnly,
+	}
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+		call := func() (string, error) {
+			cfg, err := config.LoadForLookup(*configPath, nil)
+			if err != nil {
+				return "", err
+			}
+			entry, found, err := findLegion(cfg.Project)
+			if err != nil {
+				return "", err
+			}
+			if !found {
+				return "", fmt.Errorf("no legion is registered for %s", cfg.Project)
+			}
+			return cfg.Project, callRegisteredDowngrade(ctx, entry, controlCall)
+		}
+		project, err := call()
+		if err != nil {
+			redact.PrintRefusal(stderr, "legion "+use, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "legion %s: %s\n", project, answer)
+		return 0
+	})
+	return cmd
+}
+
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
@@ -1016,17 +1061,19 @@ func dialHost(bind string) string {
 }
 
 func newRestartCommand(stderr io.Writer) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
-			return runRestart(ctx, args[0], stderr)
-		}),
 	}
+	prepareDowngrade := cmd.Flags().Bool("prepare-downgrade", false, "verify report retirement before stopping the current daemon and starting the earlier writer")
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
+		return runRestart(ctx, args[0], *prepareDowngrade, stderr)
+	})
+	return cmd
 }
 
-func runRestart(ctx context.Context, team string, stderr io.Writer) int {
+func runRestart(ctx context.Context, team string, prepareDowngrade bool, stderr io.Writer) int {
 	entry, found, err := findLegion(team)
 	if err != nil {
 		fmt.Fprintf(stderr, "legion restart: %v\n", err)
@@ -1041,7 +1088,16 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
-	if registry.Alive(entry) {
+	if prepareDowngrade {
+		err := callRegisteredDowngrade(ctx, entry, control.StopForDowngrade)
+		if err == nil {
+			err = waitForRegisteredStop(ctx, entry)
+		}
+		if err != nil {
+			redact.PrintRefusal(stderr, "legion restart", err)
+			return 1
+		}
+	} else if registry.Alive(entry) {
 		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
 			return 1
@@ -1062,13 +1118,23 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	return 0
 }
 
+func callRegisteredDowngrade(ctx context.Context, entry registry.Entry, call func(context.Context, string, control.Identity) error) error {
+	if entry.ProcessStart == "" || !registry.Alive(entry) {
+		return fmt.Errorf("report downgrade control requires a running daemon with a verified process identity for %s", entry.Team)
+	}
+	return call(ctx, entry.Control, controlIdentity(entry))
+}
+
+func controlIdentity(entry registry.Entry) control.Identity {
+	return control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
+}
+
 func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	// kept for one release: registry-legacy-process-identity
 	if entry.ProcessStart == "" {
 		return false, fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
 	}
-	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
-	if err := control.Stop(ctx, entry.Control, want); err != nil {
+	if err := control.Stop(ctx, entry.Control, controlIdentity(entry)); err != nil {
 		if !errors.Is(err, control.ErrNotAnswering) {
 			return false, err
 		}
@@ -1080,18 +1146,22 @@ func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 		}
 		return true, nil
 	}
+	return false, waitForRegisteredStop(ctx, entry)
+}
+
+func waitForRegisteredStop(ctx context.Context, entry registry.Entry) error {
 	deadline := time.Now().Add(stopTimeout)
 	for registry.Alive(entry) {
 		if time.Now().After(deadline) {
-			return false, fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
+			return fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return ctx.Err()
 		case <-time.After(aliveInterval):
 		}
 	}
-	return false, nil
+	return nil
 }
 
 func removeRegistration(entry registry.Entry) error {

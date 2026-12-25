@@ -229,15 +229,27 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry func(context.Context) error
-	kind  WakeKind
-	until time.Time
+	retry  func(context.Context) error
+	kind   WakeKind
+	until  time.Time
+	report ReportWait
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
 	m.arm(TimerRelaunch, wait, "")
+}
+
+func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
+	m.disarm(TimerRelaunch)
+	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
+		retry: m.retryHolding(m.pluginRelaunch, again)}
+	if m.claim.Locator == nil && m.claim.State != StateLaunching {
+		m.claim.State = StateLaunching
+		return m.persist(ctx)
+	}
+	return nil
 }
 
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {

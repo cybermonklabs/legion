@@ -30,6 +30,7 @@ go_library(
         "relaunch.go",
         "release_task.go",
         "repoint.go",
+        "report_reissue.go",
         "reviewhead.go",
         "role_entries.go",
         "secrets.go",
