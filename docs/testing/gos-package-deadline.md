@@ -23,7 +23,7 @@ together they share one database service and the machine's CPU, and on a small m
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).
 
-The intake reads `internal/clock`'s clock (`Intake.clock`, `clock.Real()` in production), and the rig (`intakeRig`) hands each intake it starts a `clocktest.Held()` fake (`intakeClock`), whose timers fire only when the test moves it.
+The intake reads `packages/envoy/clock`'s clock (`Intake.clock`, `clock.Real()` in production), and the rig (`intakeRig`) hands each intake it starts a `clocktest.Held()` fake (`intakeClock`), whose timers fire only when the test moves it.
 A hand-back the intake makes is armed on that fake (`Intake.handBackAfter`, the rig's `park`), and so is a deferred starting point (`startLater`), so each ends at a move of the clock, never by itself.
 The fake's moment is the wall clock plus the moves made on it, so a due time is a lower bound:
 wall time brings each deadline nearer while the test runs, and once wall time has made a deadline due, the next move of any size fires it, a `rig.runUntil` move of 0 included.
@@ -94,7 +94,7 @@ The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, ea
 
 Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
-`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
+`bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
 To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test` and `store_drop_index_wait_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.

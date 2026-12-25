@@ -38,7 +38,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			if len(told) != 1 || told[0].Claim != "legion-legion-legion-211-implementer-a" || told[0].Role != claim.RoleImplementer {
 				t.Fatalf("the prompts queued = %+v, want one, to a's implementer", told)
 			}
-			for _, mark := range []string{req.Report, "fix a", "joined-head", "A failed; B passed"} {
+			for _, mark := range []string{req.Report, "fix a", attesterJoinedHead, "A failed; B passed"} {
 				if !strings.Contains(told[0].Body, mark) {
 					t.Errorf("a's implementer is told %q, want %q in it unchanged", told[0].Body, mark)
 				}
@@ -55,7 +55,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			case tc.passedAgain && (c.StepWait != record.StepWaitJoin || c.JoinAttempt != 2 || row.HandoffRecord != "" || row.HandoffCommit != "" || row.Decision != nil):
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c joined again at attempt 2 and the row cleared to its completion", c, row)
 			case !tc.passedAgain && (c.StepWait != record.StepWaitAttestation || c.JoinAttempt != 1 || row.HandoffRecord != "handoff-LEGION-211-review-v1" ||
-				row.HandoffCommit != "joined-head" || row.Decision == nil || row.Decision.State != "changes_requested"):
+				row.HandoffCommit != attesterJoinedHead || row.Decision == nil || row.Decision.State != "changes_requested"):
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for attestation at attempt 1 and the row holding the report", c, row)
 			}
 
@@ -135,11 +135,11 @@ func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain
 	now := time.Now()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "c", StepPlace: 1,
-			Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head", Body: "fix a"}}); err != nil {
+			Decision: &record.ReviewDecision{State: "changes_requested", Head: attesterJoinedHead, Body: "fix a"}}); err != nil {
 			return err
 		}
 		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "c", Position: 1, Entry: 1,
-			Attempt: 1, SourceHead: "source-a", ReadHead: "joined-head", Verdict: "fail"}); err != nil {
+			Attempt: 1, SourceHead: "source-a", ReadHead: attesterJoinedHead, Verdict: "fail"}); err != nil {
 			return err
 		}
 		if _, err := records.AdvanceJoinAttempt(ctx, tx, key, 1, "c"); err != nil {

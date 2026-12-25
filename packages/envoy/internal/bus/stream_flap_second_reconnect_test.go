@@ -25,10 +25,15 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 	t.Cleanup(client.Close)
 	var mu sync.Mutex
 	var runs []time.Time
+	hookRan := make(chan struct{}, 1)
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
 		mu.Lock()
 		runs = append(runs, time.Now())
 		mu.Unlock()
+		select {
+		case hookRan <- struct{}{}:
+		default:
+		}
 		return nil
 	})
 
@@ -42,7 +47,9 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 		return conn.Status().String(), conn.IsConnected() && time.Since(dropped) > 3*time.Second
 	})
 	back := time.Now()
-	for time.Since(back) < 15*time.Second {
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	for {
 		mu.Lock()
 		for _, at := range runs {
 			if at.After(back) || at.After(dropped.Add(3*time.Second)) {
@@ -56,7 +63,10 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 			}
 		}
 		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-hookRan:
+		case <-deadline.C:
+			t.Fatal("the hooks did not run within 15s of the connection being back")
+		}
 	}
-	t.Fatal("the hooks did not run within 15s of the connection being back")
 }

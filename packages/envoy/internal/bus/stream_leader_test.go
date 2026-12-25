@@ -14,7 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -356,7 +356,6 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
-	// Keep a meta quorum available while taking the three-copy stream's own quorum down.
 	cluster := testnats.StartCluster(t, 5)
 	desired := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	deployed := desired
@@ -367,8 +366,6 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 		t.Fatalf("the surviving copy reported a serving leader: %+v", held.Info.Cluster)
 	}
 
-	// Connect directly to the surviving copy without running a startup reconcile, then
-	// run the same ensure hook that an owning client registers for reconnects.
 	client := connectForStreamRead(t, cluster.Servers[held.Kept].URL(), WithReplicas(3))
 	client.streamConfig = &desired
 	client.AddReconnectHook(client.ensureStreamOn)

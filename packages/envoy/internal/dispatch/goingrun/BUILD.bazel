@@ -26,6 +26,7 @@ go_test(
         "goingrun_test.go",
         "lock_waits_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/goingrun/goingrun_test.tsv",
     embed = [":goingrun"],
     services = ["postgres"],
     deps = [

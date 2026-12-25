@@ -70,8 +70,10 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 120,  # keep
     embed = [":runner"],
@@ -88,7 +90,6 @@ go_test(
     ],
 )
 
-# The model manifest names these files, not their enclosing packages.
 # keep
 filegroup(
     name = "manifest_source_paths",
@@ -159,4 +160,22 @@ go_test_part(
     ],
     deadline = 180,
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "runner_linked_lean_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
+    ],
+    deadline = 60,
+    tools = [
+        "cc",
+        "git",
+        "go",
+    ],
 )

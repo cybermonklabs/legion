@@ -78,33 +78,6 @@ type replicatingHold struct {
 	last    *natsgo.RawStreamMsg
 }
 
-// holdReplicatingWrite puts a write of subject in stream, a stream of more than one copy on the
-// cluster, where every running copy holds it in its log and none has stored it, and returns the
-// hold, whose release lets it land and returns once every copy has applied it (awaitApplied), and
-// which runs once however often it is called and once more when the test ends. While the write is
-// held, the leader answers every other write of subject that names the subject's last sequence (a
-// Create, an Update, a Delete or Purge with nats.LastRevision, a publish with
-// nats.ExpectLastSequencePerSubject) with JetStream's wrong last sequence as error 10164
-// (nats-server's checkMsgHeadersPreClusteredProposal, its expectedPerSubjectInProcess), the answer
-// such a write meets on a replicated bucket when it loses a race to a write still being replicated:
-// on a stream of one copy every such loser is answered 10071.
-//
-// The held write is the subject's last message written again over that message's sequence, so the
-// record it leaves is the one that was there, at a new revision, as a writer that rewrote the same
-// record leaves it: the same data and the headers that make the record what it is
-// (heldRecordHeaders), so a delete marker is rewritten as a delete marker and a purge as a purge.
-// The subject must hold a message. Every running member's store of the write is held, as
-// HoldStores holds it, through hooks, the test's hook (Hook), so a read any copy answers finds the
-// record the write rewrites, and nothing else is held. The hold returns only once every running
-// member holds its store of the write and the leader answers a write of subject with 10164, so the
-// next write meets the held one.
-//
-// A change of the stream's lead while the write is held does not end the hold: every running
-// member holds the write committed in its log before the hold returns, so a later leader stores
-// and answers it too. The release waits for the held write's answer until the test's give-up,
-// logs a change of the lead, and fails by name when the write was refused. The probe fails by name
-// when member leader's own copy stops leading before the write is in process, the one change that
-// keeps the probe from being answered.
 func (c *Cluster) holdReplicatingWrite(t testing.TB, hooks *Hooks, stream, subject string) *replicatingHold {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -269,8 +242,6 @@ func (c *Cluster) leaderChange(group string, term uint64) string {
 	return ""
 }
 
-// RacedKeyValue is a handle of a bucket of more than one copy on a cluster whose next conditional
-// writes each lose a race to a write of the same key still being replicated (Cluster.RaceKeyValue).
 type RacedKeyValue struct {
 	natsgo.KeyValue
 	cluster *Cluster
@@ -282,28 +253,6 @@ type RacedKeyValue struct {
 	lost   int
 }
 
-// RaceKeyValue wraps kv, a handle of a bucket of more than one copy on the cluster, so that each of
-// its next losses writes that name a revision - a Create, an Update, and a Delete or Purge with
-// nats.LastRevision - is sent while HoldRace holds a rewrite of the key's record in process at the
-// bucket's leader, and that rewrite lands once the leader has answered the write (HeldRace.Lose):
-// the write loses to a writer whose write was still being replicated, and the leader answers it
-// 10164, as a replicated bucket answers the loser of such a race. A raced write answered anything
-// else fails the test, so a race that did not happen is never read as one that was answered as
-// wanted, and Lost counts the writes that lost. Every later write, and every other call, reaches the
-// bucket as it is, and so does every write once t has ended: a race a failed test left armed does
-// not reach into the next test that writes through the same handle.
-//
-// A Create of a key whose record is a delete or purge marker sends two writes: nats.go sends it at
-// revision 0, reads the key back on that write's refusal, and sends it again at the marker's
-// revision (kv.go:739-749, and jetstream/kv.go:1106-1112, in the nats.go the module links). The
-// hold then stands until the leader has answered the second, so the write stays held while the
-// first answer reaches the client.
-//
-// What HoldRace requires holds for each raced write: the key holds a record (a Create
-// of a key that has none cannot lose this way), and the write names a revision (an unconditional
-// one is stored behind the held write, and its answer waits for the release). A hold that fails
-// calls t.Fatalf, which ends the test from the test's goroutine and panics the test binary from any
-// other (a caller's bus.BoundedOn).
 func (c *Cluster) RaceKeyValue(t testing.TB, hooks *Hooks, kv natsgo.KeyValue, losses int) *RacedKeyValue {
 	raced := &RacedKeyValue{KeyValue: kv, cluster: c, hooks: hooks, t: t, losses: losses}
 	t.Cleanup(func() {
@@ -314,7 +263,6 @@ func (c *Cluster) RaceKeyValue(t testing.TB, hooks *Hooks, kv natsgo.KeyValue, l
 	return raced
 }
 
-// Lost is how many writes have lost a race so far.
 func (kv *RacedKeyValue) Lost() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -374,10 +322,6 @@ func replicatedWrongLastSequence(err error) bool {
 		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant
 }
 
-// Watching wraps inner, the bucket's jetstream handle, so that its conditional writes race as the
-// legacy handle's do and count with them: a write given its caller's context
-// (bus.KeyValue.CreateWithin, UpdateWithin, DeleteWithin) goes through the jetstream handle, so a
-// test installs both (bus.NewKeyValue(raced, raced.Watching(inner), streams)).
 func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &racedJetStream{KeyValue: inner, raced: kv}
 }

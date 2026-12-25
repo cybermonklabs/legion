@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -12,27 +13,30 @@ import (
 )
 
 const (
-	namedPersonProject  = "NAMED"
-	namedPersonAuthor   = "alice.harper@example.com"
-	namedPersonSilent   = "nolan.pierce@example.com"
-	namedPersonUnlisted = "fiona.bennett@example.com"
-	namedPersonInvited  = "grace.morgan@example.com"
-	namedPersonUnknown  = "oliver.wright@example.com"
+	namedPersonProject       = "NAMED"
+	namedPersonAuthor        = "alice.harper@example.com"
+	namedPersonSilent        = "nolan.pierce@example.com"
+	namedPersonUnlisted      = "fiona.bennett@example.com"
+	namedPersonInvited       = "grace.morgan@example.com"
+	namedPersonUnknown       = "oliver.wright@example.com"
+	namedPersonOwnerListed   = "listed-control@example.com"
+	namedPersonOwnerUnlisted = "unlisted-control@example.com"
 )
 
 type namedPersonFixture struct {
 	accessFixture
-	issue string
+	issue                 string
+	nextComparisonProject int
 }
 
 func newNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
 	f := namedPersonFixture{accessFixture: newAccessFixture(t, testServerOptions{})}
 	f.issue = f.project(t, namedPersonProject)
-	for _, login := range []string{namedPersonAuthor, namedPersonSilent, namedPersonUnlisted} {
+	for _, login := range []string{namedPersonAuthor, namedPersonSilent, namedPersonUnlisted, namedPersonOwnerListed, namedPersonOwnerUnlisted} {
 		seedMember(t, f.database, f.deps, login, "full", "")
 	}
-	for _, login := range []string{accessRestricted, namedPersonAuthor, namedPersonSilent, namedPersonInvited} {
+	for _, login := range []string{accessRestricted, namedPersonAuthor, namedPersonSilent, namedPersonInvited, namedPersonOwnerListed} {
 		namedPersonStatus(t, "list "+login, f.send(t, http.MethodPut,
 			"/api/v2/projects/"+namedPersonProject+"/access/persons/"+login, nil, accessOwner), http.StatusOK)
 	}
@@ -127,7 +131,7 @@ func (f namedPersonFixture) checkMention(t *testing.T, response *httptest.Respon
 
 var generatedMentionValue = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})`)
 
-func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder, login string) string {
+func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder, project, login string) string {
 	t.Helper()
 	body := decodeBody[map[string]any](t, response)
 	if _, ok := body["opened_event_id"]; ok {
@@ -144,26 +148,33 @@ func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder
 	if err != nil {
 		t.Fatalf("normalize successful mention response: %v", err)
 	}
-	return generatedMentionValue.ReplaceAllString(strings.ReplaceAll(string(encoded), "dispatch://person/"+login, "dispatch://person/<submitted email>"), "<generated value>")
+	normalized := strings.NewReplacer(project, "<test project>", "dispatch://person/"+login, "dispatch://person/<submitted email>").Replace(string(encoded))
+	return generatedMentionValue.ReplaceAllString(normalized, "<generated value>")
 }
 
-func markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, login string) string {
+func (f *namedPersonFixture) markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, login string) string {
 	t.Helper()
-	f := newNamedPersonFixture(t)
-	id := f.issue
+	project := fmt.Sprintf("CMP%d", f.nextComparisonProject)
+	f.nextComparisonProject++
+	id := f.project(t, project)
+	for _, member := range []string{accessRestricted, namedPersonSilent, namedPersonInvited} {
+		namedPersonStatus(t, "list comparison project member", f.send(t, http.MethodPut,
+			"/api/v2/projects/"+project+"/access/persons/"+member, nil, accessOwner), http.StatusOK)
+	}
+	f.makePrivate(t, project)
 	switch {
 	case strings.HasPrefix(route.path, "/artifacts/"):
-		document := f.send(t, http.MethodPost, "/api/v1/projects/"+namedPersonProject+"/artifacts",
+		document := f.send(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 			map[string]string{"name": "notes.md", "content": "# Notes\n\nA project document."}, accessOwner)
 		namedPersonStatus(t, "seed mention target document", document, http.StatusCreated)
 		id = decodeBody[artifactUploadResponse](t, document).Artifact.ID
 	case strings.HasPrefix(route.path, "/asks/"):
-		id = f.openAsk(t, f.issue)
+		id = f.openAsk(t, id)
 	}
 	response := f.send(t, route.method, version+strings.Replace(route.path, "{id}", id, 1),
 		route.input(login), accessRestricted)
 	namedPersonStatus(t, "submit Markdown mention", response, route.ok)
-	return normalizedMentionResponse(t, response, login)
+	return normalizedMentionResponse(t, response, project, login)
 }
 
 type namedPersonRefusedTarget struct {
@@ -298,6 +309,19 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 				t.Errorf("the accepted Markdown write lost its submitted link to %s: %s", named, response.Body.String())
 			}
 			f.checkMention(t, response, last, route.mentionEvent, named, reached)
+			item := decodeBody[struct {
+				ID string `json:"id"`
+			}](t, response)
+			var recorded bool
+			wantRecord := reached || !route.explicitMention && by == accessOwner && named == namedPersonOwnerUnlisted
+			if err := f.database.Pool.QueryRow(t.Context(), `
+				select exists (
+					select from item_person_mentions
+					where ($1::uuid in (comment_id, ask_id, message_id))
+						and login = $2 and writer->>'id' = $3
+				)`, item.ID, named, by).Scan(&recorded); err != nil || recorded != wantRecord {
+				t.Errorf("mention provenance on %s by %s for %s: %t (%v), want %t", item.ID, by, named, recorded, err, wantRecord)
+			}
 			return
 		}
 		var assigned string
@@ -322,15 +346,16 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 	t.Run("open target", func(t *testing.T) {
 		accept(accessRestricted, namedPersonAuthor, true)
 		accept(accessRestricted, accessOwner, true)
-		accept(accessOwner, namedPersonSilent, true)
-		accept(accessOwner, namedPersonUnlisted, false)
+		accept(accessOwner, namedPersonOwnerListed, true)
+		accept(accessOwner, namedPersonOwnerUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {
-			unknown := markdownMentionResponse(t, version, route, namedPersonUnknown)
+			comparison := newNamedPersonFixture(t)
+			unknown := comparison.markdownMentionResponse(t, version, route, namedPersonUnknown)
 			for _, named := range outside {
 				accept(accessRestricted, named, false)
 				if named != namedPersonUnknown {
-					known := markdownMentionResponse(t, version, route, named)
+					known := comparison.markdownMentionResponse(t, version, route, named)
 					if known != unknown {
 						t.Errorf("Markdown write naming %s changed the response relative to an unknown person:\ngot  %s\nwant %s", named, known, unknown)
 					}

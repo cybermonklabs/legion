@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -196,6 +196,19 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 		return wait
 	}
 	return bound
+}
+
+var sessionPullExpiresBuild string
+
+func sessionPullExpiresOptions() []bus.ConnectOption {
+	if sessionPullExpiresBuild == "" {
+		return nil
+	}
+	expires, err := time.ParseDuration(sessionPullExpiresBuild)
+	if err != nil || expires <= 0 {
+		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
+	}
+	return []bus.ConnectOption{bus.WithPullExpires(expires)}
 }
 
 func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {

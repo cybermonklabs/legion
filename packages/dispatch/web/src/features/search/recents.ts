@@ -79,7 +79,7 @@ export function useRecordRecents(): void {
   const issueKey = issueRoute?.key;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issueTitle = useQuery({
-    ...issueQuery(issueKey),
+    ...issueQuery(issueKey, newPage),
     enabled: issueKey !== undefined,
     select: titleOf,
   }).data;

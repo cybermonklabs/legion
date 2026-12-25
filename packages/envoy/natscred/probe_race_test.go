@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// A service's keeper probes while nats.go may be setting the connection's handlers, as
-// internal/bus does on a replacement connection it discards (SetClosedHandler,
-// SetDisconnectErrHandler, internal/bus/nats.go): the probe reads only the fields of the
-// connection's options that say where and how it reaches the server, which no Set*Handler
-// writes, so the race detector reports nothing. The control is a probe that copied the whole of
-// nc.Opts, which the detector reports as a race with those writes.
 func TestServiceProbeRacesNoHandlerSet(t *testing.T) {
 	rig := newRig(t, nil, (&presented{}).serviceToken)
 	token := platformToken(daemonAccount, time.Now().Add(time.Hour))

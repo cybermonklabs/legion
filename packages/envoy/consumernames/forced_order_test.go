@@ -237,8 +237,6 @@ func requireEvery(t *testing.T, got, want []uint64, what string) {
 	}
 }
 
-// Replace through the protocol under the predecessor's held write: the replacement, a name never
-// made before, delivers every message after the predecessor's floor.
 func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	for _, topo := range forcedorder.Topologies {
 		t.Run(topo.Name, func(t *testing.T) {
@@ -270,8 +268,6 @@ func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMe
 	}
 }
 
-// Delete through the protocol, then Ensure, under the deleted consumer's held write: the consumer
-// created again at the start the delete saved delivers every message after the floor.
 func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	for _, topo := range forcedorder.Topologies {
 		t.Run(topo.Name, func(t *testing.T) {
@@ -303,10 +299,6 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 	}
 }
 
-// The meta-apply holds outlast Ensure's create, so Ensure answers a candidate with no leader.
-// Release only when awaitLed has read that candidate unled: a fetch that skips awaitLed cannot
-// release the holds and closes without the messages it must deliver. A server whose info answers
-// an unapplied candidate "not found" runs anEnsureWhoseHeldCandidateReadsAbsent instead.
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[2])
 	ctx := testwait.Context(t)
