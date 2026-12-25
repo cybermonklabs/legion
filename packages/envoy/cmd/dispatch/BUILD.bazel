@@ -409,28 +409,6 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"],
-        rule = dict(
-            name = "dispatch_textsearch_refusals_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = [
-                ":dispatch_test_plain",
-                "//bazel/postgres",
-                "//bazel/postgres:bin_postgres",
-            ],
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-                "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
-            },
-            gotags = ["bazel"],
-            services = ["postgres"],
-        ),
-    ),
-    dict(
         cases = ["TestOpenAPIDocumentLive"],
         rule = dict(
             name = "dispatch_openapi_document_test",
@@ -457,6 +435,80 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+] + [
+    dict(
+        cases = cases,
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                ":dispatch_test_plain",
+                postgres,
+                tree,
+            ],
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+                variable: "$(rlocationpath %s)" % postgres,
+            },
+            gotags = ["bazel"],
+            services = ["postgres"],
+            tags = tags,
+        ),
+    )
+    for name, variable, postgres, tree, tags, cases in [
+        (
+            "dispatch_builtin_boot_test",
+            "DISPATCH_TEST_POSTGRES17",
+            "//bazel/postgres:bin_postgres17",
+            "//bazel/postgres:postgres17",
+            [],
+            ["TestDispatchBootsAndSearchesWithoutPgTextsearch"],
+        ),
+        (
+            "dispatch_ranker_states_test",
+            "DISPATCH_TEST_POSTGRES",
+            "//bazel/postgres:bin_postgres",
+            "//bazel/postgres:postgres",
+            [
+                "cpu:4",
+                "resources:memory:3000",
+            ],
+            [
+                "TestABootRefusesADatabaseWhoseServerNoLongerLoadsPgTextsearch",
+                "TestAFreshDatabaseOnAnUnloadedServerTakesTheBuiltinPathAndSaysSo",
+                "TestARefusedCreationOfPgTextsearchTakesTheBuiltinPathAndSaysWhy",
+            ],
+        ),
+        (
+            "dispatch_ranker_move_test",
+            "DISPATCH_TEST_POSTGRES",
+            "//bazel/postgres:bin_postgres",
+            "//bazel/postgres:postgres",
+            [
+                "cpu:4",
+                "resources:memory:4000",
+            ],
+            ["TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt"],
+        ),
+        (
+            "dispatch_bm25_indexes_test",
+            "DISPATCH_TEST_POSTGRES",
+            "//bazel/postgres:bin_postgres",
+            "//bazel/postgres:postgres",
+            [
+                "cpu:3",
+                "resources:memory:2500",
+            ],
+            [
+                "TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce",
+                "TestADatabaseOnBM25ThatLosesIndexesAnswersAsBefore",
+            ],
+        ),
+    ]
 ]
 
 go_test(

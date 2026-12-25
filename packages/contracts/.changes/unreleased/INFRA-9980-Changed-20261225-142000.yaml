@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The descriptions of `dispatch search` and of Dispatch's search routes say how keyword search ranks
+  where the database has no BM25: the items that hold most of the query's words first, then by
+  PostgreSQL's own rank, then the newest. A search record's `path` can be `builtin`.
+time: 2026-12-25T14:20:00Z
+custom:
+  Issue: INFRA-9980

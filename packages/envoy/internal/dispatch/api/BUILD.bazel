@@ -181,6 +181,39 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+EITHER_RANKER = [
+    "TestASearchReadsARowOfNoProjectByItsOwnersRule",
+    "TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead",
+    "TestSearchByKindRanksAndCountsThatKindAlone",
+    "TestSearchFiltersByProjectAndHonoursLimit",
+    "TestSearchFindsEveryKindWithSnippetsAndHrefs",
+    "TestSearchFindsWhatAQuerysOperatorsAdmit",
+    "TestSearchListsAnIssueFirstForItsOwnKey",
+    "TestSearchPagesTheFusedOrderAndCountsEveryMatch",
+    "TestSearchRanksTitleHitsAboveBodyHits",
+]
+
+BUILTIN_RANKER = [
+    "TestABuiltinReadPastItsBoundAnswersSearchTimeout",
+    "TestAStatusCommentRanksOnItsReadersTextOnTheBuiltinPath",
+    "TestTheBuiltinReadOrdersByWordsHeldThenRank",
+]
+
+BUILTIN_HIDDEN_ROWS = [
+    "TestHiddenRowsChangeNoBuiltinKeywordAnswer",
+    "TestHiddenTitlesTakeNoBuiltinTitlePlace",
+]
+
+BM25_MOVE = ["TestASearchDuringAMoveReadsBuiltinUntilEveryIndexIsBuilt"]
+
+BM25_RANKER = [
+    "TestASearchRecordNamesItsCandidateReadsPath",
+    "TestBM25PrivateCrowdTakesNoCandidatePlace",
+    "TestBM25ReadRejectsPrivateCandidates",
+    "TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore",
+    "TestTheBestTextLeadsAmongNamesThatScoreAlike",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -191,7 +224,8 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY +
+                 BUILTIN_RANKER + BUILTIN_HIDDEN_ROWS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -602,6 +636,38 @@ go_test_part(
     shared_inner = True,
     tags = _API_PART_TAGS,
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "api_norace_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = [service],
+        shared = True,
+        tags = _API_PART_TAGS + ["cpu:4"],
+    )
+    for name, service, tests in [
+        (
+            "api_builtin_ranker_test",
+            "postgres17",
+            EITHER_RANKER + BUILTIN_RANKER,
+        ),
+        ("api_builtin_hidden_rows_test", "postgres17", BUILTIN_HIDDEN_ROWS),
+        (
+            "api_bm25_ranker_test",
+            "postgres",
+            EITHER_RANKER + BM25_RANKER + BM25_MOVE,
+        ),
+    ]
+]
 
 # keep
 go_test_part(
