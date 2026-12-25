@@ -1,1 +1,1 @@
-^(TestIssueTitlesAreCappedOnCreateAndRetitle|TestZZTesterATitleAtTheContractsLimitCreatesRenamesAndAnswersQ)$
+^(TestTheV2IssueListServesNoReadAtACut|TestZZTesterTheV2DocumentListsTheIssueListRefusals)$
