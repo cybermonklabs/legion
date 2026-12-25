@@ -29,7 +29,7 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
 - `ACTIVITY_REFRESH_SECONDS`: delay between refreshes. The default is 300.
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
-- `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
+- `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
 
 Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.

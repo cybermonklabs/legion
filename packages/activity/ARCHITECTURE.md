@@ -17,6 +17,7 @@ The service runs each surface's `routes` handlers in a read worker process with 
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
 Read workers run in two lanes.
 The model lane has `ACTIVITY_READ_WORKERS + 1` workers; each holds one read of the read model, at most `ACTIVITY_READ_WORKERS` run at once, other requests wait in a queue, and the wait counts against their deadline.
+So a slow read leaves another read free to run only when `ACTIVITY_READ_WORKERS` is at least 2 (the default); with 1, a read waits for the slow one to end or pass its deadline.
 The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
 So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
 At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads; in the model lane the idle spare takes the next request, and in the store lane, which has no spare, the next store read waits for the new worker.
