@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Normalize member modification times in the Bazel plugin archive so build timing
+  does not change its bytes.
+time: 2026-12-25T17:48:55Z
+custom:
+  Issue: INFRA-8090
