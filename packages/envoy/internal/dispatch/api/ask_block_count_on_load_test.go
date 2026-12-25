@@ -19,6 +19,7 @@ func askBlockRing(n int) string {
 		fmt.Fprintf(&markdown, "\n:::ask{#q%d urgency=\"med\" multiple=\"false\"}\nWhich way does block q%d go?\n\n- Follow #q%d\n- Hold\n:::\n",
 			block, block, block%n+1)
 	}
+	markdown.WriteString("\nThe paragraph after them cites #q1 as well.\n")
 	return markdown.String()
 }
 
@@ -51,12 +52,13 @@ func askBlockCitations(t *testing.T, database *store.Store, document string, ask
 	return strings.Join(lines, "\n\t")
 }
 
-// A document whose question blocks cite one another by `#id` is indexed before its settlement
-// opens their asks, so that index resolves none of those `#id`s. The read of the document's asks
-// the issue page makes once the asks are listed counts each one's citation all the same: the
-// count it answers is the one it answers after the block index has drained the settlement's scope
-// and the kept counts' worker has counted every ask, both before and after that worker first
-// stores the asks' counts.
+// A document whose question blocks cite one another by `#id`, and whose last paragraph cites the
+// first question too, is indexed before its settlement opens their asks, so that index resolves
+// none of those `#id`s. The read of the document's asks the issue page makes once the asks are
+// listed counts each citation all the same, one for each block that writes it: the count it
+// answers is the one it answers after the block index has drained the settlement's scope and the
+// kept counts' worker has counted every ask, both before and after that worker first stores the
+// asks' counts.
 func TestADocumentsAsksReadCountsTheQuestionReferencesBetweenItsBlocksOnceTheyOpen(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := blockAskHandlerWithDocuments(t)
@@ -93,9 +95,13 @@ func TestADocumentsAsksReadCountsTheQuestionReferencesBetweenItsBlocksOnceTheyOp
 	settled, settledCitations := read(), askBlockCitations(t, database, issue.PrimaryArtifactID, asks)
 
 	for index, ask := range asks {
-		if counts := settled[ask]; len(counts) != 1 || counts[0] != 1 {
-			t.Fatalf("after the block index drained and the worker counted, the read counts block q%d's ask %s %v, want [1]: q%d's first option cites it\n\t%s",
-				index+1, ask, counts, (index+blocks-1)%blocks+1, settledCitations)
+		want, citing := 1, fmt.Sprintf("q%d's first option cites it", (index+blocks-1)%blocks+1)
+		if index == 0 {
+			want, citing = 2, citing+", and so does the last paragraph"
+		}
+		if counts := settled[ask]; len(counts) != 1 || counts[0] != want {
+			t.Fatalf("after the block index drained and the worker counted, the read counts block q%d's ask %s %v, want [%d]: %s\n\t%s",
+				index+1, ask, counts, want, citing, settledCitations)
 		}
 	}
 	for index, ask := range asks {
