@@ -814,8 +814,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file that becomes a document has no file text: search reads its Markdown from here
-		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -885,12 +883,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file's text is written here, from the bytes the upload holds, after the insert whose
-		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
-		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
-		// the extractor reads the versions the release before this one inserts. An image has none,
-		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
-		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -2051,8 +2043,6 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
-// The version count is kept separately from the bounded set of version rows.
-// Probe the primary key for the latest and most recently reviewed versions.
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts

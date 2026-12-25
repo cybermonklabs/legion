@@ -340,7 +340,6 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	// A withdrawal ends the basis for scope. It does not authorize weakening its checks.
 	prior, err := readParentApprovalBasis(ctx, q, childDoc.ID, kind == "check")
 	if err != nil {
 		return parentDocumentVerdict{}, err
