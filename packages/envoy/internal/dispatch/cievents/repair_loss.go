@@ -122,7 +122,7 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 	where p.durable=$1 and p.worker=0 and p.stream_epoch > 0 and exists (
 		select 1 from ci_receipt_debts d where d.stream_epoch=p.stream_epoch
 		and d.raw_stream=$2
-		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
+		and d.raw_seq > d.claimed_through and not d.recovery_checked)`
 
 // The operator records a gap before issuing the purge. Only use a recorded
 // range after the copy stream confirms the entire range has left its prefix.
@@ -149,7 +149,7 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
-		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
+		and r.raw_seq > r.claimed_through and not r.recovery_checked
 		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
