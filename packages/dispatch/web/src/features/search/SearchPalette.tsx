@@ -183,11 +183,13 @@ function ResultOption({
   active,
   muted,
   onSelect,
+  preview,
   result,
 }: {
   active: boolean;
   muted: boolean;
   onSelect: () => void;
+  preview: boolean;
   result: SearchResult;
 }): ReactNode {
   const source = snippetSegments(result.snippet)
@@ -228,14 +230,14 @@ function ResultOption({
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
-          lead={cut.start ? "…" : undefined}
+          lead={preview && cut.start ? "…" : undefined}
           lines={2}
-          linkLook="text"
+          linkLook={preview ? "text" : undefined}
           markdown={source}
           source={record}
           surface="search-result"
           taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
-          trail={cut.end ? "…" : undefined}
+          trail={preview && cut.end ? "…" : undefined}
           tree={result.snippet_tree}
           wholeText
         />
@@ -243,7 +245,12 @@ function ResultOption({
         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
       )}
       {result.ask === undefined ? null : (
-        <AskHitStatus ask={result.ask} muted={muted} source={record} />
+        <AskHitStatus
+          ask={result.ask}
+          linkLook={preview ? "text" : undefined}
+          muted={muted}
+          source={record}
+        />
       )}
     </PaletteOption>
   );
@@ -700,7 +707,7 @@ function PaletteDialog({
   const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
+  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
     setActive({ hits: highlightedQuery, id: shownId });
   }
@@ -921,6 +928,7 @@ function PaletteDialog({
                           muted={muted}
                           key={row.id}
                           onSelect={() => selectRow(row)}
+                          preview={answerCard}
                           result={row.result}
                         />
                       ))}

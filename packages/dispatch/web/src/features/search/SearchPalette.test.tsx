@@ -2682,3 +2682,80 @@ test("with the answer card preview on, the same question reads the capability an
   expect(on.capabilityReads).toBe(1);
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
+
+async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
+  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    model_configured: false,
+  });
+  try {
+    return await run();
+  } finally {
+    window.localStorage.removeItem(ANSWER_CARD_KEY);
+    capability.mockRestore();
+  }
+}
+
+function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<string | null> {
+  return underThePreview(answerCard, async () => {
+    const user = userOnFakeClock();
+    const found = issueHit("LEGION-3");
+    const search = spyOn(api, "search").mockImplementation(bothTiers([], [found]));
+    const view = renderPalette({ queryClient: signedInClient() });
+    try {
+      await typeAndWait(user, "astrolabe", 150);
+      await waitFor(() => expect(search.mock.calls).toHaveLength(1));
+      await tick(MEANING_PAUSE_MS);
+      await waitFor(() => expect(optionIds()).toContain(optionId(found)), { timeout: 3000 });
+      await user.keyboard("{Enter}");
+      return screen.getByTestId("current-route").textContent;
+    } finally {
+      search.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}
+
+test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
+  expect(await enterAfterAnEmptyKeywordAnswer(false)).toBe("/");
+});
+
+test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
+  expect(await enterAfterAnEmptyKeywordAnswer(true)).toBe("/issues/LEGION-3");
+});
+
+function cutHitText(answerCard: boolean): Promise<string> {
+  return underThePreview(answerCard, async () => {
+    const user = userOnFakeClock();
+    const cut: SearchResult = {
+      ...issueHit("LEGION-3"),
+      snippet: "Research <mark>astrolabe</mark> history.",
+      snippet_tree: {
+        ...snippetTree("Research <mark>astrolabe</mark> history."),
+        attrs: { cutEnd: true, cutStart: true },
+      },
+    };
+    const search = spyOn(api, "search").mockResolvedValue(searchAnswer([cut]));
+    const view = renderPalette({ queryClient: signedInClient() });
+    try {
+      await searchFor(user, "astrolabe");
+      return listedOption(optionId(cut)).textContent ?? "";
+    } finally {
+      search.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}
+
+test("with the answer card preview off, a cut snippet draws no ellipsis, as on main", async () => {
+  expect(await cutHitText(false)).not.toContain("…");
+});
+
+test("with the answer card preview on, a cut snippet draws an ellipsis at each cut end", async () => {
+  const text = await cutHitText(true);
+  expect(text).toContain("…Research");
+  expect(text).toContain("history.…");
+});
