@@ -73,19 +73,7 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 		return nil, err
 	}
 	targets := snapshot.SetTargetHours(a.flow.targets)
-	var deadline time.Time
-	if a.flow.wake != nil {
-		for _, run := range snapshot.Runs {
-			if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
-				continue
-			}
-			next := run.DeliveredAt.Add(record.FlowDeliveryWindow)
-			if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
-				deadline = next
-			}
-		}
-	}
-	gate := &flowPassGate{deadline: deadline, holds: holds, names: snapshot}
+	gate := &flowPassGate{deadline: a.flowAgeOut(snapshot.Runs, targets, at), holds: holds, names: snapshot}
 	gate.readings = make(map[string]record.FlowReading, len(snapshot.Readings))
 	needsOpenings := false
 	for _, reading := range snapshot.Readings {
@@ -99,6 +87,40 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 		}
 	}
 	return gate, nil
+}
+
+func (a *Admission) flowAgeOut(runs []record.FlowRun, targets map[string]*big.Rat, at time.Time) time.Time {
+	var deadline time.Time
+	if a.flow.wake == nil {
+		return deadline
+	}
+	for _, run := range runs {
+		if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
+			continue
+		}
+		next := run.DeliveredAt.Add(record.FlowDeliveryWindow)
+		if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
+			deadline = next
+		}
+	}
+	return deadline
+}
+
+func (a *Admission) reportPausedFlowWake(ctx context.Context, tx pgx.Tx, kind signals.PassKind) error {
+	if kind == signals.PassTick || a.flow.wake == nil {
+		return nil
+	}
+	gate := new(flowPassGate)
+	if len(a.flow.targets) != 0 {
+		at := a.now()
+		snapshot, err := a.store.FlowReadingsTx(ctx, tx, a.project, at, nil)
+		if err != nil {
+			return err
+		}
+		gate.deadline = a.flowAgeOut(snapshot.Runs, snapshot.SetTargetHours(a.flow.targets), at)
+	}
+	a.reportFlowWake(ctx, gate)
+	return nil
 }
 
 func (g *flowPassGate) repository(repo string) string {

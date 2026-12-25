@@ -1864,6 +1864,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
 	floor, paused, err := a.readStallFloor(ctx, tx)
+	if err == nil && paused {
+		err = a.reportPausedFlowWake(ctx, tx, kind)
+	}
 	if err != nil || paused {
 		if run != nil {
 			run.paused = paused
