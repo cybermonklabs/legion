@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -111,14 +113,14 @@ func neighbourTestProfile(name func(string) string) neighbourProfile {
 	for i := range borrowed {
 		borrowed[i].Origin = neighbourSourceBorrowed + ":" + name("legion_infra")
 	}
-	infraWrites := &neighbourWrites{File: "infra.csv", Operations: []neighbourWriteOp{
+	infraWrites := &neighbourWrites{Operations: []neighbourWriteOp{
 		{Operation: "INSERT", Statements: calls.scaled(0.5), Tuples: calls, Tables: []neighbourTableShare{{Table: "claims", Share: 0.6},
 			{Table: "pending_task_deliveries", Share: 0.3}, {Table: "retired", Share: 0.1}}},
 		{Operation: "UPDATE", Statements: calls.scaled(0.25), Tuples: calls.scaled(0.75), Tables: []neighbourTableShare{{Table: "claims", Share: 1}}},
 		{Operation: "DELETE", Statements: calls.scaled(0.2), Tuples: calls.scaled(0.3), Tables: []neighbourTableShare{{Table: "claims", Share: 0.5},
 			{Table: "pending_task_deliveries", Share: 0.5}}},
 	}}
-	ledgerWrites := &neighbourWrites{File: "ledger.csv", Operations: []neighbourWriteOp{
+	ledgerWrites := &neighbourWrites{Operations: []neighbourWriteOp{
 		{Operation: "INSERT", Statements: calls.scaled(0.25), Tuples: calls.scaled(0.25), Tables: []neighbourTableShare{{Table: "entries", Share: 1}}},
 	}}
 	return neighbourProfile{Multiple: 10, Databases: []neighbourDatabase{
@@ -137,20 +139,33 @@ func neighbourTestProfile(name func(string) string) neighbourProfile {
 	}}
 }
 
-const neighbourTestLedgerCatalog = `create table entries (id bigint primary key, account text not null, amount numeric not null);
-create index entries_account on entries (account);`
+func neighbourTestCatalogSnapshots(t *testing.T, name func(string) string) string {
+	t.Helper()
+	ledger := catalogSnapshotDatabase{Name: name("ledger"), State: catalogStateRead,
+		Tables: []catalogSnapshotTable{{Schema: "public", Name: "entries", Bytes: 8192, Columns: []catalogSnapshotColumn{
+			{Name: "id", Type: "bigint", NotNull: true}, {Name: "account", Type: "text", NotNull: true}, {Name: "amount", Type: "numeric", NotNull: true}}}},
+		Indexes: []catalogSnapshotIndex{
+			{Schema: "public", Name: "entries_pkey", Table: "entries", Bytes: 8192, Definition: "CREATE UNIQUE INDEX entries_pkey ON public.entries USING btree (id)"},
+			{Schema: "public", Name: "entries_account", Table: "entries", Bytes: 8192, Definition: "CREATE INDEX entries_account ON public.entries USING btree (account)"}},
+		Constraints: []catalogSnapshotConstraint{{Schema: "public", Table: "entries", Name: "entries_pkey", Definition: "PRIMARY KEY (id)"}}}
+	databases := []catalogSnapshotDatabase{ledger, catalogTestUnreadable(name("vault"), "no_connect")}
+	newer := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	return writeCatalogTestSnapshots(t, "", catalogTestSnapshot(newer.Add(-time.Hour), databases...), catalogTestSnapshot(newer, databases...))
+}
 
 func neighbourTestSchemaFile(t *testing.T, profile neighbourProfile, name func(string) string, args ...string) (neighbourSchemaFile, error) {
 	t.Helper()
+	return neighbourTestSchemaOf(t, profile, append([]string{"-catalog-snapshots", neighbourTestCatalogSnapshots(t, name)}, args...)...)
+}
+
+func neighbourTestSchemaOf(t *testing.T, profile neighbourProfile, args ...string) (neighbourSchemaFile, error) {
+	t.Helper()
 	dir := t.TempDir()
-	profilePath, catalog, out := filepath.Join(dir, "profile.json"), filepath.Join(dir, "ledger.sql"), filepath.Join(dir, "schema.json.gz")
+	profilePath, out := filepath.Join(dir, "profile.json"), filepath.Join(dir, "schema.json.gz")
 	if err := writeCompactJSON(profilePath, profile); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(catalog, []byte(neighbourTestLedgerCatalog), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runNeighbourSchema(append([]string{"-profile", profilePath, "-catalog", name("ledger") + "=" + catalog, "-out", out}, args...)); err != nil {
+	if err := runNeighbourSchema(append([]string{"-profile", profilePath, "-out", out}, args...)); err != nil {
 		return neighbourSchemaFile{}, err
 	}
 	return readNeighbourSchemaFile(out)
@@ -160,12 +175,15 @@ func neighbourTestSchemaFile(t *testing.T, profile neighbourProfile, name func(s
 // migrations as the commit named for its set holds them, in version order, with a set's
 // non-transactional marker kept and every comment blanked; a release named for one set reads that
 // set at its own commit, and one named for a database reads that database's set at its own commit
-// beside the set's; a database of the catalog takes its catalog file, and one without a file
-// is named and gets no schema.
+// beside the set's; a database of the catalog takes the DDL of the newer catalog snapshot as one
+// migration, one the snapshot names as not readable a set of no migration, an empty database, and
+// one the snapshot does not hold, or every such database where no -catalog-snapshots is given, is
+// named and gets no schema.
 func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 	repo, first, second := neighbourTestRepository(t)
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
+	profile.Databases = append(profile.Databases, neighbourDatabase{Name: name("vault"), Schema: neighbourSchemaCatalog, Source: neighbourSourceIdle})
 	f, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first, "-release", "daemon="+second)
 	if err != nil {
 		t.Fatalf("neighbour-schema: %v", err)
@@ -180,8 +198,14 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 		t.Errorf("the broker set is %+v, want two migrations at the first commit, the second non-transactional, the comment blanked", broker)
 	}
 	if f.Databases[name("legion_infra")] != neighbourSchemaDaemon || f.Databases[name("ledger")] != neighbourSchemaCatalog+":"+name("ledger") ||
-		f.Databases[name("dispatch_stg")] != neighbourSchemaDispatch {
-		t.Errorf("the databases take %v, want the daemon's, the ledger catalog and Dispatch's", f.Databases)
+		f.Databases[name("dispatch_stg")] != neighbourSchemaDispatch || f.Databases[name("vault")] != neighbourSchemaCatalog+":"+name("vault") {
+		t.Errorf("the databases take %v, want the daemon's, ledger's and vault's catalogs and Dispatch's", f.Databases)
+	}
+	if ledger, _ := f.set(neighbourSchemaCatalog + ":" + name("ledger")); len(ledger.Migrations) != 1 || ledger.Catalog == "" {
+		t.Errorf("ledger's set is %+v, want one migration built from the newer catalog snapshot it names", ledger)
+	}
+	if vault, ok := f.set(neighbourSchemaCatalog + ":" + name("vault")); !ok || len(vault.Migrations) != 0 {
+		t.Errorf("vault, which the snapshot cannot read, takes set %+v (%t), want one of no migration", vault, ok)
 	}
 	f, err = neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first, "-release", "daemon="+second,
 		"-release", name("legion_linux_k8s")+"="+first)
@@ -208,8 +232,15 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("neighbour-schema: %v", err)
 	}
-	if _, ok := f.Databases[name("auditlog")]; ok || !strings.Contains(f.Gaps[name("auditlog")], "no -catalog") {
-		t.Errorf("a database of the catalog with no file took %q with gaps %v, want none and the gap named", f.Databases[name("auditlog")], f.Gaps)
+	if _, ok := f.Databases[name("auditlog")]; ok || !strings.Contains(f.Gaps[name("auditlog")], "does not hold it") {
+		t.Errorf("a database of the catalog the snapshot does not hold took %q with gaps %v, want none and the gap named", f.Databases[name("auditlog")], f.Gaps)
+	}
+	f, err = neighbourTestSchemaOf(t, profile, "-repo", repo, "-schema-at", first)
+	if err != nil {
+		t.Fatalf("neighbour-schema with no -catalog-snapshots: %v", err)
+	}
+	if _, ok := f.Databases[name("ledger")]; ok || !strings.Contains(f.Gaps[name("ledger")], "no -catalog-snapshots") {
+		t.Errorf("ledger with no -catalog-snapshots took %q with gaps %v, want none and the gap named", f.Databases[name("ledger")], f.Gaps)
 	}
 	if _, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo); err == nil || !strings.Contains(err.Error(), "-schema-at") {
 		t.Errorf("no commit answered %v, want -schema-at asked for", err)
@@ -276,11 +307,15 @@ func seededTable(t *testing.T, d neighbourSeedDatabase, table string) neighbourF
 // key, check and enum kept and each delivery naming a claim that exists; a table a statement reads
 // that the sizes do not hold takes the least rows, one nothing reads none, and one whose column the
 // fill makes no value of is named empty; an index under its measured size is rebuilt at a lower
-// fillfactor; a relation the schema lacks is named and takes no load; and a database of a catalog
-// takes its catalog's schema.
+// fillfactor; a relation the schema lacks is named and takes no load; a database of a catalog
+// takes the DDL its catalog snapshot gives; and one whose schema set holds no migration is made
+// as an empty database, recorded so, and filled with nothing.
 func TestTheNeighbourSeedMakesEachDatabaseOfItsSchemaAtItsMeasuredSize(t *testing.T) {
 	name := neighbourTestNames(t)
-	record, admin, opt := seedNeighbourTestDatabases(t, neighbourTestProfile(name), name)
+	profile := neighbourTestProfile(name)
+	profile.Databases = append(profile.Databases, neighbourDatabase{Name: name("vault"), Group: neighbourGroupDaemons, Schema: neighbourSchemaCatalog,
+		Source: neighbourSourceIdle, Distribution: neighbourDefaultDistribution, SizeSource: neighbourSizeEmpty})
+	record, admin, opt := seedNeighbourTestDatabases(t, profile, name)
 	infra := seededDatabase(t, record, name("legion_infra"))
 	claims := seededTable(t, infra, "claims")
 	if claims.TargetBytes == nil || claims.Bytes < *claims.TargetBytes || claims.Bytes > *claims.TargetBytes+*claims.TargetBytes/4 {
@@ -350,9 +385,197 @@ func TestTheNeighbourSeedMakesEachDatabaseOfItsSchemaAtItsMeasuredSize(t *testin
 	if ledger := seededDatabase(t, record, name("ledger")); ledger.Schema != neighbourSchemaCatalog+":"+name("ledger") || ledger.Migrations != 1 {
 		t.Errorf("ledger is %+v, want its catalog's one migration", ledger)
 	}
+	vault := seededDatabase(t, record, name("vault"))
+	var vaultTables int64
+	if err := conn(name("vault")).QueryRow(ctx, "select count(*) from pg_class where relkind in ('r', 'p') and relnamespace = 'public'::regnamespace").Scan(&vaultTables); err != nil {
+		t.Fatalf("vault was not made: %v", err)
+	}
+	if !vault.Empty || vault.TestDatabase != neighbourTestDatabase(name("vault")) || vault.Migrations != 0 || len(vault.Tables) != 0 || vaultTables != 0 ||
+		slices.ContainsFunc(vault.Gaps, func(g string) bool { return strings.Contains(g, "not made") }) {
+		t.Errorf("vault, whose set holds no migration, is %+v with %d tables, want it made empty, recorded so, and filled with nothing", vault, vaultTables)
+	}
 	opt.only = []string{name("broker")}
 	if _, err := seedNeighbours(ctx, opt); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("a second seed without -replace answered %v, want the existing database refused", err)
+	}
+}
+
+func readCatalogTestDatabase(t *testing.T, dsn, name string) catalogSnapshotDatabase {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	d := catalogSnapshotDatabase{Name: name, State: catalogStateRead}
+	if err := conn.QueryRow(ctx, "select pg_database_size(current_database())").Scan(&d.TotalBytes); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := conn.Query(ctx, `select c.oid, n.nspname, c.relname, pg_table_size(c.oid), coalesce(pg_get_partkeydef(c.oid), ''),
+		coalesce((select pn.nspname || '.' || p.relname from pg_inherits i join pg_class p on p.oid = i.inhparent
+			join pg_namespace pn on pn.oid = p.relnamespace where i.inhrelid = c.oid and c.relispartition), ''),
+		coalesce(pg_get_expr(c.relpartbound, c.oid), ''), coalesce(s.n_tup_ins, 0), coalesce(s.n_tup_upd, 0), coalesce(s.n_tup_del, 0)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_stat_user_tables s on s.relid = c.oid
+		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
+		order by n.nspname, c.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oids []uint32
+	at := map[uint32]int{}
+	var oid uint32
+	var tbl catalogSnapshotTable
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &tbl.Schema, &tbl.Name, &tbl.Bytes, &tbl.PartitionKey, &tbl.PartitionOf, &tbl.PartitionBound,
+		&tbl.Inserts, &tbl.Updates, &tbl.Deletes}, func() error {
+		at[oid] = len(d.Tables)
+		oids = append(oids, oid)
+		d.Tables = append(d.Tables, tbl)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = conn.Query(ctx, `select attrelid, attname, format_type(atttypid, atttypmod), attnotnull from pg_attribute
+		where attrelid = any($1) and attnum > 0 and not attisdropped order by attrelid, attnum`, oids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var col catalogSnapshotColumn
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &col.Name, &col.Type, &col.NotNull}, func() error {
+		d.Tables[at[oid]].Columns = append(d.Tables[at[oid]].Columns, col)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = conn.Query(ctx, `select n.nspname, i.relname, t.relname, pg_relation_size(i.oid), pg_get_indexdef(i.oid)
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_class t on t.oid = x.indrelid join pg_namespace n on n.oid = i.relnamespace
+		where x.indrelid = any($1) order by 1, 2`, oids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx catalogSnapshotIndex
+	if _, err := pgx.ForEachRow(rows, []any{&idx.Schema, &idx.Name, &idx.Table, &idx.Bytes, &idx.Definition}, func() error {
+		d.Indexes = append(d.Indexes, idx)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = conn.Query(ctx, `select n.nspname, t.relname, con.conname, pg_get_constraintdef(con.oid)
+		from pg_constraint con join pg_class t on t.oid = con.conrelid join pg_namespace n on n.oid = t.relnamespace
+		where con.conrelid = any($1) order by 1, 2, 3`, oids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var con catalogSnapshotConstraint
+	if _, err := pgx.ForEachRow(rows, []any{&con.Schema, &con.Table, &con.Name, &con.Definition}, func() error {
+		d.Constraints = append(d.Constraints, con)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func catalogTestSchemaOf(d catalogSnapshotDatabase) string {
+	var lines []string
+	for _, t := range d.Tables {
+		cols := make([]string, len(t.Columns))
+		for i, c := range t.Columns {
+			cols[i] = fmt.Sprintf("%s %s not null %t", c.Name, c.Type, c.NotNull)
+		}
+		lines = append(lines, fmt.Sprintf("table %s.%s (%s) partition by %q, of %q, bound %q", t.Schema, t.Name, strings.Join(cols, ", "), t.PartitionKey, t.PartitionOf, t.PartitionBound))
+	}
+	for _, i := range d.Indexes {
+		lines = append(lines, fmt.Sprintf("index %s.%s on %s: %s", i.Schema, i.Name, i.Table, i.Definition))
+	}
+	for _, c := range d.Constraints {
+		lines = append(lines, fmt.Sprintf("constraint %s.%s %s: %s", c.Schema, c.Table, c.Name, c.Definition))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+func seedCatalogTestDatabase(t *testing.T, admin string, db catalogSnapshotDatabase) error {
+	t.Helper()
+	newer := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	snapshots := writeCatalogTestSnapshots(t, "", catalogTestSnapshot(newer.Add(-time.Hour), db), catalogTestSnapshot(newer, db))
+	profile := neighbourProfile{Multiple: 10, Databases: []neighbourDatabase{{Name: db.Name, Group: neighbourGroupDaemons, Schema: neighbourSchemaCatalog,
+		Source: neighbourSourceIdle, Distribution: neighbourDefaultDistribution, SizeSource: neighbourSizeMeasured}}}
+	schema, err := neighbourTestSchemaOf(t, profile, "-catalog-snapshots", snapshots)
+	if err != nil {
+		t.Fatalf("neighbour-schema: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, admin)
+		if err != nil {
+			t.Errorf("connect to drop the test database: %v", err)
+			return
+		}
+		defer conn.Close(ctx)
+		if err := testdb.Drop(ctx, conn, neighbourTestDatabase(db.Name)); err != nil {
+			t.Errorf("drop %s: %v", neighbourTestDatabase(db.Name), err)
+		}
+	})
+	_, err = seedNeighbours(context.Background(), neighbourSeedOptions{dsn: admin, profile: profile, schema: schema, batchRows: 2000,
+		guard: func(context.Context, *pgx.Conn) error { return nil }, logger: log.New(io.Discard, "", 0)})
+	return err
+}
+
+const catalogTestSourceSchema = `create schema acct;
+create table accounts (id bigint not null, code varchar(20) not null, balance numeric not null default 0,
+  constraint accounts_pkey primary key (id), constraint accounts_code_key unique (code), constraint accounts_balance_check check (balance >= 0));
+create index accounts_balance on accounts (balance) where balance > 0;
+create table acct.entries (id bigint not null, booked_on date not null, account_id bigint not null references accounts (id), amount numeric,
+  primary key (id, booked_on), check (amount <> 0)) partition by range (booked_on);
+create table acct.entries_2026 partition of acct.entries for values from ('2026-01-01') to ('2027-01-01');
+create table acct.entries_rest partition of acct.entries default;
+create index entries_account on acct.entries (account_id);
+insert into accounts values (1, 'a', 10), (2, 'b', 20);
+insert into acct.entries values (1, '2026-03-01', 1, 5), (2, '2025-01-01', 2, -3);`
+
+// TestTheCatalogSnapshotsDDLRebuildsTheSchemaItWasReadFrom: a database holding a schema other than
+// public, a partitioned table with its partitions, a composite primary key, a unique, a check and
+// a foreign key constraint and plain indexes, read into the catalog snapshot's form from
+// pg_catalog, is built again by neighbour-schema and neighbour-seed from that snapshot, and the
+// database built reads back with the same tables, columns, partition keys and bounds, indexes and
+// constraints; and a column of a type the database does not know fails the apply, naming the type.
+func TestTheCatalogSnapshotsDDLRebuildsTheSchemaItWasReadFrom(t *testing.T) {
+	admin := shapeTestAdmin(t)
+	ctx := context.Background()
+	source := testdb.DatabaseOn(t, admin, "", "loadtest_catalog")
+	conn, err := pgx.Connect(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, catalogTestSourceSchema); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close(ctx)
+	name := neighbourTestNames(t)
+	read := readCatalogTestDatabase(t, source, name("ledger"))
+	kinds := map[int]int{}
+	for _, c := range read.Constraints {
+		kinds[catalogConstraintRank(c.Definition)]++
+	}
+	if len(read.Tables) != 4 || len(read.Indexes) < 6 || kinds[0] < 3 || kinds[1] < 2 || kinds[2] < 1 {
+		t.Fatalf("the source reads as %d tables, %d indexes and constraints by rank %v, want its four tables, six indexes and keys, checks and a foreign key", len(read.Tables), len(read.Indexes), kinds)
+	}
+	if err := seedCatalogTestDatabase(t, admin, read); err != nil {
+		t.Fatalf("seed from the catalog snapshot: %v", err)
+	}
+	built, err := neighbourDSN(admin, neighbourTestDatabase(name("ledger")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := catalogTestSchemaOf(readCatalogTestDatabase(t, built, name("ledger"))), catalogTestSchemaOf(read); got != want {
+		t.Errorf("the database built from the snapshot reads back as\n%s\nwant the source's\n%s", got, want)
+	}
+	unknown := catalogTestRead(name("unknown"), catalogSnapshotTable{Schema: "public", Name: "entries", Bytes: 8192,
+		Columns: []catalogSnapshotColumn{{Name: "id", Type: "bigint", NotNull: true}, {Name: "amount", Type: "ledger_amount", NotNull: false}}})
+	if err := seedCatalogTestDatabase(t, admin, unknown); err == nil || !strings.Contains(err.Error(), "ledger_amount") {
+		t.Errorf("a column of a type the database does not know answered %v, want the apply to fail naming the type", err)
 	}
 }
 

@@ -43,6 +43,7 @@ go_library(
         "campaign_swap.go",
         "campaign_table.go",
         "catalog_price.go",
+        "catalog_snapshot.go",
         "cgroup.go",
         "cgrouptables.go",
         "cilane_read.go",
@@ -1757,7 +1758,9 @@ go_test(
     ],
 )
 
+# gazelle:exclude catalog_fixture_test.go
 # gazelle:exclude catalog_price_test.go
+# gazelle:exclude catalog_snapshot_test.go
 # gazelle:exclude meaning_bounds_test.go
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
@@ -1774,7 +1777,9 @@ go_test(
     name = "loadtest_shape_report_test",
     size = "small",
     srcs = [
+        "catalog_fixture_test.go",
         "catalog_price_test.go",
+        "catalog_snapshot_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "meaning_bounds_test.go",
@@ -1849,6 +1854,7 @@ go_test(
     name = "loadtest_shape_drive_test",
     size = "small",
     srcs = [
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "mix_fetch_test.go",
@@ -1883,6 +1889,7 @@ go_test(
     name = "loadtest_shape_drive_window_test",
     size = "small",
     srcs = [
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "mix_fetch_test.go",

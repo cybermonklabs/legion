@@ -33,6 +33,17 @@ body: |-
   A neighbour window starts at a selected minute of the replayed hour and keeps that hour's
   labels in its schedule, readings and comparison; only its measured minutes decide its sent
   share and CPU and block ratios. Calibration still measures the whole hour.
+  The neighbour load reads agent-infra's catalog snapshots (`neighbour-profile -catalog-snapshots`),
+  refusing one that holds a field outside its form, and takes the newest usable snapshot and the
+  newest usable one 50 to 70 minutes before it, both at most 7 days old when the profile starts.
+  The newer snapshot gives the neighbour databases, their sizes and, as DDL `neighbour-schema`
+  builds from it, the schema of a database no repository holds; the two snapshots' counts of
+  `pg_stat_user_tables` divide each database's writes across its tables, and a count that falls is
+  refused. The profile records each snapshot's time and hash, and `-check` refuses another pair.
+  A database whose series write no tuple and run at most 1.1 times `postgres`'s statements in the
+  hour is idle: it carries no load and no target and posts its own series beside it, so `ledger`
+  runs no fitted mix. A database the snapshot cannot read is built as an empty database where it
+  is idle and refused where it is not.
   `loadgen campaign -schedule FILE` replays the hour minute by minute in every run's measured step,
   from the minute that puts the busiest one eighth in its window, with the neighbour load from the
   same minute; the other steps run at the hour's mean rate, and shape.json names the schedule. A
